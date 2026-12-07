@@ -6,6 +6,7 @@ import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 import { createSecretRedactor, type Task } from "@ci-agent/shared";
 import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
+import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AppConfig } from "../../../config.ts";
@@ -89,6 +90,7 @@ export const axSessionSandboxImages = (config: AppConfig) => ({ image: config.ax
 export class AxOAuthSessions implements InteractiveSessionRuntime {
   constructor(private readonly deps: {
     db: PrismaClient; client: AxClient; guest: AxGuestClient; config: AppConfig; store: TaskStore;
+    substrate?: Pick<AxSubstrateReader, "getActor">;
     /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
     delivery: Pick<CredentialDelivery, "revoke">;
   }) {}
@@ -623,15 +625,26 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
   }
 
   private async cleanupUnstarted(input: { task: Task; sessionId: string; user: Pick<AuthenticatedGitLabUser, "id"> }, runOwner: string) {
-    const { db, store, client } = this.deps;
+    const { db, store, client, substrate } = this.deps;
     const identity = { taskId: input.task.id, sessionId: input.sessionId, gitlabUserId: input.user.id, runOwner };
     const runtime = await ownedAxSessionRuntime(db, identity);
-    const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
+    let checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
     const agentId = axSessionExecutionId(input.sessionId, input.user.id, "agent");
     const workspaceId = axSessionExecutionId(input.sessionId, input.user.id, "workspace");
     if (!((checkpoint.phase === "prepared" && checkpoint.execution.executionId === agentId) ||
         (checkpoint.phase === "exited" && checkpoint.execution.executionId === workspaceId))) return;
     await store.closeSession(input.task.id, input.sessionId);
+    const credentialGuest = checkpoint.credentialGuest;
+    if (credentialGuest && credentialGuest.phase !== "retired") {
+      if (credentialGuest.phase !== "planned" || !substrate ||
+          await client.getTask(credentialGuest.task) || await substrate.getActor(credentialGuest.task)) {
+        throw new Error("AX Session credential Guest still needs retirement");
+      }
+      const updated = await checkpointAxSessionRuntime(db, { ...identity, checkpoint: {
+        ...checkpoint, revision: checkpoint.revision + 1, credentialGuest: { ...credentialGuest, phase: "retired" },
+      } });
+      checkpoint = readAxSessionCheckpoint(updated.checkpointJson);
+    }
     // No agent RPC was issued. The closed Session scope is safe even when
     // upload failed before a sealed request became readable.
     await this.deps.delivery.revoke({ taskId: input.task.id, sessionId: input.sessionId });

@@ -141,6 +141,40 @@ integration("AX Session durable ownership", () => {
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 
+  it("reclaims a planned credential Guest only after both controllers confirm absence", async () => {
+    const f = await fixture();
+    const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
+      ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
+    } };
+    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!;
+    const route = { name: axSessionCredentialGuestName(f.session.id, 7), atespace: prepared.execution.task.atespace };
+    await checkpointAxSessionRuntime(first, { ...f.identity, runOwner: row.runOwner, checkpoint: {
+      ...prepared, revision: 1, credentialGuest: {
+        task: route, image: `fixture/runner@sha256:${"a".repeat(64)}`, phase: "planned",
+      },
+    } });
+    await f.store.closeSession(f.task.id);
+    const getTask = vi.fn().mockResolvedValue(undefined);
+    const deleteTask = vi.fn().mockResolvedValue(undefined);
+    const getActor = vi.fn().mockResolvedValueOnce({ metadata: route }).mockResolvedValue(undefined);
+    const service = new AxOAuthSessions({
+      db: first, store: f.store, guest: guestFixture(prepared).guest,
+      client: { getTask, deleteTask } as unknown as AxClient, substrate: { getActor },
+      config: {} as AppConfig, delivery: copilotDelivery(f.store),
+    });
+    const expireClaim = () => first.axSessionRuntime.update({
+      where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) },
+    });
+    await expireClaim();
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(deleteTask).not.toHaveBeenCalled();
+    await expireClaim();
+    expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
+    expect(getActor.mock.calls).toEqual([[route], [route]]);
+    expect(deleteTask.mock.calls).toEqual([[prepared.execution.task]]);
+    expect(await first.axSessionRuntime.count()).toBe(0);
+  });
+
   it("fences an AX startup failure against another replica's Session claim", async () => {
     const claimed = await fixture();
     await claimed.claim();

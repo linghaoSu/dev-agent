@@ -211,7 +211,7 @@ export async function createAxBackend(
         gitCoAuthorPolicy: config.agentGitCoAuthorPolicy },
     };
     const login = new AxOpencodeLogin({ db, client, guest, config, store });
-    const sessions = new AxOAuthSessions({ db, client, guest, config, store, delivery: options.credentialDelivery });
+    const sessions = new AxOAuthSessions({ db, client, guest, config, store, substrate: reader, delivery: options.credentialDelivery });
     const runner = createAxRunner({ store, db, config, login, runtime: worker });
     const toolOccupancy = new AxToolSandboxStore(db);
     const toolGuest = guest;
