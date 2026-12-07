@@ -6,6 +6,19 @@ on:
     paths:
       - '.github/workflows/ax-reference-vue-index.yml'
       - 'fixtures/ax-reference-index/**'
+      - 'fixtures/ax-reference-component-set/operator-template_test.go'
+      - 'fixtures/ax-controlled-rollout/with-control-plane.sh'
+      - 'fixtures/ax-controlled-rollout/Dockerfile'
+      - 'fixtures/docker-issue-plan/gitlab.mts'
+      - 'apps/server/src/modules/project-profile/harvest-*.ts'
+      - 'apps/server/src/modules/project-profile/change-notice*.ts'
+      - 'apps/server/src/runtime/ax/ax-backend.ts'
+      - 'apps/server/src/module-ports.ts'
+      - 'apps/server/src/worker.ts'
+      - 'docker/ax-control.Dockerfile'
+      - 'scripts/ax-patches/*.patch'
+      - 'scripts/github-build-ax-image.sh'
+      - 'scripts/ax-project-reference-template.mjs'
       - 'scripts/bundle-ax-workspace.mjs'
       # Runtime inputs to scripts/bundle-ax-workspace.mjs.
       - 'apps/server/src/runtime/ax/workspace/**'
@@ -62,6 +75,7 @@ jobs:
       - name: Compare fixed pnpm and Vue inputs in Docker and gVisor
         env:
           KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
+          AX_REFERENCE_PROFILE_WORKER: ${{ github.event_name == 'pull_request' }}
         run: bash fixtures/ax-reference-index/run.sh
       - name: Stage the router used by the successful Guest run
         id: router
@@ -104,6 +118,7 @@ jobs:
             ${{ runner.temp }}/reference-index/docker.json
             ${{ runner.temp }}/reference-index/fixture-image
             ${{ runner.temp }}/reference-index/gvisor.txt
+            ${{ runner.temp }}/reference-index/profile-worker.txt
             ${{ runner.temp }}/reference-index/preparer-router-image
             ${{ runner.temp }}/reference-index/preparer-router-events.json
             ${{ runner.temp }}/reference-index/preparer-router-failure.log
