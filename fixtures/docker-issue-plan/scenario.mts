@@ -148,7 +148,7 @@ if (browserProxy) {
 }
 
 const mixedAxBrowser = axBrowser && cancelPlaywright;
-const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || modelRelay ? "bridge" : "none";
+const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || codexRelay ? "bridge" : "none";
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost || dockerRebase ? {
