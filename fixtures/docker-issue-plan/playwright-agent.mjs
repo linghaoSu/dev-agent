@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { access, lstat, rm } from "node:fs/promises";
+import { access, lstat, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request } from "node:http";
@@ -25,6 +26,7 @@ async function requireEgressDenial() {
 }
 
 
+let prompt;
 if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
   let requests = 0;
   const proxy = createServer((request, response) => {
@@ -41,6 +43,18 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
   try {
     const gateway = process.argv.find(arg => /^openai_base_url=http:\/\/127\.0\.0\.1:[0-9]+\/v1$/.test(arg));
     if (gateway) {
+      browserStep = "approved-plan";
+      const chunks = [];
+      for await (const chunk of process.stdin) chunks.push(chunk);
+      prompt = Buffer.concat(chunks).toString("utf8");
+      const approvedPlanPath = "/run/ci-agent-approved-issue-plan.md";
+      assert(prompt.includes(`Source: ${approvedPlanPath}`));
+      const expectedHash = /^- Plan hash: ([a-f0-9]{64})$/m.exec(prompt)?.[1];
+      assert(expectedHash);
+      const approvedPlan = await readFile(approvedPlanPath, "utf8");
+      assert(approvedPlan.startsWith("# Issue #7 Implementation Plan"));
+      assert.equal(createHash("sha256").update(approvedPlan).digest("hex"), expectedHash);
+      console.error("Task browser fixture read the exact approved Issue plan");
       browserStep = "codex-gateway";
       const base = gateway.slice("openai_base_url=".length);
       const denied = await fetch(base + "/responses", { method: "POST", headers: { authorization: "Bearer synthetic-wrong-token" } });
@@ -53,7 +67,7 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
       assert.equal(anotherCredential.status, 404);
       browserStep = "stock-codex";
       // The real CLI reads piped stdin, even with a prompt argument.
-      const output = execFileSync("/opt/fixture/node_modules/.bin/codex", [
+      const output = execFileSync("/usr/local/bin/codex", [
         "-c", "model_provider=openai", "-c", gateway, "-c", "check_for_update_on_startup=false",
         "exec", "--skip-git-repo-check", "--json", "--model", "gpt-5", "Confirm the synthetic Codex gateway connection.",
       ], { input: "", encoding: "utf8", timeout: 30_000, stdio: ["pipe", "pipe", "pipe"] });
@@ -114,6 +128,9 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
   }
 }
 
-const child = spawn("/opt/fixture/fake-codex", process.argv.slice(2), { stdio: "inherit" });
+const child = spawn("/opt/fixture/fake-codex", process.argv.slice(2), {
+  stdio: prompt === undefined ? "inherit" : ["pipe", "inherit", "inherit"],
+});
+if (prompt !== undefined) child.stdin.end(prompt);
 const [code] = await once(child, "exit");
 process.exitCode = code ?? 1;

@@ -124,6 +124,7 @@ export interface PromptBlockText {
 /** Deployment-level inputs that shape prompt text but are not task facts. */
 export interface PromptOptions {
   playwrightBrowser?: boolean;
+  approvedIssuePlanFile?: string;
   axAskPublishedReviewFile?: string;
   /** Trusted path to a question's pinned MR diff in the AX execution. */
   axAskContextFile?: string;
@@ -791,7 +792,7 @@ function buildPromptInternal(
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),
       statement("Modify files as needed and run focused verification. Do not commit or push; the CI Agent server will create the branch, commit with a commitlint-compatible Conventional Commit message, push, and open a Draft MR after you finish."),
-      track("approved-plan", renderApprovedPlan(task)),
+      track("approved-plan", renderApprovedPlan(task, options.approvedIssuePlanFile)),
       issueContext(),
       contractPrecedence,
     ].join("\n\n"));

@@ -720,7 +720,9 @@ async function command(note: string, id: number, status: TaskStatus) {
         if (codexRelay) {
           assert(acceptedModelRequests > 0);
           assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" && !mount.RW));
-          assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock"));
+          assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-approved-issue-plan.md" && !mount.RW));
+          assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" ||
+            mount.Destination === "/run/ci-agent-approved-issue-plan.md"));
         }
         if (status === "CANCELLED") {
           step = "cancel-active-browser-task";

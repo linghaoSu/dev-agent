@@ -3,10 +3,29 @@ import { redactDeep, type GitLabContextSnapshot, type IssueContextSnapshot, type
 import type { PlanRevisionContext, ResolvedPlanRevisionContext } from "../context-reuse.ts";
 import { planHash } from "../plan-artifacts.ts";
 import type { IssuePlanArtifact, TaskStore } from "../store.ts";
-import { approvedPlanPayload, isApprovedIssueImplementationTask, isIssueContextTask, isRetryableIssuePlanImplementationTask } from "./issue-plan.ts";
+import { approvedPlanPayload, IssuePolicyError, isApprovedIssueImplementationTask, isIssueContextTask, isRetryableIssuePlanImplementationTask } from "./issue-plan.ts";
 
 type IssueTask = Pick<Task, "id" | "project" | "issue" | "mergeRequest">;
 type ArtifactPin = Pick<IssuePlanArtifact, "id" | "planHash">;
+
+export async function requireApprovedIssuePlanArtifact(store: Pick<TaskStore, "getIssuePlanArtifact">, task: Task) {
+  const approved = approvedPlanPayload(task);
+  const artifact = await store.getIssuePlanArtifact(approved.artifactId);
+  if (!artifact || artifact.approvalStatus !== "APPROVED" || artifact.implementationTaskId !== task.id ||
+      artifact.planHash !== approved.planHash || artifact.projectId !== task.project.id || artifact.issueIid !== task.issue?.iid) {
+    throw new IssuePolicyError("approved plan artifact does not match implementation task");
+  }
+  return artifact;
+}
+
+export async function readApprovedIssuePlanMarkdown(store: Pick<TaskStore, "getIssuePlanArtifact">, task: Task): Promise<string> {
+  const artifact = await requireApprovedIssuePlanArtifact(store, task);
+  const markdown = await readFile(artifact.sourcePath, "utf8").catch(() => {
+    throw new IssuePolicyError("approved plan source is unavailable");
+  });
+  if (planHash(markdown) !== artifact.planHash) throw new IssuePolicyError("approved plan source hash does not match");
+  return markdown;
+}
 
 export function assertIssuePlanArtifactTextSource(
   task: IssueTask,

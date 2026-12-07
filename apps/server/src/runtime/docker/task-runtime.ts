@@ -1,3 +1,6 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { Task } from "@ci-agent/shared";
 import type { AgentRunner, AuthCheckOptions, ExecutePromptOptions, PersistentContainerOptions, RunnerEvents } from "@ci-agent/runner";
 import type { RetainedContainerExecution } from "@ci-agent/runner/src/agent-runner.ts";
 import type { AppConfig } from "../../config.ts";
@@ -8,6 +11,18 @@ import { providerResolvedFromTask } from "../../provider-config.ts";
 import type { TaskStore } from "../../store.ts";
 import { startCodexResponsesRelay } from "./codex-responses-relay.ts";
 import { RUNNER_PROXY_TOKEN_FILE_LABEL } from "../../proxy-token-file.ts";
+import { readApprovedIssuePlanMarkdown } from "../../worker-support/issue-plan-text-source.ts";
+
+export const dockerApprovedIssuePlanPath = "/run/ci-agent-approved-issue-plan.md";
+
+export function isolatedCodexIssueBinding(task: Task, options: Pick<ExecutePromptOptions, "dockerNetwork" | "playwrightBrowser" | "env">) {
+  const provider = providerResolvedFromTask(task);
+  const token = options.env?.CODEX_API_KEY;
+  if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && options.playwrightBrowser &&
+      options.dockerNetwork === "none" && provider?.actual === "custom" && provider.gateway === "codex-apikey" && provider.credentialId && token) {
+    return { credentialId: provider.credentialId, token };
+  }
+}
 
 export interface DockerTaskExecutionStartInput extends TaskExecutionStartInput {
   events: RunnerEvents;
@@ -36,7 +51,7 @@ export function createDockerTaskRuntime(
     "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer" |
     "cancelTask" | "checkAuth" | "imageId" | "imageLabels">,
   config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port">,
-  store: Pick<TaskStore, "getTask">,
+  store: Pick<TaskStore, "getIssuePlanArtifact" | "getTask">,
   receipts?: RetainedReviewExecutionRecovery,
 ): DockerTaskRuntime {
   const proxyTokenFileSupport = new Map<string, boolean>();
@@ -91,21 +106,27 @@ export function createDockerTaskRuntime(
 
       const launchOptions = reserveCredential ? { ...options, reserveDisposableCredential: reserveCredential } : options;
       const generation = task.generation ?? 1;
-      const provider = providerResolvedFromTask(task);
-      const token = options.env?.CODEX_API_KEY;
-      const relay = task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && options.playwrightBrowser &&
-        options.dockerNetwork === "none" && provider?.actual === "custom" && provider.gateway === "codex-apikey" && provider.credentialId && token
-        ? await startCodexResponsesRelay({
-          root: config.workspaceRoot, port: config.port, credentialId: provider.credentialId, token, signal: options.abortSignal,
-          async stillCurrent() {
-            if (options.abortSignal?.aborted) return false;
-            const current = await store.getTask(task.id);
-            return current?.status === "RUNNING" && current.runOwner === runOwner &&
-              (current.generation ?? 1) === generation && Date.parse(current.runClaimUntil ?? "") > Date.now();
-          },
-        }) : undefined;
+      const binding = isolatedCodexIssueBinding(task, options);
+      const relay = binding ? await startCodexResponsesRelay({
+        root: config.workspaceRoot, port: config.port, ...binding, signal: options.abortSignal,
+        async stillCurrent() {
+          if (options.abortSignal?.aborted) return false;
+          const current = await store.getTask(task.id);
+          return current?.status === "RUNNING" && current.runOwner === runOwner &&
+            (current.generation ?? 1) === generation && Date.parse(current.runClaimUntil ?? "") > Date.now();
+        },
+      }) : undefined;
       try {
-        const isolatedOptions = relay ? { ...launchOptions, codexResponsesSocket: relay.socketPath } : launchOptions;
+        let isolatedOptions = launchOptions;
+        if (relay) {
+          const markdown = await readApprovedIssuePlanMarkdown(store, task);
+          const source = path.join(path.dirname(relay.socketPath), "approved-issue-plan.md");
+          await writeFile(source, markdown, { mode: 0o600, flag: "wx" });
+          isolatedOptions = {
+            ...launchOptions, codexResponsesSocket: relay.socketPath,
+            volumeMounts: [...(launchOptions.volumeMounts ?? []), { source, destination: dockerApprovedIssuePlanPath, readOnly: true }],
+          };
+        }
         if (!isolatedOptions.playwrightBrowser?.preview || !config.browserArtifactRoot) {
           return await runner.executePrompt(isolatedOptions, events);
         }

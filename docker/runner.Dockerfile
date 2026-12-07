@@ -236,7 +236,8 @@ COPY docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
 COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/
 COPY docker/docker-session-pty.py /opt/ci-agent/docker-session-pty.py
 LABEL io.dev-agent.terminal-pty="1"
-COPY docker/private-evidence-responses.mjs docker/codex-responses-loopback.mjs /opt/ci-agent/private-evidence-responses.mjs
+COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
+COPY docker/codex-responses-loopback.mjs /opt/ci-agent/codex-responses-loopback.mjs
 LABEL io.dev-agent.private-question.responses="1"
 COPY --from=playwright-runtime /opt/ci-agent/playwright-browser-session.mjs /opt/ci-agent/playwright-task-supervisor.mjs /opt/ci-agent/playwright-task-owner.mjs /opt/ci-agent/playwright-ax-command-bridge.mjs /opt/ci-agent/
 COPY --from=playwright-runtime /usr/local/bin/ci-agent-playwright /usr/local/bin/ci-agent-playwright

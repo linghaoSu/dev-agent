@@ -619,7 +619,7 @@ export function renderIssueContext(
   ].filter((line) => line !== undefined).join("\n");
 }
 
-export function renderApprovedPlan(task: Task): string {
+export function renderApprovedPlan(task: Task, localSource?: string): string {
   const payload = task.payload;
   if (!isRecord(payload) || !isRecord(payload["approvedPlan"])) {
     return "Approved plan metadata: unavailable.";
@@ -630,7 +630,8 @@ export function renderApprovedPlan(task: Task): string {
     typeof plan["artifactId"] === "string" ? `- Artifact: ${plan["artifactId"]}` : undefined,
     typeof plan["planHash"] === "string" ? `- Plan hash: ${plan["planHash"]}` : undefined,
     typeof plan["plannotatorUrl"] === "string" ? `- Annotation: ${plan["plannotatorUrl"]}` : undefined,
-    typeof plan["publicSourceUrl"] === "string" ? `- Source: ${plan["publicSourceUrl"]}` : undefined,
+    localSource ? `- Source: ${localSource} (read this local file before implementing.)`
+      : typeof plan["publicSourceUrl"] === "string" ? `- Source: ${plan["publicSourceUrl"]}` : undefined,
   ].filter(Boolean).join("\n");
 }
 
