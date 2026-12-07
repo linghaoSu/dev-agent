@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { AUTH_CONFIGURABLE_AGENTS, type AgentAuthStatus, type AuthConfigurableAgent } from "./agent-auth.ts";
+import { AUTH_CONFIGURABLE_AGENTS, type AuthConfigurableAgent } from "./credential-storage.ts";
 import { ProviderAuthError, isProviderConfigurableAgent, type CopilotModelCatalog, type CopilotStatus } from "./provider-auth.ts";
 import { AGENT_EFFORT_OPTIONS } from "./model-selection.ts";
 import { resolveModelSelection, type SystemPreferenceSource } from "./run-preference.ts";
@@ -19,12 +19,8 @@ import type { CredentialMethod } from "./store.ts";
 import type { TaskAuthSource } from "@ci-agent/shared";
 
 /**
- * The unified "认证来源" resource (D1): one view over what used to be two
- * separate concepts — `agent-auth.ts` (native credential files) and
- * `provider-config.ts` (which upstream an agent is routed to).
- *
- * The console only ever learns PRESENCE and shape, never a secret value; that
- * invariant is inherited from both underlying modules and must survive here.
+ * The authentication overview describes the effective credential binding and
+ * upstream for each agent. It exposes configuration and verification metadata.
  */
 
 /**
@@ -95,7 +91,7 @@ export interface AuthSourceEntry {
   configured: boolean;
   /** Whether the effective system binding selects a native credential. */
   nativeConfigured: boolean;
-  nativeMethod?: AgentAuthStatus["method"];
+  nativeMethod?: "apiKey" | "oauth";
   verified: AuthSourceVerification | null;
   /** Effective upstream models — copilot source only (override over default). */
   models?: string[];

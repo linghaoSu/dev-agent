@@ -12,7 +12,7 @@ import { removeAuthCheckContainerResult, type AuthCheckOptions, type AgentRunner
 import type { ServerAppDependencies } from "../app.ts";
 import type { acquireAxManualCredentialReservation } from "../runtime/ax/credentials/ax-credential-reservation.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
-import type { AuthConfigurableAgent } from "../agent-auth.ts";
+import type { AuthConfigurableAgent } from "../credential-storage.ts";
 import { AUTH_VERIFY_TIMEOUT_MS, type ProbeResult } from "../auth-sources.ts";
 import { runnerExecutableMounts, runnerExecutables, runnerImageForAgent, credentialContainerDir, credentialMounts } from "../runner-options.ts";
 import { credentialHostDir, credentialServerDir } from "../credential-dirs.ts";
