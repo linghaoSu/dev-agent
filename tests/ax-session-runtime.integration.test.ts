@@ -131,8 +131,22 @@ integration("AX Session durable ownership", () => {
     const bound = { ...credentialGuest, phase: "ready" as const, actorUid: "eb80b80a-b452-4c84-9ac4-5c228e480bd7" };
     const ready: AxSessionCheckpoint = { ...planned, revision: 2, credentialGuest: bound };
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: ready });
+    const task = (await f.store.getTask(f.task.id))!;
+    const archiveKey = randomBytes(32);
+    const archiveBinding: Omit<AxHistoryArchiveBinding, "execution"> = { version: 1, taskId: task.id, gitlabUserId: 7,
+      credentialId: "paired-credential", provider: "default", projectId: task.project.id,
+      issueIid: task.issue?.iid, headSha: task.headSha, workspaceHeadSha: task.headSha, generation: task.generation,
+      workspace, sourceSessionId: f.session.id };
+    const executionId = axSessionExecutionId(f.session.id, 7, "app-server");
+    const sealedRequest = Buffer.from(JSON.stringify({ version: 1, executionId, cwd: workspace, files: [],
+      command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs"],
+      env: { CI_AGENT_RUNNER_AGENT: "codex", CI_AGENT_AX_SESSION_METADATA: JSON.stringify({
+        sessionId: f.session.id, gitlabUserId: 7, agent: "codex", nativeMethod: "oauth", actualProvider: "default",
+        injection: { credentialId: archiveBinding.credentialId }, archive: archiveBinding,
+      }) },
+    }));
     const appPrepared: RunnerExecutionCheckpoint = { ...prepared, execution: {
-      ...prepared.execution, task: bound.task, executionId: axSessionExecutionId(f.session.id, 7, "app-server"),
+      ...prepared.execution, task: bound.task, executionId, requestHash: createHash("sha256").update(sealedRequest).digest("hex"),
     } };
     const appStarting: RunnerExecutionCheckpoint = { ...appPrepared, phase: "starting", revision: 1 };
     const appRunning: RunnerExecutionCheckpoint = { ...appStarting, phase: "running", revision: 2, processId: "proc-session-1" };
@@ -142,16 +156,13 @@ integration("AX Session durable ownership", () => {
       } });
     }
     const active: AxSessionCheckpoint = { ...ready, revision: 5, credentialGuest: { ...bound, appServer: appRunning } };
-    const task = (await f.store.getTask(f.task.id))!;
-    const archiveKey = randomBytes(32);
-    const binding: AxHistoryArchiveBinding = { version: 1, taskId: task.id, gitlabUserId: 7,
-      credentialId: "paired-credential", provider: "default", projectId: task.project.id,
-      issueIid: task.issue?.iid, headSha: task.headSha, generation: task.generation,
-      workspace, sourceSessionId: f.session.id, execution: appRunning.execution };
+    const binding = { ...archiveBinding, execution: appRunning.execution };
+    const rollout = Buffer.from(JSON.stringify({ type: "session_meta", timestamp: "2026-10-02T00:00:00Z",
+      payload: { id: "paired-thread", cwd: workspace, source: "vscode" },
+    }) + "\n");
     const history = { status: "resumed" as const, sessionId: "paired-thread", files: [{
       path: ".codex/sessions/rollout.jsonl",
-      content: Buffer.from(JSON.stringify({ type: "session_meta",
-        payload: { id: "paired-thread", cwd: workspace, source: "cli" } }) + "\n"),
+      content: Buffer.from(rollout.toString().replace('"vscode"', '"cli"')),
     }] };
     const save = (execution: typeof binding.execution, runOwner: string) =>
       saveAxHistoryArchive(first, { binding: { ...binding, execution }, history, key: archiveKey, runOwner });
@@ -163,11 +174,25 @@ integration("AX Session durable ownership", () => {
       ...active, revision: 6, credentialGuest: { ...active.credentialGuest!, phase: "retired" },
     } })).rejects.toThrow("app-server execution");
     const g = guestFixture(appRunning);
+    const readFile = vi.fn<AxGuestClient["readFile"]>(async function* (ref, file, signal) {
+      if (ref.name !== bound.task.name || ref.atespace !== bound.task.atespace) throw new Error("Wrong history Guest");
+      if (file === appRunning.execution.requestPath) yield sealedRequest;
+      else if (file === `${appRunning.execution.directory}/session-history.json`) {
+        yield Buffer.from(JSON.stringify({ version: 1, executionId, requestHash: appRunning.execution.requestHash,
+          cwd: workspace, agent: "codex", status: "available", files: [{
+            path: ".codex/sessions/rollout.jsonl", sessionId: "paired-thread",
+            sha256: createHash("sha256").update(rollout).digest("hex"), content: rollout.toString("base64"),
+          }],
+        }));
+      } else if (file.startsWith(`${appRunning.execution.directory}/private/`)) {
+        throw Object.assign(new Error("No cached credential file"), { code: 5 });
+      } else yield* g.guest.readFile(ref, file, signal);
+    });
     const deleteTask = vi.fn();
     const service = new AxOAuthSessions({
-      db: first, store: f.store, guest: g.guest, client: { deleteTask } as unknown as AxClient,
+      db: first, store: f.store, guest: { ...g.guest, readFile }, client: { deleteTask } as unknown as AxClient,
       substrate: { getActor: vi.fn().mockResolvedValue({ metadata: { ...bound.task, uid: bound.actorUid } }) },
-      config: {} as AppConfig, delivery: copilotDelivery(f.store),
+      config: { gitlabUserTokenEncryptionKey: archiveKey.toString("base64") } as AppConfig, delivery: copilotDelivery(f.store),
     });
     await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
     expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
@@ -179,10 +204,10 @@ integration("AX Session durable ownership", () => {
     const cleanupOwner = { ...f.identity, runOwner: saved.runOwner };
     await expect(save(prepared.execution, cleanupOwner.runOwner)).rejects.toThrow("archive identity");
     const archiveProof = { ...cleanupOwner, execution: appRunning.execution, key: archiveKey };
-    expect(await confirmedAxHistoryArchive(first, archiveProof)).toBe(false);
-    const archive = await save(appRunning.execution, cleanupOwner.runOwner);
-    expect(archive).toMatchObject({ executionId: appRunning.execution.executionId, status: "resumed" });
     expect(await confirmedAxHistoryArchive(first, archiveProof)).toBe(true);
+    const archive = await first.axSessionHistoryArchive.findUnique({ where: { bindingKey: axHistoryArchiveKey(binding) } });
+    expect(archive).toMatchObject({ executionId, status: "resumed" });
+    expect(readFile.mock.calls.every(([ref]) => ref.name === bound.task.name && ref.atespace === bound.task.atespace)).toBe(true);
     const retired: AxSessionCheckpoint = { ...stopped, revision: 7, credentialGuest: { ...stopped.credentialGuest!, phase: "retired" } };
     await expect(checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: {
       ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
