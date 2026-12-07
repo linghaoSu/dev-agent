@@ -29,6 +29,7 @@ import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
+import { verifyStockTerminal } from "./stock-terminal.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const databaseUrl = process.env.DATABASE_URL;
@@ -36,10 +37,12 @@ const image = process.env.SCOPED_COPILOT_FIXTURE_IMAGE;
 assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
 assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
 const stockReview = process.argv.includes("--stock-review");
-const appHost = stockReview ? process.env.SCOPED_COPILOT_STOCK_GATEWAY : "127.0.0.1";
-const dockerNetwork = stockReview ? process.env.SCOPED_COPILOT_STOCK_NETWORK : "host";
+const stockTerminal = process.argv.includes("--stock-terminal");
+const stockCli = stockReview || stockTerminal;
+const appHost = stockCli ? process.env.SCOPED_COPILOT_STOCK_GATEWAY : "127.0.0.1";
+const dockerNetwork = stockCli ? process.env.SCOPED_COPILOT_STOCK_NETWORK : "host";
 assert(appHost && isIPv4(appHost));
-assert(dockerNetwork && (!stockReview || /^scoped-copilot-[0-9]+-[0-9]+$/.test(dockerNetwork)));
+assert(dockerNetwork && (!stockCli || /^scoped-copilot-[0-9]+-[0-9]+$/.test(dockerNetwork)));
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "docker-scoped-copilot-")));
 const authDir = join(root, "provider-auth");
@@ -109,7 +112,7 @@ const config = loadConfig({ PUBLIC_BASE_URL: `http://${appHost}`, GITLAB_URL: `h
   GITLAB_OAUTH_CLIENT_SECRET: "synthetic-client-secret", GITLAB_USER_TOKEN_ENCRYPTION_KEY: encryptionKey.toString("base64"),
   WORKSPACE_ROOT: root, CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials, PROVIDER_AUTH_DIR: authDir,
   PROVIDER_PROXY_LEGACY_TOKEN: "off", RUNNER_BACKEND: "docker", RUNNER_DOCKER_NETWORK: dockerNetwork, RUNNER_IMAGE: image,
-  CLAUDE_EXECUTABLE: stockReview ? "/usr/local/bin/claude" : "/opt/scoped-copilot-fixture/claude.mjs",
+  CLAUDE_EXECUTABLE: stockCli ? "/usr/local/bin/claude" : "/opt/scoped-copilot-fixture/claude.mjs",
   CODEGRAPH_INSTALL_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "0" });
 
 const modelCalls: string[] = [];
@@ -294,21 +297,22 @@ async function verify() {
   assert((await store.getLogs(taskId)).some(log => log.stream === "stdout" && log.message.includes(fixtureAnswer)));
   assert.deepEqual(await db.proxyTaskToken.findMany({ where: { taskId }, select: { credentialId: true } }), [{ credentialId: scoped.id }]);
   assert.equal(batchStarts, 1);
-  if (stockReview) {
+  if (stockCli) {
     assert(modelCalls.length > 0 && modelCalls.every(call => call === "task"));
     assert(exchanges > 0);
     console.log("Stock Claude completed an ordinary Docker review through scoped Copilot with legacy auth disabled.");
-    return;
-  }
-  assert.deepEqual(modelCalls, ["task"]);
+    if (stockReview) return;
+  } else assert.deepEqual(modelCalls, ["task"]);
+  const reviewCallCount = modelCalls.length;
 
   function attach(id: string) {
-    const socket = new WebSocket(`${address.replace("http:", "ws:")}/api/tasks/${id}/session`, { headers });
+    const url = `${address.replace("http:", "ws:")}/api/tasks/${id}/session`;
+    const socket = stockTerminal ? new WebSocket(`${url}?terminalResize=1`, "ci-agent-terminal.v2", { headers }) : new WebSocket(url, { headers });
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
     let output = "";
-    socket.on("message", data => { output += data.toString(); });
-    return { socket, output: () => output, closed: once(socket, "close", { signal: AbortSignal.timeout(45_000) }) };
+    if (!stockTerminal) socket.on("message", data => { output += data.toString(); });
+    return { socket, output: () => output, closed: once(socket, "close", { signal: AbortSignal.timeout(stockTerminal ? 80_000 : 45_000) }) };
   }
   const opened = await sessionCommand(boundProject, "/session open --agent claude");
   assert.equal(opened.status, "session_opened", opened.reason);
@@ -319,11 +323,17 @@ async function verify() {
   captureBearerForTask = sessionTaskId;
   const attached = attach(sessionTaskId);
   void attached.closed.catch(() => undefined);
-  await until("signed-in Docker terminal readiness", () => attached.output().includes("fixture terminal ready") || undefined);
-  attached.socket.send("fixture interactive request\r");
-  await until("scoped answer on the signed-in terminal", () => attached.output().includes(fixtureAnswer) || undefined);
+  if (stockTerminal) {
+    await verifyStockTerminal(attached.socket, "fixture interactive request", fixtureAnswer);
+    assert(modelCalls.slice(reviewCallCount).includes("interactive"));
+    console.log("Stock Claude displayed the scoped reply on the signed-in Docker terminal.");
+  } else {
+    await until("signed-in Docker terminal readiness", () => attached.output().includes("fixture terminal ready") || undefined);
+    attached.socket.send("fixture interactive request\r");
+    await until("scoped answer on the signed-in terminal", () => attached.output().includes(fixtureAnswer) || undefined);
+    assert.deepEqual(modelCalls, ["task", "interactive"]);
+  }
   assert.equal(terminalStarts, 1);
-  assert.deepEqual(modelCalls, ["task", "interactive"]);
   captureBearerForTask = undefined;
   assert(capturedBearer, "The authenticated terminal request must use a scoped bearer");
   const [sessionToken, ...otherSessionTokens] = await db.proxyTaskToken.findMany({ where: { taskId: sessionTaskId },
@@ -340,6 +350,7 @@ async function verify() {
   assert(revoked?.revokedAt, "Closing the Docker Session must revoke the original scoped token");
 
   const exchangesBeforeDenial = exchanges;
+  const callsBeforeDenial = [...modelCalls];
   const revokedResponse = await get("/proxy/copilot/v1/messages", { method: "POST", headers: { authorization: `Bearer ${capturedBearer}` } });
   capturedBearer = undefined;
   assert.equal(revokedResponse.status, 401);
@@ -358,7 +369,7 @@ async function verify() {
   assert.equal(await db.proxyTaskToken.count({ where: { taskId: unbound.id } }), 0);
   assert.equal(batchStarts, 1);
   assert.equal(terminalStarts, 1);
-  assert.deepEqual(modelCalls, ["task", "interactive"]);
+  assert.deepEqual(modelCalls, callsBeforeDenial);
   assert.equal(exchanges, exchangesBeforeDenial);
   assert(exchanges > 0);
   console.log("Legacy proxy token rejected. The bound ordinary Docker task and signed-in Docker terminal used scoped Copilot.");

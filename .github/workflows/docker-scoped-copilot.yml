@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        entry: [fixture, stock-review]
+        entry: [fixture, stock-review, stock-terminal]
     env:
       FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:b6ae2d30ccf98c01087ed6c9d719ea61638cf755938dfffc3e190c1d38226add
     services:
@@ -85,7 +85,7 @@ jobs:
           DOCKERFILE
           echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' scoped-copilot:fixture)" >> "$GITHUB_ENV"
       - name: Build the pinned stock Claude add-on
-        if: matrix.entry == 'stock-review'
+        if: matrix.entry != 'fixture'
         run: |
           docker build --platform linux/amd64 --target claude --build-arg "PUBLIC_RUNNER_IMAGE=$FIXTURE_RUNNER_IMAGE" \
             -t scoped-copilot:stock-addon -f docker/runner-agent-addons.Dockerfile .
@@ -99,13 +99,14 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         run: pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts
-      - name: Run an ordinary review with stock Claude inside an internal network
-        if: matrix.entry == 'stock-review'
+      - name: Run stock Claude inside an internal network
+        if: matrix.entry != 'fixture'
         env:
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          STOCK_COPILOT_SCENARIO: ${{ matrix.entry }}
         run: |
           export SCOPED_COPILOT_STOCK_NETWORK="scoped-copilot-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           docker network create --driver bridge --internal "$SCOPED_COPILOT_STOCK_NETWORK"
           trap 'docker network rm "$SCOPED_COPILOT_STOCK_NETWORK"' EXIT
           export SCOPED_COPILOT_STOCK_GATEWAY="$(docker network inspect --format '{{ (index .IPAM.Config 0).Gateway }}' "$SCOPED_COPILOT_STOCK_NETWORK")"
-          pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts --stock-review
+          pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts "--$STOCK_COPILOT_SCENARIO"
