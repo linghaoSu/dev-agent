@@ -31,13 +31,13 @@ export function projectCodexCompletedTurn(turns: readonly unknown[], turnId: str
   if (parts.some(part => typeof part !== "string")) return undefined;
   const text = parts.join("\n");
   const replies = items.filter(item => item?.type === "agentMessage");
-  const finalIndex = replies.findLastIndex(item => item.phase === "final_answer");
+  const final = replies.filter(item => item.phase === "final_answer").at(-1);
   // Providers without phases retain the last unphased reply as the answer.
-  const answer = finalIndex >= 0
-    ? replies.slice(0, finalIndex + 1)
+  const answer = final
+    ? replies.slice(0, replies.indexOf(final) + 1)
       .filter(item => item.phase === "partial_answer" || item.phase === "final_answer")
       .map(item => item.text).join("\n")
-    : replies.findLast(item => item.phase == null)?.text;
+    : replies.filter(item => item.phase == null).at(-1)?.text;
   if (!text.trim() || typeof answer !== "string" || !answer.trim()) return undefined;
   return { text, answer };
 }
