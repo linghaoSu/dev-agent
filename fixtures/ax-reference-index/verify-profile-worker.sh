@@ -24,12 +24,15 @@ verify_profile_worker() (
   kubectl --context "$KUBECTL_CONTEXT" -n ate-system port-forward svc/atenet-router --address 127.0.0.1 :80 > "$receipt/profile-reader-forward.log" 2>&1 &
   forward=$!
   for attempt in {1..30}; do
-    port=$(sed -nE 's/^Forwarding from 127[.]0[.]0[.]1:([0-9]+) -> 80$/\1/p' "$receipt/profile-reader-forward.log")
+    port=$(sed -nE 's/^Forwarding from 127[.]0[.]0[.]1:([0-9]+) -> [0-9]+$/\1/p' "$receipt/profile-reader-forward.log")
     if [[ "$port" =~ ^[0-9]+$ ]]; then break; fi
-    kill -0 "$forward"
+    kill -0 "$forward" || break
     sleep 1
   done
-  [[ "$port" =~ ^[0-9]+$ ]]
+  if [[ ! "$port" =~ ^[0-9]+$ ]]; then
+    cat "$receipt/profile-reader-forward.log" >&2
+    return 1
+  fi
   export AX_GUEST_ADDRESS="127.0.0.1:$port"
   node=$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n1)
   AX_ISSUE_PLAN_HOST=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")

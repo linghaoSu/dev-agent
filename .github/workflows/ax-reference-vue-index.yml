@@ -118,6 +118,7 @@ jobs:
             ${{ runner.temp }}/reference-index/docker.json
             ${{ runner.temp }}/reference-index/fixture-image
             ${{ runner.temp }}/reference-index/gvisor.txt
+            ${{ runner.temp }}/reference-index/profile-reader-forward.log
             ${{ runner.temp }}/reference-index/profile-worker.txt
             ${{ runner.temp }}/reference-index/preparer-router-image
             ${{ runner.temp }}/reference-index/preparer-router-events.json
