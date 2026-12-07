@@ -6,12 +6,26 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { responseStream } from "./codex-responses-fixture.mjs";
+import { finalAssistantMessage, parseAgentTranscript } from "./shared/agent-transcript.ts";
+import { parseReviewMessage } from "./shared/review-payload.ts";
 
 const exec = promisify(execFile);
 const launches = JSON.parse(await readFile("/fixture/launches.json", "utf8"));
 const marker = "graph-proof-source-only-44fc";
 const wire = new Map();
 const key = "synthetic-codegraph-fixture-key";
+const openCodeReview = {
+  changeSummary: "Reviewed the synthetic graph proof.",
+  comments: [{ category: "issue", severity: "High", title: "Missing input guard",
+    body: "Handle empty input before reading the graph proof.", path: "proof.ts", line: 1 }],
+};
+
+function assertOpenCodeReviewArtifact(stdout) {
+  const transcript = parseAgentTranscript([{ stream: "stdout", message: stdout, timestamp: new Date(0).toISOString() }]);
+  const answer = finalAssistantMessage(transcript);
+  assert(answer, "OpenCode did not emit a final assistant message");
+  assert.deepEqual(parseReviewMessage(answer)?.payload, openCodeReview, "OpenCode review artifact changed in transcript parsing");
+}
 
 function graphTool(tools) {
   for (const tool of tools ?? []) {
@@ -50,13 +64,14 @@ async function openCodeCompletion(request, reply) {
     const { model, messages, tools } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const tool = tools?.find(entry => entry.function?.name.endsWith("codegraph_explore"));
     const output = messages.find(message => message.role === "tool" && message.tool_call_id === "call_graph");
-    let delta = { content: "Read the fixed graph symbol." };
+    let delta;
     let finishReason = "stop";
     if (output) {
       const evidence = JSON.stringify(output.content);
       assert(evidence.includes("proof.ts") && evidence.includes(marker), "OpenCode did not return the pinned source symbol");
       receipt.sourceProof = true;
       receipt.requests++;
+      delta = { content: JSON.stringify(openCodeReview) };
     } else if (tool) {
       assert(!JSON.stringify(messages).includes(marker));
       receipt.advertised = true;
@@ -264,6 +279,10 @@ async function testLaunch(launch) {
     assert.match(result.stderr, /codegraph init completed/);
     if (isSecondaryAgent(mode)) {
       if (mode === "claude") await assertClaudeSettings(path.join(execution.directory, "private"));
+      if (mode === "opencode") {
+        assertOpenCodeReviewArtifact(await readFile(path.join(execution.directory, "stdout.log"), "utf8"));
+        receipt.artifactParsed = true;
+      }
       assert.equal(receipt.advertised, true);
       assert.equal(receipt.sourceProof, true);
       assert.equal(receipt.requests, 2);
@@ -360,6 +379,7 @@ async function testDockerLaunch(launch) {
     assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
     if (isSecondaryAgent(mode)) {
       if (mode === "claude") await assertClaudeSettings(home);
+      if (mode === "opencode") assertOpenCodeReviewArtifact(stdout);
       assert.equal(receipt.advertised, true);
       assert.equal(receipt.sourceProof, true);
       assert.equal(receipt.requests, 2);
