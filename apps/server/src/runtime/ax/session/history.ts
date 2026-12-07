@@ -190,7 +190,7 @@ type HistoryReadInput = {
   sourceWorkspace: string; workspace: string;
   /** The user Session's ids, recorded in the promoted history; a business task (ax-task-session-history.ts) has none. */
   sessionId?: string; gitlabUserId?: number;
-  credentialId?: string; currentSecrets: string[]; signal?: AbortSignal; requestLimit?: number;
+  credentialId?: string; currentSecrets: string[]; signal?: AbortSignal; requestLimit?: number; redactAdditional?: (value: string) => string;
 };
 export async function readAxExecutionSessionHistory(input: HistoryReadInput & { exitCode: number }): Promise<AxSessionHistory> {
   const receipt = await recoverAxExecution(input.guest, input.execution, { signal: input.signal });
@@ -240,6 +240,7 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
   }
   if (!manifest.files.length) invalid();
   const redactor = createTaskRedactor({ secrets: [...input.currentSecrets, ...axHistorySecrets(request)] });
+  const redact = (text: string) => redactor.redact(input.redactAdditional?.(text) ?? text);
   const names = new Set<string>(); let total = 0;
   const candidates: Array<{ file: AxPrivateFile; sessionId: string; timestamp: number }> = [];
   for (const file of manifest.files) {
@@ -251,7 +252,7 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
     const rollout = classifyCodexSessionRollout(content, { workspace: request.cwd, sessionId: file.sessionId });
     if (rollout.kind === "invalid") invalid();
     if (rollout.kind !== "main") continue;
-    const redactedRecords = rollout.records.map(record => redactHistoryValue(record, redactor.redact));
+    const redactedRecords = rollout.records.map(record => redactHistoryValue(record, redact));
     const promoted = rebindCodexSessionRollout(redactedRecords, {
       sourceWorkspace: request.cwd, workspace: input.workspace, promoteToInteractive: true,
       binding: { taskId: source.id, projectId: source.project.id, mergeRequestIid: source.mergeRequest?.iid,

@@ -5,6 +5,7 @@ import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
 import { validateAxWorkerOptIn, type AxTask } from "@ci-agent/runner/src/ax/client.ts";
 import { assertRunnerExecutionCheckpoint, sessionExpiryAudit, type CheckpointRunnerExecutionInput } from "../../../store.ts";
 import type { AxSessionNativeObservation } from "./types.ts";
+import { MAX_AX_SESSION_GIT_FINGERPRINTS, readAxGitFingerprints, type AxGitFingerprint } from "./git-redaction.ts";
 import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "./terminal-state.ts";
 
 export const AX_SESSION_CLEANUP_FAILURE_STAGES = ["quiescence-before:listing", "quiescence-before:records", "quiescence-before:native-pid",
@@ -218,6 +219,35 @@ export async function claimAxSessionRuntime(
   });
 }
 
+export function axSessionGitFingerprints(value: Prisma.JsonValue): AxGitFingerprint[] {
+  const stored = value as unknown as { gitRedaction?: unknown } | null;
+  return readAxGitFingerprints(stored?.gitRedaction);
+}
+
+/** Publish redaction evidence before a separate replica returns the OAuth token. */
+export async function recordAxSessionGitFingerprint(db: PrismaClient, identity: SessionIdentity, fingerprint: AxGitFingerprint): Promise<boolean> {
+  validateIdentity(identity);
+  return db.$transaction(async tx => {
+    const session = await lockedSession(tx, identity);
+    const now = await databaseNow(tx);
+    if (session.status !== "OPEN" || session.expiresAt <= now) return false;
+    const runtime = await tx.axSessionRuntime.findUnique({ where: { sessionId: identity.sessionId } });
+    if (runtime?.gitlabUserId !== identity.gitlabUserId || runtime.runClaimUntil <= now) return false;
+    const checkpoint = readCheckpoint(runtime.checkpointJson);
+    assertSessionRoute(identity, checkpoint);
+    if (checkpoint.phase !== "running" || checkpoint.execution.executionId !== axSessionExecutionId(identity.sessionId, identity.gitlabUserId, "agent")) {
+      return false;
+    }
+    const known = axSessionGitFingerprints(runtime.checkpointJson);
+    if (known.some(entry => entry.digest === fingerprint.digest)) return true;
+    if (known.length >= MAX_AX_SESSION_GIT_FINGERPRINTS) return false;
+    await tx.axSessionRuntime.update({ where: { sessionId: identity.sessionId }, data: {
+      checkpointJson: { ...checkpoint, gitRedaction: [...known, fingerprint] } as unknown as Prisma.InputJsonValue,
+    } });
+    return true;
+  });
+}
+
 export async function checkpointAxSessionRuntime(db: PrismaClient, input: SessionClaim & {
   checkpoint: AxSessionCheckpoint; logs?: CheckpointRunnerExecutionInput["logs"];
 }) {
@@ -313,8 +343,12 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
     }
     if (!recordsWorkspaceDeletion && ["prepared", "starting"].includes(input.checkpoint.phase) &&
         (session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx))) throw new Error("AX Session startup is closed or expired");
+    // Other replicas can record a redeemed Git credential without advancing
+    // the native execution revision. Preserve that append-only evidence when
+    // the observer commits output or a later terminal/lifecycle checkpoint.
+    const gitRedaction = axSessionGitFingerprints(row.checkpointJson);
     const saved = await tx.axSessionRuntime.update({ where: { sessionId: input.sessionId }, data: {
-      checkpointJson: input.checkpoint as unknown as Prisma.InputJsonValue,
+      checkpointJson: { ...input.checkpoint, ...(gitRedaction.length ? { gitRedaction } : {}) } as unknown as Prisma.InputJsonValue,
     } });
     // The observer supplies redacted output. Commit it with byte offsets so a
     // crash cannot publish duplicate logs or skip bytes never written to DB.
@@ -429,9 +463,12 @@ export function confirmedAxSessionTerminalSize(checkpoint: AxSessionCheckpoint):
 export function readAxSessionCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint { return readCheckpoint(value); }
 
 function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
-  const checkpoint = value as unknown as AxSessionCheckpoint;
+  const stored = value as unknown as (AxSessionCheckpoint & { gitRedaction?: unknown }) | null;
+  if (!stored) throw new Error("Invalid saved AX Session checkpoint");
+  const { gitRedaction, ...checkpoint } = stored;
+  readAxGitFingerprints(gitRedaction);
   // Validate the saved shape without granting a phase transition or a launch.
-  if (!checkpoint || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
+  if (!Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
       !["prepared", "starting", "running", "unconfirmed", "exited"].includes(checkpoint.phase)) throw new Error("Invalid saved AX Session checkpoint");
   assertSandboxLaunch(checkpoint);
   const staged = checkpoint.stagedSourceHistory;

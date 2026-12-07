@@ -35,7 +35,7 @@ import type { CopilotAuthManager } from "./provider-auth.ts";
 import { providerConfigInput, providerResolvedFromTask } from "./provider-config.ts";
 import { systemRowPreferred } from "./run-preference.ts";
 import { registerGitCredentialRoute } from "./http/git-credential.ts";
-import { createActorTokenFeed, type ActorTokenFeed } from "./git-credential-grant.ts";
+import type { ActorTokenFeed } from "./git-credential-grant.ts";
 import { createProviderAssembly } from "./http/provider-assembly.ts";
 import type { ModelUpstream } from "./outbound-http.ts";
 import type { ArtifactService } from "./artifacts/service.ts";
@@ -280,7 +280,7 @@ export async function createServerApp({
   codexGatewayHistory,
   copilotAuth: injectedCopilotAuth,
   modelUpstream,
-  actorTokenFeed = createActorTokenFeed(),
+  actorTokenFeed,
   cliControl,
   profileOutputFilter: injectedOutputFilter,
   restoredFindingReporter,
@@ -378,15 +378,15 @@ export async function createServerApp({
 
   registerHealthRoute(fastify);
   if (userAuth.enabled) {
-    sessions.setGitCredentialTokenFeed?.(actorTokenFeed);
     registerGitCredentialRoute(fastify, {
       key: credentialEncryptionKey,
       getTask: (id) => store.getTask(id),
       authenticateUserId: (gitlabUserId) => userAuth.authenticateUserId(gitlabUserId),
       sessionGrantLive: (grant) => sessions.isAxGitCredentialGrantLive(grant),
+      recordSessionToken: (grant, token) => sessions.recordAxGitCredentialRedemption(grant, token),
       hasDeveloperAccess: (user, projectId) => userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS),
       hasWriteScope,
-      onTokenServed: (gitlabUserId, token) => actorTokenFeed.publish(gitlabUserId, token),
+      ...(actorTokenFeed ? { onTokenServed: (gitlabUserId: number, token: string) => actorTokenFeed.publish(gitlabUserId, token) } : {}),
     });
   }
 

@@ -92,6 +92,7 @@ describe("git credential route", () => {
     onResponseClose?: () => void;
     onTokenServed?: () => void;
     sessionGrantLive?: (grant: SessionGitCredentialGrant) => Promise<boolean>;
+    recordSessionToken?: (grant: SessionGitCredentialGrant, token: string) => Promise<boolean>;
     hasDeveloperAccess?: (user: ActorWriteAuthUser, projectId: number) => Promise<boolean>;
   } = {}) {
     const redemptions: Record<string, unknown>[] = [];
@@ -137,6 +138,7 @@ describe("git credential route", () => {
       },
       hasWriteScope: (candidate) => candidate.scopes.includes("write_repository") || candidate.scopes.includes("api"),
       sessionGrantLive: options.sessionGrantLive,
+      recordSessionToken: options.recordSessionToken ?? (async () => true),
       hasDeveloperAccess: options.hasDeveloperAccess,
       now: () => now,
     });
@@ -181,6 +183,22 @@ describe("git credential route", () => {
       expect((await get(grant, "org/review")).statusCode).toBe(403);
       live = false;
       expect((await get(grant, "org/review")).statusCode).toBe(403);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("does not serve a Session token without committed redaction evidence", async () => {
+    const task = { ...runningFix, status: "COMPLETED", project: { id: 123, pathWithNamespace: "org/review" } } as Task;
+    const { app, get, served } = await setup({ task, sessionGrantLive: async () => true,
+      hasDeveloperAccess: async () => true, recordSessionToken: async () => false });
+    try {
+      const grant = issueSessionGitCredentialGrant({ taskId: task.id, sessionId: "session-a", gitlabUserId: 2017,
+        projectId: 123, repositories: ["org/review"], expiresAt: new Date(now.getTime() + 60_000).toISOString() }, key);
+      const response = await get(grant, "org/review");
+      expect(response.statusCode).toBe(503);
+      expect(response.body).not.toContain("current-oauth-token");
+      expect(served).toEqual([]);
     } finally {
       await app.close();
     }
