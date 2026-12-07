@@ -7,7 +7,6 @@ import type { AppConfig } from "../../config.ts";
 import type { CredentialAttributionResolver } from "../../credential-attribution.ts";
 import { credentialServerDir, InvalidCredentialStorageDirError } from "../../credential-dirs.ts";
 import {
-  MissingCredentialInjectionError,
   resolveCredentialInjection,
   type CredentialInjection,
 } from "../../credential-injection.ts";
@@ -22,42 +21,8 @@ export function codexGatewayHistoryMount(config: AppConfig, sessionsHostPath: st
   return { source: sessionsHostPath, destination: path.posix.join(credentialContainerDir("codex", config), "sessions"), readOnly: false };
 }
 
-export interface CodexHistoryDirRunOptions {
-  /** retained MR 容器：未接线时仍三目录全挂，见 `credentialMountsNarrowed`。 */
-  retained?: boolean;
-}
-
-/**
- * 与 runnerVolumeMounts 的判据同源：retained 容器只有在调用点已接线（injection 对象
- * 存在，哪怕 hostDir 为空）时才收窄。
- */
-function narrowedFor(
-  injection: unknown,
-  retained: boolean | undefined,
-): boolean {
-  return credentialMountsNarrowed({
-    retained,
-    ...(injection !== undefined ? { credentialInjection: injection } : {}),
-  });
-}
-
-/**
- * Codex 会话历史（rollout）随凭证目录一起挂进容器，所以「读历史的目录」必须恒等于
- * 「这次运行挂进容器的凭证目录」。入参因此是本次运行手上的 injection 对象本身，而
- * 不是从 payload 反推——两者在 fail-open、copilot 路由、盖印时序三种场景下会分叉。
- *
- * 返回 undefined = 本次运行没有任何宿主凭证目录（enforce + copilot 路由）。此时读取
- * 方必须跳过，绝不回落全局 CODEX_HOME：那里是其他凭证产生的历史。
- */
-export function codexHistoryDirForRun(
-  config: Pick<AppConfig, "codexHome">,
-  injection: CredentialInjection | undefined,
-  options?: CodexHistoryDirRunOptions,
-): string | undefined {
-  // 与容器挂载同源：非收窄（未接线的 retained 路径）= 全局 CODEX_HOME。
-  if (!narrowedFor(injection, options?.retained)) {
-    return config.codexHome;
-  }
+/** The history directory used by the credential mounted for this launch. */
+export function codexHistoryDirForRun(injection: CredentialInjection | undefined): string | undefined {
   return injection?.serverDir;
 }
 
@@ -67,7 +32,6 @@ export interface ResolveCodexHistoryDirInput {
   /** 与 stampCredentialAttribution 用的是同一个解析器，因此目录与随后盖印的 credentialId 不会分叉。 */
   resolveCredentialAttribution?: CredentialAttributionResolver;
   getCredential: (id: string) => Promise<{ method: CredentialMethod; storageDir?: string; id?: string } | undefined>;
-  retained?: boolean;
 }
 
 export interface ResolvedCodexHistory {
@@ -84,18 +48,14 @@ export interface ResolvedCodexHistory {
 }
 
 /**
- * 在 injection 尚未解析（worker 的上下文复用阶段）的调用点自行解析一次凭证，取目录与
- * credentialId。
- *
- * 查询本身抛错（DB 抖动等）一律返回 undefined，读取方跳过，绝不回落全局 CODEX_HOME：
- * 容器届时也不会挂全局目录——查询异常的任务在启动前按「凭证门禁 / 凭证注入查询异常」
- * 重试或失败。判定明确的错误保持与挂载同源（未收窄的 retained 路径读全局目录）。
+ * Resolve the active launch's history directory and credential ID together.
+ * An absent or unusable credential leaves the native resume path without a
+ * directory, so the worker can continue with its existing text context.
  */
 export async function resolveCodexHistoryDir(
   input: ResolveCodexHistoryDirInput,
 ): Promise<ResolvedCodexHistory> {
-  const { config, task, retained } = input;
-  const narrowed = credentialMountsNarrowed({ retained });
+  const { config, task } = input;
   try {
     const credential = await Promise.resolve()
       .then(() => input.resolveCredentialAttribution?.(task))
@@ -107,11 +67,10 @@ export async function resolveCodexHistoryDir(
       credentialId,
       getCredential: input.getCredential,
     });
-    const dir = codexHistoryDirForRun(config, injection, { retained });
+    const dir = codexHistoryDirForRun(injection);
     return { dir, credentialId, ...(task.agent === "codex" && injection?.method === "apikey" ? { codexApiKey: true } : {}) };
-  } catch (error) {
-    const decided = error instanceof MissingCredentialInjectionError || error instanceof InvalidCredentialStorageDirError;
-    return { dir: decided && !narrowed ? config.codexHome : undefined, credentialId: undefined };
+  } catch {
+    return { dir: undefined, credentialId: undefined };
   }
 }
 

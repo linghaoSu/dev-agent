@@ -819,8 +819,7 @@ describe("codex history dir tracks the mounted credential dir", () => {
   it("never names a directory the container did not mount, across the whole (retained, injection) matrix", () => {
     for (const retained of [false, true]) {
       for (const inj of [undefined, injection, copilot]) {
-        const scoped = { ...config } as AppConfig;
-        const historyDir = codexHistoryDirForRun(scoped, inj, { retained });
+        const historyDir = codexHistoryDirForRun(inj);
         if (!historyDir) continue;
         expect(mountSources(retained, inj), `${retained}/${inj?.method}`)
           .toContain(historyDir);
@@ -828,12 +827,10 @@ describe("codex history dir tracks the mounted credential dir", () => {
     }
   });
 
-  it("narrows a wired retained enforce container for both reads and mounts, and keeps an unwired one global", () => {
-    const enforce = { ...config } as AppConfig;
-    expect(codexHistoryDirForRun(enforce, injection, { retained: true })).toBe(injection.serverDir);
+  it("uses only scoped history for a new retained execution", () => {
+    expect(codexHistoryDirForRun(injection)).toBe(injection.serverDir);
     expect(mountSources(true, injection)).not.toContain(config.codexHome);
-    expect(codexHistoryDirForRun(enforce, undefined, { retained: true })).toBe(config.codexHome);
-    expect(mountSources(true, undefined)).toContain(config.codexHome);
+    expect(codexHistoryDirForRun(undefined)).toBeUndefined();
   });
 
 });
