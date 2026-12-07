@@ -19,7 +19,7 @@ import {
   type CredentialDelivery,
 } from "../apps/server/src/credential-delivery.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
-import { enforceSessionGate, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
+import { enforceCredentialId, enforceSessionGate, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { createCredentialScopeGateRunner, type CredentialScopeGateRunner } from "../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../apps/server/src/credential-resolver.ts";
 import { InMemoryStore, type RunPreferenceScope } from "../apps/server/src/store.ts";
@@ -1044,6 +1044,10 @@ describe("SessionManager runtime ownership", () => {
     const process = new FakeInteractiveProcess();
     const runner = {
       startInteractive: vi.fn(() => process),
+      containerLaunch: vi.fn(async () => ({
+        image: "runner:latest", agent: "codex", running: true,
+        labels: { "ci-agent.credential-id": enforceCredentialId("codex") },
+      })),
     } as unknown as DockerAgentRunner;
     const sessions = createEnforceSessionManager(store, createConfig(), runner) as SessionManager & SessionRuntime;
 
@@ -1197,7 +1201,10 @@ describe("SessionManager runtime ownership", () => {
     const matching = await store.createTask({ ...createReviewInput(), agent: "codex" });
     const matchingRunner = {
       startInteractive: vi.fn(() => new FakeInteractiveProcess()),
-      containerLaunch: vi.fn(async () => ({ image: "runner:latest", agent: "codex", running: true })),
+      containerLaunch: vi.fn(async () => ({
+        image: "runner:latest", agent: "codex", running: true,
+        labels: { "ci-agent.credential-id": enforceCredentialId("codex") },
+      })),
     } as unknown as DockerAgentRunner;
     await createEnforceSessionManager(store, createConfig(), matchingRunner).open(matching);
     expect(matchingRunner.startInteractive).toHaveBeenCalledWith(
@@ -3142,9 +3149,7 @@ describe("SessionManager credential scope", () => {
   });
 
   for (const [name, labels] of [["an empty label set", {}], ["no labels at all", undefined]] as const) {
-    it(`still reuses a container with ${name} under enforce`, async () => {
-      // Containers built before the switch carry no credential label. Treating
-      // that as a mismatch would evict every in-flight MR on rollout day.
+    it(`reopens the retained workspace with scoped credentials when the container has ${name}`, async () => {
       const store = new InMemoryStore();
       const task = await store.createTask(createReviewInput());
       const runner = runnerWithLabels(labels);
@@ -3160,14 +3165,20 @@ describe("SessionManager credential scope", () => {
 
       await sessions.open(task);
 
-      expect(launchCall(runner)?.containerName).toBe("ci-agent-mr-123-45");
-      // The container still has the pre-switch global dirs bind-mounted, so
-      // this run cannot be billed to the credential this open resolved.
+      const call = launchCall(runner);
+      expect(call).toMatchObject({
+        workspaceHostPath: task.workspacePath,
+        env: { CODEX_HOME: "/run/secrets/codex-home" },
+      });
+      expect(call?.containerName).not.toBe(task.containerId);
+      expect(call?.volumeMounts.filter(({ source }) =>
+        source.startsWith("/opt/fe-agent/credentials/") || source.startsWith("/opt/fe-agent/secrets/"),
+      )).toEqual([expect.objectContaining({
+        source: "/opt/fe-agent/credentials/cred_new",
+        destination: "/run/secrets/codex-home",
+      })]);
       expect((await store.listAuditEvents({ taskId: task.id }))
-        .some((event) => event.action === "credential_used")).toBe(false);
-      expect((await store.getTask(task.id))?.payload as { providerResolved?: unknown }).not.toHaveProperty("providerResolved");
-      expect((await store.getLogs(task.id)).map((log) => log.message).join("\n"))
-        .toContain("凭证作用域启用之前");
+        .some((event) => event.action === "credential_used" && event.credentialId === "cred_new")).toBe(true);
       await sessions.close(task.id);
       vi.restoreAllMocks();
     });

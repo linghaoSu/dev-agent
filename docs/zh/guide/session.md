@@ -18,6 +18,8 @@ AX 项目须先用发表评论的本人 GitLab 账号登录控制台并拥有项
 
 ## 凭据与容器隔离
 
+通过会话链接打开 Docker 终端时，留存容器的凭证标签必须与选定的 Agent 凭证匹配，才能复用容器。旧容器没有凭证标签时，Dev Agent 会在原工作区启动临时容器，工作区文件仍可继续使用。
+
 Docker 配合 OAuth 时，首次 attach 才启动独立的临时 runner 容器，不复用保存后台 bot token 的 retained container。容器只获得当前用户的 OAuth access token、GitLab host 和 Git author/committer 身份：
 
 - token 通过 Docker 额外文件描述符的 env-file 输入，不出现在 Docker argv、日志、Git remote 或 workspace；
