@@ -2116,7 +2116,7 @@ describe("Worker", () => {
     });
     await seedEnforceCredential(store, { method: "copilot" });
     const boundCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModelsForCredential").mockResolvedValue({
-      models: [{ id: "bound-model" }], fetchedAt: new Date().toISOString(),
+      models: [{ id: "bound-model", supportedEndpoints: ["/responses"] }], fetchedAt: new Date().toISOString(),
     });
     const modelMapping = agent === "codex" ? { model: "bound-model" } : {
       ANTHROPIC_MODEL: "bound-model",
@@ -2158,7 +2158,9 @@ describe("Worker", () => {
       boundCatalog.mockRejectedValue(new Error("catalog temporarily unavailable"));
     } else {
       boundCatalog.mockResolvedValue({
-        models: catalogState === "empty" ? [] : [{ id: catalogState === "available" ? "personal-model" : "other-personal-model" }],
+        models: catalogState === "empty" ? [] : [{
+          id: catalogState === "available" ? "personal-model" : "other-personal-model", supportedEndpoints: ["/responses"],
+        }],
         fetchedAt: "2026-09-18T00:00:00.000Z",
       });
     }
