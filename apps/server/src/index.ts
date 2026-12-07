@@ -10,12 +10,11 @@ import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewT
 import { reapClosedAxBrowserSessions } from "./runtime/ax/browser-session-binding.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
 import {
+  createCopilotRouteProbe,
   createCredentialAttributionResolver,
   createCredentialScopeGateRunner,
-  type CopilotRouteProbe,
-  type CopilotRouteVerdict,
 } from "./credential-gate.ts";
-import { CopilotAuthManager, CopilotCredentialUnusableError, CopilotUnreachableError } from "./provider-auth.ts";
+import { CopilotAuthManager } from "./provider-auth.ts";
 import { startCredentialOwnerSweep } from "./credential-owner-sweep.ts";
 import { createCredentialContainerInvalidator } from "./credential-container-invalidation.ts";
 import { cancelActiveMergeRequestTasks } from "./http/task-enqueue.ts";
@@ -301,21 +300,6 @@ void profileOutputFilter.ensureReady().then((state) => {
   if (state.status === "ready" || state.status === "unavailable") console.info(message);
   else console.warn(message);
 }, () => undefined);
-/**
- * copilot 路由可用性探测。三个 reason 的区分是安全约束——「GitHub 暂时不可达」
- * 不得表述为「令牌已吊销」。
- */
-const copilotRouteProbe: CopilotRouteProbe = async ({ credentialId }): Promise<CopilotRouteVerdict> => {
-  if (!config.providerProxyToken) return { ok: false, reason: "proxy_unavailable" };
-  try {
-    await copilotAuth.getBearerForCredential(credentialId, { untracked: true });
-    return { ok: true };
-  } catch (error) {
-    if (error instanceof CopilotUnreachableError) return { ok: false, reason: "copilot_unreachable" };
-    if (error instanceof CopilotCredentialUnusableError) return { ok: false, reason: "proxy_unavailable" };
-    return { ok: false, reason: "copilot_token_invalid" };
-  }
-};
 // Shares the launch gate's cache: P2-6 / P2-12 must reuse this instance too, or
 // an invalidation hook would only clear one of several copies.
 const credentialGateDeps = {
@@ -323,7 +307,7 @@ const credentialGateDeps = {
   gitlab: gitlabClient,
   cache: credentialResolverCache,
   config,
-  copilotRoute: copilotRouteProbe,
+  copilotRoute: createCopilotRouteProbe(copilotAuth),
 };
 const sessions = new SessionManager(
   store,
