@@ -580,7 +580,13 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
           const finished = guest.followProcess(workspace, terminal.processId, {
             timeoutMs: 28_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
           });
-          const result = await Promise.race([finished, traffic.then(() => finished)]);
+          // The TUI may send a final WebSocket close frame after the scoped
+          // relay has already half-closed. The PTY result and exact protocol
+          // receipts decide success, while unexpected transport errors still fail.
+          const result = await Promise.race([finished, traffic.then(() => finished, (error: unknown) => {
+            if (error && typeof error === "object" && "code" in error && error.code === "EPIPE") return finished;
+            throw error;
+          })]);
           console.log("WebTTY distinct Guest app-server receipt", JSON.stringify(rpc.receipt()));
           console.log("WebTTY scoped protocol receipt", JSON.stringify(proxy.receipt()));
           const { transcript, ...screen } = JSON.parse(Buffer.concat(chunks).toString());
