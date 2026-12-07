@@ -104,6 +104,7 @@ on:
       - 'apps/server/src/provider-auth.ts'
       - 'apps/server/src/http/provider-assembly.ts'
       - 'apps/server/src/http/provider-proxy.ts'
+      - 'apps/server/src/http/gitlab-user-auth.ts'
       - 'apps/server/src/http/task-session.ts'
       - 'apps/server/src/http/ax-session-open.ts'
       - 'apps/server/src/http/task-rerun.ts'
@@ -290,7 +291,8 @@ jobs:
                 fixtures/docker-issue-plan/gitlab.mts apps/server/src/credential-gate.ts apps/server/src/credential-delivery.ts \
                 apps/server/src/http/provider-assembly.ts apps/server/src/http/provider-proxy.ts apps/server/src/provider-auth.ts \
                 apps/server/src/provider-config.ts apps/server/src/proxy-task-token.ts apps/server/src/http/task-session.ts \
-                apps/server/src/http/ax-session-open.ts apps/server/src/http/task-rerun.ts apps/server/src/task-launch-request.ts \
+                apps/server/src/http/ax-session-open.ts apps/server/src/http/gitlab-user-auth.ts apps/server/src/http/task-rerun.ts \
+                apps/server/src/task-launch-request.ts \
                 apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/runner-route.ts apps/server/src/reporter.ts apps/server/src/worker.ts \
                 apps/server/src/session.ts apps/server/src/runtime/ax/session packages/runner/src/agents/claude.ts)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/runtime/ax/browser-artifact.ts \
