@@ -251,6 +251,7 @@ const child = spawn("script", ["-qefc", "stty cols 120 rows 40; exec " + command
 });
 let rendered = false;
 let output = "";
+let trustSelected = false;
 const timer = setTimeout(() => child.kill("SIGTERM"), 20_000);
 try {
   await new Promise((resolve, reject) => {
@@ -258,7 +259,16 @@ try {
     child.once("close", resolve);
     child.stdout.on("data", chunk => {
       output = (output + chunk).slice(-8192);
-      if (!rendered && stripVTControlCharacters(output).includes("FIXTURE_VERIFIED_WORKSPACE")) {
+      const screen = stripVTControlCharacters(output);
+      if (!trustSelected && screen.includes("Trust this folder?") && screen.includes("Trust and continue")) {
+        trustSelected = true;
+        child.stdin.write("1");
+        const enter = setTimeout(() => {
+          if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.write("\r");
+        }, 125);
+        enter.unref();
+      }
+      if (!rendered && screen.includes("FIXTURE_VERIFIED_WORKSPACE")) {
         rendered = true;
         child.stdin.write("\x03");
         child.stdin.end();
@@ -267,7 +277,14 @@ try {
       }
     });
   });
-  console.log(JSON.stringify({ rendered }));
+  const screen = stripVTControlCharacters(output);
+  console.log(JSON.stringify({
+    rendered, trustSelected, hadScreenOutput: screen.trim().length > 0,
+    composer: screen.includes("Ask Codex to do anything"),
+    resumeUnavailable: /no (matching |saved )?(thread|session|rollout)|failed to resume/i.test(screen),
+    connectionError: /failed to connect|connection refused|handshake failed/i.test(screen),
+    exitCode: child.exitCode,
+  }));
   if (!rendered) process.exitCode = 1;
 } finally {
   clearTimeout(timer);
@@ -365,7 +382,9 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
               timeoutMs: 28_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
             });
             const result = await Promise.race([finished, traffic.then(() => finished)]);
-            assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { rendered: true });
+            const screen = JSON.parse(Buffer.concat(chunks).toString());
+            console.log("WebTTY distinct Guest terminal receipt", JSON.stringify(screen));
+            assert.equal(screen.rendered, true, "The native TUI must render the earlier app-server reply");
             assert.equal(result.process.exitCode, 0);
             console.log("WebTTY distinct Guest terminal: native TUI rendered the completed turn from the credential Guest");
           } finally {
