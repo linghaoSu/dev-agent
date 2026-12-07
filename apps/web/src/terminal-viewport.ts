@@ -41,9 +41,14 @@ export function bindTerminalViewport(terminal: Terminal, frame: HTMLElement) {
     // exceed the nominal grid, even though both use the same terminal font.
     const paintedCursor = screen.querySelector(`.xterm-rows > div:nth-child(${buffer.cursorY + 1}) .xterm-cursor`)
       ?.getBoundingClientRect();
-    const horizontal = paintedCursor && paintedCursor.width > 0
-      ? scrollDelta(paintedCursor.left, paintedCursor.right, left, left + element.clientWidth)
-      : scrollDelta(x, x + width, left, left + element.clientWidth);
+    const cursorLeft = paintedCursor && paintedCursor.width > 0 ? paintedCursor.left : x;
+    const cursorRight = paintedCursor && paintedCursor.width > 0 ? paintedCursor.right : x + width;
+    const right = left + element.clientWidth;
+    // Fitting can leave a fixed-width scroll offset that clips the prompt
+    // even though the caret itself is visible. Retain only what it needs.
+    const horizontal = element === frame && fitted()
+      ? Math.max(-element.scrollLeft, cursorRight - right)
+      : scrollDelta(cursorLeft, cursorRight, left, right);
     const y = cell.top + buffer.cursorY * height;
     const bottom = top + element.clientHeight;
     // A native redraw can move the prompt upward after printing an answer.
