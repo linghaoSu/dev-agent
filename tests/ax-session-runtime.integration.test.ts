@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, confirmedAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
 import { readFile, mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,6 +22,7 @@ import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { startAxCodexGuestRelay } from "../apps/server/src/runtime/ax/session/codex-guest-relay.ts";
 import { prepareAxCredentialGuest, startOrRecoverAxCredentialAppServer } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
 import { AxOAuthSessions } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
@@ -217,6 +218,29 @@ integration("AX Session durable ownership", () => {
     expect(startAppServer).toHaveBeenCalledTimes(1);
     expect(writeLaunch).toHaveBeenCalledTimes(1);
     expect(getAppServer.mock.calls).toEqual([[bound.task, process.processId, provision.signal]]);
+    const startRelay = vi.fn<AxGuestClient["startProcess"]>().mockResolvedValue({ ...process, processId: "workspace-relay" });
+    const stopRelay = vi.fn<AxGuestClient["stopProcess"]>().mockResolvedValue({ ...process,
+      processId: "workspace-relay", state: "PROCESS_STATE_EXITED" });
+    const relayWrite = vi.fn<AxGuestClient["writeProcessInput"]>().mockResolvedValue(undefined);
+    const followRelay = vi.fn<AxGuestClient["followProcess"]>(async (_ref, _id, options) => {
+      await options.onOutput?.("stdout", Buffer.from("ready 42019\ndata cmVwbHk=\nend\n"), { stdout: 0, stderr: 0 });
+      return { process: { ...process, processId: "workspace-relay", state: "PROCESS_STATE_EXITED" },
+        offsets: { stdout: 0, stderr: 0 } };
+    });
+    const relay = await startAxCodexGuestRelay({ ...provision, role: "workspace",
+      guest: { startProcess: startRelay, stopProcess: stopRelay, followProcess: followRelay, writeProcessInput: relayWrite },
+    });
+    const received: Buffer[] = [];
+    relay.stream.on("data", (chunk: Buffer) => received.push(chunk));
+    const complete = Promise.all([once(relay.stream, "finish"), once(relay.stream, "end")]);
+    relay.stream.end("input");
+    await complete;
+    expect(relay.port).toBe(42_019);
+    expect(Buffer.concat(received).toString()).toBe("reply");
+    expect(startRelay.mock.calls[0]?.[0]).toEqual(prepared.execution.task);
+    expect(relayWrite.mock.calls.map(([, , frame]) => frame)).toEqual(["data aW5wdXQ=\n", "end\n"]);
+    await relay.close();
+    expect(stopRelay.mock.calls).toEqual([[prepared.execution.task, "workspace-relay"]]);
     const syncCredential = vi.fn(async () => {});
     await expect(writeAxReservedCredential(first, reservation, syncCredential)).rejects.toThrow("confirmed execution exit");
     expect(syncCredential).not.toHaveBeenCalled();
