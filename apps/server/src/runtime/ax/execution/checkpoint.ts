@@ -93,13 +93,15 @@ export async function runAxExecution(input: {
   }
   if (state!.phase === "exited") return state!.exitCode!;
   let stoppedExitCode: number | undefined;
-  let processMissing = false;
+  let missingProcess: unknown;
   if (input.cleanupStatus && state!.processId) {
     try {
       stoppedExitCode = (await stopOwnedAxExecution(input.guest, state!.execution, state!.processId)).exitCode;
     } catch (error) {
-      if (!input.cleanupMissingProcess || !isAxGrpcNotFoundError(error)) throw error;
-      processMissing = true;
+      // A Guest can lose its process table while the saved workspace retains
+      // the sealed exit receipt. Use the receipt before deciding what is lost.
+      if (!isAxGrpcNotFoundError(error)) throw error;
+      missingProcess = error;
     }
   }
   if (input.cleanupStatus === "CANCELLED" && canStopUnconfirmedAxExecution(state!)) {
@@ -166,10 +168,13 @@ export async function runAxExecution(input: {
         if (input.cleanupStatus && input.onCleanupExit) redactor = await input.onCleanupExit();
       } };
     let result = await recoverAxExecution(input.guest, state!.execution, options);
-    if (!result && processMissing && !state!.execution.playwright) {
-      await finish(AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE, [{ stream: "system",
-        message: "AX terminal cleanup: the workspace stage's process no longer exists and left no exit receipt; recorded as stopped without a receipt" }]);
-      return AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE;
+    if (!result && missingProcess !== undefined) {
+      if (!input.cleanupMissingProcess) throw missingProcess;
+      if (!state!.execution.playwright) {
+        await finish(AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE, [{ stream: "system",
+          message: "AX terminal cleanup: the workspace stage's process no longer exists and left no exit receipt; recorded as stopped without a receipt" }]);
+        return AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE;
+      }
     }
     if (!result) {
       if (input.cleanupStatus) throw new Error("AX stopped execution has no durable exit receipt; cleanup remains unconfirmed");
@@ -190,7 +195,8 @@ export async function runAxExecution(input: {
   } catch (error) {
     // An unchanged checkpoint is not progress for the Worker's recovery limit.
     // Any actual state change still uses the claim and revision CAS.
-    if (state!.phase !== "unconfirmed") await save({ phase: "unconfirmed" });
+    // A missing process with no receipt still has the original stop failure.
+    if ((missingProcess === undefined || error !== missingProcess) && state!.phase !== "unconfirmed") await save({ phase: "unconfirmed" });
     throw error;
   }
 }

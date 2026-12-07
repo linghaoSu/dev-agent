@@ -19,6 +19,8 @@ For review and revision comparison, the task supplies the project, merge request
 
 A lost response can leave a remote operation running or already finished. Resume by observing the saved execution or receipt. Assert that the result still belongs to the current claim before accepting it. Release reservations when the owning operation is confirmed to have finished.
 
+After a workspace is restored, Guest may no longer recognize the saved process ID. Terminal cleanup can still recover the original sealed exit receipt and output. A missing process with no matching receipt keeps the merge request writer reserved. If AX Control shows the task as suspended while Guest routing reports a crashed Actor, treat the workspace and execution as unresolved until the backend can provide the original receipt.
+
 An AX prewarm can hold a worker before the agent starts. The idle sandbox sweep retires a failed task with no execution, prepared workspace, active session, or external workspace once AX reports failure or retirement in progress. The sweep keeps the route until AX confirms removal so cleanup can retry.
 
 For a controlled Codex startup that fails before the first execution checkpoint, the sweep checks the saved creation intent against the sandbox. It retires a failed sandbox and suspends a matching sandbox that started after the caller lost its response. A task that reached controlled execution still requires its execution stop evidence.

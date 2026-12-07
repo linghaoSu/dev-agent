@@ -187,7 +187,7 @@ export async function createAxBackend(
       listTerminalCleanupTasks: () => listAxTerminalCleanupTaskIds(db),
       expireOwnedTerminalClaim: (input) => expireAxOwnedTerminalClaim(db, store, input),
       cleanupTerminalExecution: ({ taskId, redactor }) =>
-        cleanupTaskAxNativeAgent({ store, db, config, guest: axGuest, taskId, timeoutMs: worker.timeoutMs, redactor, backendStop: worker.backendStop,
+        cleanupTaskAxNativeAgent({ store, db, config, client: axClient, guest: axGuest, taskId, timeoutMs: worker.timeoutMs, redactor, backendStop: worker.backendStop,
           withProjectPreparerGuest: options.withProjectPreparerGuest }),
       retireTaskBrowserPublisher: (taskId) => retireAxBrowserPublisher(store, axClient, taskId),
       recoverSavedExecution: async ({ taskId, runOwner, redactor, signal }) => {
