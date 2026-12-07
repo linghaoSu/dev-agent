@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
+import type { IBuffer } from "@xterm/headless";
 import type WebSocket from "ws";
 
 const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
@@ -12,13 +13,30 @@ const themeSelection = /Choose the text style that looks best with your terminal
 const themeChoices = /Auto \(match terminal\)[\s\S]+Dark mode[\s\S]+Light mode/;
 const securityNotice = /Security notes:[\s\S]+Due to prompt injection risks[\s\S]+Press Enter to continue/i;
 const focusPrefix = /^[❯›>]\s*/;
-const composerRow = /^[ \t]*[❯›>](?:[ \t]+[^\n]*)?$/m;
+const inputFooter = /bypass permissions on|shift\+tab to cycle/i;
+// The 2.1.336 renderer joins its normal/ASCII pointer to a non-breaking space.
+const composerPrefix = /^ *[❯>]\u00a0/;
+const layoutGlyphs = new Set([0x20, 0x3e, 0xa0, 0x203a, 0x2500, 0x2502, 0x256d, 0x256e, 0x256f, 0x2570, 0x276f]);
 const onboarding = [
   { id: "trust", title: /quick safety check|trust this folder/i,
     confirm: /^Yes, I trust this folder(?: and its repository)?$/i, cancel: /^No, (?:exit|continue without these permissions)$/i },
   { id: "bypass", title: /running in bypass permissions mode|bypass permissions warning/i,
     confirm: /^Yes, I accept$/i, cancel: /^No, exit$/i },
 ];
+
+function describeInputLayout(buffer: IBuffer, footerRow: number): string {
+  const cursorRow = buffer.baseY + buffer.cursorY - buffer.viewportY;
+  const nearbyRows = new Set([cursorRow - 1, cursorRow, cursorRow + 1, footerRow - 3, footerRow - 2, footerRow - 1, footerRow]);
+  const shapes = [...nearbyRows].filter(row => row >= 0 && row < rows).map(row => {
+    const line = buffer.getLine(buffer.viewportY + row);
+    const glyphs = Array.from({ length: 6 }, (_, col) => {
+      const code = line?.getCell(col)?.getCode() ?? 0;
+      return layoutGlyphs.has(code) ? code.toString(16) : code ? "text" : "empty";
+    });
+    return `${row}[${glyphs.join(",")}]`;
+  });
+  return `cursor=${cursorRow}/${buffer.cursorX}, footer=${footerRow}, rows=${shapes.join("/")}`;
+}
 
 /** Drive only the pinned CLI's observed synthetic-workspace prompts over its actual PTY. */
 export async function verifyStockTerminal(
@@ -42,6 +60,7 @@ export async function verifyStockTerminal(
   let trustChoicesSeenAt: number | undefined;
   let repliesSent = 0;
   let choiceState = "none";
+  let inputLayout = "unobserved";
   let closeCode: number | undefined;
   const closed = (code: number) => { closeCode = code; };
   const receive = (data: WebSocket.RawData) => {
@@ -81,12 +100,14 @@ export async function verifyStockTerminal(
           repliesSent++;
         }
         const buffer = terminal.buffer.active;
-        const screen = Array.from({ length: rows }, (_, line) =>
-          buffer.getLine(buffer.viewportY + line)?.translateToString(true) ?? "").join("\n");
+        const lines = Array.from({ length: rows }, (_, line) =>
+          buffer.getLine(buffer.viewportY + line)?.translateToString(true) ?? "");
+        const screen = lines.join("\n");
+        const footerRow = lines.findIndex(line => inputFooter.test(line));
         if (submitted && screen.includes(expected)) return resized ? "resized" : "fixed";
         if (/login method|sign in|use this api key/i.test(screen)) screens.add("authorization");
         if (/Claude Code/i.test(screen)) screens.add("claude");
-        if (/bypass permissions on|shift\+tab to cycle/i.test(screen)) screens.add("input-footer");
+        if (footerRow >= 0) screens.add("input-footer");
         for (const item of onboarding) if (item.title.test(screen)) screens.add(item.id);
         if (!submitted && !handled.has("theme") && themeSelection.test(screen)) {
           screens.add("theme");
@@ -126,12 +147,13 @@ export async function verifyStockTerminal(
                 moved.add(step.id);
               }
             }
-          } else if (!submitted && dataFrames === appliedFrames && /bypass permissions on|shift\+tab to cycle/i.test(screen)) {
-            const composer = composerRow.exec(screen)?.[0];
+          } else if (!submitted && handled.has("bypass") && dataFrames === appliedFrames && footerRow >= 0) {
+            inputLayout = describeInputLayout(buffer, footerRow);
+            const composer = lines.slice(0, footerRow).reverse().find(line => composerPrefix.test(line));
             if (!typed && composer !== undefined) {
               send(prompt);
               typed = true;
-            } else if (typed && composer?.includes(prompt)) {
+            } else if (typed && composer?.replace(composerPrefix, "").trimEnd() === prompt) {
               send("\r");
               submitted = true;
             }
@@ -143,7 +165,8 @@ export async function verifyStockTerminal(
     throw new Error(`Stock terminal did not complete the scoped request (Session=${await sessionState()}, ` +
       `ready=${ready}, resize advertised=${resizeAdvertised}, resized=${resized}, data frames=${dataFrames}, ` +
       `terminal replies=${repliesSent}, close code=${closeCode ?? "none"}, screens=${[...screens].join(",")}, ` +
-      `choices=${choiceState}, onboarding=${[...handled].join(",")}, prompt typed=${typed}, submitted=${submitted})`);
+      `choices=${choiceState}, onboarding=${[...handled].join(",")}, prompt typed=${typed}, submitted=${submitted}, ` +
+      `input layout=${inputLayout})`);
   } finally {
     socket.off("message", receive);
     socket.off("close", closed);
