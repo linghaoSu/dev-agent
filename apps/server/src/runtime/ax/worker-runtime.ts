@@ -10,6 +10,9 @@ import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts
 import type { TaskExecutionFilePreparation } from "../../ports/task-execution-files.ts";
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
+import type { TaskQueueStore } from "../../store.ts";
+import { workspaceBusyRetryDelayMs } from "../../workspace-busy.ts";
+import { AX_WORKER_CAPACITY_WAIT_KEY, readAxWorkerCapacityWait } from "./task/refusal.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import type { AxTaskWorkspaceContext } from "./workspace/ax-task-workspace.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperation } from "./workspace/ax-workspace-types.ts";
@@ -50,6 +53,45 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   backendStop?: AxControlledBackendStopAdapter;
   controlled?: ControlledTaskExecution;
 };
+
+type AxWorkerCapacityWait =
+  | { kind: "retry"; message: string; retryDelayMs: number }
+  | { kind: "expired" }
+  | { kind: "claim-lost" };
+
+const CAPACITY_RETRY_INITIAL_MS = 15_000;
+
+/** Persist a confirmed admission wait under the current process claim. */
+export async function deferAxWorkerCapacityWait(
+  runtime: Pick<WorkerAxRuntime, "timeoutMs">,
+  store: Pick<TaskQueueStore, "setTaskPayloadKeyIfStatus">,
+  task: Pick<Task, "id" | "payload">,
+  runOwner: string,
+  message: string,
+): Promise<AxWorkerCapacityWait> {
+  const now = Date.now();
+  const previous = readAxWorkerCapacityWait(task.payload);
+  const wait = { deadlineMs: previous?.deadlineMs ?? now + runtime.timeoutMs, attempts: (previous?.attempts ?? 0) + 1 };
+  const remaining = wait.deadlineMs - now;
+  if (!(remaining > 0)) return { kind: "expired" };
+
+  const saved = await store.setTaskPayloadKeyIfStatus({
+    id: task.id, status: "RUNNING", runOwner, key: AX_WORKER_CAPACITY_WAIT_KEY, value: wait,
+  }).catch(() => null);
+  if (saved === null) {
+    return {
+      kind: "retry", message: "AX worker 容量等待记录暂未保存，任务尚未启动，将释放认领后重试。",
+      retryDelayMs: Math.min(remaining, CAPACITY_RETRY_INITIAL_MS),
+    };
+  }
+  if (!saved) return { kind: "claim-lost" };
+  return {
+    kind: "retry", message,
+    retryDelayMs: Math.min(remaining, workspaceBusyRetryDelayMs(wait.attempts, {
+      retryInitialMs: CAPACITY_RETRY_INITIAL_MS, retryMaxMs: 60_000,
+    })),
+  };
+}
 
 /** Renew on the database clock under the original, unexpired Worker claim. */
 export async function renewAxWorkerClaim(
