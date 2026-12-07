@@ -14,7 +14,7 @@ import type { acquireAxManualCredentialReservation } from "../runtime/ax/credent
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AuthConfigurableAgent } from "../agent-auth.ts";
 import { AUTH_VERIFY_TIMEOUT_MS, type ProbeResult } from "../auth-sources.ts";
-import { runnerEnvForMergeRequest, runnerExecutableMounts, runnerExecutables, runnerImageForAgent, runnerVolumeMounts, credentialContainerDir, credentialMounts } from "../runner-options.ts";
+import { runnerExecutableMounts, runnerExecutables, runnerImageForAgent, credentialContainerDir, credentialMounts } from "../runner-options.ts";
 import { credentialHostDir, credentialServerDir } from "../credential-dirs.ts";
 import { credentialFingerprintForDir, readCredentialTokenFields } from "../credential-storage.ts";
 import { CODEX_LIVE_AUTH_REFRESHED_LINE, CredentialProbeRefusedError, liveAuthProbeResult, runCredentialAuthProbe, verificationTextFor, type CredentialProbeRefusal, type CredentialVerifyOutcome } from "../credential-verify.ts";
@@ -42,6 +42,14 @@ export interface CredentialVerificationDeps {
   axConfirmProbeStopped: ServerAppDependencies["axConfirmProbeStopped"];
 }
 
+type ScopedNativeProbeOptions = Required<Pick<AuthCheckOptions, "env" | "volumeMounts">> &
+  Partial<Pick<AuthCheckOptions, "taskId" | "live">>;
+
+type NativeProbeScope = {
+  credentialId: string;
+  inherited?: Awaited<ReturnType<typeof acquireAxManualCredentialReservation>>;
+};
+
 export interface CredentialVerification {
   interactiveLogin: InteractiveLoginManager;
   verifyCredentialById(
@@ -52,8 +60,8 @@ export interface CredentialVerification {
   runNativeProbe(
     agent: AuthConfigurableAgent,
     kind: "auth" | "models",
-    overrides?: Partial<Pick<AuthCheckOptions, "taskId" | "agent" | "runnerImage" | "env" | "executables" | "volumeMounts" | "dockerNetwork" | "abortSignal" | "live">>,
-    scope?: { credentialId?: string; inherited?: Awaited<ReturnType<typeof acquireAxManualCredentialReservation>> },
+    options: ScopedNativeProbeOptions,
+    scope: NativeProbeScope,
   ): Promise<ProbeResult & { stdoutText?: string }>;
 }
 
@@ -229,13 +237,8 @@ export function createCredentialVerification({
   const runNativeProbe = async (
     agent: AuthConfigurableAgent,
     kind: "auth" | "models",
-    /**
-     * Per-credential probes replace the taskId, env and mounts; everything else
-     * (timeout, abort handling, container cleanup) stays shared so the two
-     * routes cannot drift on the parts that matter when a probe wedges.
-     */
-    overrides?: Partial<AuthCheckProbeOptions>,
-    scope?: { credentialId?: string; inherited?: Awaited<ReturnType<typeof acquireAxManualCredentialReservation>> },
+    options: ScopedNativeProbeOptions,
+    scope: NativeProbeScope,
   ): Promise<ProbeResult & { stdoutText?: string }> => {
     const method = kind === "auth" ? "checkAuth" : "listModels";
     const probe = (runner as Partial<Pick<AgentRunner, "checkAuth" | "listModels">>)[method];
@@ -244,7 +247,7 @@ export function createCredentialVerification({
     }
     if (axCredentialDb && (!axConfirmProbeStopped ||
         (axNativeCredentialAgents && !axNativeCredentialAgents.includes(agent)))) return { ok: false, code: "runner_unavailable" };
-    const taskId = overrides?.taskId ?? `auth-${kind === "auth" ? "verify" : "models"}-${agent}-${Date.now()}-${randomBytes(4).toString("hex")}`;
+    const taskId = options.taskId ?? `auth-${kind === "auth" ? "verify" : "models"}-${agent}-${Date.now()}-${randomBytes(4).toString("hex")}`;
     const execute = async (reservation?: Awaited<ReturnType<typeof acquireAxManualCredentialReservation>>): Promise<ProbeResult & { stdoutText?: string }> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), AUTH_VERIFY_TIMEOUT_MS);
@@ -257,15 +260,15 @@ export function createCredentialVerification({
         taskId,
         agent,
         runnerImage: runnerImageForAgent(config, agent),
-        env: runnerEnvForMergeRequest(config),
+        env: options.env,
         executables: runnerExecutables(config),
-        volumeMounts: runnerVolumeMounts(config, { agent, skillStore: false }),
+        volumeMounts: options.volumeMounts,
         dockerNetwork: config.runnerDockerNetwork,
         abortSignal: controller.signal,
-        ...overrides,
+        live: options.live,
       };
-      const credentialId = scope?.credentialId;
-      if (!axCredentialDb && dockerCredentialProbeOwner && credentialId && agent === "codex" && probeOptions.live) {
+      const credentialId = scope.credentialId;
+      if (!axCredentialDb && dockerCredentialProbeOwner && agent === "codex" && probeOptions.live) {
         probeOptions.reserveDisposableCredential = (attemptId, engineId) =>
           dockerCredentialProbeOwner({ taskId, credentialId, attemptId, engineId }, AUTH_VERIFY_TIMEOUT_MS);
       }
@@ -374,8 +377,8 @@ export function createCredentialVerification({
     };
     if (!axCredentialDb) return execute();
     const { axNativeCredentialKey, acquireAxManualCredentialReservation, releaseAxManualCredentialReservation, bindAxManualProbe } = await import("../runtime/ax/credentials/ax-credential-reservation.ts");
-    const key = axNativeCredentialKey(agent, scope?.credentialId);
-    const inherited = scope?.inherited;
+    const key = axNativeCredentialKey(agent, scope.credentialId);
+    const inherited = scope.inherited;
     if (inherited && inherited.key !== key) throw new Error("AX probe reservation differs from its credential");
     const reservation = inherited ?? await acquireAxManualCredentialReservation(axCredentialDb, key, `manual-probe:${taskId}`);
     await bindAxManualProbe(axCredentialDb, reservation, taskId);
