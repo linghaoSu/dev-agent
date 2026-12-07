@@ -59,6 +59,7 @@ interface Metadata {
   nativeMethod: InteractiveSessionLaunch["nativeMethod"];
   actualProvider?: InteractiveSessionLaunch["actualProvider"];
   proxyTokenHash?: string;
+  renewableOAuth?: true;
   injection?: CredentialInjection;
   archive?: Omit<AxHistoryArchiveBinding, "execution">;
   history?: { status: "fresh" | "resumed"; reason?: string; sessionId?: string };
@@ -223,6 +224,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       const privateHome = `${axExecutionDirectory("/workspace", agentId)}/private`;
       metadata = { sessionId: input.sessionId, gitlabUserId: input.user.id, agent: input.task.agent, nativeMethod: launch.nativeMethod, actualProvider: launch.actualProvider ?? "default",
         ...(launch.proxyTokenHash ? { proxyTokenHash: launch.proxyTokenHash } : {}),
+        ...(launch.renewableOAuth ? { renewableOAuth: true } : {}),
         ...(launch.injection ? { injection: launch.injection } : {}) };
       if (input.task.agent === "codex") metadata.archive = { version: 1, taskId: input.task.id,
         projectId: input.task.project.id, mergeRequestIid: input.task.mergeRequest?.iid, issueIid: input.task.issue?.iid,
@@ -348,7 +350,9 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     const redactor = createSecretRedactor(sealed.secrets);
     startupSignal.throwIfAborted();
     const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
-    const timeoutMs = Math.floor(Math.min(session.expiresAt.getTime(), Date.parse(input.user.accessTokenExpiresAt)) - Date.now());
+    const oauthExpiry = Date.parse(input.user.accessTokenExpiresAt);
+    if (!(oauthExpiry > Date.now())) throw new Error("AX Session authorization is expired");
+    const timeoutMs = Math.floor(Math.min(session.expiresAt.getTime(), sealed.metadata.renewableOAuth ? Infinity : oauthExpiry) - Date.now());
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX Session is closed or expired");
     const readGitMatch = sealed.sessionGitGrant ? async () => {
       const runtime = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: input.sessionId },
@@ -382,7 +386,8 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       cleanup: () => this.cleanupExited(input.task, claim, metadata, execution),
     }));
     if (input.signal.aborted) await process.terminate();
-    return { process, redactor, logsPersisted: true, detach: () => process.detach() };
+    return { process, redactor, logsPersisted: true, ...(sealed.metadata.renewableOAuth ? { renewableOAuth: true as const } : {}),
+      detach: () => process.detach() };
   }
 
   /** Cleanup retries use only the original ledger; they never reacquire credentials
@@ -754,6 +759,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     if (metadata.terminalHandoff !== undefined && (metadata.agent !== "codex" ||
         typeof metadata.terminalHandoff !== "string" || !/^[a-f0-9]{32}$/.test(metadata.terminalHandoff))) {
       throw new Error("AX Session sealed terminal handoff is invalid");
+    }
+    if (metadata.renewableOAuth !== undefined && (metadata.renewableOAuth !== true || !metadata.proxyTokenHash ||
+        (metadata.actualProvider !== "copilot" && metadata.actualProvider !== "custom"))) {
+      throw new Error("AX Session renewable authorization requires a sealed scoped model route");
     }
     if (metadata.proxyTokenHash !== undefined && !/^[a-f0-9]{64}$/.test(metadata.proxyTokenHash)) {
       throw new Error("AX Session sealed proxy token identity is invalid");

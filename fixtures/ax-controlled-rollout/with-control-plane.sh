@@ -52,6 +52,12 @@ if [[ "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ]]; then
   [[ "$AX_PRIVATE_QUESTION_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
   export AX_PRIVATE_QUESTION_HOST
 fi
+if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
+  node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+  FIXTURE_SESSION_BRIDGE_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
+  [[ "$FIXTURE_SESSION_BRIDGE_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+  export FIXTURE_SESSION_BRIDGE_HOST
+fi
 if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
   node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
@@ -194,6 +200,7 @@ spec:
           command: ["node", "/opt/fixture/git-fixture.mjs"]
           env:
             - {name: FIXTURE_NATIVE_WEBTTY, value: "${FIXTURE_NATIVE_WEBTTY:-0}"}
+            - {name: FIXTURE_SESSION_BRIDGE_HOST, value: "${FIXTURE_SESSION_BRIDGE_HOST:-}"}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:
@@ -435,7 +442,7 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   worker_timeout=6m
   # WebTTY also waits for natural expiration and starts a new session for a different owner.
   if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
-    worker_timeout=8m
+    worker_timeout=11m
   fi
   timeout --kill-after=5s "$worker_timeout" pnpm exec tsx "$fixture_source/worker-turn.mts"
 fi

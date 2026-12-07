@@ -86,7 +86,7 @@ interface SocketLike {
 }
 
 type SessionAttachOptions = { terminalProtocol?: SessionTerminalProtocol; terminalResize?: boolean; allowFixedFallback?: boolean };
-type SessionAuthorizationValidator = (gitlabUserId: number, projectId: number) => Promise<boolean>;
+type SessionAuthorizationValidator = (gitlabUserId: number, projectId: number) => Promise<boolean | string>;
 
 export interface SessionOpenResult {
   token: string;
@@ -250,6 +250,7 @@ export class SessionManager {
     sockets: Set<SocketLike>;
   }>();
   private authorizationValidator?: SessionAuthorizationValidator;
+  private readonly axSessionOAuthExpiries = new WeakMap<InteractiveProcessHandle, number>();
   private authorizationSweep?: Promise<void>;
   private expirySweep: ReturnType<typeof setInterval> | undefined;
   private axDraining = false;
@@ -691,7 +692,7 @@ export class SessionManager {
   private async issueSessionProxyToken(
     task: Task,
     credential: SessionCredentialResolution,
-    options: { retained: boolean; session?: { id: string; gitlabUserId: number; accessTokenExpiresAt: string } },
+    options: { retained: boolean; session?: { id: string; gitlabUserId: number; accessTokenExpiresAt: string; renewableOAuth?: true } },
   ): Promise<SessionProxyToken> {
     const outcome = credential.outcome;
     if (outcome.kind !== "allowed") return NO_SESSION_PROXY_TOKEN;
@@ -965,18 +966,19 @@ export class SessionManager {
   private async performRevalidateAuthorizations(): Promise<void> {
     if (!this.authorizationValidator) return;
     await Promise.all([...this.authorizations.entries()].map(async ([taskId, authorization]) => {
+      const opening = this.axSessionTask(taskId) ? this.localSessionOpenings.get(taskId) : undefined;
       let allowed = false;
       try {
-        allowed = await this.authorizationValidator!(
+        allowed = Boolean(await this.authorizationValidator!(
           authorization.gitlabUserId,
           authorization.projectId,
-        );
+        ));
       } catch {
         // Permission checks fail closed; credentials are managed by GitLabUserAuth.
       }
       // This permission check was admitted before drain. Finish its existing
       // fail-closed teardown instead of treating it as a new public close.
-      if (!allowed) await this.performClose(taskId);
+      if (!allowed && this.authorizations.get(taskId) === authorization) await this.performClose(taskId, opening);
     }));
   }
 
@@ -1703,9 +1705,14 @@ export class SessionManager {
     const redactor = this.redactors.get(taskId);
     const sendOutput = (data: string) => socket.send(options?.terminalProtocol
       ? JSON.stringify({ type: "data", data }) : data);
+    const liveOAuth = () => {
+      const cutoff = this.axSessionOAuthExpiries.get(process);
+      return cutoff === undefined || Math.min(cutoff, Date.parse(attachedSession.expiresAt)) > Date.now();
+    };
     const onData = (chunk: string) => {
       if (fixedSockets && !fixedSockets.has(socket)) return;
       if (ax && (this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process))) return;
+      if (!liveOAuth()) { socket.close(4403, "Session authorization expired"); return; }
       sendOutput(redactor ? redactor.redact(chunk) : chunk);
     };
     process.on("data", onData);
@@ -1721,6 +1728,7 @@ export class SessionManager {
     socket.on("message", (message, isBinary) => {
       if (inputClosed || (fixedSockets && !fixedSockets.has(socket))) return;
       if (Date.parse(attachedSession.expiresAt) <= Date.now()) return closeExpiredSocket();
+      if (!liveOAuth()) { inputClosed = true; socket.close(4403, "Session authorization expired"); return; }
       if (ax && (this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process))) return;
       if (resize && this.terminalGeometryOwners.get(process) !== socket) return;
       // ws delivers binary frames as Buffer; legacy mouse coordinates need those exact bytes.
@@ -1793,7 +1801,7 @@ export class SessionManager {
     if (options?.terminalProtocol) socket.send(JSON.stringify({
       type: "ready", ...(resize ? { resize: true } : {}), ...(fixedSize ? { size: fixedSize } : {}),
     }));
-    if (scrollback) sendOutput(scrollback);
+    if (scrollback && liveOAuth()) sendOutput(scrollback);
   }
 
   async createCliToken(taskId: string, user: AuthenticatedGitLabUser): Promise<SessionAttachDetails | undefined> {
@@ -2087,7 +2095,8 @@ export class SessionManager {
         resolveLaunch: async () => {
           const credential = await this.resolveSessionCredential(launchTask);
           const proxy = await this.issueSessionProxyToken(launchTask, credential, { retained: false,
-            session: { id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt } });
+            session: { id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt,
+              ...(this.authorizationValidator ? { renewableOAuth: true } : {}) } });
           if (proxy.issued) issuedProxyTokenHash = proxy.issued.tokenHash;
           const provider = await this.providerLaunchFor(launchTask, credential, proxy);
           if (proxy.issued && !routedThroughProxy(provider.resolved.provider)) await revokeIssuedProxyToken();
@@ -2109,7 +2118,8 @@ export class SessionManager {
           if (rolloutWarning) this.recordLog(task.id, "system", rolloutWarning);
           const method = credential.injection?.method;
           return { injection: credential.injection, actualProvider: provider.resolved.provider,
-            ...(routedThroughProxy(provider.resolved.provider) && proxy.issued ? { proxyTokenHash: proxy.issued.tokenHash } : {}),
+            ...(routedThroughProxy(provider.resolved.provider) && proxy.issued
+              ? { proxyTokenHash: proxy.issued.tokenHash, ...(proxy.issued.renewableOAuth ? { renewableOAuth: true } : {}) } : {}),
             nativeMethod: method === "oauth" ? "oauth" : method === "apikey" ? "apiKey" : "unknown",
             // 2.9 R5: an AX Session gets the AX egress proxy under the rollout too (runner-options.ts axProxyEnv).
             env: { ...runnerEnvForSession(this.config, user, credential.injection, true), ...provider.injection.env },
@@ -2131,19 +2141,27 @@ export class SessionManager {
       await started.process.terminate();
       throw new Error("Session startup cancelled");
     }
-    if (!this.axDraining) this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt);
+    if (!this.axDraining) {
+      const renewable = started.renewableOAuth ? { gitlabUserId: user.id, projectId: task.project.id } : undefined;
+      if (renewable) this.axSessionOAuthExpiries.set(started.process, Date.parse(user.accessTokenExpiresAt));
+      this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt, renewable);
+    }
     return started.process;
   }
 
-  private scheduleProcessExpiry(session: ExpiredSession, process: InteractiveProcessHandle, oauthExpiresAt?: string): void {
+  private scheduleProcessExpiry(session: ExpiredSession, process: InteractiveProcessHandle, oauthExpiresAt?: string,
+    renewable?: { gitlabUserId: number; projectId: number }): void {
     const { taskId, id, expiresAt, createdAt } = session;
     const naturalExpiry = Date.parse(expiresAt);
     const oauthExpiry = oauthExpiresAt === undefined ? Infinity : Date.parse(oauthExpiresAt);
+    const stillCurrent = () => !this.axDraining && this.processes.get(taskId) === process &&
+      sameSessionOpening(this.localSessionOpenings.get(taskId), session);
+    const refreshEarlyMs = renewable && oauthExpiry < naturalExpiry && oauthExpiry - Date.now() > 5_000 ? 5_000 : 0;
     const timer = setTimeout(() => {
-      if (this.axDraining || this.processes.get(taskId) !== process || !sameSessionOpening(this.localSessionOpenings.get(taskId), session)) return;
+      if (!stillCurrent()) return;
       void this.trackAxOperation(async () => {
         if (naturalExpiry <= oauthExpiry) {
-          if (Date.now() < naturalExpiry) return this.scheduleProcessExpiry(session, process, oauthExpiresAt);
+          if (Date.now() < naturalExpiry) return this.scheduleProcessExpiry(session, process, oauthExpiresAt, renewable);
           const docker = !this.axSessionTask(taskId);
           const expiry = this.performCloseExpired(new Date(), { taskId, id, createdAt, via: "timer" });
           if (docker) {
@@ -2154,14 +2172,25 @@ export class SessionManager {
           // A different replica may have committed the expiry without stopping this handle.
           const current = await this.store.getSession(taskId);
           if (current?.status !== "OPEN" || !sameSessionOpening(current, session)) await this.closeProcess(taskId, session);
-        } else await this.performClose(taskId, session);
+          return;
+        }
+        if (renewable) {
+          const refreshed = await this.authorizationValidator?.(renewable.gitlabUserId, renewable.projectId).catch(() => false);
+          if (!stillCurrent()) return;
+          const next = typeof refreshed === "string" ? Date.parse(refreshed) : NaN;
+          if (typeof refreshed === "string" && next > Math.max(Date.now(), oauthExpiry)) {
+            this.axSessionOAuthExpiries.set(process, next);
+            this.scheduleProcessExpiry(session, process, refreshed, renewable);
+            return;
+          }
+        }
+        await this.performClose(taskId, session);
       }).catch(() => {
-        if (naturalExpiry > oauthExpiry && this.axSessionTask(taskId) &&
-            this.processes.get(taskId) === process && sameSessionOpening(this.localSessionOpenings.get(taskId), session)) {
+        if (naturalExpiry > oauthExpiry && this.axSessionTask(taskId) && stillCurrent()) {
           return process.terminate().catch(() => undefined);
         }
       });
-    }, Math.max(0, Math.min(naturalExpiry, oauthExpiry) - Date.now()));
+    }, Math.max(0, Math.min(naturalExpiry, oauthExpiry) - Date.now() - refreshEarlyMs));
     timer.unref?.();
     const previousTimer = this.expiryTimers.get(taskId);
     if (previousTimer) clearTimeout(previousTimer);

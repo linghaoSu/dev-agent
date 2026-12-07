@@ -12,7 +12,7 @@ const authority = "api.openai.com:443";
 const answer = "SYNTHETIC_CONTROLLED_RESULT";
 const terminalPrompts = new Set(["FIXTURE_PRIVATE_BEFORE", "FIXTURE_APPROVED_TURN",
   "FIXTURE_PRIVATE_AFTER", "FIXTURE_PARENT_STILL_WRITABLE"]);
-function stream(replyText = answer, responseModel = model) {
+export function stream(replyText = answer, responseModel = model) {
   const item = { id: "msg_fixture", type: "message", role: "assistant", status: "completed",
     content: [{ type: "output_text", text: replyText, annotations: [] }] };
   const response = { id: "resp_fixture", object: "response", status: "completed", model: responseModel, output: [item],
@@ -32,10 +32,10 @@ function stream(replyText = answer, responseModel = model) {
 }
 
 const rebaseCallId = "call_fixture_rebase";
-function rebaseToolStream(target) {
-  const item = { id: "fc_fixture_rebase", type: "function_call", name: "exec_command", call_id: rebaseCallId,
-    arguments: JSON.stringify({ cmd: `git rebase ${target}` }), status: "completed" };
-  const response = { id: "resp_fixture_rebase", object: "response", status: "completed", model, output: [item],
+export function fixtureToolStream(command, callId, responseModel = model) {
+  const item = { id: "fc_fixture_tool", type: "function_call", name: "exec_command", call_id: callId,
+    arguments: JSON.stringify({ cmd: command }), status: "completed" };
+  const response = { id: "resp_fixture_tool", object: "response", status: "completed", model: responseModel, output: [item],
     usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
   return [
     { type: "response.created", response: { ...response, output: [] } },
@@ -185,7 +185,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
           replyText = "rebase 候选已准备: 本地变基已执行。";
         } else if (target && requestText.includes("The Worker publishes the verified source branch")) {
           wire.rebaseToolCalls++;
-          replyStream = rebaseToolStream(target);
+          replyStream = fixtureToolStream(`git rebase ${target}`, rebaseCallId);
         }
       }
       if (parsed?.model === model) wire.postModelMatch++;

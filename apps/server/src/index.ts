@@ -46,6 +46,7 @@ import { createWorkerForQueue } from "./worker.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
+import { authorizeAxSessionModel } from "./http/route-access.ts";
 import { createModulePorts } from "./module-ports.ts";
 import { tryCreateArtifactService } from "./artifacts/service.ts";
 import { SkillRegistry } from "./skills/registry.ts";
@@ -94,7 +95,8 @@ if (systemDefaultAgent.adopt) {
 // One instance for the worker (issues), the sessions (issue/revoke) and the HTTP
 // app (resolves, revokes). Built before the AX backend: its OAuth Sessions revoke
 // through the credential delivery (consolidation-plan-2026-11 1.6 C3).
-const proxyTaskTokens = createProxyTaskTokenService(store);
+const userAuth = new GitLabUserAuth(config, store);
+const proxyTaskTokens = createProxyTaskTokenService(store, { authorizeAxSession: authorizeAxSessionModel(store, userAuth) });
 // The Copilot credential delivery over that one token service: the AX backend and the sessions (1.6 C3),
 // the HTTP app (C4) and the worker (C2, C2b) all issue, revoke and check tokens through it.
 const credentialDelivery = createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config });
@@ -158,7 +160,6 @@ const gitlabContextProvider = new GitLabContextProvider(gitlabClient, {
   botUsername: config.botUsername,
   integrationParamPrefixes: config.integrationParamPrefixes ?? [],
 });
-const userAuth = new GitLabUserAuth(config, store);
 if (config.artifactRoot && !userAuth.enabled) {
   throw new Error(
     "GitLab OAuth is required when ARTIFACT_ROOT is set (artifact source management uses GitLab identities)",
