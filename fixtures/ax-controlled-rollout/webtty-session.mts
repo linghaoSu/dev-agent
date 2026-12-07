@@ -325,6 +325,10 @@ export async function verifyHostedWebtty(input: {
       refusedListeningSocket: /connection refused|ECONNREFUSED/i.test(combined),
       invalidArguments: /unexpected argument|unrecognized (subcommand|option)|cannot be used with/i.test(combined),
       unsupportedTransport: /unsupported (transport|remote)|invalid (remote|listen) url/i.test(combined),
+      needsTty: /not a (tty|terminal)|requires a (tty|terminal)/i.test(combined),
+      needsSignIn: /not logged in|sign in to|authentication required/i.test(combined),
+      commandMissing: /codex: (not found|command not found)/i.test(combined),
+      resumeUnavailable: /no (matching |saved )?(thread|session|rollout)|failed to resume/i.test(combined),
     };
   }
   const deleteTask = backend.worker.client.deleteTask.bind(backend.worker.client);

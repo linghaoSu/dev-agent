@@ -249,7 +249,11 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
     launchCommand = ["/bin/sh", "-c", publishAndExec, "ax-terminal-handoff",
       path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...remoteCommand];
   }
-  const terminalCommand = withAxNodeGypCache(buildInteractiveRunnerCommand(launchCommand, input.workspace), privateHome);
+  // The managed app-server uses the TUI's real exit status to decide whether the Session started.
+  const terminalCommand = withAxNodeGypCache(
+    buildInteractiveRunnerCommand(launchCommand, input.workspace, undefined, { reportChildExit: withCodexServer }),
+    privateHome,
+  );
   const command = withCodexServer
     ? ["node", "/opt/ci-agent/ax-codex-session-server.mjs", JSON.stringify(input.codexConfigOverrides ?? []), ...terminalCommand]
     : terminalCommand;
