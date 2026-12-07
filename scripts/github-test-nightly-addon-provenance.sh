@@ -117,4 +117,14 @@ image="$(build "$address/synthetic/ax-addon" linux/amd64 --attest type=provenanc
   --label "io.dev-agent.claude-addon.recipe-revision=$recipe" --label "io.dev-agent.claude-cli.version=$version")"
 make_receipt "$image" ax
 [[ "$(verify "$image" "$work/receipt.json" ax)" == "$image" ]]
-printf '%s\n' 'Verified approved Nightly add-on against real synthetic registry images and Buildx SLSA v0.2 provenance'
+
+tag="v0.0.0-dev.$commit"
+write_manifest "$base"
+make_receipt "$image" ax
+[[ "$(verify "$image" "$work/receipt.json" ax)" == "$image" ]]
+
+tag=v0.0.0-dev.3333333333333333333333333333333333333333
+write_manifest "$base"
+make_receipt "$image" ax
+reject 'Dev tag whose suffix differs from the matching manifest and receipt commit' "$image" "$work/receipt.json" ax
+printf '%s\n' 'Verified approved Nightly and Dev add-ons against real synthetic registry images and Buildx SLSA v0.2 provenance'

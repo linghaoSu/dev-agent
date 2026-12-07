@@ -23,12 +23,19 @@ describe("public release workflow", () => {
     expect(release.jobs["deployment-manifest"].needs).toBe("images");
   });
 
-  it("keeps optional Claude image publication in the private caller's workflow", () => {
+  it("publishes Claude add-ons manually from main or from a private caller", () => {
     const addon = yaml.load(read(".github/workflows/operator-claude-addon.yml"));
-    expect(Object.keys(addon.on)).toEqual(["workflow_call"]);
+    expect(Object.keys(addon.on).sort()).toEqual(["workflow_call", "workflow_dispatch"]);
     expect(addon.jobs.build.if).toContain("github.event.repository.private == true");
     expect(addon.jobs.build.permissions).toEqual({ contents: "read", packages: "write" });
     expect(addon.jobs.build.strategy.matrix.backend).toEqual(["docker", "ax"]);
+    const { publish } = addon.jobs;
+    expect(publish.if).toBe("github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'");
+    expect(publish.permissions).toEqual({ contents: "read", packages: "write" });
+    const commands = publish.steps.filter((step: { run?: string }) => step.run).map((step: { run: string }) => step.run);
+    expect(commands[0]).toContain("Expected GHCR to reject anonymous pull access");
+    expect(commands[1]).toContain("scripts/build-nightly-claude-addon.sh");
+    expect(publish.steps.at(-1).with.path).toBe("claude-addon-*.json");
     const smoke = yaml.load(read(".github/workflows/nightly-addon-provenance.yml"));
     expect(smoke.permissions).toEqual({ contents: "read" });
   });

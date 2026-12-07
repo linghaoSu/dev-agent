@@ -1,10 +1,16 @@
 name: Operator Claude add-on
 
 on:
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: Published Nightly or full-commit Dev tag to package
+        required: true
+        type: string
   workflow_call:
     inputs:
       nightly-tag:
-        description: Published Nightly tag used as the base
+        description: Published Nightly or full-commit Dev tag used as the base
         required: true
         type: string
       recipe-sha:
@@ -13,6 +19,64 @@ on:
         type: string
 
 jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ADDON_REPOSITORY: ghcr.io/linghaosu/claude-runner-addon
+      RELEASE_TAG: ${{ inputs.release-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Confirm that the package requires pull authentication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ || "$RELEASE_TAG" =~ ^v0\.0\.0-dev\.[0-9a-f]{40}$ ]]
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          printf '%s\n' 'registry access check' > "$scratch/access-check"
+          printf '%s\n' 'FROM scratch' \
+            'LABEL org.opencontainers.image.source="https://github.com/linghaoSu/dev-agent"' \
+            'COPY access-check /access-check' > "$scratch/Dockerfile"
+          docker buildx build --provenance=false --tag "$ADDON_REPOSITORY:access-check" --push "$scratch"
+          docker buildx imagetools inspect "$ADDON_REPOSITORY:access-check" >/dev/null
+          code="$(curl -sS --output "$scratch/anonymous.json" --write-out '%{http_code}' --get \
+            --data-urlencode 'service=ghcr.io' --data-urlencode "scope=repository:${ADDON_REPOSITORY#ghcr.io/}:pull" \
+            https://ghcr.io/token)"
+          if [[ "$code" == 200 ]]; then
+            bearer="$(jq -er .token "$scratch/anonymous.json")"
+            code="$(curl -sS --output /dev/null --write-out '%{http_code}' \
+              --header "Authorization: Bearer $bearer" \
+              --header 'Accept: application/vnd.oci.image.manifest.v1+json' \
+              "https://ghcr.io/v2/${ADDON_REPOSITORY#ghcr.io/}/manifests/access-check")"
+          fi
+          if [[ "$code" != 401 && "$code" != 403 ]]; then
+            echo 'Expected GHCR to reject anonymous pull access to the add-on package.' >&2
+            exit 1
+          fi
+      - name: Publish both backend images and verify their provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for backend in docker ax; do
+            bash scripts/build-nightly-claude-addon.sh "$RELEASE_TAG" "$backend" \
+              "$ADDON_REPOSITORY" "claude-addon-$backend.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: claude-addon-verified-digests
+          path: claude-addon-*.json
+          if-no-files-found: error
+
   build:
     if: github.event.repository.private == true && github.repository != 'linghaoSu/dev-agent'
     runs-on: ubuntu-24.04

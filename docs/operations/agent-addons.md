@@ -57,6 +57,12 @@ in disposable GitHub Actions runners and check the CLI version with networking
 disabled. It uses the selected published Nightly, with no package upload or
 deployment receipt.
 
+In Dev Agent, maintainers can manually run **Operator Claude add-on** from
+`main` with the full release tag. It publishes both variants to the separate
+private GHCR package and uploads only the verified digest receipts as workflow
+artifacts. Grant the deployment runtime pull access to that package before
+deploying a receipt.
+
 From a private operator repository, call the reusable workflow below after
 replacing `RECIPE_SHA` in both fields with the same approved full commit and
 setting the Nightly tag. Grant the caller write access to its restricted
@@ -84,7 +90,12 @@ scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" docker "$DOCKER_ADDON_REPOS
 scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" ax "$AX_ADDON_REPOSITORY" ax-addon.json
 ```
 
-The script verifies the published Nightly's manifest digest and commit. Docker
+The scripts also accept a published `v0.0.0-dev.<full-commit>` tag. The tag
+suffix must equal the verified release commit. Pass that tag in the existing
+`nightly-tag` workflow input. An automated receiver must explicitly support
+Dev add-ons before it can deploy their receipts.
+
+The script verifies the published release's manifest digest and commit. Docker
 uses its `.images.runner` and AX uses its `.axRunner`. The `claude` build target
 installs only Claude Code. It verifies the pushed digest, confirms that the
 derived image retains the selected base's ordered layers, platform, launcher,
