@@ -19,6 +19,7 @@ import { decrypt, encrypt } from "./token-cipher.ts";
  * is only honoured while its task is RUNNING, so it dies with the run.
  */
 export const GIT_CREDENTIAL_GRANT_PREFIX = "ci-agent-git-";
+export const SESSION_GIT_CREDENTIAL_GRANT_PREFIX = "ci-agent-session-git-";
 export const GIT_CREDENTIAL_PATH = "/proxy/git-credential";
 /** Upper bound only; the RUNNING check is what actually ends a grant. */
 export const GIT_CREDENTIAL_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -32,6 +33,39 @@ export interface GitCredentialGrant {
   gitlabUserId: number;
   /** The worker run the grant was issued to; a reclaimed task gets a new owner and the old grant dies. */
   runOwner: string;
+}
+
+export interface SessionGitCredentialGrant {
+  taskId: string;
+  sessionId: string;
+  gitlabUserId: number;
+  projectId: number;
+  repositories: string[];
+}
+
+export function sessionGitRepositories(task: Pick<Task, "project" | "mergeRequest">): string[] {
+  return [...new Set([task.project.pathWithNamespace, ...(task.mergeRequest?.sourceProject ? [task.mergeRequest.sourceProject.pathWithNamespace] : [])])];
+}
+
+export function issueSessionGitCredentialGrant(input: SessionGitCredentialGrant & { expiresAt: string }, key: Buffer): string {
+  const { taskId, sessionId, gitlabUserId, projectId, repositories, expiresAt } = input;
+  return `${SESSION_GIT_CREDENTIAL_GRANT_PREFIX}${encrypt(JSON.stringify({ v: 1, exp: Date.parse(expiresAt),
+    taskId, sessionId, gitlabUserId, projectId, repositories }), key)}`;
+}
+
+export function readSessionGitCredentialGrant(candidate: string | undefined, key: Buffer, now: Date): SessionGitCredentialGrant | undefined {
+  if (!candidate?.startsWith(SESSION_GIT_CREDENTIAL_GRANT_PREFIX) || candidate.length > 4096) return;
+  let saved: Partial<SessionGitCredentialGrant> & { v?: number; exp?: number };
+  try { saved = JSON.parse(decrypt(candidate.slice(SESSION_GIT_CREDENTIAL_GRANT_PREFIX.length), key)); }
+  catch { return; }
+  if (!saved || typeof saved !== "object" || saved.v !== 1 || !Number.isSafeInteger(saved.exp) || saved.exp! <= now.getTime() ||
+      typeof saved.taskId !== "string" || !saved.taskId || typeof saved.sessionId !== "string" || !saved.sessionId ||
+      !Number.isSafeInteger(saved.gitlabUserId) || saved.gitlabUserId! <= 0 || !Number.isSafeInteger(saved.projectId) || saved.projectId! <= 0 ||
+      !Array.isArray(saved.repositories) || saved.repositories.length < 1 || saved.repositories.length > 2 ||
+      !saved.repositories.every(repo => typeof repo === "string" && repo.length <= 512 && /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(repo) &&
+        !repo.split("/").some(part => part === "." || part === ".."))) return;
+  return { taskId: saved.taskId, sessionId: saved.sessionId, gitlabUserId: saved.gitlabUserId!,
+    projectId: saved.projectId!, repositories: saved.repositories };
 }
 
 interface GrantPayload extends GitCredentialGrant {
