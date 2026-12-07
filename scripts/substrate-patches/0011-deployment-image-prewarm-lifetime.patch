@@ -1,0 +1,196 @@
+diff --git a/cmd/atelet/sandbox_prewarm.go b/cmd/atelet/sandbox_prewarm.go
+index 5b360f7..56e0571 100644
+--- a/cmd/atelet/sandbox_prewarm.go
++++ b/cmd/atelet/sandbox_prewarm.go
+@@ -57,6 +57,15 @@ var prewarmTimeout = 5 * time.Minute
+ // permanently broken config forever.
+ const prewarmMaxRetries = 8
+ 
++const deploymentPrewarmLabel = "ate.dev/deployment-prewarm"
++
++var errDeploymentPullPending = errors.New("deployment image pull is still running")
++
++type deploymentPrewarmLifetime struct {
++	context.Context
++	cancel context.CancelFunc
++}
++
+ // sandboxAssetFetcher is the one slice of AteomHerder the prewarmer needs.
+ // Prewarming through the same method as the Run/Restore path keeps the two
+ // fetches from ever diverging on cache layout or validation.
+@@ -85,6 +94,7 @@ type sandboxPrewarmer struct {
+ 	// (workers request the ate.dev/kvm extended resource, so they only
+ 	// schedule where the device exists). See microvmNodeCapable.
+ 	microvmCapable bool
++	deployments    sync.Map // SandboxConfig UID to deploymentPrewarmLifetime.
+ }
+ 
+ func newSandboxPrewarmer(assets sandboxAssetFetcher, images *imagecache.Store, lister listersv1alpha1.SandboxConfigLister, microvmCapable bool) *sandboxPrewarmer {
+@@ -128,8 +138,17 @@ func startSandboxAssetPrewarm(ctx context.Context, informer cache.SharedIndexInf
+ 	// as an Add: a freshly booted node prewarms the current configs, not only
+ 	// future changes.
+ 	if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+-		AddFunc:    func(obj any) { p.enqueue(ctx, obj) },
+-		UpdateFunc: func(_, obj any) { p.enqueue(ctx, obj) },
++		AddFunc: func(obj any) { p.enqueue(ctx, obj) },
++		UpdateFunc: func(old, obj any) {
++			before, previous := old.(*v1alpha1.SandboxConfig)
++			after, current := obj.(*v1alpha1.SandboxConfig)
++			if previous && current && (before.UID != after.UID || before.Spec.PauseImage != after.Spec.PauseImage ||
++				before.Labels[deploymentPrewarmLabel] != after.Labels[deploymentPrewarmLabel]) {
++				p.cancelDeployment(old)
++			}
++			p.enqueue(ctx, obj)
++		},
++		DeleteFunc: p.cancelDeployment,
+ 	}); err != nil {
+ 		return fmt.Errorf("while registering sandbox config prewarm handler: %w", err)
+ 	}
+@@ -173,6 +192,12 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
+ 	if p.skipConfig(ctx, cfg) {
+ 		return
+ 	}
++	if cfg.Labels[deploymentPrewarmLabel] == "true" {
++		lifetime, cancel := context.WithCancel(ctx)
++		if _, exists := p.deployments.LoadOrStore(cfg.UID, deploymentPrewarmLifetime{lifetime, cancel}); exists {
++			cancel()
++		}
++	}
+ 	if prewarmMaxJitter > 0 {
+ 		p.queue.AddAfter(cfg.Name, rand.N(prewarmMaxJitter))
+ 		return
+@@ -180,6 +205,17 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
+ 	p.queue.Add(cfg.Name)
+ }
+ 
++func (p *sandboxPrewarmer) cancelDeployment(obj any) {
++	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
++		obj = tombstone.Obj
++	}
++	if cfg, ok := obj.(*v1alpha1.SandboxConfig); ok {
++		if lifetime, exists := p.deployments.LoadAndDelete(cfg.UID); exists {
++			lifetime.(deploymentPrewarmLifetime).cancel()
++		}
++	}
++}
++
+ func (p *sandboxPrewarmer) run(ctx context.Context) {
+ 	go func() {
+ 		<-ctx.Done()
+@@ -223,6 +259,11 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
+ 		// Shutting down, not a prewarm failure; drop without retry noise.
+ 		return
+ 	}
++	if errors.Is(err, errDeploymentPullPending) {
++		slog.InfoContext(ctx, "Deployment image prewarm still running", slog.String("config", name))
++		p.queue.AddAfter(name, time.Second)
++		return
++	}
+ 	if retries := p.queue.NumRequeues(name); retries < prewarmMaxRetries {
+ 		slog.WarnContext(ctx, "Sandbox asset prewarm failed; will retry",
+ 			slog.String("config", name), slog.Int("retries", retries), slog.Any("err", err))
+@@ -246,11 +287,18 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+ 	t := time.Now()
+ 
+ 	var imageErr error
++	lifetime, deployment := p.deployments.Load(cfg.UID)
+ 	var wg sync.WaitGroup
+ 	// schedule prewarm pause image if provided
+ 	if cfg.Spec.PauseImage != "" {
+ 		wg.Go(func() {
+-			if _, err := p.images.EnsureImage(ctx, cfg.Spec.PauseImage); err != nil {
++			var err error
++			if deployment {
++				_, err = p.images.EnsureImageForDeployment(ctx, lifetime.(deploymentPrewarmLifetime).Context, cfg.Spec.PauseImage)
++			} else {
++				_, err = p.images.EnsureImage(ctx, cfg.Spec.PauseImage)
++			}
++			if err != nil {
+ 				imageErr = fmt.Errorf("while prewarming pause image %q: %w", cfg.Spec.PauseImage, err)
+ 			}
+ 		})
+@@ -271,6 +319,9 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+ 		})
+ 	}
+ 	wg.Wait()
++	if deployment && assetErr == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(imageErr, context.DeadlineExceeded) {
++		return errDeploymentPullPending
++	}
+ 	if err := errors.Join(assetErr, imageErr); err != nil {
+ 		return err
+ 	}
+diff --git a/internal/imagecache/imagecache.go b/internal/imagecache/imagecache.go
+index e0a0302..d18fc19 100644
+--- a/internal/imagecache/imagecache.go
++++ b/internal/imagecache/imagecache.go
+@@ -416,6 +416,16 @@ func (s *Store) sweepTempDirs() error {
+ // digest (so tag refs are cacheable, and a moved tag is picked up on the
+ // next call).
+ func (s *Store) EnsureImage(ctx context.Context, ref string) (_ *Image, err error) {
++	return s.ensureImage(ctx, ref, nil)
++}
++
++// EnsureImageForDeployment waits like EnsureImage, but a new pull uses the
++// deployment's cancellable lifetime instead of the normal pull timeout.
++func (s *Store) EnsureImageForDeployment(ctx, lifetime context.Context, ref string) (*Image, error) {
++	return s.ensureImage(ctx, ref, lifetime)
++}
++
++func (s *Store) ensureImage(ctx context.Context, ref string, lifetime context.Context) (_ *Image, err error) {
+ 	// A miss until a complete record proves otherwise; recordRequest
+ 	// reclassifies a failure onto its own outcome.
+ 	outcome := ateattr.ImageCacheOutcomeMiss
+@@ -464,6 +474,9 @@ func (s *Store) EnsureImage(ctx context.Context, ref string) (_ *Image, err erro
+ 	// caller's cancellation. Each caller stops waiting when its own ctx ends,
+ 	// while the pull runs on to warm the cache for the next attempt.
+ 	ch := s.imageSF.DoChan(digest.String(), func() (any, error) {
++		if lifetime != nil {
++			return s.pull(lifetime, parsedRef, digest)
++		}
+ 		pullCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.pullTimeout)
+ 		defer cancel()
+ 		return s.pull(pullCtx, parsedRef, digest)
+diff --git a/internal/imagecache/pull_gated_test.go b/internal/imagecache/pull_gated_test.go
+index 639b4fe..78c7853 100644
+--- a/internal/imagecache/pull_gated_test.go
++++ b/internal/imagecache/pull_gated_test.go
+@@ -399,3 +399,39 @@ func TestDetachedPullBoundedByPullTimeout(t *testing.T) {
+ 		t.Fatalf("EnsureImage on a wedged pull = %v, want context.DeadlineExceeded", err)
+ 	}
+ }
++
++func TestDeploymentPullOutlivesOrdinaryPullTimeout(t *testing.T) {
++	reg := newGatedRegistry(t)
++	free, gatedLayer, _ := gatedTestLayers(t)
++	ref := reg.host + "/test/prewarm:latest"
++	pushImage(t, ref, v1.Config{}, free, gatedLayer)
++	release := reg.gate(t, gatedLayer)
++
++	const ordinaryPullTimeout = 50 * time.Millisecond
++	store := newTestStore(t, WithPullTimeout(ordinaryPullTimeout))
++	lifetime, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	done := make(chan error, 1)
++	go func() {
++		_, err := store.EnsureImageForDeployment(lifetime, lifetime, ref)
++		done <- err
++	}()
++	waitFor(t, "deployment pull writes manifest", func() bool {
++		records, _ := os.ReadDir(store.manifestsDir())
++		return len(records) != 0
++	})
++	select {
++	case err := <-done:
++		t.Fatalf("deployment pull ended at the ordinary budget: %v", err)
++	case <-time.After(3 * ordinaryPullTimeout):
++	}
++	release()
++	select {
++	case err := <-done:
++		if err != nil {
++			t.Fatalf("deployment pull failed after releasing the registry: %v", err)
++		}
++	case <-time.After(10 * time.Second):
++		t.Fatal("deployment pull did not finish")
++	}
++}
