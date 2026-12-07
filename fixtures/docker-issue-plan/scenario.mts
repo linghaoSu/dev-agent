@@ -239,8 +239,11 @@ async function startDockerCredentialPeer(issueIid: number) {
   const dockerRepo = join(root, `docker-fixture-git-${issueIid}`);
   await mkdir(dockerRepo);
   const dockerGit = await startIssueGitLab(dockerRepo, false, 1, "127.0.0.1", false, issueIid);
+  const interruptedWorkspace = issueIid === 8 ? join(root, "interrupted-docker-worker") : undefined;
+  if (interruptedWorkspace) await mkdir(interruptedWorkspace);
   const dockerConfig = { ...config, runnerBackend: "docker" as const,
-    runnerImage: image, gitlabUrl: dockerGit.origin, codexExecutable: "/opt/fixture/hold-credential" };
+    runnerImage: image, gitlabUrl: dockerGit.origin, codexExecutable: "/opt/fixture/hold-credential",
+    workspaceRoot: interruptedWorkspace ?? config.workspaceRoot };
   const dockerClient = new GitLabClient({ baseUrl: dockerGit.origin, token: dockerConfig.gitlabToken });
   const dockerQueue = createTaskQueue(undefined);
   const dockerRunner = new DockerAgentRunner();
@@ -255,7 +258,7 @@ async function startDockerCredentialPeer(issueIid: number) {
     }),
     ownDockerDisposableCredential: createDockerDisposableCredentialOwner(db),
   });
-  const interruptible = issueIid === 8;
+  const interruptible = interruptedWorkspace !== undefined;
   let workerProcess: ReturnType<typeof fork> | undefined;
   let workerExit: Promise<unknown[]> | undefined;
   const interrupt = async (requireLive = false) => {
@@ -303,7 +306,7 @@ async function startDockerCredentialPeer(issueIid: number) {
     assert.equal(queued.status, "queued");
     assert(queued.taskId);
     taskId = queued.taskId;
-    return { taskId, close, interrupt };
+    return { taskId, close, interrupt, interruptedWorkspace };
   } catch (error) {
     await close();
     throw error;
@@ -315,7 +318,7 @@ async function holdDockerCredentialForAx(issueIid: number) {
   const db = ax.backend.worker.db;
   const marker = join(codexAuth, "fixture-running");
   await rm(marker, { force: true });
-  const { taskId: heldTaskId, close, interrupt } = await startDockerCredentialPeer(issueIid);
+  const { taskId: heldTaskId, close, interrupt, interruptedWorkspace } = await startDockerCredentialPeer(issueIid);
   try {
     const deadline = AbortSignal.timeout(30_000);
     while ((await readFile(marker, "utf8").catch(() => "")) !== "running\n") {
@@ -365,6 +368,12 @@ async function holdDockerCredentialForAx(issueIid: number) {
         await reconcileDockerCredentialReservations(db);
         assert.equal(docker("ps", "-aq", "--no-trunc", "--filter", `id=${containerId}`), "");
         assert.equal(await db.axCredentialReservation.count({ where: { key: credentialKey, taskId: heldTaskId } }), 0);
+        if (interruptedWorkspace) {
+          // The killed Worker cannot clean the files its root-in-container agent wrote.
+          // Retire only this disposable checkout after the exact container is gone.
+          execFileSync("sudo", ["chown", "--no-dereference", "-R", fixtureUid, interruptedWorkspace], { timeout: 15_000 });
+          await rm(interruptedWorkspace, { recursive: true });
+        }
         assert(await hasCanonicalOAuth(stage), "The confirmed Docker retirement did not preserve the expected OAuth state");
         if (issueIid === 8) console.log("Docker Worker interruption preserved its refresh and fenced the key until the original container retired");
         else console.log("The successor Docker Worker read the refreshed AX credential under the same key");
