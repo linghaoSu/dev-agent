@@ -238,8 +238,14 @@ export async function cancelMergeRequestReviewTask(
     return false;
   }
   await revokeProxyTaskTokens?.(task.id).catch(() => undefined);
-  await runner.cancelTask?.(task.id, errorMessage ?? "Task cancelled");
-  scheduleCancelledTaskBrowserCleanup(task, store, config);
+  let stopFailure: Error | undefined;
+  try {
+    await runner.cancelTask?.(task.id, errorMessage ?? "Task cancelled");
+  } catch (cause) {
+    stopFailure = new Error("Task runner stop is unconfirmed", { cause });
+  }
+  if (!stopFailure) scheduleCancelledTaskBrowserCleanup(task, store, config);
+  // The terminal note records the committed task cancellation independently of the runner's stop acknowledgement.
   await scheduleTerminalStatusNoteUpdate(
     task.id,
     "CANCELLED",
@@ -249,6 +255,7 @@ export async function cancelMergeRequestReviewTask(
     (retryTaskId, delayMs) => queue.enqueueReportRetry(retryTaskId, delayMs),
     writebackOptions,
   );
+  if (stopFailure) throw stopFailure;
   if (result.followUpTaskId) {
     await enqueueWithQueuedStatusNote(result.followUpTaskId, queue, store, statusReporter);
   }

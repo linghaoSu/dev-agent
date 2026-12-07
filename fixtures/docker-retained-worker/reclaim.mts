@@ -226,12 +226,15 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>, tim
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed" | "capture-recover") {
+async function scenario(
+  mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed" | "capture-recover",
+  loseCancellationReply = false,
+) {
   const complete = mode === "complete";
   const interruptedConnection = mode === "stream-loss" || mode === "start-reply-loss";
   const delegated = mode === "capture-recover";
   const receipt = mode === "receipt-closed" ? "closed" : mode === "receipt-recover" || delegated ? "recover" : undefined;
-  const iid = delegated ? 7 : receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
+  const iid = loseCancellationReply ? 8 : delegated ? 7 : receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
   const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
@@ -511,7 +514,25 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
         try {
           const config = loadConfig({ GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-retained-token",
             WORKSPACE_ROOT: join(root, "workspaces") });
-          assert(await cancelMergeRequestReviewTask(retained, store, cancelQueue, undefined, apiRunner, config));
+          const lostReply = new Error("Synthetic loss of the retained cancellation acknowledgement");
+          const statusNotes: Array<{ taskId: string; status: string }> = [];
+          let stopRequests = 0;
+          if (loseCancellationReply) {
+            await store.updateTask(task.id, { statusNoteId: "4081" });
+            const cancel = apiRunner.cancelTask.bind(apiRunner);
+            apiRunner.cancelTask = async (...args) => {
+              stopRequests++;
+              await cancel(...args);
+              throw lostReply;
+            };
+          }
+          const reporter = loseCancellationReply ? {
+            async reportQueued() { throw new Error("Unexpected follow-up note"); },
+            async reportSuppressedStatus(noteTask, { status }) { statusNotes.push({ taskId: noteTask.id, status }); },
+          } satisfies NonNullable<Parameters<typeof cancelMergeRequestReviewTask>[3]> : undefined;
+          const outcome = await cancelMergeRequestReviewTask(retained, store, cancelQueue, reporter, apiRunner, config)
+            .catch((error: unknown) => error);
+          if (!loseCancellationReply) assert.equal(outcome, true);
           const cancelled = await store.getTask(task.id);
           assert.equal(cancelled?.status, "CANCELLED");
           assert.equal(cancelled?.runOwner, undefined);
@@ -525,6 +546,16 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
           assert.equal((await engine.inspectContainer(original.id)).State.Running, true);
           assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
           console.log("Ordinary Docker review cancellation stopped the original Exec after loss of the Start reply");
+          if (loseCancellationReply) {
+            assert.equal(stopRequests, 1);
+            assert.deepEqual(statusNotes, [{ taskId: task.id, status: "CANCELLED" }],
+              "A lost cancellation acknowledgement must not drop the terminal status note");
+            assert.equal((await store.getTask(task.id))?.reportStatus, "SUPPRESSED");
+            assert(outcome instanceof Error);
+            assert.equal(outcome.message, "Task runner stop is unconfirmed");
+            assert.equal(outcome.cause, lostReply);
+            console.log("The cancelled review wrote one terminal status note after losing the stop acknowledgement");
+          }
         } finally {
           await cancelQueue.close();
         }
@@ -561,6 +592,7 @@ try {
     await scenario("receipt-recover");
     await scenario("receipt-closed");
     await scenario("capture-recover");
+    await scenario("start-reply-loss", true);
   }
 } finally {
   await db.$disconnect();
