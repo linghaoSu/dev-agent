@@ -43,10 +43,7 @@ async function waitForSocket(filename, server, signal) {
   throw new Error("AX Codex session app-server did not open its private socket");
 }
 
-/** Never return an exit while the app-server may write history.
- * @param {{ executable: string, overrides?: readonly string[], terminalCommand?: readonly string[],
- *   cwd: string, env: NodeJS.ProcessEnv, descriptorPath: string }} input
- */
+/** Never return an exit while the app-server may write history. */
 export async function runAxCodexSession({ executable, overrides = [], terminalCommand, cwd, env, descriptorPath }) {
   // The sealed Session home exceeds the AF_UNIX path limit. Only the socket
   // and credential-free client home go under this short 0700 directory.

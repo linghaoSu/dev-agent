@@ -22,7 +22,7 @@ import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
-import { prepareAxCredentialGuest } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
+import { prepareAxCredentialGuest, startOrRecoverAxCredentialAppServer } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
 import { AxOAuthSessions } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
@@ -184,25 +184,39 @@ integration("AX Session durable ownership", () => {
     const appPrepared: RunnerExecutionCheckpoint = { ...prepared, execution: {
       ...prepared.execution, task: bound.task, executionId, requestHash: createHash("sha256").update(sealedRequest).digest("hex"),
     } };
-    const appStarting: RunnerExecutionCheckpoint = { ...appPrepared, phase: "starting", revision: 1 };
-    const appRunning: RunnerExecutionCheckpoint = { ...appStarting, phase: "running", revision: 2, processId: "proc-session-1" };
     const credentialClaim = { ...owner, attemptId: executionId, session: f.identity,
       key: axNativeCredentialKey("codex", archiveBinding.credentialId) };
     const rowReservation = (await acquireAxCredentialReservation(first, credentialClaim))!;
     expect(rowReservation.executionJson).toBeNull();
     const reservation = { ...credentialClaim, token: rowReservation.token };
     await expect(bindAxCredentialExecution(first, reservation, appPrepared.execution)).rejects.toThrow("app-server stage");
-    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
-      ...ready, revision: 3, credentialGuest: { ...bound, appServer: appPrepared },
+    const process = { processId: "proc-session-1", state: "PROCESS_STATE_RUNNING" as const, exitCode: 0 };
+    const writeLaunch = vi.fn<AxGuestClient["writeFile"]>(async (ref, filename, contents) => {
+      expect(ref).toEqual(bound.task);
+      expect(filename).toBe(appPrepared.execution.requestPath);
+      expect(contents).toBe(sealedRequest.toString());
+      const saved = await first.axCredentialReservation.findUniqueOrThrow({ where: { key: reservation.key } });
+      expect(saved.executionJson).toEqual(appPrepared.execution);
+    });
+    const startAppServer = vi.fn<AxGuestClient["startProcess"]>(async (ref) => {
+      expect(ref).toEqual(bound.task);
+      const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+      expect(readAxSessionCheckpoint(runtime.checkpointJson).credentialGuest?.appServer?.phase).toBe("starting");
+      return process;
+    });
+    const getAppServer = vi.fn<AxGuestClient["getProcess"]>(async () => process);
+    const launchAppServer = { ...provision, guest: { writeFile: writeLaunch, startProcess: startAppServer, getProcess: getAppServer } };
+    await expect(startOrRecoverAxCredentialAppServer({ ...launchAppServer, launch: {
+      reservation, upload: { execution: { ...appPrepared.execution, task: prepared.execution.task }, request: sealedRequest.toString() },
+    } })).rejects.toThrow("execution changed");
+    const appRunning = await startOrRecoverAxCredentialAppServer({ ...launchAppServer, launch: {
+      reservation, upload: { execution: appPrepared.execution, request: sealedRequest.toString() },
     } });
-    await expect(bindAxCredentialExecution(first, reservation, { ...appPrepared.execution, task: prepared.execution.task }))
-      .rejects.toThrow("saved execution");
-    await bindAxCredentialExecution(first, reservation, appPrepared.execution);
-    for (const appServer of [appStarting, appRunning]) {
-      await checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
-        ...ready, revision: 3 + appServer.revision, credentialGuest: { ...bound, appServer },
-      } });
-    }
+    expect(appRunning).toMatchObject({ phase: "running", processId: process.processId });
+    expect(await startOrRecoverAxCredentialAppServer(launchAppServer)).toEqual(appRunning);
+    expect(startAppServer).toHaveBeenCalledTimes(1);
+    expect(writeLaunch).toHaveBeenCalledTimes(1);
+    expect(getAppServer.mock.calls).toEqual([[bound.task, process.processId, provision.signal]]);
     const syncCredential = vi.fn(async () => {});
     await expect(writeAxReservedCredential(first, reservation, syncCredential)).rejects.toThrow("confirmed execution exit");
     expect(syncCredential).not.toHaveBeenCalled();

@@ -20,7 +20,7 @@ import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./works
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
   completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime.ts";
-import { assertAxCredentialGuestTask } from "./credential-guest.ts";
+import { assertAxCredentialGuestActor, assertAxCredentialGuestTask } from "./credential-guest.ts";
 import { recoverClosedAxSessionHistory } from "./cleanup-recovery.ts";
 import { createAxSessionOutput } from "./output.ts";
 import { startOrRecoverAxSession } from "./execution.ts";
@@ -391,7 +391,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
                 where: { backend: "ax", taskId: task.id, attemptId: appServer.execution.executionId },
               });
               if (rows.length) {
-                await this.assertCredentialGuestActor(paired);
+                await assertAxCredentialGuestActor(paired, this.deps.substrate);
                 const { metadata } = await this.readRequest(appServer.execution, claim);
                 const key = axNativeCredentialKey("codex", metadata.injection?.credentialId);
                 if (rows.length !== 1 || rows[0]!.key !== key || metadata.agent !== "codex" ||
@@ -519,7 +519,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     const credentialGuest = checkpoint.credentialGuest;
     const appServer = credentialGuest?.appServer;
     if (!credentialGuest || !appServer || appServer.phase === "prepared" || appServer.phase === "exited") return checkpoint;
-    await this.assertCredentialGuestActor(credentialGuest);
+    await assertAxCredentialGuestActor(credentialGuest, this.deps.substrate);
     await ownedAxSessionRuntime(db, claim);
     let result = await readAxExecutionReceipt(guest, appServer.execution);
     if (!result && appServer.processId) {
@@ -540,14 +540,6 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     return readAxSessionCheckpoint(saved.checkpointJson);
   }
 
-  private async assertCredentialGuestActor(credentialGuest: NonNullable<AxSessionCheckpoint["credentialGuest"]>) {
-    const actor = await this.deps.substrate?.getActor(credentialGuest.task);
-    if (!actor || actor.metadata.uid !== credentialGuest.actorUid ||
-        actor.metadata.name !== credentialGuest.task.name || actor.metadata.atespace !== credentialGuest.task.atespace) {
-      throw new Error("AX Session credential app-server Actor is unconfirmed");
-    }
-  }
-
   private async retireCredentialGuest(
     claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
     checkpoint: AxSessionCheckpoint,
@@ -566,7 +558,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     const remote = await client.getTask(paired.task);
     if (remote) {
       assertAxCredentialGuestTask(remote, paired, checkpoint.sandboxWorkerOptIn);
-      await this.assertCredentialGuestActor(paired);
+      await assertAxCredentialGuestActor(paired, this.deps.substrate);
       await ownedClosedAxSessionRuntime(db, claim);
       await client.deleteTask(paired.task);
     }
@@ -718,7 +710,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     if (!source || !axSessionStoppedForCleanup(source) || !isDeepStrictEqual(source.execution, execution)) {
       throw new Error("AX Session history requires its stopped-writer proof");
     }
-    if (paired) await this.assertCredentialGuestActor(paired);
+    if (paired) await assertAxCredentialGuestActor(paired, this.deps.substrate);
     const sealed = await this.readRequest(execution, claim);
     const { metadata } = sealed;
     if (metadata.agent !== "codex" ||
