@@ -95,6 +95,17 @@ async function execute(requestPath, executionDirectory, expectedHash) {
       request.stdinMode !== undefined || request.stdinFile !== undefined || request.playwright !== undefined)) {
     throw new Error("Invalid AX isolated Codex app-server request");
   }
+  const { pairedSessionDeadline } = request;
+  if (pairedSessionDeadline !== undefined) {
+    const workspaceTerminal = /^session-agent-[a-f0-9]{64}$/.test(request.executionId) &&
+      directory === `/workspace/.ci-agent/executions/${request.executionId}` &&
+      request.env?.CI_AGENT_RUNNER_AGENT === "codex" && request.stdinMode === "interactive" && !request.playwright;
+    const remaining = pairedSessionDeadline - Date.now();
+    if (!expectedHash || (!isolatedAppServer && !workspaceTerminal) ||
+        !Number.isSafeInteger(pairedSessionDeadline) || remaining <= 0 || remaining > 0x7fffffff) {
+      throw new Error("Invalid AX paired Session deadline");
+    }
+  }
   // Hold the upstream URL only in this process: its input file is removed as
   // soon as it is read (or rejected), before any execution effect, so neither
   // the command nor a later process with the same UID can find it on disk.
@@ -209,6 +220,11 @@ async function execute(requestPath, executionDirectory, expectedHash) {
   const onInt = () => terminate("SIGINT");
   process.on("SIGTERM", onTerm);
   process.on("SIGINT", onInt);
+  const sessionExpiry = pairedSessionDeadline === undefined ? undefined : setTimeout(() => {
+    // Keep the wrapper alive to flush logs and seal the exact exit and history.
+    if (!interrupted && child.exitCode === null && child.signalCode === null) onTerm();
+  }, Math.max(0, pairedSessionDeadline - Date.now()));
+  sessionExpiry?.unref();
   const marker = path.join(directory, "stop-request");
   let stopDeadline;
   const checkStopRequest = () => {
@@ -265,6 +281,7 @@ async function execute(requestPath, executionDirectory, expectedHash) {
     }
     process.removeListener("SIGTERM", onTerm);
     process.removeListener("SIGINT", onInt);
+    clearTimeout(sessionExpiry);
     if (acceptsStopRequest) unwatchFile(marker, checkStopRequest);
     clearTimeout(stopDeadline);
     await proxy?.close();

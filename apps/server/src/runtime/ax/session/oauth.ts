@@ -66,6 +66,7 @@ interface Metadata {
   terminalHandoff?: string;
 }
 const META = "CI_AGENT_AX_SESSION_METADATA";
+const PAIRED_SESSION_SHUTDOWN_MS = 15_000;
 
 export type AxSessionStartupPhase = AxSessionWorkspacePhase | AxCredentialGuestStartupPhase | "credential_resolution" | "workspace" | "credential_preparation" |
   "history" | "app_server_image" | "credential_guest" | "paired_transport" | "upload" |
@@ -162,6 +163,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     let runOwner: string;
     let execution: AxExecution;
     let credentialExecution: AxExecution | undefined;
+    let pairedSessionDeadline: number | undefined;
     let closePairedTransport: (() => Promise<void>) | undefined;
     let pairedTransportConnected: Promise<void> | undefined;
     let metadata: Metadata;
@@ -240,6 +242,11 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         && (launch.command.executable === undefined || launch.command.executable === "codex")
         && await measure("app_server_image", () => axSessionNativeAppServerMode(guest, previous, startupSignal,
           !!this.deps.substrate && !!metadata.injection && ["oauth", "apiKey"].includes(metadata.nativeMethod)));
+      if (nativeMode === "paired") {
+        const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
+        pairedSessionDeadline = Math.min(session.expiresAt.getTime(), Date.parse(input.user.accessTokenExpiresAt));
+        if (!(pairedSessionDeadline > Date.now())) throw new Error("AX Session is closed or expired");
+      }
       const credentialAttempt = nativeMode === "paired" ? axSessionExecutionId(input.sessionId, input.user.id, "app-server") : agentId;
       const privateHome = `${axExecutionDirectory("/workspace", credentialAttempt)}/private`;
       const renewals = new Set<Promise<boolean>>();
@@ -324,7 +331,8 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         const upload = nativeMode === "paired" ? planAxRemoteCodexTerminal(workspace.taskRef, {
           executionId: agentId, workspace: workspace.workspacePath, executionRoot: "/workspace",
           projectPath: input.task.project.pathWithNamespace, sourceBranch: input.task.mergeRequest?.sourceBranch,
-          terminalHandoff: metadata.terminalHandoff!, ...(history.status === "resumed" ? { threadId: history.sessionId } : {}),
+          terminalHandoff: metadata.terminalHandoff!, pairedSessionDeadline,
+          ...(history.status === "resumed" ? { threadId: history.sessionId } : {}),
         }) : planAxInteractiveExecution(workspace.taskRef, {
           ...launch.command, agent: input.task.agent, workspace: workspace.workspacePath, executionRoot: "/workspace",
           ...(input.task.agent === "codex" ? { codexInteractiveFresh: history.status === "fresh",
@@ -351,11 +359,12 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         await measure("upload", () => uploadAxExecution(guest, upload, startupSignal));
         if (nativeMode === "paired") {
           const reservation = reservations.credential, companion = previous.credentialGuest;
-          if (!reservation || !companion) throw new Error("AX paired Session ownership is unavailable");
+          const deadline = pairedSessionDeadline;
+          if (!reservation || !companion || deadline === undefined) throw new Error("AX paired Session ownership is unavailable");
           const pair = await measure("paired_transport", () => this.startPairedTransport({ claim, route: companion.task, workspace: workspace.workspacePath,
             threadId: metadata.history?.sessionId, credentialExecutionId: credentialAttempt,
             launchInputs, configOverrides: launch.command.codexConfigOverrides, reservation,
-            oauthExpiresAt: input.user.accessTokenExpiresAt, signal: startupSignal, onPairedTransport }));
+            pairedSessionDeadline: deadline, signal: startupSignal, onPairedTransport }));
           credentialExecution = pair.execution;
           closePairedTransport = pair.close;
           pairedTransportConnected = pair.connected;
@@ -370,12 +379,15 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     const redactor = createSecretRedactor(sealed.secrets);
     startupSignal.throwIfAborted();
     const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
-    const timeoutMs = Math.floor(Math.min(session.expiresAt.getTime(), Date.parse(input.user.accessTokenExpiresAt)) - Date.now());
+    const deadline = Math.min(session.expiresAt.getTime(), Date.parse(input.user.accessTokenExpiresAt));
+    if (pairedSessionDeadline !== undefined && deadline !== pairedSessionDeadline) throw new Error("AX Session expiry changed during paired launch");
+    const timeoutMs = Math.floor(deadline - Date.now());
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX Session is closed or expired");
+    const shutdownMs = pairedSessionDeadline === undefined ? 0 : PAIRED_SESSION_SHUTDOWN_MS;
     const output = await measure("output_preparation", () => createAxSessionOutput({ guest, execution: credentialExecution ?? execution, agent: input.task.agent,
       secrets: sealed.secrets, readNativeFiles: (metadata.actualProvider ?? "default") === "default" }));
     const process = await measure("native_start", () => startOrRecoverAxSession({ ...identity, runOwner, db, guest,
-      timeoutMs, followTimeoutMs: timeoutMs,
+      timeoutMs: timeoutMs + shutdownMs, followTimeoutMs: timeoutMs + shutdownMs, inputDeadline: pairedSessionDeadline,
       persistOutput: true,
       output,
       ...(metadata.agent === "codex" ? { terminalResize: {
@@ -417,16 +429,15 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string };
     route: AxExecution["task"]; workspace: string; threadId?: string; credentialExecutionId: string;
     launchInputs: { env: Record<string, string>; privateFiles: AxPrivateFile[]; socksProxyUrl?: string };
-    configOverrides?: string[]; reservation: { key: string; token: string }; oauthExpiresAt: string; signal: AbortSignal;
+    configOverrides?: string[]; reservation: { key: string; token: string }; pairedSessionDeadline: number; signal: AbortSignal;
     onPairedTransport: (close: () => Promise<void>) => void;
   }) {
     const { db, guest, substrate, client } = this.deps;
     if (!substrate) throw new Error("AX paired Session requires its Actor reader");
-    const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.claim.sessionId } });
-    const timeoutMs = Math.floor(Math.min(session.expiresAt.getTime(), Date.parse(input.oauthExpiresAt)) - Date.now());
+    const timeoutMs = Math.floor(input.pairedSessionDeadline - Date.now());
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX Session is closed or expired");
     const lifecycle = new AbortController();
-    const signal = AbortSignal.any([input.signal, lifecycle.signal]);
+    const signal = AbortSignal.any([input.signal, lifecycle.signal, AbortSignal.timeout(timeoutMs)]);
     const options = { db, guest, substrate, claim: input.claim, timeoutMs, signal };
     const relays: Array<() => Promise<unknown>> = [];
     let closing: Promise<void> | undefined;
@@ -437,17 +448,22 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     input.onPairedTransport(close);
     const executor = await startAxCodexWorkspaceExecutorRelay({ ...options, workspace: input.workspace });
     relays.push(executor.close);
-    const server = await startOrRecoverAxCredentialAppServer({ ...options, client, launch: {
+    const server = await startOrRecoverAxCredentialAppServer({ ...options, client,
+      timeoutMs: input.pairedSessionDeadline - Date.now() + PAIRED_SESSION_SHUTDOWN_MS, launch: {
       reservation: input.reservation, upload: planAxCredentialCodexServer(input.route, { ...input.launchInputs,
         executionId: input.credentialExecutionId, executionRoot: "/workspace", workspace: input.workspace,
-        configOverrides: input.configOverrides }),
+        configOverrides: input.configOverrides, pairedSessionDeadline: input.pairedSessionDeadline }),
     } });
     const credential = await startAxCodexGuestRelay({ ...options, role: "app-server" });
     relays.push(credential.close);
     const terminal = await startAxCodexGuestRelay({ ...options, role: "workspace" });
     relays.push(terminal.close);
     const policy = createAxCodexSessionPolicy({ workspace: input.workspace, executorId: "remote", threadId: input.threadId,
-      assertOwner: async () => { signal.throwIfAborted(); await ownedAxSessionRuntime(db, input.claim, true); },
+      assertOwner: async () => {
+        signal.throwIfAborted();
+        await ownedAxSessionRuntime(db, input.claim, true);
+        if (Date.now() >= input.pairedSessionDeadline) throw new Error("AX Session is closed or expired");
+      },
       allowWorkspaceTrust: true, projectTrust: async () => undefined, requirements: async () => null,
     });
     const bridge = await startAxCodexSessionWebSocketBridge({ workspace: terminal.stream, credential: credential.stream, policy, signal });
@@ -611,7 +627,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     await ownedAxSessionRuntime(db, claim);
     let result = await readAxExecutionReceipt(guest, appServer.execution);
     if (!result && appServer.processId) {
-      const stopped = await guest.stopProcess(credentialGuest.task, appServer.processId, 15_000);
+      const stopped = await guest.stopProcess(credentialGuest.task, appServer.processId, PAIRED_SESSION_SHUTDOWN_MS);
       result = await readAxExecutionReceipt(guest, appServer.execution);
       if (!result || stopped.state !== "PROCESS_STATE_EXITED" || stopped.processId !== appServer.processId ||
           stopped.exitCode !== result.exitCode) {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -20,7 +21,7 @@ import type { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import type { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
-import { isAxReadFileNotFoundError, readAxExecutionReceipt } from "../../packages/runner/src/ax/execution.ts";
+import { isAxReadFileNotFoundError, readAxExecutionReceipt, type AxExecution } from "../../packages/runner/src/ax/execution.ts";
 import type { RunnerExecutionCheckpoint } from "../../packages/shared/src/types.ts";
 
 type Backend = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>;
@@ -244,6 +245,8 @@ export async function verifyHostedWebtty(input: {
   const sockets: ReturnType<typeof openSocket>[] = [];
   let opened: { id: string; gitlabUserId: number; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
+  let expiringExecutions: Array<{ execution: AxExecution; processId?: string }> = [];
+  const sealedExpiryResults = new Set<string>();
   const credentialOwners = new Map<string, NonNullable<NonNullable<ReturnType<typeof readAxSessionCheckpoint>["credentialGuest"]>["appServer"]>>();
   const credentialExits = new Set<string>();
   let wireBeforeInput: Partial<Record<(typeof wireCounters)[number], number>> | undefined;
@@ -357,6 +360,17 @@ export async function verifyHostedWebtty(input: {
     }
   };
   backend.worker.client.deleteTask = async (...args: Parameters<typeof deleteTask>) => {
+    for (const { execution, processId } of expiringExecutions) {
+      if (!processId || !isDeepStrictEqual(args[0], execution.task)) continue;
+      try {
+        const signal = AbortSignal.timeout(2_000);
+        const [native, result] = await Promise.all([getProcess(execution.task, processId, signal),
+          readAxExecutionReceipt(backend.worker.guest, execution, signal)]);
+        if (result && native.processId === processId && native.state === "PROCESS_STATE_EXITED" && result.exitCode === native.exitCode) {
+          sealedExpiryResults.add(execution.executionId);
+        }
+      } catch { /* Leave the proof missing without altering product cleanup. */ }
+    }
     const bound = expectedExit;
     if (bound && isDeepStrictEqual(args[0], bound.task)) {
       try {
@@ -659,6 +673,20 @@ export async function verifyHostedWebtty(input: {
     const expiring = attach(owner);
     const expiryProcess = await resize(expiring, 100, 33);
     assert.notEqual(expiryProcess.execution.executionId, after.execution.executionId);
+    expiringExecutions = [expiryProcess, expiryProcess.credential];
+    const deadline = (await db.agentSession.findUniqueOrThrow({ where: { id: row.id } })).expiresAt.getTime();
+    for (const { execution } of expiringExecutions) {
+      const parts: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of backend.worker.guest.readFile(execution.task, execution.requestPath, AbortSignal.timeout(3_000))) {
+        bytes += chunk.length;
+        assert(bytes <= 32 * 1024 * 1024, "Paired execution request exceeded its read limit");
+        parts.push(chunk);
+      }
+      const sealed = Buffer.concat(parts);
+      assert.equal(createHash("sha256").update(sealed).digest("hex"), execution.requestHash);
+      assert.equal(JSON.parse(sealed.toString()).pairedSessionDeadline, deadline);
+    }
     terminalInput = { processId: expiryProcess.processId, task: expiryProcess.execution.task };
     const resumedScreen = await until("resumed Codex screen", () => {
       if (showsTrust(expiring)) return "trust";
@@ -671,6 +699,7 @@ export async function verifyHostedWebtty(input: {
     cleanupState = undefined;
     stopReceipts.length = 0;
     expectedExit = { task: expiryProcess.execution.task, processId: expiryProcess.processId };
+    const beforeExpiryRequests = (await inspectModelWire()).webttyRequests;
     await until("production expiry audit", async () => {
       const events = await db.auditEvent.findMany({ where: { taskId, action: "session_close", source: "system", result: "expired" } });
       return events.some(event => {
@@ -678,11 +707,18 @@ export async function verifyHostedWebtty(input: {
         return detail?.sessionId === row.id && ["timer", "ax_heartbeat"].includes(detail.via);
       }) || undefined;
     }, 120_000);
+    const beforeExpiredInput = inputWrites.length;
+    expiring.send({ type: "input", data: "WEBTTY_FIXTURE_REQUEST_AFTER_EXPIRY\r" });
     // This fixture embeds createServerApp without the production index.ts scheduler.
     // Reconcile once after the original owner finishes or its durable claim lapses.
     await waitForReleasedClaim(row.id);
     expirySweep = await backend.sessions.reconcile();
     await requireCleanup(row.id);
+    assert.equal(inputWrites.length, beforeExpiredInput, "Expired terminal submitted input to the original Guest");
+    assert.equal((await inspectModelWire()).webttyRequests, beforeExpiryRequests, "Expired terminal submitted a model request");
+    assert.equal(sealedExpiryResults.size, 2, "Both original Guests must publish their matching sealed result before retirement");
+    assert(await db.axSessionHistoryArchive.findFirst({ where: { taskId, sourceSessionId: row.id,
+      executionId: expiryProcess.credential.execution.executionId } }), "Credential Guest retirement must preserve its history archive");
     const reconnect = attach(owner);
     assert.equal(await until("expired Session refuses reconnect", reconnect.closeCode), 4404);
     console.log("WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified");

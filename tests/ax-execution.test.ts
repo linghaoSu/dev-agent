@@ -67,8 +67,12 @@ it("seals a workspace-side Codex terminal with only the local relay and native t
   expect(Object.keys(request.env).sort()).toEqual(["CI_AGENT_RUNNER_AGENT", "GITLAB_PROJECT", "HOME"]);
   expect(request.files).toHaveLength(1);
   expect(upload.socksProxy).toBeUndefined();
+  expect(request.pairedSessionDeadline).toBeUndefined();
   const fresh = JSON.parse(planAxRemoteCodexTerminal(task, { ...input, threadId: undefined }).request);
   expect(fresh.command.join(" ")).not.toContain("resume");
+  const paired = JSON.parse(planAxRemoteCodexTerminal(task, { ...input, pairedSessionDeadline: 1_800_000_000_000 }).request);
+  expect(paired.pairedSessionDeadline).toBe(1_800_000_000_000);
+  expect(paired.command.join(" ")).toContain("exec script -qe");
 });
 
 it("seals credential files and the executor relay into the separate app-server request", () => {
@@ -84,7 +88,10 @@ it("seals credential files and the executor relay into the separate app-server r
   expect(request.env.CODEX_EXEC_SERVER_URL).toBe("ws://127.0.0.1:42020");
   expect(request.env.CODEX_HOME).toBe(`${upload.execution.directory}/private/.codex`);
   expect(request.stdinMode).toBeUndefined();
+  expect(request.pairedSessionDeadline).toBeUndefined();
   expect(request.files[0].path).toBe(".codex/auth.json");
+  const paired = JSON.parse(planAxCredentialCodexServer(task, { ...input, pairedSessionDeadline: 1_800_000_000_000 }).request);
+  expect(paired.pairedSessionDeadline).toBe(1_800_000_000_000);
   expect(() => planAxCredentialCodexServer(task, { ...input, workspace: "/workspace" })).toThrow("app-server scope");
 });
 
