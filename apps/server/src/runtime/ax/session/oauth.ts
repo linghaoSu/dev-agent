@@ -390,8 +390,8 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
           if (checkpoint.terminalPty?.resize?.phase === "pending") {
             if (!closed) throw new Error("AX Session terminal resize is unconfirmed; cleanup remains fenced");
             assertAxSessionSandbox(await client.getTask(checkpoint.execution.task), checkpoint, axSessionSandboxImages(this.deps.config));
-            const confirmed = await recoverAxSessionTerminalResize(guest, checkpoint.terminalPty);
-            // Without a receipt the intent stays pending (never replayed or guessed).
+            const confirmed = await recoverAxSessionTerminalResize(guest, checkpoint.terminalPty, { closedSession: true });
+            // Unless the resize succeeded, leave the intent pending without replaying it.
             // The closed Session proceeds to stop its agent; cleanup then deletes
             // the sandbox and the helper with it (assertAxSessionResizeCleanup).
             if (confirmed) {

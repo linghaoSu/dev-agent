@@ -812,7 +812,7 @@ describe("AX console Session OAuth routes", () => {
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
   });
 
-  it.each(["retained-start", "cleanup-error"])("reports pending durable cleanup instead of claiming successful close (%s)", async mode => {
+  it.each(["retained-start", "cleanup-error", "transport-error"])("reports pending durable cleanup instead of claiming successful close (%s)", async mode => {
     const f = await fixture();
     try {
       const id = (await f.post("open")).json().session.id;
@@ -826,7 +826,11 @@ describe("AX console Session OAuth routes", () => {
         expect(f.sessions.hasActiveProcess(f.task.id)).toBe(false);
       } else {
         await f.sessions.attach(f.task.id, user(), new Socket());
-        f.process.terminate.mockImplementationOnce(async () => { f.process.emit("cleanupError", new Error("synthetic cleanup failure")); f.process.emit("close"); });
+        f.process.terminate.mockImplementationOnce(async () => {
+          if (mode === "transport-error") throw new Error("synthetic stop transport failure");
+          f.process.emit("cleanupError", new Error("synthetic cleanup failure"));
+          f.process.emit("close");
+        });
       }
       const result = await f.post("close", { sessionId: id });
       expect(result.statusCode).toBe(409); expect(result.json().reason).toBe("cleanup_pending");
