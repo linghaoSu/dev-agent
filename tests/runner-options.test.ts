@@ -8,6 +8,7 @@ import {
   artifactCapabilitiesEnv,
   artifactSessionInjection,
   credentialContainerDir,
+  credentialDirEnvKey,
   credentialMounts,
   managedMountDestinations,
   runnerEnvForIssue,
@@ -493,20 +494,19 @@ describe("credential scope mounts", () => {
     ).toEqual(sharedMounts);
   });
 
-  it("keeps the four credential dir env vars without an injection", () => {
-    {
-      const config: AppConfig = { ...baseConfig };
-      for (const env of [
-        runnerEnvForMergeRequest(config),
-        runnerEnvForIssue(config),
-        runnerEnvForSession(config, { accessToken: "t", username: "u" }),
-        runnerEnvForTask({ id: "t1", project: { id: 1, pathWithNamespace: "g/p" } } as never, config),
-      ]) {
-        expect(env.CODEX_HOME).toBe(credentialContainerDir("codex", config));
-        expect(env.CLAUDE_CONFIG_DIR).toBe(credentialContainerDir("claude", config));
-        expect(env.OPENCODE_CONFIG_DIR).toBe(credentialContainerDir("opencode", config));
-        expect(env.CURSOR_CONFIG_DIR).toBe(credentialContainerDir("cursor", config));
-      }
+  it("omits credential directory variables without an injection", () => {
+    const config: AppConfig = { ...baseConfig };
+    const task = { id: "t1", project: { id: 1, pathWithNamespace: "g/p" } } as never;
+    for (const env of [
+      runnerEnvForMergeRequest(config),
+      runnerEnvForIssue(config),
+      runnerEnvForSession(config, { accessToken: "t", username: "u" }),
+      runnerEnvForTask(task, config),
+    ]) {
+      expect(env.CODEX_HOME).toBeUndefined();
+      expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+      expect(env.OPENCODE_CONFIG_DIR).toBeUndefined();
+      expect(env.CURSOR_CONFIG_DIR).toBeUndefined();
     }
   });
 
@@ -531,15 +531,7 @@ describe("credential scope mounts", () => {
       agent: "claude",
       method: "copilot",
     });
-    const baseline = runnerEnvForMergeRequest(config);
-    const {
-      CODEX_HOME: _codex,
-      CLAUDE_CONFIG_DIR: _claude,
-      OPENCODE_CONFIG_DIR: _opencode,
-      CURSOR_CONFIG_DIR: _cursor,
-      ...rest
-    } = baseline;
-    expect(env).toEqual(rest);
+    expect(env).toEqual(runnerEnvForMergeRequest(config));
   });
 
   it("mounts no deployment credentials for a runner without an injection", () => {
@@ -613,13 +605,12 @@ describe("credential scope mounts", () => {
       opencodeConfigDir: "/custom/opencode",
       cursorConfigDir: "/custom/cursor",
     };
-    const env = runnerEnvForMergeRequest(config);
-    expect(env.CODEX_HOME).toBe(credentialContainerDir("codex", config));
-    expect(env.CLAUDE_CONFIG_DIR).toBe(credentialContainerDir("claude", config));
-    expect(env.OPENCODE_CONFIG_DIR).toBe(credentialContainerDir("opencode", config));
-    expect(env.CURSOR_CONFIG_DIR).toBe(credentialContainerDir("cursor", config));
-    expect(runnerEnvForMergeRequest(baseConfig).CODEX_HOME)
-      .toBe(credentialContainerDir("codex", baseConfig));
+    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+      const env = runnerEnvForMergeRequest(config, {
+        credentialId: "selected", agent, method: "oauth", hostDir: "/host/credentials/selected",
+      });
+      expect(env[credentialDirEnvKey(agent)]).toBe(credentialContainerDir(agent, config));
+    }
     expect(credentialContainerDir("codex", baseConfig)).toBe("/run/secrets/codex-home");
     expect(credentialContainerDir("claude", baseConfig)).toBe("/run/secrets/claude");
     expect(credentialContainerDir("opencode", baseConfig)).toBe("/run/secrets/opencode");
