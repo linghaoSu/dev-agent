@@ -382,6 +382,8 @@ export async function createServerApp({
       key: credentialEncryptionKey,
       getTask: (id) => store.getTask(id),
       authenticateUserId: (gitlabUserId) => userAuth.authenticateUserId(gitlabUserId),
+      sessionGrantLive: (grant) => sessions.isAxGitCredentialGrantLive(grant),
+      hasDeveloperAccess: (user, projectId) => userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS),
       hasWriteScope,
       ...(actorTokenFeed ? { onTokenServed: (gitlabUserId: number, token: string) => actorTokenFeed.publish(gitlabUserId, token) } : {}),
     });

@@ -9,6 +9,7 @@ import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AppConfig } from "../../../config.ts";
+import type { SessionGitCredentialGrant } from "../../../git-credential-grant.ts";
 import type { TaskStore } from "../../../store.ts";
 import type { CredentialDelivery } from "../../../credential-delivery.ts";
 import type { CredentialInjection } from "../../../credential-injection.ts";
@@ -92,6 +93,18 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
     delivery: Pick<CredentialDelivery, "revoke">;
   }) {}
+
+  async isGitCredentialGrantLive(grant: SessionGitCredentialGrant): Promise<boolean> {
+    const { db } = this.deps;
+    const now = await databaseClock(db);
+    const runtime = await db.axSessionRuntime.findFirst({ where: {
+      sessionId: grant.sessionId, gitlabUserId: grant.gitlabUserId, runClaimUntil: { gt: now },
+      session: { taskId: grant.taskId, gitlabUserId: grant.gitlabUserId, status: "OPEN", expiresAt: { gt: now } },
+    }, select: { checkpointJson: true } });
+    if (!runtime) return false;
+    const saved = readAxSessionCheckpoint(runtime.checkpointJson);
+    return saved.phase === "running" && saved.execution.executionId === axSessionExecutionId(grant.sessionId, grant.gitlabUserId, "agent");
+  }
 
   async readTerminalSize(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined> {
     const session = await this.deps.db.agentSession.findUnique({

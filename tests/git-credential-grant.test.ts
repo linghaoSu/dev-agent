@@ -15,7 +15,9 @@ import {
   GIT_CREDENTIAL_URL_ENV,
   gitCredentialEnv,
   issueGitCredentialGrant,
+  issueSessionGitCredentialGrant,
   readGitCredentialGrant,
+  type SessionGitCredentialGrant,
 } from "../apps/server/src/git-credential-grant.ts";
 import { registerGitCredentialRoute } from "../apps/server/src/http/git-credential.ts";
 
@@ -80,6 +82,8 @@ describe("git credential route", () => {
     loggerUnavailable?: boolean;
     onResponseClose?: () => void;
     onTokenServed?: () => void;
+    sessionGrantLive?: (grant: SessionGitCredentialGrant) => Promise<boolean>;
+    hasDeveloperAccess?: (user: ActorWriteAuthUser, projectId: number) => Promise<boolean>;
   } = {}) {
     const redemptions: Record<string, unknown>[] = [];
     const app = Fastify({
@@ -123,19 +127,55 @@ describe("git credential route", () => {
         return options.authenticate ? options.authenticate() : user();
       },
       hasWriteScope: (candidate) => candidate.scopes.includes("write_repository") || candidate.scopes.includes("api"),
+      sessionGrantLive: options.sessionGrantLive,
+      hasDeveloperAccess: options.hasDeveloperAccess,
       now: () => now,
     });
     await app.ready();
-    const get = (grant?: string) => app.inject({
+    const get = (grant?: string, repository?: string) => app.inject({
       method: "GET",
       url: GIT_CREDENTIAL_PATH,
-      headers: grant ? { authorization: `Bearer ${grant}` } : {},
+      headers: { ...(grant ? { authorization: `Bearer ${grant}` } : {}), ...(repository ? { "x-ci-agent-git-repository": repository } : {}) },
     });
     return { app, get, calls, served, redemptions };
   }
 
   const grantFor = (gitlabUserId = 2017, taskId = "task-1", runOwner = "owner-a") =>
     issueGitCredentialGrant({ taskId, gitlabUserId, runOwner, now }, key);
+
+  it("redeems an exact signed-in Session grant against current owner, repo and membership", async () => {
+    const task = { ...runningFix, status: "COMPLETED", project: { id: 123, pathWithNamespace: "org/review" } } as Task;
+    const identity = { taskId: task.id, sessionId: "session-a", gitlabUserId: 2017, projectId: 123, repositories: ["org/review"] };
+    const grant = issueSessionGitCredentialGrant({ ...identity, expiresAt: new Date(now.getTime() + 60_000).toISOString() }, key);
+    let live = true;
+    let developer = true;
+    let authenticatedUser = user();
+    const { app, get, calls } = await setup({ task, authenticate: async () => authenticatedUser,
+      sessionGrantLive: async claim => { expect(claim).toEqual(identity); return live; },
+      hasDeveloperAccess: async (actor, projectId) => {
+        expect(actor.id).toBe(identity.gitlabUserId);
+        expect(projectId).toBe(identity.projectId);
+        return developer;
+      },
+    });
+    try {
+      expect((await get(grant)).statusCode).toBe(403);
+      expect((await get(grant, "org/different")).statusCode).toBe(403);
+      expect(calls).toEqual([]);
+      expect((await get(grant, "org/review")).body).toBe("current-oauth-token");
+      authenticatedUser = user({ accessToken: "rotated-oauth-token" });
+      expect((await get(grant, "org/review")).body).toBe("rotated-oauth-token");
+      developer = false;
+      expect((await get(grant, "org/review")).statusCode).toBe(403);
+      developer = true;
+      authenticatedUser = user({ id: 401 });
+      expect((await get(grant, "org/review")).statusCode).toBe(403);
+      live = false;
+      expect((await get(grant, "org/review")).statusCode).toBe(403);
+    } finally {
+      await app.close();
+    }
+  });
 
   it("returns the actor's current token for a running write task", async () => {
     const { app, get, calls, served, redemptions } = await setup();

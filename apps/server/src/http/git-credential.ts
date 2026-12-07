@@ -3,7 +3,8 @@ import type { FastifyInstance } from "fastify";
 import type { Task } from "@ci-agent/shared";
 
 import type { ActorWriteAuthUser } from "../actor-identity.ts";
-import { GIT_CREDENTIAL_PATH, readGitCredentialGrant } from "../git-credential-grant.ts";
+import { GIT_CREDENTIAL_PATH, readGitCredentialGrant, readSessionGitCredentialGrant, sessionGitRepositories,
+  type SessionGitCredentialGrant } from "../git-credential-grant.ts";
 import { triggerTraits } from "../trigger-traits.ts";
 
 export interface GitCredentialRouteInput {
@@ -12,6 +13,8 @@ export interface GitCredentialRouteInput {
   getTask(id: string): Promise<Task | undefined>;
   authenticateUserId(gitlabUserId: number): Promise<ActorWriteAuthUser | undefined>;
   hasWriteScope(user: Pick<ActorWriteAuthUser, "scopes">): boolean;
+  sessionGrantLive?(grant: SessionGitCredentialGrant): Promise<boolean>;
+  hasDeveloperAccess?(user: ActorWriteAuthUser, projectId: number): Promise<boolean>;
   /** Called with every served token before the response is sent (see ActorTokenFeed). */
   onTokenServed?(gitlabUserId: number, token: string): void;
   now?: () => Date;
@@ -37,20 +40,29 @@ export function registerGitCredentialRoute(fastify: FastifyInstance, input: GitC
     reply.header("cache-control", "no-store");
     const header = request.headers.authorization;
     const candidate = typeof header === "string" && header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : undefined;
-    const grant = readGitCredentialGrant(candidate, key, input.now?.() ?? new Date());
-    if (!grant) return reply.code(401).send({ error: "Invalid git credential grant" });
     const now = () => input.now?.() ?? new Date();
+    const sessionGrant = readSessionGitCredentialGrant(candidate, key, now());
+    const taskGrant = sessionGrant ? undefined : readGitCredentialGrant(candidate, key, now());
+    const grant = sessionGrant ?? taskGrant;
+    if (!grant) return reply.code(401).send({ error: "Invalid git credential grant" });
     // Re-checked after the GitLab round trip too: the run can end or be
     // reclaimed by another worker while authenticateUserId refreshes.
     const grantStillLive = async (): Promise<boolean> => {
       const task = await input.getTask(grant.taskId);
+      if (sessionGrant) {
+        const repo = request.headers["x-ci-agent-git-repository"];
+        const current = task ? sessionGitRepositories(task) : [];
+        return Boolean(task?.project.id === sessionGrant.projectId && typeof repo === "string" &&
+          sessionGrant.repositories.includes(repo) && current.length === sessionGrant.repositories.length &&
+          current.every(path => sessionGrant.repositories.includes(path)) && await input.sessionGrantLive?.(sessionGrant));
+      }
       const actor = task ? task.approvalActor ?? task.triggerActor : undefined;
       return Boolean(
-        task &&
+        task && taskGrant &&
         task.status === "RUNNING" &&
         triggerTraits(task.trigger).pushesFromContainer &&
         actor?.gitlabUserId === grant.gitlabUserId &&
-        task.runOwner === grant.runOwner &&
+        task.runOwner === taskGrant.runOwner &&
         (!task.runClaimUntil || new Date(task.runClaimUntil).getTime() > now().getTime()),
       );
     };
@@ -63,7 +75,8 @@ export function registerGitCredentialRoute(fastify: FastifyInstance, input: GitC
     } catch {
       return reply.code(503).send({ error: "GitLab authentication is temporarily unavailable" });
     }
-    if (!user || !input.hasWriteScope(user)) {
+    if (!user || !input.hasWriteScope(user) || (sessionGrant &&
+        (user.id !== sessionGrant.gitlabUserId || !await input.hasDeveloperAccess?.(user, sessionGrant.projectId)))) {
       return reply.code(403).send({ error: "Actor GitLab authorization is unavailable" });
     }
     if (!(await grantStillLive())) {
