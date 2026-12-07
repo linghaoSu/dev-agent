@@ -62,11 +62,9 @@ describe("codexHistoryDirForTask", () => {
     expect(codexHistoryDirForTask(enforce, taskWithCredential("../escape"))).toBeUndefined();
   });
 
-  it("keeps the global CODEX_HOME for a retained MR container, which stays fully mounted", () => {
-    // MR 审查/修复任务跑在留存容器里，enforce 下仍三目录全挂，rollout 落在全局
-    // CODEX_HOME；按 credentialId 去读会让任务详情的 subagent 线程恒空。
-    const task = { ...taskWithCredential("cred-a"), containerId: "ci-agent-mr-1" } as unknown as Task;
-    expect(codexHistoryDirForTask(enforce, task)).toBe("/srv/codex-home");
+  it("uses the scoped history for a retained MR container with recorded attribution", () => {
+    const task = { ...taskWithCredential("cred-a"), containerId: "ci-agent-mr-1" };
+    expect(codexHistoryDirForTask(enforce, task)).toBe("/srv/credentials/cred-a");
   });
 });
 
