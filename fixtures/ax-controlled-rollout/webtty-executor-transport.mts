@@ -35,6 +35,13 @@ if (side === "listener") {
   const listener = createServer(socket => { listener.close(); attach(socket); });
   input.once("close", () => listener.close());
   listener.listen(0, "127.0.0.1", () => process.stdout.write("ready " + listener.address().port + "\n"));
+} else if (side === "app-client") {
+  const socket = connect(49219, "127.0.0.1");
+  socket.once("connect", () => {
+    process.stdout.write("ready connected\n");
+    attach(socket);
+  });
+  socket.once("error", () => { process.exitCode = 1; input.close(); });
 } else {
   const cwd = mkdtempSync("/tmp/ax-workspace-relay-");
   writeFileSync(cwd + "/executor-proof", "FIXTURE_COMMAND_RAN_IN_WORKSPACE", { mode: 0o600 });
@@ -77,7 +84,9 @@ const appServerClient = String.raw`
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const [port, executorCwd] = process.argv.slice(1);
@@ -148,29 +157,39 @@ await new Promise((resolve, reject) => {
 });
 const modelBase = "http://127.0.0.1:" + modelServer.address().port + "/v1";
 const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
-const child = spawn(executables.codex.path, ["app-server", "--stdio", "--disable", "multi_agent",
+const child = spawn(executables.codex.path, ["app-server", "--listen", "ws://127.0.0.1:49219", "--disable", "multi_agent",
   "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
   "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false",
   "-c", 'model_providers.fixture.name="Fixture"', "-c", 'model_providers.fixture.base_url="' + modelBase + '"',
   "-c", 'model_providers.fixture.wire_api="responses"', "-c", 'model_providers.fixture.env_key="CODEX_API_KEY"'], {
   cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace", CODEX_API_KEY: "fixture",
     CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:" + port },
-  stdio: ["pipe", "pipe", "ignore"],
+  stdio: "ignore",
 });
-const lines = createInterface({ input: child.stdout });
 const closed = new Promise(resolve => child.once("close", resolve));
-let timeout;
+let client, timeout, resumableThreadId;
 try {
+  const deadline = performance.now() + 5000;
+  while (!client && child.exitCode === null && performance.now() < deadline) {
+    const candidate = new WebSocket("ws://127.0.0.1:49219");
+    const connected = await new Promise(resolve => {
+      candidate.addEventListener("open", () => resolve(true), { once: true });
+      candidate.addEventListener("error", () => resolve(false), { once: true });
+    });
+    if (connected) client = candidate;
+    else await sleep(80);
+  }
+  if (!client) throw new Error("fixture app-server did not open its loopback listener");
   let reachedExecutor = false;
   const completedTurn = await new Promise(resolve => {
     timeout = setTimeout(() => resolve(false), 28_000);
     child.once("error", () => resolve(false));
     child.once("close", () => resolve(false));
-    child.stdin.once("error", () => resolve(false));
-    const send = frame => child.stdin.write(JSON.stringify(frame) + "\n");
-    lines.on("line", line => {
+    client.addEventListener("close", () => resolve(false), { once: true });
+    const send = frame => client.send(JSON.stringify(frame));
+    client.addEventListener("message", event => {
       let frame;
-      try { frame = JSON.parse(line); } catch { return; }
+      try { frame = JSON.parse(event.data); } catch { return; }
       if (frame.id === 1 && frame.result) {
         send({ method: "initialized" });
         send({ id: 2, method: "environment/info", params: { environmentId: "remote" } });
@@ -179,13 +198,13 @@ try {
         reachedExecutor = frame.result?.cwd === pathToFileURL(executorCwd).href;
         if (!reachedExecutor) { resolve(false); return; }
         send({ id: 3, method: "thread/start", params: { cwd: executorCwd, model: modelName, modelProvider: "fixture",
-          approvalPolicy: "never", sandbox: "danger-full-access", ephemeral: true,
+          approvalPolicy: "never", sandbox: "danger-full-access",
           environments: [{ environmentId: "remote", cwd: executorCwd }] } });
       }
       if (frame.id === 3) {
-        const threadId = frame.result?.thread?.id;
-        if (!threadId) { resolve(false); return; }
-        send({ id: 4, method: "turn/start", params: { threadId,
+        resumableThreadId = frame.result?.thread?.id;
+        if (!resumableThreadId) { resolve(false); return; }
+        send({ id: 4, method: "turn/start", params: { threadId: resumableThreadId,
           input: [{ type: "text", text: "Verify the isolated workspace.", text_elements: [] }] } });
       }
       if (frame.id === 4 && frame.error) resolve(false);
@@ -195,9 +214,16 @@ try {
       params: { clientInfo: { name: "ax-boundary-fixture", version: "1" }, capabilities: { experimentalApi: true } } });
   });
   console.log(JSON.stringify({ reachedExecutor, completedTurn, toolResultReceived, toolOutputConfirmed, toolFailure }));
+  if (completedTurn && toolOutputConfirmed && /^[a-f0-9-]{36}$/.test(resumableThreadId ?? "")) {
+    const input = createInterface({ input: process.stdin });
+    const finish = Promise.race([once(input, "line"), once(input, "close"), closed]);
+    console.log("ready " + resumableThreadId);
+    await finish;
+    input.close();
+  }
 } finally {
   clearTimeout(timeout);
-  lines.close();
+  client?.close();
   child.kill("SIGKILL");
   await closed;
   modelServer.closeAllConnections();
@@ -205,14 +231,59 @@ try {
 }
 `;
 
+// The actual remote CLI runs under a blank home in the workspace Guest.
+const remoteTerminal = String.raw`
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
+
+const [port, threadId, cwd] = process.argv.slice(1);
+const home = mkdtempSync("/tmp/ax-remote-terminal-");
+const codexHome = home + "/.codex";
+mkdirSync(codexHome, { mode: 0o700 });
+const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const command = [executables.codex.path, "--remote", "ws://127.0.0.1:" + port, "--no-alt-screen",
+  "resume", threadId, "--include-non-interactive", "-C", cwd].map(quote).join(" ");
+const child = spawn("script", ["-qefc", "stty cols 120 rows 40; exec " + command, "/dev/null"], {
+  cwd, stdio: ["pipe", "pipe", "ignore"],
+  env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, CODEX_HOME: codexHome, TERM: "xterm-256color" },
+});
+let rendered = false;
+let output = "";
+const timer = setTimeout(() => child.kill("SIGTERM"), 20_000);
+try {
+  await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+    child.stdout.on("data", chunk => {
+      output = (output + chunk).slice(-8192);
+      if (!rendered && stripVTControlCharacters(output).includes("FIXTURE_VERIFIED_WORKSPACE")) {
+        rendered = true;
+        child.stdin.write("\x03");
+        child.stdin.end();
+        const stop = setTimeout(() => child.kill("SIGTERM"), 500);
+        stop.unref();
+      }
+    });
+  });
+  console.log(JSON.stringify({ rendered }));
+  if (!rendered) process.exitCode = 1;
+} finally {
+  clearTimeout(timer);
+  child.kill("SIGTERM");
+  rmSync(home, { recursive: true, force: true });
+}
+`;
+
 export async function verifyNativeExecutorTransport(guest: Guest, credential: AxTaskRef, workspace: AxTaskRef) {
   assert.equal(credential.atespace, "ax-controlled-rollout");
   assert.equal(workspace.atespace, credential.atespace);
   assert.notEqual(workspace.name, credential.name);
-  const signal = AbortSignal.timeout(55_000);
+  const signal = AbortSignal.timeout(85_000);
   const start = (ref: AxTaskRef, side: string) => guest.startProcess(ref, {
     command: ["/usr/local/bin/node", "--input-type=module", "-e", socketRelay, side],
-    cwd: "/workspace", stdin: true, timeoutMs: 60_000,
+    cwd: "/workspace", stdin: true, timeoutMs: 85_000,
   }, signal);
   const sender = await start(credential, "listener");
   try {
@@ -224,7 +295,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
         const iterator = lines[Symbol.asyncIterator]();
         let received = 0;
         const followed = guest.followProcess(source, sourceId, {
-          timeoutMs: 60_000, signal,
+          timeoutMs: 85_000, signal,
           onOutput(stream, chunk) {
             if (stream !== "stdout") return;
             received += chunk.length;
@@ -249,26 +320,65 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
       assert(!listener.done && !executor.done, "fixture relay exited before readiness");
       assert.match(listener.value, /^ready [0-9]{1,5}$/);
       assert.match(executor.value, /^ready \/tmp\/ax-workspace-relay-[A-Za-z0-9]+$/);
-      const exchange = Promise.all([fromCredential.transfer(), fromExecutor.transfer()]);
-      void exchange.catch(() => undefined);
+      void Promise.all([fromCredential.transfer(), fromExecutor.transfer()]).catch(() => undefined);
       const probe = await guest.startProcess(credential, {
         command: ["/usr/local/bin/node", "--input-type=module", "-e", appServerClient,
           listener.value.slice(6), executor.value.slice(6)],
-        cwd: "/workspace", timeoutMs: 35_000,
+        cwd: "/workspace", stdin: true, timeoutMs: 75_000,
       }, signal);
-      const chunks: Buffer[] = [];
-      const completion = guest.followProcess(credential, probe.processId, {
-        timeoutMs: 40_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
-      });
-      const result = await Promise.race([
-        completion,
-        exchange.then(() => completion),
-      ]);
-      assert.equal(result.process.exitCode, 0);
-      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), {
-        reachedExecutor: true, completedTurn: true, toolResultReceived: true, toolOutputConfirmed: true, toolFailure: null,
-      });
-      console.log("WebTTY distinct Guest transport: native model turn received the proof read by a tool in the workspace Guest");
+      try {
+        const output = new PassThrough();
+        const lines = createInterface({ input: output })[Symbol.asyncIterator]();
+        const completion = guest.followProcess(credential, probe.processId, {
+          timeoutMs: 80_000, signal, onOutput(name, chunk) { if (name === "stdout") output.write(chunk); },
+        });
+        void completion.then(() => output.end(), () => output.end());
+        const proof = await lines.next();
+        assert(!proof.done, "fixture app-server exited before its model receipt");
+        assert.deepEqual(JSON.parse(proof.value), {
+          reachedExecutor: true, completedTurn: true, toolResultReceived: true, toolOutputConfirmed: true, toolFailure: null,
+        });
+        console.log("WebTTY distinct Guest transport: native model turn received the proof read by a tool in the workspace Guest");
+        const ready = await lines.next();
+        assert(!ready.done, "fixture app-server did not expose a resumable thread");
+        assert.match(ready.value, /^ready [a-f0-9-]{36}$/);
+
+        const terminalRelay = await start(workspace, "listener");
+        try {
+          const appRelay = await start(credential, "app-client");
+          try {
+            const fromTerminal = connect(workspace, terminalRelay.processId, credential, appRelay.processId);
+            const fromApp = connect(credential, appRelay.processId, workspace, terminalRelay.processId);
+            const [terminalListener, appConnector] = await Promise.all([fromTerminal.first, fromApp.first]);
+            assert(!terminalListener.done && !appConnector.done, "fixture terminal relay exited before readiness");
+            assert.match(terminalListener.value, /^ready [0-9]{1,5}$/);
+            assert.equal(appConnector.value, "ready connected");
+            const traffic = Promise.all([fromTerminal.transfer(), fromApp.transfer()]);
+            void traffic.catch(() => undefined);
+            const terminal = await guest.startProcess(workspace, {
+              command: ["/usr/local/bin/node", "--input-type=module", "-e", remoteTerminal,
+                terminalListener.value.slice(6), ready.value.slice(6), executor.value.slice(6)],
+              cwd: "/workspace", timeoutMs: 25_000,
+            }, signal);
+            const chunks: Buffer[] = [];
+            const finished = guest.followProcess(workspace, terminal.processId, {
+              timeoutMs: 28_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
+            });
+            const result = await Promise.race([finished, traffic.then(() => finished)]);
+            assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { rendered: true });
+            assert.equal(result.process.exitCode, 0);
+            console.log("WebTTY distinct Guest terminal: native TUI rendered the completed turn from the credential Guest");
+          } finally {
+            await guest.stopProcess(credential, appRelay.processId);
+          }
+        } finally {
+          await guest.stopProcess(workspace, terminalRelay.processId);
+        }
+        await guest.writeProcessInput(credential, probe.processId, "done\n", { signal });
+        assert.equal((await completion).process.exitCode, 0);
+      } finally {
+        await guest.stopProcess(credential, probe.processId);
+      }
     } finally {
       await guest.stopProcess(workspace, receiver.processId);
     }
