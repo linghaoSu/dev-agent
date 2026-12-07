@@ -36,6 +36,7 @@ import {
   type Task,
   type TaskRunPreference,
 } from "@ci-agent/shared";
+import { claudeReviewMessages } from "./agents/claude/review-transcript.ts";
 import { autoFixFromTaskPayload, type AutoFixPayloadSummary } from "./auto-fix-payload.ts";
 import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 import { credentialAttributionNoteLine } from "./credential-attribution.ts";
@@ -1753,25 +1754,9 @@ export function reviewTranscriptOutcome(transcript: AgentTranscriptItem[], revie
   message?: string;
   extraction: ReviewExtraction;
 } {
-  let message: string | undefined;
-  let beforeWakeup: string | undefined;
-  let precedingResult: string | undefined;
-  for (const item of transcript) {
-    if (item.kind === "assistant") {
-      message = item.message;
-      precedingResult = beforeWakeup;
-    } else if (reviewContext) {
-      const command = claudeCommandStart(item);
-      if (command?.wakeup_source === "loop_wakeup") {
-        if (beforeWakeup === undefined ||
-            (message !== undefined && extractReviewCommentsFromMessageWithDiagnostics(message, true).funnel.candidateBlocks > 0)) {
-          beforeWakeup = message;
-        }
-      } else if (command) {
-        beforeWakeup = undefined;
-      }
-    }
-  }
+  const { message, precedingResult } = reviewContext
+    ? claudeReviewMessages(transcript, message => extractReviewCommentsFromMessageWithDiagnostics(message, true).funnel.candidateBlocks > 0)
+    : { message: finalAssistantMessage(transcript), precedingResult: undefined };
   if (message === undefined) {
     return { extraction: { comments: [], funnel: { candidateBlocks: 0, parsedBlocks: 0, extractedComments: 0 } } };
   }
@@ -1784,13 +1769,6 @@ export function reviewTranscriptOutcome(transcript: AgentTranscriptItem[], revie
   if (precedingResult === undefined || extraction.funnel.candidateBlocks > 0) return current;
   const prior = extractReviewCommentsFromMessageWithDiagnostics(precedingResult, true);
   return prior.funnel.candidateBlocks > 0 ? { message: precedingResult, extraction: prior } : current;
-}
-
-function claudeCommandStart(item: AgentTranscriptItem): { wakeup_source?: string } | undefined {
-  if (item.kind !== "raw" || item.reason !== "unknown_event" || !item.message.includes("command_lifecycle")) return;
-  // Unknown event frames reached this point only after the transcript parsed their JSON.
-  const event = JSON.parse(item.message) as { type?: string; state?: string; wakeup_source?: string } | null;
-  if (event?.type === "command_lifecycle" && event.state === "started") return event;
 }
 
 export function extractReviewCommentsFromMessage(message: string): ReviewComment[] {
