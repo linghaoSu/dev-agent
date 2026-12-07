@@ -45,6 +45,12 @@ Keep the exact image digest and the test task's outcome in the deployment record
 
 ## Project reference preparation
 
+Set `AX_SUBSTRATE_ADDRESS` to the read-only Substrate endpoint that the server
+uses to verify the Actor and its template. Set the matching
+`AX_SUBSTRATE_AUTHORITY`, `AX_SUBSTRATE_CA_FILE`, and
+`AX_SUBSTRATE_TOKEN_FILE` when the endpoint requires them. Project reference
+preparation works with `TASK_CONTROL_ENABLED` off.
+
 After verifying the read-only reference mount and the authenticated preparer
 route in the target runtime, place `ax-project-reference.json` and the preparer
 client certificate files under `/opt/fe-agent/secrets/ax` on a stock Compose host.

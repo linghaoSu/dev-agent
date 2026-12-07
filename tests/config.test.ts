@@ -316,6 +316,33 @@ describe("server config", () => {
     expect(() => loadConfig({ ...env, AX_SUBSTRATE_ADDRESS: "" })).toThrow("AX_SUBSTRATE_ADDRESS");
   });
 
+  it.each([
+    { RUNNER_BACKEND: "ax" },
+    { RUNNER_BACKEND: "docker", RUNNER_AX_PROJECTS: "123" },
+  ])("loads the AX project reference reader without task control for $RUNNER_BACKEND", route => {
+    const config = loadConfig({
+      ...route,
+      DATABASE_URL: "postgres://localhost/db",
+      AX_ADDRESS: "ax:8080",
+      AX_GUEST_ADDRESS: "router:8080",
+      AX_GUEST_UNAUTHENTICATED: "isolated-network",
+      AX_ATESPACE: "ci-agent",
+      AX_RUNNER_IMAGE: "ax-runner:test",
+      AX_SUBSTRATE_ADDRESS: "substrate:443",
+      AX_SUBSTRATE_AUTHORITY: "substrate.example",
+      AX_SUBSTRATE_CA_FILE: "/run/secrets/ax/ca.pem",
+      AX_SUBSTRATE_TOKEN_FILE: "/run/secrets/ax/reader-token",
+    });
+    expect(config.taskControl).toBeUndefined();
+    expect(config.ax).toMatchObject({
+      substrateAddress: "substrate:443",
+      substrateAuthority: "substrate.example",
+      substrateCaFile: "/run/secrets/ax/ca.pem",
+      substrateTokenFile: "/run/secrets/ax/reader-token",
+      substrateInsecure: false,
+    });
+  });
+
   it("requires durable AX routes and uses its explicit image and resource budget", () => {
     const env = { RUNNER_BACKEND: "ax", TASK_STORE: "prisma", DATABASE_URL: "postgres://localhost/db",
       AX_ADDRESS: "ax:8080", AX_GUEST_ADDRESS: "router:8080", AX_GUEST_UNAUTHENTICATED: "isolated-network", AX_ATESPACE: "ci-agent", AX_RUNNER_IMAGE: "ax-runner:test" };

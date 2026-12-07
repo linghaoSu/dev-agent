@@ -879,6 +879,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   const ax = runnerBackend === "ax" ? parseAxConfig(env, "RUNNER_BACKEND=ax")
     : axProjects.length > 0 ? parseAxConfig(env, "RUNNER_AX_PROJECTS") : undefined;
+  const substrateAddress = env.AX_SUBSTRATE_ADDRESS?.trim();
   const taskControlEnabled = parseBooleanWithDefault(env.TASK_CONTROL_ENABLED, false);
   let taskControl: AppConfig["taskControl"];
   if (taskControlEnabled) {
@@ -892,22 +893,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!codexModel || Buffer.byteLength(codexModel) > 256 || /[\x00-\x1f\x7f]/.test(codexModel)) {
       throw new Error("TASK_CONTROL_CODEX_MODEL is required for controlled native Codex tasks");
     }
-    const substrateAddress = env.AX_SUBSTRATE_ADDRESS?.trim();
-    if (!substrateAddress || !/^[A-Za-z0-9_.:-]+:\d{1,5}$/.test(substrateAddress)) {
+    if (!substrateAddress) {
       throw new Error("AX_SUBSTRATE_ADDRESS is required for controlled sandbox verification");
     }
-    ax!.substrateAddress = substrateAddress;
     ax!.backendStopEnabled = parseBooleanWithDefault(env.AX_BACKEND_STOP_ENABLED, false);
-    ax!.substrateInsecure = parseBoolean(env.AX_SUBSTRATE_INSECURE);
+    taskControl = { codexModel };
+  }
+  if (ax && substrateAddress) {
+    if (!/^[A-Za-z0-9_.:-]+:\d{1,5}$/.test(substrateAddress)) {
+      throw new Error("AX_SUBSTRATE_ADDRESS must specify a host and port");
+    }
+    ax.substrateAddress = substrateAddress;
+    ax.substrateInsecure = parseBoolean(env.AX_SUBSTRATE_INSECURE);
     for (const [field, variable] of [["substrateCaFile", "AX_SUBSTRATE_CA_FILE"], ["substrateTokenFile", "AX_SUBSTRATE_TOKEN_FILE"]] as const) {
       const filename = env[variable]?.trim();
       if (filename && (!path.isAbsolute(filename) || filename.includes("\0"))) throw new Error(`${variable} must be an absolute file path`);
-      if (filename) ax![field] = filename;
+      if (filename) ax[field] = filename;
     }
     const authority = env.AX_SUBSTRATE_AUTHORITY?.trim();
     if (authority && !/^[A-Za-z0-9_.-]+$/.test(authority)) throw new Error("AX_SUBSTRATE_AUTHORITY must be a hostname");
-    if (authority) ax!.substrateAuthority = authority;
-    taskControl = { codexModel };
+    if (authority) ax.substrateAuthority = authority;
   }
   return {
     port: Number(env.PORT ?? 8787),
