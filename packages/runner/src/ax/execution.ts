@@ -217,7 +217,6 @@ export async function prepareAxInteractiveExecution(
     executionId: string; executionRoot: string; projectPath: string; sourceBranch?: string;
     env?: Record<string, string>; privateFiles?: AxPrivateFile[]; socksProxyUrl?: string;
     terminalHandoff?: string;
-    codexSessionServer?: true;
   },
   signal?: AbortSignal,
 ): Promise<AxExecution> {
@@ -273,16 +272,10 @@ function planAxTerminal(task: AxTaskRef, input: Parameters<typeof prepareAxInter
   const directory = axExecutionDirectory(input.executionRoot, input.executionId);
   const repository = path.posix.resolve(input.workspace);
   if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
-  const withCodexServer = input.codexSessionServer === true;
-  if (withCodexServer && input.agent !== "codex") throw new Error("AX native Session server requires Codex");
-  const remoteTerminal = withCodexServer || relayUrl !== undefined;
+  const remoteTerminal = relayUrl !== undefined;
   const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: !remoteTerminal });
   const nativeArgs = remoteTerminal ? nativeCommand.slice(1).filter(arg => arg !== "--yolo") : [];
-  const remoteCommand = relayUrl !== undefined ? [nativeCommand[0]!, "--remote", relayUrl, ...nativeArgs] : withCodexServer
-    ? ["/bin/sh", "-c", 'executable="$1"; shift; exec "$executable" --remote "$CI_AGENT_AX_CODEX_SOCKET" "$@"',
-      // A remote resume rejects permission overrides on the TUI. The app-server owns them.
-      "ax-codex-connect", nativeCommand[0]!, ...nativeArgs]
-    : nativeCommand;
+  const remoteCommand = relayUrl !== undefined ? [nativeCommand[0]!, "--remote", relayUrl, ...nativeArgs] : nativeCommand;
   const privateHome = path.posix.join(directory, "private");
   const privateFiles = [...(input.privateFiles ?? [])];
   let launchCommand = remoteCommand;
@@ -301,11 +294,8 @@ function planAxTerminal(task: AxTaskRef, input: Parameters<typeof prepareAxInter
   // Let the paired wrapper deliver TERM directly to the managed PTY owner.
   if (pairedSessionDeadline !== undefined) terminalLauncher[2] = `exec ${terminalLauncher[2]}`;
   const terminalCommand = withAxNodeGypCache(terminalLauncher, privateHome);
-  const command = withCodexServer
-    ? ["node", "/opt/ci-agent/ax-codex-session-server.mjs", JSON.stringify(input.codexConfigOverrides ?? []), ...terminalCommand]
-    : terminalCommand;
   return planAxExecution(task, {
-    executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, command,
+    executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, command: terminalCommand,
     stdinMode: "interactive", privateFiles, pairedSessionDeadline,
     ...(input.socksProxyUrl !== undefined ? { socksProxyUrl: input.socksProxyUrl } : {}),
     env: { GITLAB_PROJECT: input.projectPath,

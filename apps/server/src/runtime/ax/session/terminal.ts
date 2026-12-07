@@ -15,9 +15,9 @@ const digest = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{
 const APP_SERVER_MODULE = "/opt/ci-agent/ax-codex-session-server.mjs";
 const EXECUTOR_RELAY_MODULE = "/opt/ci-agent/ax-codex-session-relay.mjs";
 
-/** Older pinned images keep the embedded Codex launch and cannot opt into this protocol. */
-export async function axSessionNativeAppServerMode(guest: AxGuestClient, checkpoint: AxSessionCheckpoint,
-  signal: AbortSignal, pairAvailable: boolean): Promise<false | "single" | "paired"> {
+/** Both pinned helpers are required for the separated Codex launch. */
+export async function supportsAxSessionPairedAppServer(guest: AxGuestClient, checkpoint: AxSessionCheckpoint,
+  signal: AbortSignal): Promise<boolean> {
   if (!checkpoint.sandboxImage?.includes("@sha256:")) return false;
   const task = checkpoint.execution.task;
   const readImageFile = async (filename: string) => {
@@ -34,17 +34,16 @@ export async function axSessionNativeAppServerMode(guest: AxGuestClient, checkpo
   try { raw = await readImageFile(MANIFEST); }
   catch (error) { if (isAxReadFileNotFoundError(error)) return false; throw error; }
   const manifest = JSON.parse(raw.toString("utf8"));
-  if (manifest.sessionAppServer === undefined) return false;
+  if (manifest.sessionAppServer === undefined || manifest.sessionExecutorRelay === undefined) return false;
   if (manifest.version !== 1 || manifest.backend !== "ax" || !digest(manifest.sessionAppServer)
       || createHash("sha256").update(await readImageFile(APP_SERVER_MODULE)).digest("hex") !== manifest.sessionAppServer) {
     throw new Error("AX Codex Session app-server image does not match its pin");
   }
-  if (!pairAvailable || manifest.sessionExecutorRelay === undefined) return "single";
   if (!digest(manifest.sessionExecutorRelay) ||
       createHash("sha256").update(await readImageFile(EXECUTOR_RELAY_MODULE)).digest("hex") !== manifest.sessionExecutorRelay) {
     throw new Error("AX Codex Session executor relay image does not match its pin");
   }
-  return "paired";
+  return true;
 }
 
 type Pins = { moduleHash: string; sttyHash: string; nodeHash: string; nativeHash: string; nativePath: string };

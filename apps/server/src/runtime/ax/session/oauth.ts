@@ -27,7 +27,7 @@ import { startAxCodexSessionWebSocketBridge } from "./codex-session-websocket.ts
 import { recoverClosedAxSessionHistory } from "./cleanup-recovery.ts";
 import { createAxSessionOutput } from "./output.ts";
 import { startOrRecoverAxSession } from "./execution.ts";
-import { axSessionNativeAppServerMode, recoverAxSessionTerminalResize } from "./terminal.ts";
+import { recoverAxSessionTerminalResize, supportsAxSessionPairedAppServer } from "./terminal.ts";
 import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "../credentials/ax-credential-files.ts";
 import { databaseClock } from "../../../prisma-store.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey,
@@ -238,16 +238,16 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       const claim = { ...identity, runOwner };
       await this.assertProxyToken(input.task.id, identity, metadata.proxyTokenHash, metadata.injection?.credentialId);
       let previous = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
-      const nativeMode = metadata.agent === "codex" && metadata.actualProvider === "default"
+      const usePaired = this.deps.substrate !== undefined && metadata.agent === "codex" && metadata.actualProvider === "default"
+        && metadata.injection !== undefined && ["oauth", "apiKey"].includes(metadata.nativeMethod)
         && (launch.command.executable === undefined || launch.command.executable === "codex")
-        && await measure("app_server_image", () => axSessionNativeAppServerMode(guest, previous, startupSignal,
-          !!this.deps.substrate && !!metadata.injection && ["oauth", "apiKey"].includes(metadata.nativeMethod)));
-      if (nativeMode === "paired") {
+        && await measure("app_server_image", () => supportsAxSessionPairedAppServer(guest, previous, startupSignal));
+      if (usePaired) {
         const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
         pairedSessionDeadline = Math.min(session.expiresAt.getTime(), Date.parse(input.user.accessTokenExpiresAt));
         if (!(pairedSessionDeadline > Date.now())) throw new Error("AX Session is closed or expired");
       }
-      const credentialAttempt = nativeMode === "paired" ? axSessionExecutionId(input.sessionId, input.user.id, "app-server") : agentId;
+      const credentialAttempt = usePaired ? axSessionExecutionId(input.sessionId, input.user.id, "app-server") : agentId;
       const privateHome = `${axExecutionDirectory("/workspace", credentialAttempt)}/private`;
       const renewals = new Set<Promise<boolean>>();
       const heartbeat = setInterval(() => {
@@ -262,7 +262,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       heartbeat.unref();
       try {
         const substrate = this.deps.substrate;
-        if (nativeMode === "paired" && substrate) {
+        if (usePaired && substrate) {
           previous = await measure("credential_guest", () => prepareAxCredentialGuest({ db, claim, client, substrate,
             image: previous.sandboxImage!, resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs, signal: startupSignal, measure }));
         }
@@ -294,7 +294,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         }
         const env = { ...launch.env };
         for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[key];
-        if (nativeMode === "paired") delete env.GITLAB_TOKEN;
+        if (usePaired) delete env.GITLAB_TOKEN;
         Object.assign(env, { XDG_CONFIG_HOME: `${privateHome}/.config`, XDG_DATA_HOME: `${privateHome}/.local/share` }, auth.env);
         const currentSecrets = [...axHistorySecrets({ env, files: auth.privateFiles.map(file => ({ content: Buffer.from(file.content).toString("base64") })) }),
           ...(auth.socksProxyUrl !== undefined ? [auth.socksProxyUrl] : [])];
@@ -328,7 +328,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         const launchInputs = { env: { ...env, [META]: JSON.stringify(metadata) },
           privateFiles: [...auth.privateFiles, ...history.files],
           ...(auth.socksProxyUrl !== undefined ? { socksProxyUrl: auth.socksProxyUrl } : {}) };
-        const upload = nativeMode === "paired" ? planAxRemoteCodexTerminal(workspace.taskRef, {
+        const upload = usePaired ? planAxRemoteCodexTerminal(workspace.taskRef, {
           executionId: agentId, workspace: workspace.workspacePath, executionRoot: "/workspace",
           projectPath: input.task.project.pathWithNamespace, sourceBranch: input.task.mergeRequest?.sourceBranch,
           terminalHandoff: metadata.terminalHandoff!, pairedSessionDeadline,
@@ -338,7 +338,6 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           ...(input.task.agent === "codex" ? { codexInteractiveFresh: history.status === "fresh",
             ...(history.status === "resumed" ? { codexResumeSessionId: history.sessionId } : {}) } : {}),
           ...(metadata.terminalHandoff ? { terminalHandoff: metadata.terminalHandoff } : {}),
-          ...(nativeMode === "single" ? { codexSessionServer: true } : {}),
           executionId: agentId, projectPath: input.task.project.pathWithNamespace,
           sourceBranch: input.task.mergeRequest?.sourceBranch,
           ...launchInputs,
@@ -350,14 +349,14 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           ...(Object.hasOwn(previous, "sandboxWorkerOptIn") ? { sandboxWorkerOptIn: previous.sandboxWorkerOptIn } : {}),
           ...(previous.credentialGuest ? { credentialGuest: previous.credentialGuest } : {}),
         } });
-        if (reservations.credential && nativeMode !== "paired") await bindAxCredentialExecution(db, reservations.credential, execution);
+        if (reservations.credential && !usePaired) await bindAxCredentialExecution(db, reservations.credential, execution);
         if (reservations.writer) await bindAxCredentialExecution(db, reservations.writer, execution);
         if (input.task.agent === "codex") await store.addLog(input.task.id, "system", history.status === "resumed"
           ? "AX Session 已校验并接续当前任务的 Codex 历史"
           : `AX Session 新建 Codex 会话，未继承历史：${history.reason}`);
         startupSignal.throwIfAborted();
         await measure("upload", () => uploadAxExecution(guest, upload, startupSignal));
-        if (nativeMode === "paired") {
+        if (usePaired) {
           const reservation = reservations.credential, companion = previous.credentialGuest;
           const deadline = pairedSessionDeadline;
           if (!reservation || !companion || deadline === undefined) throw new Error("AX paired Session ownership is unavailable");
