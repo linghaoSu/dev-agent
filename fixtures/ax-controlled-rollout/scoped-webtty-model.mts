@@ -21,7 +21,8 @@ export function scopedWebttyModel() {
     }
     assert.equal(url.origin, COPILOT_API_BASE);
     assert(auth === `Bearer ${bearer}`, "Fixture received a different upstream Copilot bearer");
-    if (url.pathname === "/models") return Response.json({ data: copilotModelsForAgent("codex").map(id => ({ id })) });
+    if (url.pathname === "/models") return Response.json({ data: copilotModelsForAgent("codex")
+      .map(id => ({ id, supported_endpoints: ["/responses"] })) });
     assert(["/responses", "/v1/responses"].includes(url.pathname) && init?.method === "POST");
     const text = await new Response(init.body).text();
     const decoded = JSON.parse(text);

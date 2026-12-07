@@ -1243,6 +1243,7 @@ integration("AX Session durable ownership", () => {
     await mkdir(credentialHome, { recursive: true });
     await writeFile(path.join(credentialHome, "auth.json"), JSON.stringify(original), { mode: 0o600 });
     const config = ownCredentialSetup({ runnerBackend: "ax", codexHome: home, credentialsRoot, credentialsRootHost: credentialsRoot,
+      publicBaseUrl: "https://ci-agent.example.com",
       gitlabUrl: "https://gitlab.example.com", gitlabToken: "bot-token-never-project", botUsername: "bot", defaultBranch: "main",
       agentGitUserName: "bot", agentGitUserEmail: "bot@example.com",
       gitlabUserTokenEncryptionKey: randomBytes(32).toString("base64"),
