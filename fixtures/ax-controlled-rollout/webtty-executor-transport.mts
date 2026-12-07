@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
+import type { AxTaskRef } from "../../packages/runner/src/ax/client.ts";
+import type { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";
+
+type Guest = Pick<AxGuestClient, "startProcess" | "followProcess" | "writeProcessInput" | "stopProcess">;
+
+// The fixture only relays between two private loopback sockets. No Guest
+// receives a cluster route or an address supplied by a repository.
+const socketRelay = String.raw`
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const side = process.argv[1];
+const input = createInterface({ input: process.stdin });
+input.pause();
+function attach(socket) {
+  socket.on("data", chunk => process.stdout.write("data " + chunk.toString("base64") + "\n"));
+  socket.on("end", () => process.stdout.write("end\n"));
+  socket.on("error", () => { process.exitCode = 1; input.close(); });
+  input.on("line", line => {
+    if (line === "end") socket.end();
+    else if (line.startsWith("data ")) socket.write(Buffer.from(line.slice(5), "base64"));
+    else socket.destroy(new Error("invalid relay frame"));
+  });
+  input.once("close", () => socket.destroy());
+  input.resume();
+}
+
+if (side === "listener") {
+  const listener = createServer(socket => { listener.close(); attach(socket); });
+  input.once("close", () => listener.close());
+  listener.listen(0, "127.0.0.1", () => process.stdout.write("ready " + listener.address().port + "\n"));
+} else {
+  const cwd = mkdtempSync("/tmp/ax-workspace-relay-");
+  const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
+  const port = 49218;
+  const child = spawn(executables.codex.path, ["exec-server", "--listen", "ws://127.0.0.1:" + port], {
+    cwd, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: cwd, CODEX_HOME: cwd }, stdio: "ignore",
+  });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  child.once("error", () => { process.exitCode = 1; input.close(); });
+  const stop = () => child.kill("SIGTERM");
+  process.on("SIGTERM", stop);
+  input.once("close", stop);
+  try {
+    const deadline = performance.now() + 5000;
+    let socket;
+    while (!socket && child.exitCode === null && performance.now() < deadline) {
+      const candidate = connect(port, "127.0.0.1");
+      socket = await new Promise(resolve => {
+        candidate.once("connect", () => resolve(candidate));
+        candidate.once("error", () => { candidate.destroy(); resolve(undefined); });
+      });
+      if (!socket) await sleep(80);
+    }
+    if (!socket) throw new Error("fixture executor loopback was unavailable");
+    process.stdout.write("ready " + cwd + "\n");
+    attach(socket);
+    await closed;
+  } finally {
+    input.close();
+    process.off("SIGTERM", stop);
+    stop();
+    await closed;
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+`;
+
+const appServerClient = String.raw`
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+const [port, executorCwd] = process.argv.slice(1);
+const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
+const child = spawn(executables.codex.path, ["app-server", "--stdio", "--disable", "multi_agent",
+  "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
+  "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false"], {
+  cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace",
+    CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:" + port },
+  stdio: ["pipe", "pipe", "ignore"],
+});
+const lines = createInterface({ input: child.stdout });
+const closed = new Promise(resolve => child.once("close", resolve));
+let timeout;
+try {
+  const reachedExecutor = await new Promise(resolve => {
+    timeout = setTimeout(() => resolve(false), 15000);
+    child.once("error", () => resolve(false));
+    child.once("close", () => resolve(false));
+    child.stdin.once("error", () => resolve(false));
+    const send = frame => child.stdin.write(JSON.stringify(frame) + "\n");
+    lines.on("line", line => {
+      let frame;
+      try { frame = JSON.parse(line); } catch { return; }
+      if (frame.id === 1 && frame.result) {
+        send({ method: "initialized" });
+        send({ id: 2, method: "environment/info", params: { environmentId: "remote" } });
+      }
+      if (frame.id === 2) resolve(frame.result?.cwd === pathToFileURL(executorCwd).href);
+    });
+    send({ id: 1, method: "initialize",
+      params: { clientInfo: { name: "ax-boundary-fixture", version: "1" }, capabilities: { experimentalApi: true } } });
+  });
+  console.log(JSON.stringify({ reachedExecutor }));
+} finally {
+  clearTimeout(timeout);
+  lines.close();
+  child.kill("SIGKILL");
+  await closed;
+}
+`;
+
+export async function verifyNativeExecutorTransport(guest: Guest, credential: AxTaskRef, workspace: AxTaskRef) {
+  assert.equal(credential.atespace, "ax-controlled-rollout");
+  assert.equal(workspace.atespace, credential.atespace);
+  assert.notEqual(workspace.name, credential.name);
+  const signal = AbortSignal.timeout(35_000);
+  const start = (ref: AxTaskRef, side: string) => guest.startProcess(ref, {
+    command: ["/usr/local/bin/node", "--input-type=module", "-e", socketRelay, side],
+    cwd: "/workspace", stdin: true, timeoutMs: 40_000,
+  }, signal);
+  const sender = await start(credential, "listener");
+  try {
+    const receiver = await start(workspace, "executor");
+    try {
+      const connect = (source: AxTaskRef, sourceId: string, target: AxTaskRef, targetId: string) => {
+        const output = new PassThrough();
+        const lines = createInterface({ input: output });
+        const iterator = lines[Symbol.asyncIterator]();
+        let received = 0;
+        const followed = guest.followProcess(source, sourceId, {
+          timeoutMs: 40_000, signal,
+          onOutput(stream, chunk) {
+            if (stream !== "stdout") return;
+            received += chunk.length;
+            if (received > 512 * 1024) throw new Error("too many fixture relay bytes");
+            output.write(chunk);
+          },
+        });
+        void followed.then(() => output.end(), () => output.end());
+        const first = iterator.next();
+        return { first, async transfer() {
+          for (;;) {
+            const line = await iterator.next();
+            if (line.done) return;
+            assert.match(line.value, /^(?:data [A-Za-z0-9+/=]+|end)$/);
+            await guest.writeProcessInput(target, targetId, line.value + "\n", { signal });
+          }
+        } };
+      };
+      const fromCredential = connect(credential, sender.processId, workspace, receiver.processId);
+      const fromExecutor = connect(workspace, receiver.processId, credential, sender.processId);
+      const [listener, executor] = await Promise.all([fromCredential.first, fromExecutor.first]);
+      assert(!listener.done && !executor.done, "fixture relay exited before readiness");
+      assert.match(listener.value, /^ready [0-9]{1,5}$/);
+      assert.match(executor.value, /^ready \/tmp\/ax-workspace-relay-[A-Za-z0-9]+$/);
+      const exchange = Promise.all([fromCredential.transfer(), fromExecutor.transfer()]);
+      void exchange.catch(() => undefined);
+      const probe = await guest.startProcess(credential, {
+        command: ["/usr/local/bin/node", "--input-type=module", "-e", appServerClient,
+          listener.value.slice(6), executor.value.slice(6)],
+        cwd: "/workspace", timeoutMs: 20_000,
+      }, signal);
+      const chunks: Buffer[] = [];
+      const completion = guest.followProcess(credential, probe.processId, {
+        timeoutMs: 25_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
+      });
+      const result = await Promise.race([
+        completion,
+        exchange.then(() => completion),
+      ]);
+      assert.equal(result.process.exitCode, 0);
+      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { reachedExecutor: true });
+      console.log("WebTTY distinct Guest transport: native app-server reached the native executor through sealed loopback relays");
+    } finally {
+      await guest.stopProcess(workspace, receiver.processId);
+    }
+  } finally {
+    await guest.stopProcess(credential, sender.processId);
+  }
+}

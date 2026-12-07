@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
+import { verifyNativeExecutorTransport } from "./webtty-executor-transport.mts";
 
 type WorkerRuntime = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>["worker"];
 
@@ -279,6 +280,7 @@ export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntim
     assert.equal(observed.process.exitCode, 0);
     assert.deepEqual(JSON.parse(Buffer.concat(executorOutput).toString()), { isolatedExecutorCannotRead: true });
     console.log("WebTTY distinct Guest boundary: credential-side read succeeded and native workspace command could not read");
+    await verifyNativeExecutorTransport(runtime.guest, task, executor);
   } finally {
     try {
       await runtime.client.deleteTask(executor);
