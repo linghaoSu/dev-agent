@@ -18,6 +18,11 @@ on:
       - "packages/runner/src/docker-runner.ts"
       - "packages/runner/src/commands.ts"
       - "packages/runner/src/agents/**"
+      - "packages/shared/src/agent-transcript.ts"
+      - "packages/shared/src/agents/opencode-transcript.ts"
+      - "packages/shared/src/ansi.ts"
+      - "packages/shared/src/review-payload.ts"
+      - "packages/shared/src/terminal-logs.ts"
   workflow_dispatch:
 
 permissions:
@@ -92,6 +97,8 @@ jobs:
           COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs
           COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
           COPY fixtures/ax-native-codegraph/guest.mjs fixtures/ax-native-codegraph/launches.json tests/helpers/codex-responses-fixture.mjs /fixture/
+          COPY packages/shared/src/agent-transcript.ts packages/shared/src/ansi.ts packages/shared/src/review-payload.ts packages/shared/src/terminal-logs.ts /fixture/shared/
+          COPY packages/shared/src/agents/opencode-transcript.ts /fixture/shared/agents/opencode-transcript.ts
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
           docker push "$image"
@@ -106,7 +113,7 @@ jobs:
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           [[ -z "$(docker ps -aq --filter "name=^/$container$")" ]]
           printf 'DOCKER_CODEGRAPH_FIXTURE_SHA=%s\n' "$sha" >> "$GITHUB_ENV"
-          printf 'Docker verified CodeGraph at %s and removed the fixture container\n' "$sha"
+          printf 'Docker verified CodeGraph and the OpenCode review artifact at %s and removed the fixture container\n' "$sha"
       - name: Verify native MCP tool calls and Actor removal
         working-directory: substrate
         run: |

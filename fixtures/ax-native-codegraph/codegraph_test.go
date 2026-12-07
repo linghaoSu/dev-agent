@@ -20,15 +20,16 @@ import (
 )
 
 type codegraphReceipt struct {
-	Preserved   bool `json:"preserved"`
-	Mode        string
-	SHA         string
-	Requests    int
-	Discovered  bool
-	Advertised  bool
-	Called      bool
-	SourceProof bool
-	ExitCode    int
+	Preserved      bool `json:"preserved"`
+	Mode           string
+	SHA            string
+	Requests       int
+	Discovered     bool
+	Advertised     bool
+	Called         bool
+	SourceProof    bool
+	ExitCode       int
+	ArtifactParsed bool `json:"artifactParsed"`
 }
 
 func TestAXNativeCodeGraph(t *testing.T) {
@@ -196,13 +197,16 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			!agent.Called || !agent.SourceProof || agent.Requests != 2 || agent.ExitCode != 0 {
 			t.Fatalf("%s proof did not bind the same source revision and tool: %+v", mode, agent)
 		}
+		if mode == "opencode" && !agent.ArtifactParsed {
+			t.Fatal("OpenCode's completed AX execution did not produce the expected parsed review artifact")
+		}
 	}
 	verifyAgent("opencode", openCodeRef)
 	removeActor(openCodeRef)
 	claudeRef, _, _ := startActor("claude")
 	verifyAgent("claude", claudeRef)
 	removeActor(claudeRef)
-	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore opencode=verified claude=verified discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
+	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore opencode=verified opencode_artifact=parsed claude=verified discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
 		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), on.Discovered)
 }
 
