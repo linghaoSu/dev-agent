@@ -255,9 +255,11 @@ integration("AX Session durable ownership", () => {
     expect(await first.axSessionRuntime.count()).toBe(1);
   });
 
-  async function unconfirmedResizeFixture() {
+  async function unconfirmedResizeFixture(exactAgent = false) {
     const f = await fixture(), image = `fixture/runner@sha256:${"a".repeat(64)}`;
-    const prepared: AxSessionCheckpoint = { ...f.prepared, sandboxImage: image };
+    const prepared: AxSessionCheckpoint = { ...f.prepared, sandboxImage: image, ...(exactAgent ? {
+      execution: { ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, f.identity.gitlabUserId, "agent") },
+    } : {}) };
     const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!, owner = { ...f.identity, runOwner: row.runOwner };
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: { ...prepared, phase: "starting", revision: 1 } });
     let cp: AxSessionCheckpoint = { ...prepared, phase: "running", processId: "pty-session-process", revision: 2 };
@@ -362,6 +364,37 @@ integration("AX Session durable ownership", () => {
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: exited });
     await expect(completeAxSessionCleanup(first, { ...owner, checkpoint: exited })).rejects.toThrow("cleanup remains fenced");
     expect(await first.axSessionRuntime.count()).toBe(1);
+  });
+
+  it("preserves a closed AX Session's pending resize without Guest reads during an incomplete strict stop", async () => {
+    const { f, image, owner, cp } = await unconfirmedResizeFixture(true);
+    const exited = { ...cp, revision: cp.revision + 1, phase: "exited" as const, exitCode: 9 };
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: exited });
+    await f.store.closeSession(f.task.id);
+    await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
+    const g = guestFixture(exited);
+    const read = vi.spyOn(g.guest, "readFile");
+    const getTask = vi.fn(async () => ({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: cp.execution.task,
+      spec: { image, command: ["sleep", "infinity"], debug: true },
+      status: { phase: "Terminating", strictStop: { completed: false, identity: {
+        operationId: "00000000-0000-4000-8000-000000000001", actorUid: "11111111-1111-4111-8111-111111111111",
+        workerUid: "22222222-2222-4222-8222-222222222222", workerPodUid: "33333333-3333-4333-8333-333333333333",
+        actorTemplateUid: "44444444-4444-4444-8444-444444444444",
+      } } },
+    }));
+    const deleteTask = vi.fn();
+    const service = new AxOAuthSessions({ db: first, store: f.store, guest: g.guest,
+      client: { getTask, deleteTask } as unknown as AxClient, config: { ax: { image } } as AppConfig, delivery: copilotDelivery(f.store) });
+
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(getTask).toHaveBeenCalledOnce();
+    expect(getTask).toHaveBeenCalledWith(cp.execution.task);
+    expect(read).not.toHaveBeenCalled();
+    expect(g.start).not.toHaveBeenCalled();
+    expect(g.stop).not.toHaveBeenCalled();
+    expect(deleteTask).not.toHaveBeenCalled();
+    const saved = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+    expect(readAxSessionCheckpoint(saved.checkpointJson)).toEqual(exited);
   });
 
   it.each(["missing receipt", "failed helper"] as const)(
@@ -2285,6 +2318,54 @@ integration("AX Session durable ownership", () => {
     expect((await h.f.store.getSession(h.f.task.id))?.status).toBe("CLOSED");
     expect(await first.axSessionRuntime.count()).toBe(0);
     expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
+  it.each(["incomplete strict stop", "failed Control read"] as const)("retains a closed Claude Copilot Session without routing to Guest: %s", async scenario => {
+    const h = await oauthHarness("copilot", true, "claude");
+    const proxy = createProxyTaskTokenService(h.f.store);
+    const issued = await proxy.issue({ taskId: h.f.task.id, credentialId: "user-provider", session: {
+      id: h.f.session.id, gitlabUserId: 7, accessTokenExpiresAt: h.input.user.accessTokenExpiresAt } });
+    const started = await h.service.start({ ...h.input, resolveLaunch: async () => ({
+      env: { GITLAB_TOKEN: h.input.user.accessToken, ANTHROPIC_AUTH_TOKEN: issued.token },
+      nativeMethod: "unknown", actualProvider: "copilot", proxyTokenHash: issued.tokenHash,
+      injection: { agent: "claude", credentialId: "user-provider", method: "copilot" }, command: {},
+    }) });
+    processes.push(started.process);
+    await h.f.store.closeSession(h.f.task.id);
+    await first.axSessionRuntime.update({ where: { sessionId: h.f.session.id }, data: { runClaimUntil: new Date(0) } });
+    const checkpoint = await h.saved();
+    expect(checkpoint.phase).toBe("running");
+    const reservations = await first.axCredentialReservation.findMany({ where: { taskId: h.f.task.id } });
+    expect(reservations).toHaveLength(1);
+    const token = await h.f.store.getProxyTaskToken(issued.tokenHash);
+    const native = await h.client.getTask(checkpoint.execution.task);
+    expect(native).toBeDefined();
+    const getNative = vi.mocked(h.client.getTask).mockClear();
+    if (scenario === "failed Control read") {
+      getNative.mockRejectedValueOnce(new Error("AX Control unavailable"));
+    } else {
+      getNative.mockResolvedValueOnce({ ...native!, status: {
+        ...native!.status, phase: "Terminating", strictStop: { completed: false, identity: {
+          operationId: "abc-1234-def-12345678-g1234567", actorUid: "11111111-1111-4111-8111-111111111111",
+          workerUid: "22222222-2222-4222-8222-222222222222", workerPodUid: "33333333-3333-4333-8333-333333333333",
+          actorTemplateUid: "44444444-4444-4444-8444-444444444444",
+        } },
+      } });
+    }
+    const read = vi.spyOn(h.guest, "readFile");
+    const readProcess = vi.mocked(h.guest.getProcess).mockClear();
+
+    expect(await h.service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(h.client.getTask).toHaveBeenCalledOnce();
+    expect(h.client.getTask).toHaveBeenCalledWith(checkpoint.execution.task);
+    expect(read).not.toHaveBeenCalled();
+    expect(readProcess).not.toHaveBeenCalled();
+    expect(h.guest.stopProcess).not.toHaveBeenCalled();
+    expect(h.client.deleteTask).not.toHaveBeenCalled();
+    expect(await h.saved()).toEqual(checkpoint);
+    expect((await h.f.store.getSession(h.f.task.id))?.status).toBe("CLOSED");
+    expect(await first.axCredentialReservation.findMany({ where: { taskId: h.f.task.id } })).toEqual(reservations);
+    expect(await h.f.store.getProxyTaskToken(issued.tokenHash)).toEqual(token);
   });
 
   it.each(["wrong exit identity", "deletion reply lost"] as const)(

@@ -92,7 +92,7 @@ export function hasControlledAxRolloutRoute(
     matchesAxProject(task.project, axProjects);
 }
 
-function matchesAxProject(project: Task["project"], axProjects: readonly string[]): boolean {
+export function matchesAxProject(project: Task["project"], axProjects: readonly string[]): boolean {
   return axProjects.includes(String(project.id)) || axProjects.includes(project.pathWithNamespace);
 }
 

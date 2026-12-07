@@ -1381,9 +1381,9 @@ describe("Worker", () => {
     expect((await store.getTask(task.id))?.status).toBe("BLOCKED_AUTH");
   });
 
-  it("keeps native auth checks for a Copilot Provider launch", async () => {
+  it.each(["claude", "codex"] as const)("uses the launch-specific auth check for Copilot %s", async (agent) => {
     const store = new InMemoryStore();
-    const task = await store.createTask(createStatusInput());
+    const task = await store.createTask({ ...createStatusInput(), agent });
     await seedEnforceCredential(store, { method: "copilot" });
     const runner = {
       checkAuth: vi.fn(async () => 1),
@@ -1397,9 +1397,15 @@ describe("Worker", () => {
 
     await worker.processTask(task.id);
 
-    expect(runner.checkAuth).toHaveBeenCalledOnce();
-    expect(runner.executePrompt).not.toHaveBeenCalled();
-    expect((await store.getTask(task.id))?.status).toBe("BLOCKED_AUTH");
+    if (agent === "claude") {
+      expect(runner.checkAuth).toHaveBeenCalledOnce();
+      expect(runner.executePrompt).not.toHaveBeenCalled();
+      expect((await store.getTask(task.id))?.status).toBe("BLOCKED_AUTH");
+    } else {
+      expect(runner.checkAuth).not.toHaveBeenCalled();
+      expect(runner.executePrompt).toHaveBeenCalledOnce();
+      expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
+    }
   });
 
   it("mounts only the task agent's credential dir under enforce, not the default agent's", async () => {
@@ -2110,7 +2116,7 @@ describe("Worker", () => {
     });
     await seedEnforceCredential(store, { method: "copilot" });
     const boundCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModelsForCredential").mockResolvedValue({
-      models: [{ id: "bound-model" }], fetchedAt: new Date().toISOString(),
+      models: [{ id: "bound-model", supportedEndpoints: ["/responses"] }], fetchedAt: new Date().toISOString(),
     });
     const modelMapping = agent === "codex" ? { model: "bound-model" } : {
       ANTHROPIC_MODEL: "bound-model",
@@ -2152,7 +2158,9 @@ describe("Worker", () => {
       boundCatalog.mockRejectedValue(new Error("catalog temporarily unavailable"));
     } else {
       boundCatalog.mockResolvedValue({
-        models: catalogState === "empty" ? [] : [{ id: catalogState === "available" ? "personal-model" : "other-personal-model" }],
+        models: catalogState === "empty" ? [] : [{
+          id: catalogState === "available" ? "personal-model" : "other-personal-model", supportedEndpoints: ["/responses"],
+        }],
         fetchedAt: "2026-09-18T00:00:00.000Z",
       });
     }

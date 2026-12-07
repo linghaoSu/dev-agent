@@ -1,4 +1,5 @@
 import { stripAnsi } from "./ansi.ts";
+import { mergeOpencodeTextParts, opencodeTextItem, type UnmergedTranscriptItem } from "./agents/opencode-transcript.ts";
 import { groupTerminalLogs } from "./terminal-logs.ts";
 import type { AgentLog, LogStream } from "./types.ts";
 
@@ -448,7 +449,7 @@ function ingestAgentTokenUsageLogs(
 }
 
 export function parseAgentTranscript(logs: AgentLogLike[], options: { terminalOutput?: boolean } = {}): AgentTranscriptItem[] {
-  const items: AgentTranscriptItem[] = [];
+  const items: UnmergedTranscriptItem[] = [];
   let pendingStdout: { message: string; timestamp: string } | undefined;
 
   const flushPendingStdout = () => {
@@ -502,7 +503,7 @@ export function parseAgentTranscript(logs: AgentLogLike[], options: { terminalOu
   }
 
   flushPendingStdout();
-  return reduceLifecycleItems(dropDuplicateTerminalReply(coalesceAdjacentItems(items)));
+  return reduceLifecycleItems(dropDuplicateTerminalReply(coalesceAdjacentItems(mergeOpencodeTextParts(items))));
 }
 
 /** The text a Claude thinking block leaves when it carried no content. */
@@ -1418,7 +1419,7 @@ function nonStdoutItem(log: AgentLogLike): AgentTranscriptItem {
 }
 
 function stdoutFrames(message: string, timestamp: string): {
-  items: AgentTranscriptItem[];
+  items: UnmergedTranscriptItem[];
   pending?: { message: string; timestamp: string };
 } {
   const { frames, pending } = splitStdout(message, timestamp);
@@ -1433,7 +1434,7 @@ function stdoutFrames(message: string, timestamp: string): {
 
 
 /** Frames that carry nothing a reader would ever look for — see `isNoiseFrame`. */
-function parseStdoutFrame(message: string, timestamp: string): AgentTranscriptItem | undefined {
+function parseStdoutFrame(message: string, timestamp: string): UnmergedTranscriptItem | undefined {
   const trimmed = message.trim();
   if (!looksJsonLike(trimmed)) {
     return rawItem({ message: stripAnsi(message), stream: "stdout", timestamp }, "plain_text");
@@ -1482,7 +1483,7 @@ function isNoiseFrame(event: unknown): boolean {
   return false;
 }
 
-function eventToTranscriptItem(event: unknown, timestamp: string): AgentTranscriptItem | undefined {
+function eventToTranscriptItem(event: unknown, timestamp: string): UnmergedTranscriptItem | undefined {
   if (!isRecord(event)) {
     return undefined;
   }
@@ -1523,10 +1524,14 @@ function eventToTranscriptItem(event: unknown, timestamp: string): AgentTranscri
     return text ? { kind: "reasoning", text, timestamp } : undefined;
   }
 
+  const opencodeText = opencodeTextItem(event, timestamp);
+  if (opencodeText) return opencodeText;
+
   const directMessage = conversationalText(event);
   if (directMessage) {
+    if (directMessage.role === "user") return { kind: "user", message: directMessage.message, timestamp };
     return {
-      kind: directMessage.role,
+      kind: "assistant",
       message: directMessage.message,
       timestamp,
       ...(directMessage.terminal ? { terminal: true as const } : {}),

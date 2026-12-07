@@ -200,7 +200,7 @@ async function runTask(options: RunOptions = {}) {
     imageLabels,
     logs,
     launched: () => launched!,
-    authChecked: () => authChecked!,
+    authChecked: () => authChecked,
   };
 }
 
@@ -222,10 +222,14 @@ describe("worker proxy token file delivery (#82 P3-3)", () => {
       });
       // 文件交付下令牌不出现在任何 docker 参数里。
       expect(JSON.stringify(run.launched())).not.toContain("proxy_");
-      // auth 预检容器与正式启动共用同一份挂载/env：codex login status 靠它拿到令牌。
-      expect(run.authChecked().volumeMounts).toContainEqual(tokenMount(run));
-      expect(run.authChecked().env.CI_AGENT_PROXY_TOKEN_FILE).toBe("/run/ci-agent/proxy-token");
-      expect(run.authChecked().env).not.toHaveProperty(TOKEN_ENV_KEY[agent]);
+      if (agent === "claude") {
+        const probe = run.authChecked();
+        expect(probe?.volumeMounts).toContainEqual(tokenMount(run));
+        expect(probe?.env.CI_AGENT_PROXY_TOKEN_FILE).toBe("/run/ci-agent/proxy-token");
+        expect(probe?.env).not.toHaveProperty(TOKEN_ENV_KEY[agent]);
+      } else {
+        expect(run.authChecked()).toBeUndefined();
+      }
     });
 
     it(`passes the per-task token by env for retained containers, with no token mount (${agent})`, async () => {
@@ -287,6 +291,15 @@ describe("worker proxy token file delivery (#82 P3-3)", () => {
     expect(degraded.logs.some((message) => message.includes("proxy_token_unavailable"))).toBe(false);
     expect(degraded.logs.some((message) => message.includes("falling back to native credentials"))).toBe(false);
     expect(degraded.launched().env).not.toHaveProperty("ANTHROPIC_BASE_URL");
+  });
+
+  it("checks native Codex login when a Copilot request resolves to the bound OAuth credential", async () => {
+    const run = await runTask({ agent: "codex", credentialMethod: "oauth", staticProxyToken: undefined });
+
+    expect(run.authChecked()).toBeDefined();
+    expect(run.launched().env).not.toHaveProperty("OPENAI_API_KEY");
+    expect(tokenMount(run)).toBeUndefined();
+    expect((await run.store.getTask(run.task.id))?.status).toBe("COMPLETED");
   });
 
   it("falls back to env when the host credentials root is unset", async () => {

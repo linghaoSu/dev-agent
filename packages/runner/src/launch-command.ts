@@ -15,6 +15,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
     axNativeCodeGraph?: "codex" | "claude" | "opencode";
     waitForCodeGraph?: boolean;
     foregroundOwner?: readonly string[];
+    commandPrefix?: readonly string[];
     startupMarker?: string;
     checkAgentExecutable?: boolean;
   },
@@ -25,7 +26,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
     taskPidFile ? '"$task_pid_file"' : undefined,
   ].filter((target): target is string => Boolean(target));
   const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
-  const ownerArgs = options.foregroundOwner ?? [];
+  const ownerArgs = [...(options.foregroundOwner ?? []), ...(options.commandPrefix ?? [])];
   const commandInvocation = shellQuoteArgs([...ownerArgs, ...command]) + promptRedirect;
   const useCodeGraphStartup = (options.axNativeCodeGraph === "codex" || options.waitForCodeGraph) && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));

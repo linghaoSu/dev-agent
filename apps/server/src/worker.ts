@@ -12,7 +12,7 @@ import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
-import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
+import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
@@ -139,7 +139,7 @@ import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, typ
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
-import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
+import { readPinnedIssuePlanMarkdown, requireApprovedIssuePlanArtifact, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { ReportWritebackTimeoutError, StatusNoteCreationInProgressError, allowsReviewedHeadRerun, buildPlanArchiveUrl, codexSessionBindingForCurrentTask, generationForLegacyMergeRequestTask, invalidReportRetryPatch, isAutomaticMergeRequestReviewTask, isRecoverableReportStatus, isRunnerInfrastructureExitCode, isStandaloneMergeRequestFixTask, mergeRequestContainerName, mergeRequestContextPriorityNoteIds, mergeRequestContextSelector, messageFromError, nativeResumeBindingForTask, nativeResumeBindingInvalidReason, processDelayMs, processTaskRunOwner, redactPlanArtifactSecret, releaseProcessClaimPatch, runnerContextTargetForTask, summarizePlanAnnotationError, summarizeWorkerTask } from "./worker-support/misc.ts";
 import { createTaskRunState, type TaskRunState } from "./worker-support/task-run-state.ts";
@@ -642,7 +642,7 @@ export class Worker {
     private readonly preparation: WorkerPreparationDependencies = {},
   ) {
     this.workspaceWaits = new WorkspaceWaits(workspaceBusyConfig(config));
-    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, preparation.retainedDockerReceipts);
+    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, store, preparation.retainedDockerReceipts);
   }
 
   /** Tasks waiting for a busy lease: backoff, log summaries, one status note per holder. */
@@ -1479,7 +1479,7 @@ export class Worker {
           ...providerConfigInput(
             this.config,
             () => this.copilotBearerUsable(),
-            () => this.copilotCatalogIds(routableCredential?.credentialId),
+            () => this.copilotCatalog(routableCredential?.credentialId),
             { store: this.store },
           ),
           // 2.9: a rollout AX run calls back through PUBLIC_BASE_URL (Copilot and gateway proxies alike).
@@ -1735,7 +1735,7 @@ export class Worker {
                 providerConfigInput(
                   this.config,
                   () => this.copilotBearerUsable(),
-                  () => this.copilotCatalogIds(),
+                  () => this.copilotCatalog(),
                   { store: this.store },
                 ),
                 executionTask.agent,
@@ -1852,6 +1852,9 @@ export class Worker {
               ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN", "GLAB_TOKEN", GIT_CREDENTIAL_GRANT_ENV].some(key => key in env)) {
             throw new AxDeterministicRefusalError("AX /ask 不能向只读问答进程传递 GitLab 凭证");
           }
+          const dockerNetwork = !ax && playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)
+            ? "none" : this.config.runnerDockerNetwork;
+          const isolatedIssue = !ax && isolatedCodexIssueBinding(taskForRun, { dockerNetwork, playwrightBrowser, env });
           const { prompt, composition, blockTexts } = buildPromptWithComposition(
             taskForRun,
             stageFiles?.skills ?? skills,
@@ -1862,6 +1865,7 @@ export class Worker {
             {
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
               ...(playwrightBrowser ? { playwrightBrowser: true } : {}),
+              ...(isolatedIssue ? { approvedIssuePlanFile: dockerApprovedIssuePlanPath } : {}),
               ...(axAskEvidencePrompt !== undefined ? { axAskEvidencePrompt } : {}),
               ...(axRebaseCandidate ? { axRebaseCandidate: true } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
@@ -1909,7 +1913,7 @@ export class Worker {
             env,
             executables: runnerExecutables(this.config),
             volumeMounts,
-            dockerNetwork: this.config.runnerDockerNetwork,
+            dockerNetwork,
             ...(playwrightBrowser ? { playwrightBrowser: {
               ...playwrightBrowser,
               recordVideo: playwrightBrowser.recordVideo ?? this.config.browserRecordingEnabled,
@@ -1937,12 +1941,13 @@ export class Worker {
           state.persistRedactor,
         );
         await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
-        // Custom providers authenticate through the task-scoped provider env
-        // above, not the agent's native credential store. Running the native
-        // check here rejects valid launches such as opencode with an empty
-        // auth.json before the injected provider can make its first request.
+        // Gateway credentials are selected and delivered above. Codex's `login status`
+        // checks its native login store and cannot verify Copilot's Responses bearer.
+        // Only skip it when the Copilot injection survived the native fallback path.
+        const codexCopilotProxy = runnerOptions.agent === "codex" && providerLaunch.resolved.provider === "copilot"
+          && providerInjection.proxyTokenEnvKey !== undefined;
         // AX has no local auth probe container; the sandbox launch checks its own credential.
-        if (!ax && providerLaunch.resolved.provider !== "custom") {
+        if (!ax && providerLaunch.resolved.provider !== "custom" && !codexCopilotProxy) {
           // A disposable Codex OAuth status check only reads the login. Leave setup that
           // writes into CODEX_HOME to the actual agent run.
           const readOnlyCodexStatus = runnerOptions.agent === "codex" && injection.method === "oauth"
@@ -3204,7 +3209,7 @@ export class Worker {
    * disconnect performed by the API process against the shared directory.
    */
   /**
-   * Copilot's catalog ids for the launch preflight, or `undefined` when the
+   * Copilot's catalog for the launch preflight, or `undefined` when the
    * catalog cannot be read. Failures resolve rather than throw: an unreachable
    * GitHub must not block a launch whose model was fine yesterday.
    */
@@ -3215,14 +3220,14 @@ export class Worker {
     );
   }
 
-  private async copilotCatalogIds(credentialId?: string): Promise<string[] | undefined> {
+  private async copilotCatalog(credentialId?: string) {
     // Held so the account-scoped catalog TTL survives across task starts.
     this.catalogManager ??= new CopilotAuthManager({
       dir: this.config.providerAuthDir,
       store: this.store,
       encryptionKey: parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey),
     });
-    return this.catalogManager.catalogIdsForLaunch(credentialId);
+    return this.catalogManager.catalogForLaunch(credentialId);
   }
 
   private async copilotBearerUsable(): Promise<CopilotBearerCheck> {
@@ -5570,14 +5575,7 @@ export class Worker {
     }
     // Validate before allocating capacity, then re-read the pinned text before execution.
     if (contextReuse?.inheritContext && contextReuse.previous) await this.resolvePlanRevisionContext(contextReuse, task);
-    if (isApprovedIssueImplementationTask(task)) {
-      const approved = approvedPlanPayload(task);
-      const artifact = await this.store.getIssuePlanArtifact(approved.artifactId);
-      if (!artifact || artifact.approvalStatus !== "APPROVED" || artifact.implementationTaskId !== task.id ||
-          artifact.planHash !== approved.planHash || artifact.projectId !== task.project.id || artifact.issueIid !== task.issue?.iid) {
-        throw new IssuePolicyError("approved plan artifact does not match implementation task");
-      }
-    }
+    if (isApprovedIssueImplementationTask(task)) await requireApprovedIssuePlanArtifact(this.store, task);
     if (lifecycleWorkspace) {
       const fresh = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath: "" });
       if (!fresh) throw new Error("AX workspace reset lost its task claim");
