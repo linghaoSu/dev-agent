@@ -221,10 +221,17 @@ integration("AX Session durable ownership", () => {
         throw Object.assign(new Error("No cached credential file"), { code: 5 });
       } else yield* originalReadFile(ref, file, signal);
     });
-    const deleteTask = vi.fn();
+    let taskPresent = true;
+    let actorPresent = true;
+    let remoteImage = `${bound.image}-replacement`;
+    const getTask = vi.fn(async () => taskPresent ? { metadata: bound.task,
+      spec: { image: remoteImage, debug: true, command: ["sleep", "infinity"] },
+    } : undefined);
+    const getActor = vi.fn().mockImplementation(async () => actorPresent ? { metadata: { ...bound.task, uid: bound.actorUid } } : undefined);
+    const deleteTask = vi.fn(async () => { taskPresent = false; });
     const service = new AxOAuthSessions({
-      db: first, store: f.store, guest: g.guest, client: { deleteTask } as unknown as AxClient,
-      substrate: { getActor: vi.fn().mockResolvedValue({ metadata: { ...bound.task, uid: bound.actorUid } }) },
+      db: first, store: f.store, guest: g.guest, client: { getTask, deleteTask } as unknown as AxClient,
+      substrate: { getActor },
       config: { credentialsRoot, gitlabUserTokenEncryptionKey: archiveKey.toString("base64") } as AppConfig, delivery: copilotDelivery(f.store),
     });
     await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
@@ -252,8 +259,21 @@ integration("AX Session durable ownership", () => {
     expect(await first.axCredentialReservation.count({ where: { attemptId: executionId } })).toBe(0);
     expect(syncCredential).not.toHaveBeenCalled();
 
-    await checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: retired });
-    await completeAxUnstartedSessionCleanup(first, { ...cleanupOwner, checkpoint: retired });
+    const expireClaim = () => first.axSessionRuntime.update({ where: { sessionId: f.session.id },
+      data: { runClaimUntil: new Date(0) } });
+    remoteImage = bound.image;
+    await expireClaim();
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(deleteTask.mock.calls).toEqual([[bound.task]]);
+    const afterDelete = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+    expect(readAxSessionCheckpoint(afterDelete.checkpointJson).credentialGuest?.phase).toBe("ready");
+    actorPresent = false;
+    await expireClaim();
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(deleteTask.mock.calls).toEqual([[bound.task]]);
+    const afterRetirement = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+    expect(readAxSessionCheckpoint(afterRetirement.checkpointJson)).toEqual(retired);
+    await completeAxUnstartedSessionCleanup(first, { ...cleanupOwner, runOwner: afterRetirement.runOwner, checkpoint: retired });
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 

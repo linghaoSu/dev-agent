@@ -383,7 +383,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
             checkpoint = await this.confirmCredentialAppServerExit(claim, checkpoint);
             const paired = checkpoint.credentialGuest;
             const appServer = paired?.appServer;
-            if (paired && appServer?.phase === "exited") {
+            if (paired?.phase === "ready" && appServer?.phase === "exited") {
               await this.archiveExited(task, claim, appServer.execution);
               const rows = await db.axCredentialReservation.findMany({
                 where: { backend: "ax", taskId: task.id, attemptId: appServer.execution.executionId },
@@ -398,8 +398,9 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
                 }
                 await this.syncExitedNativeCredential(task, claim, metadata, appServer.execution, rows[0]!);
               }
+              await this.retireCredentialGuest(claim, checkpoint, paired);
             }
-            // Keep the pair until both Guest retirements are confirmed.
+            // The workspace Guest remains owned until its terminal is retired.
             retained++;
             continue;
           }
@@ -534,6 +535,36 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         actor.metadata.name !== credentialGuest.task.name || actor.metadata.atespace !== credentialGuest.task.atespace) {
       throw new Error("AX Session credential app-server Actor is unconfirmed");
     }
+  }
+
+  private async retireCredentialGuest(
+    claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    checkpoint: AxSessionCheckpoint,
+    paired: NonNullable<AxSessionCheckpoint["credentialGuest"]>,
+  ) {
+    const { db, client, substrate } = this.deps;
+    if (!substrate || paired.appServer?.phase !== "exited") throw new Error("AX Session credential Guest is not ready for retirement");
+    const current = readAxSessionCheckpoint((await ownedClosedAxSessionRuntime(db, claim)).checkpointJson);
+    if (!isDeepStrictEqual(current, checkpoint)) throw new Error("AX Session credential Guest checkpoint changed");
+    const remote = await client.getTask(paired.task);
+    if (remote) {
+      if (remote.metadata.name !== paired.task.name || remote.metadata.atespace !== paired.task.atespace ||
+          remote.spec.image !== paired.image || remote.spec.debug !== true ||
+          !isDeepStrictEqual(remote.spec.command, ["sleep", "infinity"])) {
+        throw new Error("AX Session credential Guest Task changed");
+      }
+      await this.assertCredentialGuestActor(paired);
+      await ownedClosedAxSessionRuntime(db, claim);
+      await client.deleteTask(paired.task);
+    }
+    const [remainingTask, remainingActor] = await Promise.all([
+      client.getTask(paired.task),
+      substrate.getActor(paired.task),
+    ]);
+    if (remainingTask || remainingActor) throw new Error("AX Session credential Guest retirement is unconfirmed");
+    await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+      ...checkpoint, revision: checkpoint.revision + 1, credentialGuest: { ...paired, phase: "retired" },
+    } });
   }
 
   private async confirmClaudeCopilotGuestExit(
