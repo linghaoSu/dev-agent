@@ -305,6 +305,29 @@ describe("DockerAgentRunner process commands", () => {
     expect(spawnMock).toHaveBeenNthCalledWith(2, "docker", ["rm", "-f", "task-1-auth"], { stdio: "ignore" });
   });
 
+  it.each([
+    { socket: { codexResponsesSocket: "/tmp/provider.sock" }, target: "responses", oauthConnect: false },
+    { socket: { codexOAuthProxySocket: "/tmp/provider.sock" }, target: "oauth", oauthConnect: true },
+  ])("accepts the legacy Codex $target socket on the Docker launch edge", async ({ socket, target, oauthConnect }) => {
+    const child = createChildProcess();
+    spawnMock.mockReturnValueOnce(child);
+    const result = new DockerAgentRunner().executePrompt({
+      taskId: "playwright-task", agent: "codex", prompt: "review", projectPath: "group/project", runnerImage: "runner:latest",
+      dockerNetwork: "none",
+      env: { BROWSER_TASK_ARTIFACT_DIR: "/artifacts/task" },
+      volumeMounts: [{ source: "/artifacts/task", destination: "/artifacts/task", readOnly: false }],
+      playwrightBrowser: { origins: ["http://browser.example"], proxyUrl: "http://127.0.0.1:1234", chromiumSandbox: false },
+      ...socket,
+    }, { onStdout: vi.fn(), onStderr: vi.fn() });
+    child.emit("close", 0);
+
+    await expect(result).resolves.toBe(0);
+    const args = spawnArgs();
+    expect(args).toContain(`type=bind,source=/tmp/provider.sock,target=/run/ci-agent-codex-${target}.sock,readonly`);
+    expect(args).toContain("/opt/ci-agent/codex-responses-loopback.mjs");
+    expect(args.includes("--oauth-connect")).toBe(oauthConnect);
+  });
+
   it("retries a Playwright stop that arrives before the container starts", async () => {
     vi.useFakeTimers();
     try {

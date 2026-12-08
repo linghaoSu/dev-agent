@@ -8,12 +8,12 @@ import { codexEvidenceAnswer } from "@ci-agent/runner/src/agents/codex.ts";
 import type { AxClient, AxTask, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { isAxGuestActorCrashReport, type AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, prepareAxExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
-import type { ExecutePromptOptions } from "@ci-agent/runner";
 import { requestedBatchForkId, requestedBatchResumeId, selectBatchContinuation } from "@ci-agent/runner/src/commands.ts";
 import { composeRedactors, createShapeRedactor, createTaskRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../../store.ts";
 import type { AppConfig } from "../../../config.ts";
 import type { PrivateQuestionExecution, PrivateReviewQuestionTask } from "../../../ports/review-view-question.ts";
+import type { TaskExecutionStartInput } from "../../../ports/task-execution-start.ts";
 import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "../../../credential-injection.ts";
 import { AxDeterministicRefusalError, axRefusal } from "../task/refusal.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
@@ -175,7 +175,7 @@ export async function runTaskAxPrivateApiKeyQuestion(input: {
 export async function runTaskAxNativeAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; runOwner: string; stage: string;
-  options: ExecutePromptOptions; injection?: CredentialInjection; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution;
+  options: TaskExecutionStartInput["options"]; injection?: CredentialInjection; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution;
   evidenceOnly?: true;
   privateQuestion?: Pick<PrivateReviewQuestionTask, "stage"> & { stillCurrent(): Promise<boolean> };
   timeoutMs: number; redactor: SecretRedactor; onFinalizing?: () => void; tokenPhase?: string;
@@ -417,7 +417,7 @@ function ownAxProviderResult(task: { payload?: unknown }, executionId: string) {
 export async function runTaskAxProviderAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; runOwner: string; stage: string;
-  options: ExecutePromptOptions; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution;
+  options: TaskExecutionStartInput["options"]; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution;
   timeoutMs: number; redactor: SecretRedactor; onFinalizing?: () => void; tokenPhase?: string;
   /**
    * As runTaskAxNativeAgent's, handed on as persisted: a provider execution refreshes no credential of its own, and its

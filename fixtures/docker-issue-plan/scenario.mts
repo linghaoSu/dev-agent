@@ -231,6 +231,7 @@ const queue = createTaskQueue(undefined);
 const runner = !mixedAxBrowser && ax ? ax.backend.runner : new DockerAgentRunner();
 const oauthStaging = new Map<string, string[]>();
 if (oauthWire) {
+  assert(runner instanceof DockerAgentRunner);
   const execute = runner.executePrompt.bind(runner);
   runner.executePrompt = async (options, events) => {
     if (!options.playwrightBrowser) return execute(options, events);
@@ -238,9 +239,10 @@ if (oauthWire) {
     assert(task?.runOwner && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && options.dockerNetwork === "none");
     const expected = providerResolvedFromTask(task);
     assert(expected?.actual === "default" && expected.nativeMethod === "oauth" && expected.credentialId === enforceCredentialId("codex"));
-    const productionSocket = options.codexOAuthProxySocket;
+    const transport = options.providerTransport;
     const approved = options.volumeMounts?.find(mount => mount.destination === dockerApprovedIssuePlanPath);
-    assert(productionSocket && approved?.readOnly && !options.codexResponsesSocket);
+    assert(transport?.kind === "codex-oauth-connect" && approved?.readOnly);
+    const productionSocket = transport.socketPath;
     await access(productionSocket);
     await access(approved.source);
     // Exercise the production relay against the local wire instead of dialing either public origin.
@@ -254,7 +256,7 @@ if (oauthWire) {
     oauthStaging.set(task.id, [productionSocket, approved.source, relay.socketPath]);
     try {
       await oauthWire.assertRejectsMismatchedServerName(relay.socketPath);
-      return await execute({ ...options, codexOAuthProxySocket: relay.socketPath,
+      return await execute({ ...options, providerTransport: { ...transport, socketPath: relay.socketPath },
         env: { ...options.env, CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
         volumeMounts: [...(options.volumeMounts ?? []),
           { source: oauthWire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true }],

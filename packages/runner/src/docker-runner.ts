@@ -58,7 +58,18 @@ export type DockerVolumeMount = RunnerVolumeMount;
 
 export type PlaywrightTaskBrowserPolicy = RunnerPlaywrightPolicy;
 
+/** A host-owned provider socket for a disposable, network-disabled browser task. */
+export type DockerProviderTransport = {
+  kind: "codex-responses" | "codex-oauth-connect";
+  socketPath: string;
+};
+
 export interface ExecutePromptOptions extends BatchExecutionOptions {
+  providerTransport?: DockerProviderTransport;
+  /** @deprecated Use providerTransport with kind "codex-responses". */
+  codexResponsesSocket?: string;
+  /** @deprecated Use providerTransport with kind "codex-oauth-connect". */
+  codexOAuthProxySocket?: string;
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexResumeSessionId?: string;
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
@@ -884,11 +895,14 @@ export class DockerAgentRunner implements AgentRunner {
       : resolveInteractiveAgentCommand(options, workspace);
     const browser = mode === "nonInteractive" && "playwrightBrowser" in options ? options.playwrightBrowser : undefined;
     const browserDir = options.env?.BROWSER_TASK_ARTIFACT_DIR;
-    const codexSocket = mode === "nonInteractive" && "codexResponsesSocket" in options ? options.codexResponsesSocket : undefined;
-    const oauthSocket = mode === "nonInteractive" && "codexOAuthProxySocket" in options ? options.codexOAuthProxySocket : undefined;
-    const modelSocket = codexSocket ?? oauthSocket;
-    if (modelSocket && (options.containerName || options.agent !== "codex" || options.dockerNetwork !== "none" ||
-        !browser || !path.isAbsolute(modelSocket) || modelSocket.includes(",") || (codexSocket && oauthSocket))) {
+    const transportOptions = mode === "nonInteractive" && "prompt" in options ? options : undefined;
+    const { providerTransport, codexResponsesSocket, codexOAuthProxySocket } = transportOptions ?? {};
+    const modelSocket = providerTransport?.socketPath ?? codexResponsesSocket ?? codexOAuthProxySocket;
+    const oauthConnect = providerTransport ? providerTransport.kind === "codex-oauth-connect" : Boolean(codexOAuthProxySocket);
+    const conflictingSockets = (providerTransport && (codexResponsesSocket !== undefined || codexOAuthProxySocket !== undefined)) ||
+      (codexResponsesSocket && codexOAuthProxySocket);
+    if ((providerTransport || modelSocket) && (conflictingSockets || options.containerName || options.agent !== "codex" ||
+        options.dockerNetwork !== "none" || !browser || !modelSocket || !path.isAbsolute(modelSocket) || modelSocket.includes(","))) {
       throw new Error("The Codex model socket requires a disposable network-disabled browser task");
     }
     if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
@@ -906,7 +920,7 @@ export class DockerAgentRunner implements AgentRunner {
         workspace,
         waitForCodeGraph: options.agent === "codex",
         ...(modelSocket ? { commandPrefix: ["/usr/local/bin/node", "/opt/ci-agent/codex-responses-loopback.mjs",
-          ...(oauthSocket ? ["--oauth-connect"] : [])] } : {}),
+          ...(oauthConnect ? ["--oauth-connect"] : [])] } : {}),
         ...(browser && browserDir && !isolatedBrowser ? { foregroundOwner: playwrightTaskOwnerArgs({
           ...browser, ...(egressSocket ? { relay: true as const } : {}),
           taskId: options.taskId, artifactRoot: browserDir,
@@ -919,7 +933,7 @@ export class DockerAgentRunner implements AgentRunner {
       name,
     ];
     if (browser) args.push("--label", "io.dev-agent.playwright.task=" + options.taskId);
-    if (modelSocket) args.push("--mount", `type=bind,source=${modelSocket},target=${oauthSocket ? CODEX_OAUTH_PROXY_MOUNT : CODEX_RESPONSES_MOUNT},readonly`);
+    if (modelSocket) args.push("--mount", `type=bind,source=${modelSocket},target=${oauthConnect ? CODEX_OAUTH_PROXY_MOUNT : CODEX_RESPONSES_MOUNT},readonly`);
     if (egressSocket) {
       args.push("--mount", `type=bind,source=${egressSocket},target=${dockerPlaywrightEgressMount},readonly`);
     }
