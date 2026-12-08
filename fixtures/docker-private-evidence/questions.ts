@@ -1,3 +1,4 @@
+import type { PrismaClient } from "@prisma/client";
 import { strict as assert } from "node:assert";
 import { createHash, randomUUID } from "node:crypto";
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
@@ -57,7 +58,7 @@ export async function prepareDockerPrivateQuestions() {
     };
 
     return {
-      db: db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0], close, primary, secondary, tasks, viewer, questions, privateTasks, replicaPrivateTasks, project, mergeRequest, selection,
+      db: db as unknown as PrismaClient, close, primary, secondary, tasks, viewer, questions, privateTasks, replicaPrivateTasks, project, mergeRequest, selection,
       async registerOwnerCredential(gitlabUserId: number) {
         const id = `fixture-credential-${gitlabUserId}`;
         await db.$executeRawUnsafe(`INSERT INTO "AgentCredential"

@@ -116,15 +116,19 @@ export function permitsDefaultLocalDockerEndpoint(): boolean {
   return (!DOCKER_HOST || DOCKER_HOST === localDocker.host) && (!DOCKER_CONTEXT || DOCKER_CONTEXT === "default");
 }
 
-export async function inspectPrivateDockerQuestionImage(image: string): Promise<string | undefined> {
+export async function inspectPrivateDockerQuestionImage(image: string, nativeOAuth = false): Promise<string | undefined> {
   const { host } = localDocker;
   if (!permitsDefaultLocalDockerEndpoint()) return;
   try {
     if (!(await lstat("/var/run/docker.sock")).isSocket() ||
         await docker(["context", "show"], { stage: "local context", timeout: 3000 }) !== "default") return;
-    const format = '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "io.dev-agent.private-question.responses"}}';
+    const format = '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "io.dev-agent.private-question.responses"}}' +
+      (nativeOAuth ? ' {{index .Config.Labels "io.dev-agent.native-codex-peer"}} {{index .Config.Labels "io.dev-agent.codex-cli.version"}}' : "");
     const value = await docker(["image", "inspect", "--format", format, "--", image], { host, stage: "local image", timeout: 3000 });
-    return /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1$/.exec(value)?.[1];
+    const supported = nativeOAuth
+      ? /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1 2 0\.174\.0$/
+      : /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1$/;
+    return supported.exec(value)?.[1];
   } catch {
     return undefined;
   }

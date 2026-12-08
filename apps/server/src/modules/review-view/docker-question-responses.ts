@@ -37,6 +37,10 @@ export function createDockerQuestionResponsesGrants(deps: PrivateQuestionEvidenc
   }
 
   return {
+    verifyClaim: authorized,
+    async hasClaim(scope: DockerQuestionScope, identity: DockerPrivateEvidenceIdentity) {
+      return Boolean(await deps.grants.load(scope, identity));
+    },
     async authorize(scope: DockerQuestionScope, identity: DockerPrivateEvidenceIdentity, signal: AbortSignal) {
       if (!await authorized(scope, identity, signal)) return null;
       signal.throwIfAborted();

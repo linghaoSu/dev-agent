@@ -21,6 +21,7 @@ export interface PrivateQuestionRoute {
 export interface DockerPrivateQuestionLaunch {
   credentialId: string;
   model: string;
+  oauth?: true;
 }
 
 /** A dispatcher reads this before claiming and reauthorizing the owner. */

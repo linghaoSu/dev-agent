@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 
 import { launchRouteConfig } from "../../../launch-runner-support.ts";
 import { decideRunnerRoute, type RunnerRouteHandlers } from "../../../runner-route.ts";
@@ -13,9 +14,10 @@ import type { DockerPrivateQuestionLaunch, PrivateQuestionRoute, ReviewViewAskSe
 import type { postgresPrivateQuestionTasks } from "../question-task-postgres.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
 
-interface ApiKeyQuestionAdmission {
+interface CredentialQuestionAdmission {
   preferences: PreferenceResolverStore;
   available?(): Promise<boolean>;
+  allowNativeOAuth?: boolean;
   /** The same authorized choice the owner would get from the credential gate. */
   resolveOwnerCredential(scope: AskScope, route: PrivateQuestionRoute): Promise<CredentialResolution>;
   /** Supplied only once the same queue and Worker can consume this route. */
@@ -27,8 +29,8 @@ export interface ReviewViewQuestionRoutesDeps {
   views: CurrentViewStore;
   questions: Pick<ReviewViewQuestionStore, "listForOwner">;
   privateTasks: Pick<ReturnType<typeof postgresPrivateQuestionTasks>, "create">;
-  docker?: ApiKeyQuestionAdmission;
-  axApiKey?: ApiKeyQuestionAdmission;
+  docker?: CredentialQuestionAdmission;
+  axApiKey?: CredentialQuestionAdmission;
   axAvailable?: boolean;
   config: Pick<AppConfig, "runnerBackend" | "axProjects">;
   handlers: RunnerRouteHandlers;
@@ -85,12 +87,16 @@ export function isReviewViewQuestionReaderPost(method: string, path: string): bo
 
 /** Register only with the same private executor and database used by the queue consumer. */
 export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: ReviewViewQuestionRoutesDeps) {
-  async function planApiKey(admission: ApiKeyQuestionAdmission | undefined, route: PrivateQuestionRoute, scope: AskScope) {
+  async function planCredential(admission: CredentialQuestionAdmission | undefined, route: PrivateQuestionRoute, scope: AskScope) {
     if (!admission) return;
     try {
       if (admission.available && !await admission.available()) return;
       const chosen = await admission.resolveOwnerCredential(scope, route);
-      if (!chosen.ok || chosen.method !== "apikey" || chosen.ownerGitlabUserId !== scope.gitlabUserId) return;
+      if (!chosen.ok || chosen.ownerGitlabUserId !== scope.gitlabUserId) return;
+      if (admission.allowNativeOAuth && chosen.method === "oauth") {
+        return { admission, model: CODEX_EVIDENCE_MODEL, credentialId: chosen.credentialId, oauth: true as const };
+      }
+      if (chosen.method !== "apikey") return;
       const { model } = await resolveRunPreference({
         store: admission.preferences,
         explicit: { agent: "codex" },
@@ -109,10 +115,10 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     );
     if (decision.reason === "allowlisted" || decision.reason === "primary_ax") {
       if (deps.axAvailable === false) return;
-      return await planApiKey(deps.axApiKey, route, scope) ?? { admission: undefined };
+      return await planCredential(deps.axApiKey, route, scope) ?? { admission: undefined };
     }
     if (decision.route !== "docker") return;
-    return planApiKey(deps.docker, route, scope);
+    return planCredential(deps.docker, route, scope);
   }
   const service = reviewViewQuestionService({
     views: deps.views, questions: deps.questions,
@@ -126,7 +132,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
       if (!route || !plan) return;
       const saved = plan.admission
         ? await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
-          model: plan.model, credentialId: plan.credentialId,
+          model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),
         })
         : await deps.privateTasks.create(scope, requestId, selection, question, expiresAt, route);
       if (!saved) return;

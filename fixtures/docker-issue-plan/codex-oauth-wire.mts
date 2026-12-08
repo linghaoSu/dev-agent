@@ -27,7 +27,7 @@ const diagnosticToolNames = new Set(["apply_patch", "exec_command", "write_stdin
 
 export async function startFixtureCodexOAuthWire(root: string, codexHome: string,
   turns?: ReadonlyArray<{ prompt: string; answer: string }>, borrowedReply?: {
-    prompt: string; answer: string; beforeReply?: () => Promise<void>; sourceAlreadyCurrent?: boolean;
+    prompt: string | (() => string | undefined); answer: string; beforeReply?: () => Promise<void>; sourceAlreadyCurrent?: boolean;
   }) {
   const ca = join(root, "codex-oauth-ca.pem");
   const caKey = join(root, "codex-oauth-ca.key");
@@ -87,7 +87,8 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
         const input = userInput.content.filter((part: { type: string }) => part?.type === "input_text")
           .map((part: { text: string }) => part.text).join("\n");
         const format = body.text?.format;
-        if (borrowedReply && input === borrowedReply.prompt) {
+        const expected = borrowedReply && (typeof borrowedReply.prompt === "function" ? borrowedReply.prompt() : borrowedReply.prompt);
+        if (borrowedReply && input === expected) {
           const userItems = body.input.filter((item: { role?: string }) => item?.role === "user");
           const continuation = body.previous_response_id != null || body.conversation != null;
           if (format !== undefined || userItems.length !== 1 || continuation || !isDeepStrictEqual(body.tools ?? [], [])) {

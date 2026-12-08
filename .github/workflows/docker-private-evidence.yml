@@ -9,6 +9,11 @@ on:
       - "apps/server/src/modules/review-view/docker-question-dispatch.ts"
       - "apps/server/src/modules/review-view/docker-question-execution.ts"
       - "apps/server/src/modules/review-view/docker-question-provider.ts"
+      - "apps/server/src/modules/review-view/docker-question-oauth.ts"
+      - "apps/server/src/runtime/docker/native-reply-auth.ts"
+      - "packages/runner/src/docker-codex-oauth-egress.ts"
+      - "fixtures/docker-issue-plan/codex-oauth-wire.mts"
+      - "docker/codex-responses-loopback.mjs"
       - "apps/server/src/modules/review-view/question-api-key.ts"
       - "apps/server/src/modules/review-view/private-question-composition.ts"
       - "apps/server/src/worker.ts"
@@ -61,8 +66,9 @@ jobs:
           ARG CODEX_VERSION
           RUN npm install -g "@openai/codex@$CODEX_VERSION" && test "$(codex --version)" = "codex-cli $CODEX_VERSION"
           COPY fixtures/docker-private-evidence/provider.mjs fixtures/docker-private-evidence/socket-guest.mjs tests/helpers/codex-responses-fixture.mjs /fixture/
-          COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
-          LABEL io.dev-agent.private-question.responses="1"
+          COPY docker/private-evidence-responses.mjs docker/codex-responses-loopback.mjs /opt/ci-agent/
+          LABEL io.dev-agent.private-question.responses="1" \
+            io.dev-agent.native-codex-peer="2" io.dev-agent.codex-cli.version="${CODEX_VERSION}"
           DOCKERFILE
           printf "EVIDENCE_FIXTURE_IMAGE=%s\n" "$(docker image inspect --format "{{.Id}}" private-evidence-fixture)" >> "$GITHUB_ENV"
       - name: Verify the Docker claim against migrated PostgreSQL

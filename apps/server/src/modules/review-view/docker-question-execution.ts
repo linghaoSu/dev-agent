@@ -9,6 +9,7 @@ import { buildReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { DispatchDockerPrivateQuestion } from "../../ports/review-view-question.ts";
 import type { TaskStore } from "../../store.ts";
 import { dispatchDockerPrivateQuestion } from "./docker-question-dispatch.ts";
+import type { createDockerPrivateQuestionOAuth } from "./docker-question-oauth.ts";
 import type { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
 import type { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
@@ -19,6 +20,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
   questions: Pick<ReturnType<typeof postgresPrivateQuestionTasks>,
     "readPendingDockerAdmission" | "claimPendingDockerAdmission" | "readClaimedDockerQuestion" | "failUnusableDockerAdmission">;
   authorize: ReturnType<typeof createDockerPrivateQuestionProvider>;
+  nativeOAuth?: ReturnType<typeof createDockerPrivateQuestionOAuth>;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   receipts: ReturnType<typeof postgresDockerPrivateQuestionReceipts>;
   socketRoot: string;
@@ -35,7 +37,8 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
     // The Task claim is persisted before a directory or an inert container exists.
     const attemptId = createHash("sha256").update(JSON.stringify([task.taskId, task.expiredRunOwner ?? task.runOwner])).digest("hex").slice(0, 32);
     const directory = path.join(root, attemptId);
-    const runtimeId = createHash("sha256").update(JSON.stringify([await localPrivateDockerEngineId(), root])).digest("hex");
+    const engineId = await localPrivateDockerEngineId();
+    const runtimeId = createHash("sha256").update(JSON.stringify([engineId, root])).digest("hex");
     if (task.expiredRunOwner) {
       const retained = await deps.receipts.readExpired(task.taskId, task.expiredRunOwner, runtimeId);
       if (!retained) return;
@@ -57,8 +60,11 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
       },
       onUnclaimed: admission => deps.questions.failUnusableDockerAdmission(admission),
       async authorize(admission, signal) {
-        const createRelay = await deps.authorize(admission, signal);
-        if (!createRelay) return;
+        const native = admission.oauth
+          ? await deps.nativeOAuth?.(admission, engineId, signal ?? AbortSignal.timeout(120_000))
+          : undefined;
+        const createRelay = admission.oauth ? undefined : await deps.authorize(admission, signal);
+        if (!native && !createRelay) return;
         return async (scope) => {
           stopWatching = task.watchClaim?.();
           const claimed = await deps.store.getTask(scope.taskId);
@@ -69,26 +75,33 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
             stillCurrent: async () => (await deps.questions.readClaimedDockerQuestion(scope)) === question,
           });
           if (evidence === undefined) return "retained" as const;
-          const relay = await createRelay(scope, deps.grants, signal);
-          if (!relay) return "retained" as const;
-
+          const relay = await createRelay?.(scope, deps.grants, signal);
+          if (!native && !relay) return "retained" as const;
           const socketPath = path.join(directory, "s");
           if (Buffer.byteLength(socketPath) > 107) return "retained" as const;
+          const input: Parameters<typeof runDockerPrivateEvidence>[1] = {
+            taskId: scope.taskId, attemptId, prompt: buildReviewQuestionPrompt(question, evidence),
+            timeoutMs: 45_000, signal, claimContainer: identity => deps.receipts.claim(scope, identity),
+          };
           await mkdir(directory, { mode: 0o700 });
-          const server = createServer(relay.handle);
-          const listening = once(server, "listening");
+          const server = relay && createServer(relay.handle);
           try {
-            server.listen(socketPath);
-            await listening;
-            // Only the socket is mounted into the unprivileged container. The host directory stays private.
-            await chmod(socketPath, 0o666);
-            const result = await runDockerPrivateEvidence({
-              image: deps.imageId, dockerHost: "unix:///var/run/docker.sock", stateless: { socketPath, model: admission.model },
-              authorizeResponses: relay.authorizeResponses,
-            }, {
-              taskId: scope.taskId, attemptId, prompt: buildReviewQuestionPrompt(question, evidence),
-              timeoutMs: 45_000, signal, claimContainer: identity => deps.receipts.claim(scope, identity),
-            });
+            let result;
+            if (native) {
+              result = await native(directory, deps.imageId, input, identity => deps.grants.hasClaim(scope, identity),
+                (identity, bounded) => deps.grants.verifyClaim(scope, identity, bounded));
+            } else if (server && relay) {
+              const listening = once(server, "listening");
+              server.listen(socketPath);
+              await listening;
+              // Only the socket is mounted into the unprivileged container.
+              await chmod(socketPath, 0o666);
+              result = await runDockerPrivateEvidence({
+                image: deps.imageId, dockerHost: "unix:///var/run/docker.sock", stateless: { socketPath, model: admission.model },
+                authorizeResponses: relay.authorizeResponses,
+              }, input);
+            }
+            if (!result) return "retained" as const;
             if (await deps.receipts.stage(scope, result.receipt, result.answer) &&
                 await deps.receipts.settle(scope, result.receipt)) return "completed" as const;
           } catch (error) {
@@ -97,8 +110,10 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
               return "failed" as const;
             }
           } finally {
-            server.closeAllConnections();
-            await new Promise<void>(resolve => { server.close(() => resolve()); });
+            if (server) {
+              server.closeAllConnections();
+              await new Promise<void>(resolve => { server.close(() => resolve()); });
+            }
             await rm(directory, { recursive: true, force: true });
           }
           return "retained" as const;
