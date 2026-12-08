@@ -128,7 +128,8 @@ export function createAxSessionTerminal(input: {
     if (!raw.equals(await read(MANIFEST, 64 * 1024, signal))) throw new Error("AX Session terminal image manifest changed");
     diagnostic.stage = "wrapper";
     const manifestHash = createHash("sha256").update(raw).digest("hex"), before = await wrapper();
-    const scope = { wrapperPid: before.pid!, command: before.command!, cwd: input.cwd };
+    const scope = { wrapperPid: before.pid!, command: before.command!, cwd: input.cwd,
+      ...(cp.borrowedWorkspace ? { paired: true as const } : {}) };
     const previous = cp.terminalPty, operation = previous ? "inspect" : "bind";
     if (previous && (previous.image !== image || previous.manifestHash !== manifestHash || !isDeepStrictEqual(previous.binding.scope, scope)))
       throw new Error("AX Session terminal birth or image changed; refusing rebinding");

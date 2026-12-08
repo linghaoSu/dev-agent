@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 
 export interface AxSessionPtyBinding {
   version: 1;
-  scope: { wrapperPid: number; command: string[]; cwd: string };
+  scope: { wrapperPid: number; command: string[]; cwd: string; paired?: true };
   bootId: string;
   chain: Array<{ pid: number; startTicks: string; ppid: string; pgrp: string; session: string; ttyNr: string;
     executable: string; executableStat: Record<string, string>; cwd: string; namespaces: Record<string, string> }>;
@@ -25,6 +25,7 @@ export function assertAxSessionTerminalState(value: AxSessionTerminalState, exec
       || !digest(value.manifestHash) || value.processId !== processId || !processId || JSON.stringify(value).length > 32768) fail();
   const b = value.binding, command = ["node", "/opt/ci-agent/ax-execute.mjs", execution.requestPath, execution.directory, execution.requestHash];
   if (!b || b.version !== 1 || !/^[a-f0-9-]{36}$/.test(b.bootId) || !isDeepStrictEqual(b.scope?.command, command)
+      || (b.scope.paired !== undefined && b.scope.paired !== true)
       || !Number.isSafeInteger(b.scope.wrapperPid) || b.scope.wrapperPid < 2 || !b.scope.cwd?.startsWith("/workspace/")
       || !Array.isArray(b.chain) || b.chain.length < 2 || b.chain.length > 9 || b.chain[0]?.pid !== b.scope.wrapperPid
       || !isDeepStrictEqual(b.chain.at(-1), b.native) || !/^\/dev\/pts\/\d+$/.test(b.tty?.target)) fail();

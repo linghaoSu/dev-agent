@@ -699,7 +699,10 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
   }
   if (checkpoint.terminalPty) {
     assertAxSessionTerminalState(checkpoint.terminalPty, checkpoint.execution, checkpoint.processId);
-    if (checkpoint.terminalPty.image !== checkpoint.sandboxImage) throw new Error("AX Session terminal image differs from its saved sandbox");
+    if (checkpoint.terminalPty.image !== checkpoint.sandboxImage ||
+        Boolean(checkpoint.terminalPty.binding.scope.paired) !== Boolean(checkpoint.borrowedWorkspace)) {
+      throw new Error("AX Session terminal image or scope differs from its saved sandbox");
+    }
   }
   assertStoredExecution(checkpoint);
   const recovery = checkpoint.cleanupRecovery;

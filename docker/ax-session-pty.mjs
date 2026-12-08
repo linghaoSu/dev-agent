@@ -127,6 +127,7 @@ function checkScope(scope) {
       || !Array.isArray(scope.command) || scope.command.length !== 5 || scope.command[0] !== "node"
       || scope.command[1] !== "/opt/ci-agent/ax-execute.mjs" || !digest(scope.command[4])
       || scope.command.slice(2, 4).some(s => typeof s !== "string" || !s.startsWith("/workspace/") || /[\x00-\x1f\x7f]/.test(s))
+      || (scope.paired !== undefined && scope.paired !== true)
       || typeof scope.cwd !== "string" || !scope.cwd.startsWith("/workspace/") || /[\x00-\x1f\x7f]/.test(scope.cwd)) fail("pty_invalid_scope");
 }
 function wrapper(scope, pins, hashExecutable = false) {
@@ -160,8 +161,12 @@ export function bindSessionPty(scope, pins) {
       const item = metadata(pid);
       if (item.ppid !== String(current.pid) || !isDeepStrictEqual(item.namespaces, anchor.namespaces)) fail("pty_descendant_identity_changed");
       const kind = executableClass(item.executable, pins.nativePath);
-      counts[kind]++;
-      if (kind !== "other") candidates.push(item);
+      // The remote terminal can have a detached app-server sibling before the
+      // script branch. Only the paired launch carries this checked scope.
+      const detachedServer = scope.paired && !scriptSeen && kind === "native" &&
+        !fs.readlinkSync(`/proc/${pid}/fd/0`).startsWith("/dev/pts/");
+      counts[detachedServer ? "other" : kind]++;
+      if (kind !== "other" && !detachedServer) candidates.push(item);
     }
     observed.push({ parent: executableClass(current.executable, pins.nativePath), counts });
     if (candidates.length !== 1) fail("pty_native_chain_ambiguous", observed);
