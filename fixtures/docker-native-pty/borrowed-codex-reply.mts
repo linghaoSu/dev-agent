@@ -106,7 +106,7 @@ export async function verifyBorrowedStockReply(input: {
       "HOME=/tmp/reply", "CODEX_HOME=/tmp/reply/.codex", "CODEX_CA_CERTIFICATE=/run/ci-agent-codex-fixture-ca.pem",
       "/bin/sh", "-c", snapshotScript, "native-reply", "/usr/local/bin/node",
       "/opt/ci-agent/codex-responses-loopback.mjs", "--oauth-connect", cli!, "-c", "cli_auth_credentials_store=file",
-      "-c", "tools.update_plan.enabled=false", "-c", "features.code_mode=false", ...argv,
+      "-c", "tools.update_plan.enabled=false", "-c", "features.code_mode=false", "-c", "include_environment_context=false", ...argv,
     ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim();
     assert.match(id, /^[a-f0-9]{64}$/);
     const [container] = JSON.parse(execFileSync("docker", ["inspect", id], { encoding: "utf8", timeout: 5_000 }));
