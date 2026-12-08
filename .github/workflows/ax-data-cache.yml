@@ -370,7 +370,10 @@ jobs:
               ] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
-            | if $scoped_copilot then . + [{name: "isolated-ax-scoped-copilot", scenario: "scoped-copilot", artifact: "ax-scoped-copilot-evidence"}] else . end
+            | if $scoped_copilot then . + [
+                {name: "isolated-ax-scoped-copilot", scenario: "scoped-copilot", artifact: "ax-scoped-copilot-evidence"},
+                {name: "isolated-ax-stock-claude-review", scenario: "scoped-copilot-stock-review", artifact: "ax-stock-claude-review-evidence"}
+              ] else . end
             | {include: .}
           ')
           printf 'fixtures=%s\n' "$fixtures" >> "$GITHUB_OUTPUT"
@@ -559,14 +562,22 @@ jobs:
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox' "$receipt/native-webtty.log"
               ;;
-            scoped-copilot)
+            scoped-copilot|scoped-copilot-stock-review)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
               AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
               test -n "$AX_ISSUE_PLAN_HOST"
               export AX_ISSUE_PLAN_HOST
+              scoped_args=()
+              expected='AX scoped Copilot Worker and Session used separate tokens; exact close revoked the Session bearer'
+              if [[ "$AX_VERIFICATION_SCENARIO" == scoped-copilot-stock-review ]]; then
+                # The AX entry in the public Dev 2c68078d Claude 2.1.336 add-on manifest.
+                export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/claude-runner-addon@sha256:ab4e8feea04c8200f750841d490184506160f7a492e001fc0c732ae410cefb58
+                scoped_args=(--stock-review)
+                expected='Stock Claude published one ordinary AX GitLab review status note and one inline finding at the pinned revision.'
+              fi
               FIXTURE_AX_SCOPED_COPILOT=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
-                pnpm exec tsx fixtures/ax-controlled-rollout/scoped-copilot-session.mts | tee "$receipt/scoped-copilot.log"
-              grep -Fx 'AX scoped Copilot Worker and Session used separate tokens; exact close revoked the Session bearer' "$receipt/scoped-copilot.log"
+                pnpm exec tsx fixtures/ax-controlled-rollout/scoped-copilot-session.mts "${scoped_args[@]}" | tee "$receipt/scoped-copilot.log"
+              grep -Fx "$expected" "$receipt/scoped-copilot.log"
               ;;
             issue|incremental-review|rebase|controlled-rebase|issue-playwright-publisher|issue-playwright-worker-publisher|issue-playwright-worker-cancel)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"

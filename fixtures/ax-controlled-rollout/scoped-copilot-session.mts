@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { BlockList } from "node:net";
@@ -29,7 +30,7 @@ import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { encrypt, parseEncryptionKey } from "../../apps/server/src/token-cipher.ts";
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
-import { GitLabClient } from "../../packages/gitlab/src/client.ts";
+import { GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
@@ -45,7 +46,15 @@ privateAddresses.addSubnet("192.168.0.0", 16);
 assert(bridge && privateAddresses.check(bridge));
 const databaseUrl = process.env.DATABASE_URL;
 assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
-assert.match(process.env.AX_RUNNER_IMAGE ?? "", /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/);
+const runnerImage = process.env.AX_RUNNER_IMAGE;
+assert(runnerImage && /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/.test(runnerImage));
+const stockReview = process.argv.includes("--stock-review");
+if (stockReview) {
+  const version = execFileSync("docker", ["run", "--rm", "--pull=never", "--network=none",
+    "--entrypoint", "/usr/local/bin/claude", runnerImage, "--version"], { encoding: "utf8", timeout: 15_000 }).trim();
+  assert.equal(version, "2.1.336 (Claude Code)");
+  console.log(`Stock AX review executable ${version} image=${runnerImage}`);
+}
 
 const root = await mkdtemp(join(tmpdir(), "ax-scoped-copilot-session-"));
 const gitRoot = join(root, "git");
@@ -59,6 +68,8 @@ const upstreamBearer = "synthetic-ax-scoped-upstream-bearer";
 const botToken = "synthetic-ax-gitlab-bot";
 const prompt = "synthetic AX interactive turn";
 const workerAnswer = "Synthetic scoped AX Copilot review";
+const finding = { category: "issue", severity: "High", title: "Keep the fixture marker stable",
+  body: "Changing the marker breaks readers that expect the original text.", path: "seed.txt", line: 1 };
 const terminalAnswer = "Synthetic scoped AX Copilot response";
 const workerActor = { gitlabUserId: 1, username: "fixture", code: "synthetic-ax-worker-code", bearer: "synthetic-ax-worker-user" };
 const sessionActor = { gitlabUserId: 2, username: "terminal-user", code: "synthetic-ax-session-code", bearer: "synthetic-ax-session-user" };
@@ -71,7 +82,8 @@ const config = loadConfig({ ...process.env, RUNNER_BACKEND: "docker", RUNNER_AX_
   GITLAB_OAUTH_CLIENT_ID: "synthetic-ax-session-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-ax-session-secret",
   PUBLIC_BASE_URL: `http://${bridge}`, PROVIDER_AUTH_DIR: authDir, PROVIDER_PROXY_LEGACY_TOKEN: "off",
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: join(root, "credentials"),
-  CREDENTIALS_ROOT_HOST: join(root, "credentials"), CLAUDE_EXECUTABLE: "/opt/fixture/scoped-copilot-claude.mjs",
+  CREDENTIALS_ROOT_HOST: join(root, "credentials"),
+  CLAUDE_EXECUTABLE: stockReview ? "/usr/local/bin/claude" : "/opt/fixture/scoped-copilot-claude.mjs",
   CODEGRAPH_INSTALL_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "0" });
 assert(config.ax);
 const encryptionKey = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
@@ -82,6 +94,10 @@ let exchanged = 0;
 const usedOauthCodes = new Set<string>();
 const modelCalls: string[] = [];
 const reportedTaskLinks: string[] = [];
+const mrPath = "/api/v4/projects/1/merge_requests/1";
+const reviewNotes: GitLabMergeRequestNote[] = [];
+const reviewDiscussions: GitLabMergeRequestDiscussion[] = [];
+const bot = { id: 8, username: "fixture-bot" };
 const modelFetch: typeof fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   const authorization = new Headers(init?.headers).get("authorization");
@@ -95,20 +111,32 @@ const modelFetch: typeof fetch = async (input, init) => {
   if (url.pathname === "/models") return Response.json({ data: copilotModelsForAgent("claude").map(id => ({ id })) });
   assert.equal(url.pathname, "/v1/messages");
   assert(init?.body);
-  const message = await new Response(init.body).json() as { model: string; messages: [{ content: string }] };
+  const message = await new Response(init.body).json() as { model: string; messages: [{ content: string }]; stream?: boolean };
   assert(copilotModelsForAgent("claude").includes(message.model));
   const interactive = message.messages[0].content === prompt;
   modelCalls.push(interactive ? "session" : "worker");
-  return Response.json({ id: "msg_synthetic_ax", type: "message", model: message.model, role: "assistant",
-    content: [{ type: "text", text: interactive ? terminalAnswer : JSON.stringify({ changeSummary: workerAnswer, comments: [] }) }],
-    stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 4, output_tokens: 4 } });
+  const text = interactive ? terminalAnswer : JSON.stringify({ changeSummary: workerAnswer, comments: stockReview ? [finding] : [] });
+  const reply = { id: "msg_synthetic_ax", type: "message", model: message.model, role: "assistant",
+    content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 4, output_tokens: 4 } };
+  if (!stockReview || !message.stream) return Response.json(reply);
+  const events = [
+    { type: "message_start", message: { ...reply, content: [], stop_reason: null, usage: { ...reply.usage, output_tokens: 0 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 4 } },
+    { type: "message_stop" },
+  ];
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
 };
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.origin === git.origin) {
     const headers = new Headers(init?.headers);
     const authorization = headers.get("authorization");
-    if (init?.method === "POST" && url.pathname === "/api/v4/projects/1/merge_requests/1/notes") {
+    if (init?.method === "POST" && url.pathname === `${mrPath}/notes`) {
       assert(headers.get("private-token") === botToken);
       const note = JSON.parse(String(init.body)) as { body: string };
       const taskLink = /^- 完整任务记录: (\S+)$/m.exec(note.body);
@@ -116,7 +144,21 @@ globalThis.fetch = async (input, init) => {
         "Expected the completed review note to include the scoped model result");
       assert(!scopedBearerShape.test(note.body), "The review note must never contain a scoped bearer");
       reportedTaskLinks.push(taskLink[1]);
-      return Response.json({ id: 1000, body: note.body }, { status: 201 });
+      const published = { id: 1000, body: note.body };
+      if (stockReview) reviewNotes.push({ ...published, author: bot });
+      return Response.json(published, { status: 201 });
+    }
+    if (stockReview && init?.method === "POST" && url.pathname === `${mrPath}/discussions`) {
+      assert(headers.get("private-token") === botToken);
+      const { body, position } = JSON.parse(String(init.body)) as Pick<GitLabMergeRequestNote, "body" | "position">;
+      const id = 2001 + reviewDiscussions.length;
+      const discussion = { id: `fixture-review-${id}`, notes: [{ id, body, position, author: bot }] };
+      reviewDiscussions.push(discussion);
+      return Response.json(discussion, { status: 201 });
+    }
+    if (stockReview && (!init?.method || init.method === "GET")) {
+      if (url.pathname === `${mrPath}/notes`) return Response.json(reviewNotes);
+      if (url.pathname === `${mrPath}/discussions`) return Response.json(reviewDiscussions);
     }
     if (url.pathname === "/oauth/token") {
       const form = new URLSearchParams(String(init?.body));
@@ -183,7 +225,7 @@ async function observe<T>(label: string, read: () => T | undefined | Promise<T |
   throw new Error(`Scoped AX fixture timed out waiting for ${label}`);
 }
 
-try {
+async function verify() {
   const credential = await store.createCredential({ method: "copilot", label: "synthetic-ax-copilot", ownerGitlabUserId: workerActor.gitlabUserId,
     ownerUsername: workerActor.username, encryptedMaterial: Buffer.from(encrypt(scopedLogin, encryptionKey)) });
   await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: "1", boundByUserId: workerActor.gitlabUserId });
@@ -237,16 +279,42 @@ try {
   assert.equal(completed.triggerActor?.gitlabUserId, workerActor.gitlabUserId);
   assert(completed.runnerExecution?.backend === "ax" && completed.runnerExecution.phase === "exited");
   assert.equal(completed.runnerExecution.exitCode, 0);
-  assert.equal(providerResolvedFromTask(completed)?.credentialId, credential.id);
+  const provider = providerResolvedFromTask(completed);
+  assert.equal(provider?.credentialId, credential.id);
+  assert.equal(provider?.actual, "copilot");
   const logs = await store.getLogs(id);
   assert(logs.some(log => log.stream === "stdout" && log.message.includes(workerAnswer)));
-  assert(logs.some(log => log.stream === "stderr" && log.message.includes("AX scoped bearer canary [REDACTED]")));
   assert(!logs.some(log => scopedBearerShape.test(log.message)), "Persisted Worker logs must only contain redacted scoped bearers");
-  assert.deepEqual(modelCalls, ["worker"]);
   const [workerToken, ...extraWorkerTokens] = await db.proxyTaskToken.findMany({ where: { taskId: id, sessionId: null },
-    select: { tokenHash: true, credentialId: true } });
+    select: { tokenHash: true, credentialId: true, revokedAt: true } });
   assert(workerToken && extraWorkerTokens.length === 0);
   assert.equal(workerToken.credentialId, credential.id);
+  if (stockReview) {
+    assert.equal(completed.headSha, git.head);
+    const selectedLine = git.show("feature", finding.path);
+    assert.equal(selectedLine, "synthetic review change");
+    assert.notEqual(git.show("main", finding.path), selectedLine);
+    assert(modelCalls.length > 0 && modelCalls.every(call => call === "worker"));
+    assert(workerToken.revokedAt, "Finishing the stock Claude task must revoke its scoped token");
+    const notes = await gitlab.listMergeRequestNotes(1, 1);
+    assert.equal(notes.length, 1);
+    const [note] = notes;
+    assert(note?.body?.includes("- 状态: `COMPLETED`") && note.body.includes(workerAnswer) &&
+      note.body.includes(git.head) && note.body.includes(taskConsoleUrl(address, id)));
+    const discussions = await gitlab.listMergeRequestDiscussions(1, 1);
+    assert.equal(discussions.length, 1);
+    const [discussion] = discussions;
+    assert.equal(discussion?.notes?.length, 1);
+    const inline = discussion?.notes?.[0];
+    assert(inline?.body?.includes(finding.title) && inline.body.includes(finding.body));
+    assert.deepEqual(inline.position, { position_type: "text", base_sha: git.targetHead, start_sha: git.targetHead,
+      head_sha: git.head, old_path: finding.path, new_path: finding.path, new_line: finding.line });
+    assert.deepEqual(completed.publishedReviewDiscussions?.map(item => item.discussionId), [discussion.id]);
+    console.log("Stock Claude published one ordinary AX GitLab review status note and one inline finding at the pinned revision.");
+    return;
+  }
+  assert(logs.some(log => log.stream === "stderr" && log.message.includes("AX scoped bearer canary [REDACTED]")));
+  assert.deepEqual(modelCalls, ["worker"]);
 
   const endpoint = `/api/tasks/${id}/session`;
   const headers = await signIn(sessionActor.code);
@@ -329,6 +397,10 @@ try {
   assert.equal(exchanged, exchangesBeforeDenial);
   assert.deepEqual(modelCalls, ["worker", "session"]);
   console.log("AX scoped Copilot Worker and Session used separate tokens; exact close revoked the Session bearer");
+}
+
+try {
+  await verify();
 } finally {
   captureSessionId = undefined;
   captured = undefined;
