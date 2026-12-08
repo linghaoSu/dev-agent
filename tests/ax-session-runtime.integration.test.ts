@@ -1254,6 +1254,30 @@ integration("AX Session durable ownership", () => {
       phase: "running", processId: "credential-app-server",
     });
     expect(start).toHaveBeenCalledOnce();
+
+    // Close after starting the credential process but before starting the Workspace agent.
+    const beforeClose = await h.saved();
+    expect(beforeClose.phase).toBe("prepared");
+    await h.f.store.closeSession(h.f.task.id, claim.sessionId, claim.gitlabUserId);
+    const pair = beforeClose.credentialGuest!;
+    const exited = { ...pair.appServer!, phase: "exited" as const, exitCode: 0, revision: pair.appServer!.revision + 1 };
+    const recordExit = { ...beforeClose, revision: beforeClose.revision + 1,
+      credentialGuest: { ...pair, appServer: exited } };
+    await expect(checkpointAxSessionRuntime(second, { ...claim, checkpoint: {
+      ...recordExit, phase: "starting",
+    } })).rejects.toThrow("AX Session startup is closed or expired");
+    await checkpointAxSessionRuntime(second, { ...claim, checkpoint: recordExit });
+    const identity = { actorUid: credentialActorUid, actorTemplateUid: template.uid,
+      operationId: "10000000-0000-4000-8000-000000000004", workerUid: "10000000-0000-4000-8000-000000000005",
+      workerPodUid: "10000000-0000-4000-8000-000000000006" };
+    let revision = recordExit.revision;
+    for (const phase of ["dispatched", "stopped", "retired"] as const) {
+      revision += 1;
+      await checkpointAxSessionRuntime(second, { ...claim, checkpoint: { ...recordExit, revision,
+        credentialGuest: { ...recordExit.credentialGuest, retirement: { phase, identity } } } });
+    }
+    expect(await h.saved()).toMatchObject({ phase: "prepared",
+      credentialGuest: { appServer: exited, retirement: { phase: "retired", identity } } });
   });
 
   it("reconciles an exact borrowed Workspace closed before checkout without reopening startup", async () => {
