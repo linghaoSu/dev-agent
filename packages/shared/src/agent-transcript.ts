@@ -3,7 +3,7 @@ import { claudeContentBlockItem, HIDDEN_REASONING } from "./agents/claude-transc
 import { cursorToolCallItem, isCursorAggregateResult } from "./agents/cursor-transcript.ts";
 import { mergeOpencodeTextParts, opencodePartItem, opencodeTextItem, type UnmergedTranscriptItem } from "./agents/opencode-transcript.ts";
 import { groupTerminalLogs } from "./terminal-logs.ts";
-import { compactJsonPreview, isRecord, normalizedType, numberValue, recordValue, splitCommandInput, stringValue } from "./transcript-format.ts";
+import { compactJsonPreview, isRecord, normalizedType, numberValue, recordValue, stringValue } from "./transcript-format.ts";
 import type { AgentLog, LogStream } from "./types.ts";
 
 export { HIDDEN_REASONING } from "./agents/claude-transcript.ts";
