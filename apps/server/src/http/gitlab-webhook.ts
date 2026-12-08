@@ -12,6 +12,7 @@ import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomatio
 import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
 import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
 import { queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
+import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../review-question/public-task.ts";
 import { agentFromCommand, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { resolveGitLabActor } from "../actor-identity.ts";
@@ -708,17 +709,18 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const launchAgent = preflight.payload.providerPreResolved?.agent ?? agent;
       const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
         payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
+      const taskPayload: Record<string, unknown> = { ...(payload as unknown as Record<string, unknown>),
+        ...buildProviderRequest(explicit), ...preflight.payload };
+      delete taskPayload[DOCKER_LIVE_TURN_APPROVAL_KEY];
+      delete taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY];
+      if (sessionOpenContext?.ok && lifecycle?.headSha) taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY] = lifecycle.headSha;
       const taskInput: CreateTaskInput = {
         trigger,
         project,
         mergeRequest,
         agent: launchAgent,
         command,
-        payload: {
-          ...(payload as unknown as Record<string, unknown>),
-          ...buildProviderRequest(explicit),
-          ...preflight.payload,
-        },
+        payload: taskPayload,
         triggerActor,
         generation: sessionOpenContext?.ok
           ? sessionOpenContext.generation

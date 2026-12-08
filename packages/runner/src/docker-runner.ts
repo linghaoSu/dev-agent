@@ -534,7 +534,8 @@ export class DockerAgentRunner implements AgentRunner {
       const identity = { imageId, containerId };
       if (!await reservation.bind(identity)) throw new Error("Disposable Docker credential ownership changed before start");
       const ownsBoundSession = reservation.ownsBoundSession?.bind(reservation, identity);
-      return { ...identity, engineId, ownsBoundSession, async retire() {
+      const confirmBoundSessionTurn = reservation.confirmBoundSessionTurn?.bind(reservation, identity);
+      return { ...identity, engineId, ownsBoundSession, confirmBoundSessionTurn, async retire() {
         if (!await reservation.retire(identity, removeDisposableDockerCredentialContainer)) {
           throw new Error("Disposable Docker credential retirement is unconfirmed");
         }
@@ -678,7 +679,14 @@ export class DockerAgentRunner implements AgentRunner {
           await prepared.ownsBoundSession?.() === true && !retirement;
       };
       return Object.assign(process, { async readOwnedDockerCodexTurn(turnId?: string) {
-        return await currentOwner() ? process.readNativeCodexTurn(currentOwner, turnId) : undefined;
+        const turn = await currentOwner() ? await process.readNativeCodexTurn(currentOwner, turnId) : undefined;
+        if (!turn) return;
+        const { threadId, turnId: selectedId, items } = turn;
+        const saveConfirmation = prepared.confirmBoundSessionTurn;
+        return { ...turn, ...(saveConfirmation ? { async confirm(approvalId: string, digest: string) {
+          if (!turn.isCurrent() || !await currentOwner() || !turn.isCurrent()) return false;
+          return await saveConfirmation({ threadId, turnId: selectedId, items, approvalId, digest }) && turn.isCurrent();
+        } } : {}) };
       } });
     } catch (error) {
       await retire();

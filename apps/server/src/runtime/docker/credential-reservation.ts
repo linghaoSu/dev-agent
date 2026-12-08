@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { DisposableCredentialReservation } from "@ci-agent/runner/src/agent-runner.ts";
 import { removeDisposableDockerCredentialContainer } from "@ci-agent/runner/src/docker-runner.ts";
+import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../review-question/public-task.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
 
 interface DockerCredentialResource {
@@ -39,25 +40,49 @@ export function createDockerSessionCredentialOwner(db: PrismaClient) {
     const disposable = disposableReservation(db, reservation);
     if (gitlabUserId === undefined) return disposable;
     const identity = reservationIdentity(reservation);
-    return { ...disposable, async ownsBoundSession(container) {
-      const execution = JSON.stringify({ ...queuedExecution(claim), ...container });
-      const [row] = await db.$queryRaw<Array<{ owned: boolean }>>`
-        SELECT EXISTS (
-          SELECT 1 FROM "AgentSession" s
-          JOIN "AxCredentialReservation" r ON r."taskId" = s."taskId"
-          JOIN "AgentCredential" c ON c.id = ${claim.credentialId}
-          WHERE s.id = ${claim.sessionId} AND s."taskId" = ${claim.taskId}
-            AND s."createdAt" = ${new Date(claim.sessionCreatedAt)}
-            AND s."gitlabUserId" = ${gitlabUserId} AND s.status = 'OPEN'
-            AND s."expiresAt" > clock_timestamp() AND r.key = ${identity.key}
-            AND r.backend = ${identity.backend} AND r."attemptId" = ${identity.attemptId}
-            AND r.token = ${identity.token} AND r."executionJson" = ${execution}::jsonb
-            AND c."ownerGitlabUserId" = ${gitlabUserId} AND c.agent = 'codex' AND c.method = 'oauth'
-            AND c."disabledReason" IS NULL
-        ) AS owned
-      `;
-      return row?.owned === true;
-    } };
+    const boundSession = (container: DockerContainerIdentity) => Prisma.sql`
+      FROM "AgentSession" s
+      JOIN "AxCredentialReservation" r ON r."taskId" = s."taskId"
+      JOIN "AgentCredential" c ON c.id = ${claim.credentialId}
+      WHERE s.id = ${claim.sessionId} AND s."taskId" = ${claim.taskId}
+        AND s."createdAt" = ${new Date(claim.sessionCreatedAt)}
+        AND s."gitlabUserId" = ${gitlabUserId} AND s.status = 'OPEN'
+        AND s."expiresAt" > clock_timestamp() AND r.key = ${identity.key}
+        AND r.backend = ${identity.backend} AND r."attemptId" = ${identity.attemptId}
+        AND r.token = ${identity.token} AND r."executionJson" = ${JSON.stringify({ ...queuedExecution(claim), ...container })}::jsonb
+        AND c."ownerGitlabUserId" = ${gitlabUserId} AND c.agent = 'codex' AND c.method = 'oauth'
+        AND c."disabledReason" IS NULL
+    `;
+    return {
+      ...disposable,
+      async ownsBoundSession(container) {
+        const [row] = await db.$queryRaw<Array<{ owned: boolean }>>`SELECT EXISTS (SELECT 1 ${boundSession(container)}) AS owned`;
+        return row?.owned === true;
+      },
+      async confirmBoundSessionTurn(container, approval) {
+        const { approvalId, digest, threadId, turnId, items } = approval;
+        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(approvalId) || !/^[0-9a-f]{64}$/.test(digest)) return false;
+        const record = JSON.stringify({ approvalId, digest, threadId, turnId, items, gitlabUserId, credentialId: claim.credentialId,
+          taskId: claim.taskId, sessionId: claim.sessionId, sessionCreatedAt: claim.sessionCreatedAt,
+          attemptId: claim.attemptId, engineId: claim.engineId, ...container });
+        const updated = await db.$executeRaw`
+          WITH live AS MATERIALIZED (SELECT s."taskId" ${boundSession(container)} FOR UPDATE OF s, r, c)
+          UPDATE "Task" t SET "payloadJson" = jsonb_set(COALESCE(t."payloadJson", '{}'::jsonb), ARRAY[${DOCKER_LIVE_TURN_APPROVAL_KEY}::text],
+            ${record}::jsonb || jsonb_build_object('projectId', t."projectId", 'mergeRequestIid', t."mergeRequestIid",
+              'generation', t.generation, 'headSha', m."headSha"), true)
+          FROM live, "MergeRequestLifecycle" m
+          WHERE t.id = live."taskId" AND t.agent = 'codex' AND t.trigger = 'SESSION_OPEN'
+            AND m."projectId" = t."projectId" AND m."mergeRequestIid" = t."mergeRequestIid"
+            AND m.generation = t.generation AND m.status = 'OPEN'
+            AND m."headSha" = t."payloadJson"->>(${DOCKER_SESSION_OPEN_HEAD_KEY}::text)
+            AND m."headSha" ~ '^[0-9a-f]{40}$'
+            AND jsonb_typeof(COALESCE(t."payloadJson", '{}'::jsonb)) = 'object'
+            AND (t."payloadJson"->(${DOCKER_LIVE_TURN_APPROVAL_KEY}::text) ->> 'approvalId' IS DISTINCT FROM ${approvalId}
+              OR t."payloadJson"->(${DOCKER_LIVE_TURN_APPROVAL_KEY}::text) ->> 'digest' = ${digest})
+        `;
+        return updated === 1;
+      },
+    };
   };
 }
 

@@ -1,7 +1,18 @@
+import { createHash } from "node:crypto";
+import type { DockerNativeCodexTurn } from "@ci-agent/runner/src/agent-runner.ts";
+import type { CodexCompletedTurn } from "@ci-agent/runner/src/agents/codex-completed-turn.ts";
 import { parseSlashCommand, type Task } from "@ci-agent/shared";
 
 export const AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY = "axPublicMrQuestionEvidenceHash";
 export const AX_LIVE_QUESTION_DISPATCH_KEY = "axLiveQuestionDispatch";
+export const DOCKER_LIVE_TURN_APPROVAL_KEY = "dockerLiveTurnApproval";
+export const DOCKER_SESSION_OPEN_HEAD_KEY = "dockerSessionOpenHead";
+
+export function dockerLiveTurnDigest(turn: DockerNativeCodexTurn, preview: CodexCompletedTurn): string {
+  return createHash("sha256").update(JSON.stringify([
+    "docker-live-turn-v1", turn.threadId, turn.turnId, turn.items.map(({ id, type }) => [id, type]), preview.text, preview.answer,
+  ])).digest("hex");
+}
 
 export interface AxLiveQuestionSelection {
   sessionId: string;

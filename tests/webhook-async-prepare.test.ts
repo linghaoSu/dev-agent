@@ -8,6 +8,7 @@ import type { SessionManager } from "../apps/server/src/session.ts";
 import type { LaunchIntent, PreflightResult, TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import { formatNoResumableSessionOpenNote } from "../apps/server/src/http/slash-commands.ts";
+import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../apps/server/src/review-question/public-task.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { GitLabRequestError } from "../packages/gitlab/src/index.ts";
@@ -3451,7 +3452,8 @@ describe("webhook async preparation", () => {
     const response = await app.inject({
       method: "POST",
       url: "/gitlab/webhook",
-      payload: reviewNotePayload("/session open"),
+      payload: { ...reviewNotePayload("/session open"), [DOCKER_SESSION_OPEN_HEAD_KEY]: "forged-head",
+        [DOCKER_LIVE_TURN_APPROVAL_KEY]: { approvalId: "forged-approval" } },
     });
 
     expect(response.statusCode).toBe(200);
@@ -3466,7 +3468,11 @@ describe("webhook async preparation", () => {
         workspacePath: "/tmp/ci-agent/group/project/mr-45-g2",
       }),
     );
-    await expect(store.getTask(body.taskId)).resolves.toMatchObject({
+    const opened = await store.getTask(body.taskId);
+    expect(opened?.payload).toHaveProperty(DOCKER_SESSION_OPEN_HEAD_KEY, "sha-session");
+    expect(opened?.payload).not.toHaveProperty(DOCKER_LIVE_TURN_APPROVAL_KEY);
+    expect(opened?.headSha).toBeUndefined();
+    expect(opened).toMatchObject({
       status: "COMPLETED",
       trigger: "SESSION_OPEN",
       triggerActor: {
