@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { finalAssistantMessage, parseAgentTranscript, type Task } from "@ci-agent/shared";
+import { finalAssistantMessage, parseAgentTranscript, type Task } from "../../packages/shared/src/index.ts";
 import Fastify from "fastify";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
