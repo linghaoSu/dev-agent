@@ -34,6 +34,7 @@ import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../.
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { axBrowserPublisherRef, createBoundAxBrowserPreviewFrames } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
+import { axIssueWorkspaceWriterKey, findAxWorkspaceWriterRow } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
@@ -52,7 +53,7 @@ import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId, enforceWorkerDeps } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
-import { ISSUE_PLAN_WORKSPACE_OBSERVATION } from "../../tests/e2e/fixtures/fake-agent/scenarios.mjs";
+import { IMPLEMENTATION_FILE_NAME, ISSUE_PLAN_WORKSPACE_OBSERVATION } from "../../tests/e2e/fixtures/fake-agent/scenarios.mjs";
 import { startIssueGitLab } from "./gitlab.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -593,6 +594,7 @@ async function command(note: string, id: number, status: TaskStatus) {
   let recordedCopilotContainer = false;
   const issueImplementation = note === "/plan approve";
   const expectsWorkspaceObservation = note.includes(ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker);
+  const expectOrdinaryIssueReport = observeIssuePlanWorkspace && issueImplementation;
   const expectPreview = dockerPreview && issueImplementation;
   const expectAxPreview = Boolean(ax && playwright && issueImplementation);
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
@@ -849,7 +851,8 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status === status) {
-      if ((status === "CANCELLED" || (modelRelay && issueImplementation) || expectsWorkspaceObservation) && !finishedTasks.has(taskId)) {
+      if ((status === "CANCELLED" || (modelRelay && issueImplementation) || expectsWorkspaceObservation || expectOrdinaryIssueReport) &&
+          !finishedTasks.has(taskId)) {
         await sleep(250);
         continue;
       }
@@ -1234,6 +1237,29 @@ async function verifyRebase() {
   }
 }
 
+async function assertIssueImplementationCleanup(task: Task, fileName: string) {
+  assert(task.workspacePath);
+  const filePath = join(task.workspacePath, fileName);
+  step = "verify-implementation-workspace-discard";
+  if (ax) {
+    await assert.rejects(async () => {
+      const file = ax.backend.worker.guest.readFile(taskAxSandboxRef(task), filePath);
+      await file[Symbol.asyncIterator]().next();
+    }, isAxReadFileNotFoundError);
+    step = "verify-implementation-writer-release";
+    assert.equal(await findAxWorkspaceWriterRow(ax.backend.worker.db, axIssueWorkspaceWriterKey(task.id)), null);
+  } else {
+    await assert.rejects(access(filePath), { code: "ENOENT" });
+  }
+  step = "verify-implementation-gitlab-report";
+  const reported = await store.getTask(task.id);
+  assert(reported?.status === task.status);
+  assert.equal(reported.reportStatus, "REPORTED");
+  const note = git.notes.find(note => String(note.id) === reported.statusNoteId);
+  assert(note?.body.includes(task.id) && note.body.includes(`- 状态: \`${task.status}\``));
+  console.log(`Ordinary ${ax ? "AX" : "Docker"} Issue implementation ${task.status} discarded its workspace${ax ? ", released its writer," : ""} and reported on its original note`);
+}
+
 async function verifyIssuePlan() {
   if (dockerDatabase) {
     await verifyConsoleProbe(dockerDatabase);
@@ -1365,6 +1391,7 @@ async function verifyIssuePlan() {
     const failed = await command("/plan approve", 103, "FAILED");
     assert((await store.getLogs(failed.id)).some(log => log.message.includes("issue retry fixture stopped before writeback")));
     assert.deepEqual(git.drafts, []);
+    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(failed, ".failed-issue-implementation");
     if (ax) {
       step = "release-before-retry";
       assert.equal(actorTasks.length, 3);
@@ -1374,6 +1401,7 @@ async function verifyIssuePlan() {
     const retry = await command("/plan approve", 104, "COMPLETED");
     assert.notEqual(retry.id, failed.id);
     assert((await store.getLogs(retry.id)).some(log => log.message.includes("issue retry observed a clean workspace")));
+    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(retry, IMPLEMENTATION_FILE_NAME);
     for (const task of [failed, retry]) {
       const approved = (task.payload as { approvedPlan: { artifactId: string; planHash: string; previousTaskId?: string } }).approvedPlan;
       assert.equal(approved.artifactId, secondArtifact.id);
@@ -1385,6 +1413,7 @@ async function verifyIssuePlan() {
     assert.equal(git.drafts[0]?.source_branch, branch);
     assert.match(git.show(branch, "E2E_IMPLEMENTATION.md"), /Generated deterministically by fake-codex/);
     assert.equal((await store.getIssuePlanArtifact(secondArtifact.id))?.draftMergeRequestIid, 1);
+    if (observeIssuePlanWorkspace) console.log(`Ordinary ${ax ? "AX" : "Docker"} Issue approval retry published exactly one Draft MR`);
     if (playwright) {
       step = "verify-task-browser-artifacts";
       for (const task of [failed, retry]) {

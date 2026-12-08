@@ -55,6 +55,7 @@ on:
       - 'apps/server/src/runtime/ax/ax-backend.ts'
       - 'apps/server/src/runtime/ax/worker-runtime.ts'
       - 'apps/server/src/ports/task-execution-observation.ts'
+      - 'apps/server/src/ports/task-execution-cleanup.ts'
       - 'apps/server/src/workspace-changes.ts'
       - 'apps/server/src/runtime/ax/client-options.ts'
       - 'apps/server/src/runtime/ax/browser-publisher.ts'
@@ -280,7 +281,8 @@ jobs:
               issue=$(path_changed fixtures/docker-issue-plan tests/e2e/fixtures/fake-agent scripts/e2e-bundle-fake-codex.mjs \
                 apps/server/src/runtime/native-credential-key.ts \
                 apps/server/src/runtime/docker/credential-reservation.ts apps/server/src/worker.ts apps/server/src/workspace-changes.ts \
-                apps/server/src/ports/task-execution-observation.ts apps/server/src/runtime/ax/ax-backend.ts \
+                apps/server/src/ports/task-execution-observation.ts apps/server/src/ports/task-execution-cleanup.ts \
+                apps/server/src/runtime/ax/ax-backend.ts \
                 apps/server/src/runtime/ax/worker-runtime.ts apps/server/src/runtime/ax/workspace/ax-task-workspace.ts \
                 apps/server/src/runtime/ax/workspace/ax-workspace-command.ts)
               rebase=$(path_changed fixtures/docker-issue-plan/rebase-agent.mjs fixtures/docker-issue-plan/scenario.mts \

@@ -1,8 +1,18 @@
-import type { SecretRedactor } from "@ci-agent/shared";
+import type { SecretRedactor, Task } from "@ci-agent/shared";
 import type { AxTerminalCleanupStatus } from "../store.ts";
 import type { ControlledMrWriterReleaseGuard } from "../task-controlled-writer.ts";
 
+export interface IssueWorkspaceCleanupInput {
+  task: Task;
+  runOwner: string;
+  workspacePath: string;
+  redactorFor: (secrets: string[]) => SecretRedactor;
+  signal?: AbortSignal;
+}
+
 export interface TaskExecutionCleanup {
+  /** Discard the workspace from the claimed Issue execution before terminal writeback. */
+  discardIssueWorkspace(input: IssueWorkspaceCleanupInput): Promise<void>;
   /** Release the writer for this task attempt using its recorded postflight proof when required. */
   finishWorkspaceWriter(input: { taskId: string; runOwner: string; controlledMr?: ControlledMrWriterReleaseGuard }): Promise<void>;
   listTerminalCleanupTasks(): Promise<string[]>;

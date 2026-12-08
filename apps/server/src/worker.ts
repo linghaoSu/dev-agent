@@ -5210,26 +5210,16 @@ export class Worker {
     }
   }
 
-  private async discardIssueWorkspaceBeforeWriteback(task: Task, runOwner?: string, signal?: AbortSignal, releaseWriter = false): Promise<void> {
+  private async discardIssueWorkspaceBeforeWriteback(task: Task, runOwner: string, signal?: AbortSignal, releaseWriter = false): Promise<void> {
     if (!task.issue || !task.workspacePath) {
       return;
     }
     const ax = this.axFor(task);
-    if (ax) {
-      if (!runOwner) throw new Error("AX Issue workspace discard requires its Task claim");
-      await this.operateAxWriteWorkspace(task, runOwner, { kind: "discardIssue", workspacePath: task.workspacePath }, signal);
-      if (releaseWriter) await ax.finishWorkspaceWriter({ taskId: task.id, runOwner });
-      return;
-    }
-    const provider = this.preparation.workspaceProvider as Partial<WorkerWorkspaceProvider> | undefined;
-    if (typeof provider?.discardIssueWorkspace !== "function") {
-      throw new IssuePolicyError("issue workspace policy hooks are required");
-    }
-    try {
-      await provider.discardIssueWorkspace(task.workspacePath);
-    } catch (error) {
-      throw new IssuePolicyError(`failed to discard issue workspace: ${messageFromError(error)}`);
-    }
+    await (ax ?? this.dockerTaskRuntime).discardIssueWorkspace({
+      task, runOwner, workspacePath: task.workspacePath,
+      redactorFor: (secrets) => this.persistRedactorFor(secrets), signal,
+    });
+    if (ax && releaseWriter) await ax.finishWorkspaceWriter({ taskId: task.id, runOwner });
   }
 
   /**

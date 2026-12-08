@@ -5,6 +5,7 @@ import type { AgentRunner, AuthCheckOptions, ExecutePromptOptions, PersistentCon
 import type { RetainedContainerExecution } from "@ci-agent/runner/src/agent-runner.ts";
 import type { AppConfig } from "../../config.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
+import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts";
 import type { TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { RetainedReviewExecutionRecovery, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
@@ -13,7 +14,9 @@ import type { TaskStore } from "../../store.ts";
 import type { WorkspaceProvider } from "../../workspace.ts";
 import { startCodexResponsesRelay } from "./codex-responses-relay.ts";
 import { RUNNER_PROXY_TOKEN_FILE_LABEL } from "../../proxy-token-file.ts";
+import { IssuePolicyError } from "../../worker-support/issue-plan.ts";
 import { readApprovedIssuePlanMarkdown } from "../../worker-support/issue-plan-text-source.ts";
+import { messageFromError } from "../../worker-support/misc.ts";
 
 export const dockerApprovedIssuePlanPath = "/run/ci-agent-approved-issue-plan.md";
 
@@ -43,7 +46,8 @@ export interface DockerTaskExecutionStartInput extends TaskExecutionStartInput {
 
 type ReserveRetainedCredential = NonNullable<AuthCheckOptions["reserveDisposableCredential"]>;
 
-type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & TaskExecutionObservation & {
+type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & TaskExecutionObservation &
+  Pick<TaskExecutionCleanup, "discardIssueWorkspace"> & {
   readonly canRecoverRetainedReview: boolean;
   recoverRetainedReview(
     taskId: string, runOwner: string, signal: AbortSignal,
@@ -64,7 +68,7 @@ export function createDockerTaskRuntime(
   config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port">,
   store: Pick<TaskStore, "getIssuePlanArtifact" | "getTask">,
   receipts?: RetainedReviewExecutionRecovery,
-  workspaceProvider?: () => Partial<Pick<WorkspaceProvider, "getWorkspaceChanges">> | undefined,
+  workspaceProvider?: () => Partial<Pick<WorkspaceProvider, "getWorkspaceChanges" | "discardIssueWorkspace">> | undefined,
 ): DockerTaskRuntime {
   const proxyTokenFileSupport = new Map<string, boolean>();
   return {
@@ -72,6 +76,17 @@ export function createDockerTaskRuntime(
     async observeIssuePlanWorkspace({ workspacePath, preparedHeadSha }) {
       const provider = workspaceProvider?.();
       if (typeof provider?.getWorkspaceChanges === "function") return provider.getWorkspaceChanges(workspacePath, preparedHeadSha);
+    },
+    async discardIssueWorkspace({ workspacePath }) {
+      const provider = workspaceProvider?.();
+      if (typeof provider?.discardIssueWorkspace !== "function") {
+        throw new IssuePolicyError("issue workspace policy hooks are required");
+      }
+      try {
+        await provider.discardIssueWorkspace(workspacePath);
+      } catch (error) {
+        throw new IssuePolicyError(`failed to discard issue workspace: ${messageFromError(error)}`);
+      }
     },
     async recoverRetainedReview(taskId, runOwner, signal) {
       if (signal.aborted) return "unconfirmed";
