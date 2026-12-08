@@ -276,14 +276,18 @@ try {
     } });
     const directStart = runner.startInteractive.bind(runner);
     const socketPath = relay.socketPath;
+    let processExit: { code: number | null | undefined } | undefined;
     Object.assign(runner, { startInteractive(options: InteractiveSessionOptions) {
       assert(options.taskId === codexTask.id && options.agent === "codex" && options.nativeTerminal && options.dockerNetwork === "none");
       assert.equal(options.command?.[0], "/fixture-selected-codex");
-      return directStart({ ...options, env: { ...options.env, CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
+      return Promise.resolve(directStart({ ...options, env: { ...options.env, CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
         volumeMounts: [...(options.volumeMounts ?? []),
-          { source: control, destination: "/run/ci-agent-selected-item-fixture" },
+          { source: control, destination: "/run/ci-agent-selected-item-fixture", readOnly: false },
           { source: socketPath, destination: "/run/ci-agent-codex-oauth.sock", readOnly: true },
-          { source: wire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true }] });
+          { source: wire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true }] })).then(process => {
+        process.once("close", (code: number | null | undefined) => { processExit = { code }; });
+        return process;
+      });
     } });
     const terminal = attach(address, codexTask.id, owner);
     const screen = new Terminal({ cols: 120, rows: 40, scrollback: 0, allowProposedApi: true });
@@ -302,6 +306,7 @@ try {
       { encoding: "utf8", timeout: 5_000 }).trim(), "codex-cli 0.174.0");
     await until("stock Codex exact private peer readiness", async () => {
       if (terminalCloseCode !== undefined) throw new Error("The fixture PTY closed before the native peer was ready");
+      if (processExit) throw new Error("The fixture Runner exited before the native peer was ready");
       if (await stat(join(control, "native-failed")).then(() => true, () => false)) {
         throw new Error("Stock Codex did not open its private socket in the disposable Docker container");
       }
@@ -324,7 +329,7 @@ try {
         "  wrapper: args.some(argv => argv.includes('/fixture-selected-codex.mjs')),",
         "  appServer: args.some(argv => argv[0]?.includes('codex') && argv.includes('app-server')) }));",
       ].join("\n")], { encoding: "utf8", timeout: 5_000 });
-      console.log("Stock Docker selected-item startup", JSON.stringify({ terminalCloseCode, shell, js, nativeFailed,
+      console.log("Stock Docker selected-item startup", JSON.stringify({ terminalCloseCode, processExit, shell, js, nativeFailed,
         wrapperExit: /^\d{1,3}\s*$/.test(exitText) ? Number(exitText) : undefined,
         exactContainerPresent: hasContainer(initialContainer),
         inspected: result.status === 0 ? JSON.parse(result.stdout) : undefined }));
