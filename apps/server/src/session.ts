@@ -1695,10 +1695,14 @@ export class SessionManager {
     const dockerAuthorization = supportsSelection && !ax && typeof userOrToken !== "string" && process.readOwnedDockerCodexTurn
       ? this.authorizations.get(taskId) : undefined;
     const selectionAuthorization = supportsSelection ? axAuthorization ?? dockerAuthorization : undefined;
+    const readDockerCompletedTurn = async (turnId?: string) => {
+      const turn = await process.readOwnedDockerCodexTurn?.(turnId);
+      return turn ? { ...turn, backend: "docker" as const } : undefined;
+    };
     const readCompletedTurn = axAuthorization && selectionAuthorization ? async () => {
       const turnId = await this.axOAuthSessions?.latestCompletedTurn?.(taskId, attachedSession.id, selectionAuthorization.gitlabUserId);
-      return turnId === undefined ? undefined : { turnId };
-    } : dockerAuthorization ? () => process.readOwnedDockerCodexTurn?.() : undefined;
+      return turnId === undefined ? undefined : { turnId, backend: "ax" as const };
+    } : dockerAuthorization ? readDockerCompletedTurn : undefined;
     // The existing copy action stays gated on the answering runtime.
     const canSelectCompletedTurn = ax ? await readCompletedTurn?.() !== undefined : Boolean(readCompletedTurn);
     if (socketDisconnected()) return;
@@ -1768,8 +1772,8 @@ export class SessionManager {
               const stillAllowed = !dockerAuthorization || !turn || await this.authorizationValidator?.(gitlabUserId, projectId);
               const current = await assertGeometrySession();
               if (dockerAuthorization && (current.gitlabUserId !== gitlabUserId || this.authorizations.get(taskId) !== dockerAuthorization)) return;
-              const selected = stillAllowed && turn && (!("preview" in turn) || turn.isCurrent()) ? turn : undefined;
-              const preview = selected && "preview" in selected ? {
+              const selected = stillAllowed && turn && (turn.backend !== "docker" || turn.isCurrent()) ? turn : undefined;
+              const preview = selected?.backend === "docker" ? {
                 text: redactor?.redact(selected.preview.text) ?? selected.preview.text,
                 answer: redactor?.redact(selected.preview.answer) ?? selected.preview.answer,
               } : undefined;
