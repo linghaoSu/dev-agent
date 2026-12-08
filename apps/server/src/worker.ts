@@ -4,6 +4,7 @@ import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
 import type { AgentRunner, BatchExecutionOptions, ExecutePromptOptions } from "@ci-agent/runner";
+import { TaskExecutionUnconfirmedError } from "@ci-agent/runner/src/agent-runner.ts";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, GITLAB_REVIEW_NOTE_RERUN_REASON, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { usesDockerPlaywright } from "./docker-playwright-preview.ts";
@@ -319,6 +320,7 @@ type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
 export interface WorkerPreparationDependencies {
   dockerLiveQuestion?: ReturnType<typeof createDockerLiveQuestionWorker>;
   liveQuestionChannel?: InteractiveSessionRuntime["liveQuestionChannel"];
+  ownDockerMrWorkspace?: ReturnType<typeof import("./runtime/docker/mr-workspace-fence.ts").createDockerMrWorkspaceFence>;
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
   retainedDockerReceipts?: RetainedReviewExecutionRecovery;
@@ -392,6 +394,7 @@ export interface WorkerPreparationDependencies {
 export interface CreateWorkerForQueueInput {
   dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
   liveQuestionChannel?: WorkerPreparationDependencies["liveQuestionChannel"];
+  ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
   /** Pair the receipt observer's runner with the recovery operations. */
@@ -492,6 +495,7 @@ export function createWorkerPreparationDependencies({
 export function createWorkerForQueue({
   dockerLiveQuestion,
   liveQuestionChannel,
+  ownDockerMrWorkspace,
   ownDockerDisposableCredential,
   privateQuestions,
   retainedDockerReceipts,
@@ -544,6 +548,7 @@ export function createWorkerForQueue({
   });
   if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
   if (liveQuestionChannel) preparation.liveQuestionChannel = liveQuestionChannel;
+  preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
   if (receipts) preparation.retainedDockerReceipts = receipts;
   preparation.ownDockerDisposableCredential = ownDockerDisposableCredential;
   return new Worker(store, config, receipts?.runner ?? runner, reporter, preparation);
@@ -1177,6 +1182,14 @@ export class Worker {
     // a disposable container, so it takes neither lease: it never makes a
     // /review or /fix wait, and nothing it waits for can move its tree.
     const snapshotRun = agentHandler?.workspace === "snapshot" && Boolean(runningTask.mergeRequest);
+    if (!admitted.ax && runningTask.mergeRequest && !snapshotRun && this.preparation.ownDockerMrWorkspace) {
+      state.releaseDockerMrWorkspace = await this.preparation.ownDockerMrWorkspace(runningTask, runOwner);
+      if (!state.releaseDockerMrWorkspace) {
+        await this.deferForBusyWorkspace(runningTask, runOwner,
+          mergeRequestLeaseKey(runningTask.project.id, runningTask.mergeRequest.iid), "before-prepare");
+        return undefined;
+      }
+    }
     // §16.7 safety net: a review or fix starting on this MR cancels views
     // still generating on a head the lifecycle has moved past (the webhook
     // and the bot-push path normally did so already). A view on the current
@@ -2937,6 +2950,8 @@ export class Worker {
     this.runnerAborts.delete(taskId);
     state.releaseWorkspace?.();
     state.releaseMergeRequest?.();
+    await state.releaseDockerMrWorkspace?.().catch(() =>
+      this.store.addLog(taskId, "system", "Docker workspace writer release unconfirmed").catch(() => undefined));
     await state.reviewViewSnapshot?.release();
     // H5a: the agent handler's release (a change notice's scratch directory); a failure is only logged.
     if (state.moduleRelease) {
@@ -3008,6 +3023,7 @@ export class Worker {
       axBotToken: admitted.ax?.workspaceConfig.gitlabToken,
     }, task);
     const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner, admitted.ax);
+    let workspaceExecutionStarted = false;
     try {
       if (readDockerLiveQuestionPin(runningTask) || (!admitted.ax && runningTask.trigger === "SESSION_ASK" && runningTask.command?.kind === "ask" &&
           runningTask.command.message.startsWith("approved-terminal-turn="))) {
@@ -3038,10 +3054,12 @@ export class Worker {
       }
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
+      workspaceExecutionStarted = Boolean(state.releaseDockerMrWorkspace);
       const exitCode = await this.executeRun(state, admitted, run, runnerAbortController);
       await this.closeRetainedCredential(state);
       await this.completeRun(state, admitted, run, exitCode, runnerAbortController);
     } catch (error) {
+      if (error instanceof TaskExecutionUnconfirmedError) state.releaseDockerMrWorkspace = undefined;
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (runningTask.privateReviewQuestion) {
@@ -3050,6 +3068,7 @@ export class Worker {
         await this.failRun(state, admitted, error, runnerAbortController);
       }
     } finally {
+      if (workspaceExecutionStarted && runnerAbortController.signal.aborted) state.releaseDockerMrWorkspace = undefined;
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
@@ -3127,7 +3146,12 @@ export class Worker {
   private async closeRetainedCredential(state: TaskRunState): Promise<void> {
     const close = state.closeRetainedCredential;
     state.closeRetainedCredential = undefined;
-    await close?.();
+    try {
+      await close?.();
+    } catch (error) {
+      state.releaseDockerMrWorkspace = undefined;
+      throw error;
+    }
   }
 
   private async retainPrivateReviewQuestion(taskId: string, runOwner: string, state: TaskRunState, error: unknown): Promise<void> {

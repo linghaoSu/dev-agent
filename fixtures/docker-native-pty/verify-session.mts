@@ -19,6 +19,7 @@ import { buildDockerLiveQuestionPrompt, createDockerLiveQuestionWorker } from ".
 import { readDockerLiveQuestionExecution } from "../../apps/server/src/runtime/docker/live-question-task.ts";
 import { startDockerLiveQuestionOwnerRecovery } from "../../apps/server/src/runtime/docker/live-question-recovery.ts";
 import { createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
+import { createDockerMrWorkspaceFence } from "../../apps/server/src/runtime/docker/mr-workspace-fence.ts";
 import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { dockerAskNoteDedupeKey, InMemoryStore } from "../../apps/server/src/store.ts";
@@ -260,6 +261,13 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
   const workspacePath = join(directory, "workspace");
   await mkdir(workspacePath);
   execFileSync("git", ["init", "--quiet", "--initial-branch=main", workspacePath], { stdio: "ignore", timeout: 5_000 });
+  const draftFile = join(workspacePath, "draft.txt");
+  if (interruptOwner) {
+    await writeFile(draftFile, "original tracked file\n");
+    execFileSync("git", ["-C", workspacePath, "add", "draft.txt"], { stdio: "ignore", timeout: 5_000 });
+    execFileSync("git", ["-C", workspacePath, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "commit", "--quiet", "-m", "Fixture checkout"], { stdio: "ignore", timeout: 5_000 });
+  }
   const durableConfig = { ...config, credentialsRoot: credentials, credentialsRootHost: credentials,
     codexExecutable: "/usr/local/bin/codex" };
   const gate = enforceSessionGate(durableStore, durableConfig);
@@ -340,6 +348,18 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
         return turn && mutatePreview ? { ...turn, preview: { ...turn.preview, answer: "Changed synthetic preview" } } : turn;
       } });
     } });
+    if (interruptOwner) {
+      assert(process.send);
+      const startCompetingAttach = once(process, "message", { signal: AbortSignal.timeout(30_000) });
+      process.send({ taskId: task.id });
+      const [firstAttach] = await startCompetingAttach;
+      assert.equal(firstAttach, "worker-preparing");
+      assert.equal((await attach(address, task.id, owner).closed)[0], 1011);
+      const beginOwnedAttach = once(process, "message", { signal: AbortSignal.timeout(30_000) });
+      process.send("terminal-refused-while-worker-preparing");
+      const [secondAttach] = await beginOwnedAttach;
+      assert.equal(secondAttach, "worker-finished");
+    }
     const terminal = attach(address, task.id, owner);
     terminal.ws.on("message", raw => {
       const packet = JSON.parse(raw.toString());
@@ -380,6 +400,7 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
     if (interruptOwner) {
       const initialLease = reservation.dockerSessionOwnerLeaseUntil;
       assert(initialLease && process.send);
+      await writeFile(draftFile, "uncommitted terminal edit\n");
       await until("the original native terminal renewed its durable owner lease", async () => {
         const saved = await db.axCredentialReservation.findUnique({ where: { key } });
         if (saved?.dockerSessionOwnerLeaseUntil && saved.dockerSessionOwnerLeaseUntil > initialLease) return true;
@@ -637,9 +658,48 @@ async function verifyDockerOwnerRestartIsolation(): Promise<void> {
   const key = nativeCredentialKey("codex", enforceCredentialId("codex"));
   const ownerRoot = await mkdtemp(join(root, "lease-owner-process-"));
   const ownerProcess = fork(process.argv[1]!, ["--docker-lease-owner", ownerRoot], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
+  let finishWorkerPreparation: (() => void) | undefined;
+  let firstRun: Promise<void> | undefined;
   try {
-    const [receipt] = await once(ownerProcess, "message", { signal: AbortSignal.timeout(60_000) }) as
-      [{ taskId: string; sessionId: string; containerId: string }];
+    const [{ taskId }] = await once(ownerProcess, "message", { signal: AbortSignal.timeout(60_000) }) as [{ taskId: string }];
+    const source = await store.getTask(taskId);
+    assert(source?.workspacePath && source.mergeRequest && source.generation);
+    const workspacePath = source.workspacePath;
+    const draftFile = join(workspacePath, "draft.txt");
+    const credentialId = enforceCredentialId("claude");
+    await store.createCredential({ id: credentialId, agent: "claude", method: "oauth", storageDir: credentialId,
+      label: "Synthetic competing Docker credential", ownerGitlabUserId: 2, ownerUsername: "other" });
+    await store.createCredentialBinding({ credentialId, runnerAgent: "claude", targetKind: "project", targetRef: "123", boundByUserId: 2 });
+    const workerTask = (dedupeSuffix: string) => store.createTask({ project: source.project, mergeRequest: source.mergeRequest,
+      generation: source.generation, headSha: "a".repeat(40), trigger: "SESSION_ASK", agent: "claude", payload: {}, dedupeSuffix,
+      triggerActor: { gitlabUserId: 2, username: "other" }, command: { kind: "ask", message: "Fixture ordinary question" } });
+    let preparationCalls = 0;
+    const waiting = new Promise<void>(resolve => { finishWorkerPreparation = resolve; });
+    const worker = createWorkerForQueue({ store, config, queue, runner: new DockerAgentRunner(),
+      ...enforceSessionGate(store, config), ownDockerMrWorkspace: createDockerMrWorkspaceFence(db), workspaceProvider: {
+        async prepareMergeRequest() {
+          preparationCalls++;
+          await waiting;
+          execFileSync("git", ["-C", workspacePath, "reset", "--hard", "HEAD"], { stdio: "ignore", timeout: 5_000 });
+          throw new Error("Fixture stops after shared checkout preparation");
+        },
+        async prepareIssue() { throw new Error("Unexpected Issue task in MR workspace fixture"); },
+        async isWorkspaceDirty() { return false; },
+        async discardIssueWorkspace() {},
+      } });
+    const firstTask = await workerTask("worker-first");
+    firstRun = worker.processTask(firstTask.id);
+    await until("the ordinary Worker is preparing the shared checkout", () => preparationCalls === 1 || undefined);
+    assert(await store.updateTaskIfStatus(firstTask.id, "RUNNING", { status: "CANCELLED" }));
+    const competing = once(ownerProcess, "message", { signal: AbortSignal.timeout(30_000) });
+    ownerProcess.send("worker-preparing");
+    const [refused] = await competing;
+    assert.equal(refused, "terminal-refused-while-worker-preparing");
+    finishWorkerPreparation!();
+    await firstRun;
+    const started = once(ownerProcess, "message", { signal: AbortSignal.timeout(30_000) });
+    ownerProcess.send("worker-finished");
+    const [receipt] = await started as [{ taskId: string; sessionId: string; containerId: string }];
     const opening = await store.getSession(receipt.taskId);
     const reservation = await db.axCredentialReservation.findUnique({ where: { key } });
     assert(opening?.status === "OPEN" && opening.id === receipt.sessionId && reservation?.dockerSessionOwnerLeaseUntil);
@@ -647,6 +707,12 @@ async function verifyDockerOwnerRestartIsolation(): Promise<void> {
     await reconcileDockerCredentialReservations(db);
     assert.deepEqual(await store.getSession(receipt.taskId), opening);
     assert.equal((await db.axCredentialReservation.findUnique({ where: { key } }))?.token, reservation.token);
+    const secondTask = await workerTask("terminal-first");
+    await worker.processTask(secondTask.id);
+    assert.equal((await store.getTask(secondTask.id))?.status, "PENDING");
+    assert((await store.getLogs(secondTask.id)).some(log => log.message.includes("Workspace is busy")));
+    assert.equal(preparationCalls, 1);
+    assert.equal(await readFile(draftFile, "utf8"), "uncommitted terminal edit\n");
     const acknowledged = once(ownerProcess, "message", { signal: AbortSignal.timeout(30_000) });
     ownerProcess.send("check-terminal");
     const [response] = await acknowledged;
@@ -661,6 +727,10 @@ async function verifyDockerOwnerRestartIsolation(): Promise<void> {
       if (row?.expired) return true;
       await delay(500);
     }, 60_000);
+    await worker.processTask(secondTask.id);
+    assert.equal((await store.getTask(secondTask.id))?.status, "PENDING");
+    assert.equal(preparationCalls, 1);
+    assert.equal(await readFile(draftFile, "utf8"), "uncommitted terminal edit\n");
     await reconcileDockerCredentialReservations(db);
     const reclaimed = await store.getSession(receipt.taskId);
     assert(reclaimed?.status === "CLOSED" && reclaimed.id === opening.id && reclaimed.createdAt === opening.createdAt);
@@ -668,8 +738,13 @@ async function verifyDockerOwnerRestartIsolation(): Promise<void> {
     assert.equal(await db.axCredentialReservation.findUnique({ where: { key } }), null);
     await reconcileDockerCredentialReservations(db);
     assert.deepEqual(await store.getSession(receipt.taskId), reclaimed);
+    await worker.processTask(secondTask.id);
+    assert.equal(preparationCalls, 2);
     console.log("Docker startup preserved another process's live native Session and reclaimed its exact container and credential after confirmed owner loss");
+    console.log("Docker WebTTY and the ordinary Worker excluded each other before checkout across processes and preserved the uncommitted edit");
   } finally {
+    finishWorkerPreparation?.();
+    await firstRun?.catch(() => undefined);
     if (ownerProcess.exitCode === null && ownerProcess.signalCode === null) {
       const interrupted = once(ownerProcess, "exit");
       if (ownerProcess.kill("SIGKILL")) await interrupted;

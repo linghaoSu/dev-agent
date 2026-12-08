@@ -3,6 +3,7 @@ import type { DisposableCredentialReservation } from "@ci-agent/runner/src/agent
 import { removeDisposableDockerCredentialContainer } from "@ci-agent/runner/src/docker-runner.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../review-question/public-task.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
+import { hasDockerMrWorkspaceWriter, lockDockerMrWorkspace } from "./mr-workspace-fence.ts";
 import { closeAbandonedDockerSessions } from "./session-owner-lease.ts";
 
 interface DockerCredentialResource {
@@ -151,15 +152,26 @@ export async function reserveDockerCredential(db: PrismaClient, claim: DockerWri
 export async function bindDockerCredentialContainer(db: PrismaClient, claim: DockerCredentialReservation,
   container: DockerContainerIdentity, leaseOwner?: boolean): Promise<boolean> {
   return db.$transaction(async tx => {
+    let workspace: { dockerWorkspaceProjectId: number; dockerWorkspaceMergeRequestIid: number } | undefined;
+    if (leaseOwner && "sessionId" in claim && claim.gitlabUserId !== undefined) {
+      const task = await tx.task.findUnique({ where: { id: claim.taskId }, select: { projectId: true, mergeRequestIid: true } });
+      if (!task?.mergeRequestIid) return false;
+      await lockDockerMrWorkspace(tx, task.projectId, task.mergeRequestIid);
+      if (await hasDockerMrWorkspaceWriter(tx, task.projectId, task.mergeRequestIid, "worker") ||
+          await hasDockerMrWorkspaceWriter(tx, task.projectId, task.mergeRequestIid, "session")) {
+        throw new Error("Merge request is busy with another task or session");
+      }
+      workspace = { dockerWorkspaceProjectId: task.projectId, dockerWorkspaceMergeRequestIid: task.mergeRequestIid };
+    }
     const eligible = "expiresAt" in claim
       ? await databaseTimeMs(tx) < claim.expiresAt
       : await lockDockerCredentialWriter(tx, claim);
     if (!eligible) return false;
-    const lease = leaseOwner && "sessionId" in claim && claim.gitlabUserId !== undefined
-      ? new Date(await databaseTimeMs(tx) + SESSION_OWNER_LEASE_MS) : undefined;
+    const lease = workspace ? new Date(await databaseTimeMs(tx) + SESSION_OWNER_LEASE_MS) : undefined;
     const saved = await tx.axCredentialReservation.updateMany({
       where: { ...reservationIdentity(claim), executionJson: { equals: queuedExecution(claim) } },
-      data: { executionJson: { ...queuedExecution(claim), ...container }, ...(lease ? { dockerSessionOwnerLeaseUntil: lease } : {}) },
+      data: { executionJson: { ...queuedExecution(claim), ...container }, ...workspace,
+        ...(lease ? { dockerSessionOwnerLeaseUntil: lease } : {}) },
     });
     return saved.count === 1;
   });
@@ -193,7 +205,7 @@ export async function reconcileDockerCredentialReservations(db: PrismaClient): P
     FROM "AxCredentialReservation" r
     LEFT JOIN "Task" t ON t.id = r."taskId"
     LEFT JOIN "AgentSession" s ON s.id = r."executionJson"->>'sessionId' AND s."taskId" = r."taskId"
-    WHERE r.backend = 'docker' AND CASE
+    WHERE r.backend = 'docker' AND r."executionJson"->>'workspaceWriter' IS DISTINCT FROM 'worker' AND CASE
       WHEN r."executionJson" ? 'expiresAt' THEN
         (r."executionJson"->>'expiresAt')::bigint <= extract(epoch FROM clock_timestamp()) * 1000
       WHEN r."executionJson" ? 'sessionId' THEN
