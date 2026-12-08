@@ -5,7 +5,7 @@ import type { PrismaClient } from "@prisma/client";
 import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 import { createSecretRedactor, type Task } from "@ci-agent/shared";
 import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
-import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
+import type { AxClient, AxTask, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxCredentialCodexServer, planAxInteractiveExecution, planAxRemoteCodexTerminal, uploadAxExecution, type AxExecution, type AxPrivateFile, readAxExecutionReceipt, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
@@ -77,7 +77,7 @@ const META = "CI_AGENT_AX_SESSION_METADATA";
 const PAIRED_SESSION_SHUTDOWN_MS = 15_000;
 
 export type AxSessionStartupPhase = AxSessionWorkspacePhase | AxCredentialGuestStartupPhase | "credential_resolution" | "workspace" | "credential_preparation" |
-  "history" | "app_server_image" | "credential_guest" | "paired_transport" | "upload" |
+  "history" | "source_template" | "source_borrow_probe" | "app_server_image" | "credential_guest" | "paired_transport" | "upload" |
   "recovery_validation" | "execution_validation" | "output_preparation" | "native_start";
 export interface AxSessionStartupTiming {
   phase: AxSessionStartupPhase;
@@ -117,6 +117,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     gitTransportBaseUrl?: string;
     ownedGit?: { gitlabUrl: string; auth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess"> };
     observeOwnedQuestionSession?: (question: AxOwnedQuestionSession) => void;
+    observeOrdinarySourceTemplate?: (source: Task, native: AxTask, template: AxTaskRef & { uid: string }, signal: AbortSignal) => Promise<void>;
     credentialGuestTemplate?: (workspace: AxExecution["task"], image: string, signal: AbortSignal) => Promise<AxExecution["task"] & { uid: string }>;
     /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
     delivery: Pick<CredentialDelivery, "revoke">;
@@ -283,13 +284,30 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           select: { bindingKey: true } });
         if (archive) return;
         let historySource: Task | undefined;
+        let templateProof: { source: Task; native: AxTask; template: AxTaskRef & { uid: string } } | undefined;
         const history = await prepareAxSessionHistory({ ...historyScope, store, guest, task: input.task,
           sessionId: input.sessionId, workspace: SOURCE_HISTORY_CWD, headSha: input.task.headSha ?? "",
           nativeMethod: launch.nativeMethod, currentSecrets: axHistorySecrets({ env: launch.env, files: [] }), signal,
           readSource: (source, read) => {
             historySource = source;
-            return readAxSourceForSession({ ...sourceOptions, source }, read);
+            return readAxSourceForSession({ ...sourceOptions, source }, async readSignal => {
+              const history = await read(readSignal);
+              if (ownedGit && this.deps.observeOrdinarySourceTemplate && source.runnerExecution) {
+                const task = source.runnerExecution.execution.task;
+                templateProof = await measure("source_template", async () => {
+                  const native = await client.getTask(task, readSignal);
+                  const template = native && await client.observeGeneratedWorkspaceTemplate(native, readSignal);
+                  if (!native || !template) throw new Error("AX ordinary review template did not prove its sealed launch");
+                  return { source, native, template };
+                });
+              }
+              return history;
+            });
           } });
+        if (templateProof) {
+          const { source, native, template } = templateProof;
+          await measure("source_borrow_probe", () => this.deps.observeOrdinarySourceTemplate?.(source, native, template, signal));
+        }
         const reason = history.status === "fresh" ? history.reason : history.files.some(file =>
           Buffer.byteLength(file.content) > MAX_AX_HISTORY_ROLLOUT_BYTES) ? "source_history_too_large" : undefined;
         if (reason) return { status: "fresh", reason, encryptedHistory: null, contentHash: null, scopeKey };
