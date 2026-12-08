@@ -53,6 +53,7 @@ export type { AuthCheckOptions, InteractiveLoginOptions, InteractiveSessionOptio
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
 const INTERACTIVE_STARTUP_TIMEOUT_MS = 120_000;
+const DOCKER_SESSION_OWNER_HEARTBEAT_MS = 10_000;
 export const DOCKER_NATIVE_TERMINAL_IMAGE_LABEL = "io.dev-agent.terminal-pty";
 export const DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL = "io.dev-agent.native-codex-peer";
 
@@ -519,7 +520,7 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   private async prepareDisposableCredential(invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
-    name: string, signal?: AbortSignal) {
+    name: string, signal?: AbortSignal, leaseOwner?: boolean) {
     signal?.throwIfAborted();
     const engineId = await disposableDockerEngineId();
     const reservation = await reserve(name, engineId);
@@ -532,10 +533,12 @@ export class DockerAgentRunner implements AgentRunner {
       if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Docker did not return the disposable image ID");
       signal?.throwIfAborted();
       const identity = { imageId, containerId };
-      if (!await reservation.bind(identity)) throw new Error("Disposable Docker credential ownership changed before start");
+      const bound = leaseOwner ? await reservation.bind(identity, true) : await reservation.bind(identity);
+      if (!bound) throw new Error("Disposable Docker credential ownership changed before start");
       const ownsBoundSession = reservation.ownsBoundSession?.bind(reservation, identity);
+      const renewBoundSession = reservation.renewBoundSession?.bind(reservation, identity);
       const confirmBoundSessionTurn = reservation.confirmBoundSessionTurn?.bind(reservation, identity);
-      return { ...identity, engineId, ownsBoundSession, confirmBoundSessionTurn, async retire() {
+      return { ...identity, engineId, ownsBoundSession, renewBoundSession, confirmBoundSessionTurn, async retire() {
         if (!await reservation.retire(identity, removeDisposableDockerCredentialContainer)) {
           throw new Error("Disposable Docker credential retirement is unconfirmed");
         }
@@ -626,6 +629,7 @@ export class DockerAgentRunner implements AgentRunner {
       return this.startReservedInteractive(
         this.buildDockerArgs(options, "interactive", startupMarker, undefined, false, true, name),
         options.reserveDisposableCredential, name, startupMarker, options.abortSignal, ownedPeer, options.captureDockerCodexAccess,
+        options.prepareOwnedDockerWorkspace,
       );
     }
     const invocation = options.containerName
@@ -661,13 +665,19 @@ export class DockerAgentRunner implements AgentRunner {
     invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
     name: string, startupMarker?: string, signal?: AbortSignal, ownedPeer = false,
     captureAccess?: InteractiveSessionOptions["captureDockerCodexAccess"],
+    prepareOwnedWorkspace?: InteractiveSessionOptions["prepareOwnedDockerWorkspace"],
   ): Promise<InteractiveProcess> {
-    const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal);
+    const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal, ownedPeer);
     let retirement: Promise<void> | undefined;
     const retire = () => retirement ??= prepared.retire();
     try {
-      if (ownedPeer && (!(await prepared.ownsBoundSession?.()) || await disposableDockerEngineId() !== prepared.engineId)) {
-        throw new Error("Disposable Docker terminal ownership changed before start");
+      if (ownedPeer) {
+        signal?.throwIfAborted();
+        if (!await prepared.ownsBoundSession?.() || await disposableDockerEngineId() !== prepared.engineId) {
+          throw new Error("Disposable Docker terminal ownership changed before start");
+        }
+        await prepareOwnedWorkspace?.();
+        if (prepareOwnedWorkspace && !await prepared.ownsBoundSession?.()) throw new Error("Disposable Docker terminal ownership changed before start");
       }
       let snapshot = ownedPeer ? await captureAccess?.().catch(() => undefined) : undefined;
       if (snapshot && !await prepared.ownsBoundSession?.()) throw new Error("Disposable Docker terminal ownership changed before start");
@@ -676,6 +686,17 @@ export class DockerAgentRunner implements AgentRunner {
       const process = Object.assign(new InteractiveProcess(child, retire, startupMarker, ownedPeer), { confirmCredentialStopped: retire });
       if (!ownedPeer) return process;
       process.once("close", () => { snapshot = undefined; });
+      const renew = prepared.renewBoundSession;
+      if (renew) {
+        let renewing = false;
+        const heartbeat = setInterval(() => {
+          if (renewing || retirement || child.exitCode !== null || child.signalCode !== null) return;
+          renewing = true;
+          void renew().catch(() => undefined).finally(() => { renewing = false; });
+        }, DOCKER_SESSION_OWNER_HEARTBEAT_MS);
+        heartbeat.unref();
+        process.once("close", () => clearInterval(heartbeat));
+      }
       const currentOwner = async () => {
         if (retirement || await disposableDockerEngineId() !== prepared.engineId) return false;
         const live = await new DockerCliContainerClient().inspectContainer(prepared.containerId);
@@ -813,14 +834,17 @@ export class DockerAgentRunner implements AgentRunner {
         throw new Error("Retained Docker launch identity could not be recorded");
       }
       const identity = { containerId: inspected.containerId, imageId: inspected.imageId };
-      if (options.bindEngineExec && this.retainedEngine &&
-          (!this.observeBoundRetainedExec?.requiresOriginalRedactor || options.receiptRedactor)) {
-        return this.executeBoundRetainedExec(this.retainedEngine, options, events, identity, command);
+      const captureReceipt = Boolean(options.bindEngineExec &&
+        (!this.observeBoundRetainedExec?.requiresOriginalRedactor || options.receiptRedactor));
+      if (this.retainedEngine && (captureReceipt || options.onWorkspaceExitProof)) {
+        return this.executeBoundRetainedExec(this.retainedEngine, options, events, identity, command, captureReceipt);
       }
       if (!await options.beforeRetainedDispatch(identity)) throw new Error("Retained Docker launch identity could not be recorded");
       container = inspected.containerId;
     }
     const child = spawnDocker(buildDockerExecArgs({ containerName: container, env: options.env, command }), "pipe");
+    // A local CLI exit cannot certify the original Engine Exec stopped.
+    options.onWorkspaceExitProof?.("unconfirmed");
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -1011,6 +1035,7 @@ export class DockerAgentRunner implements AgentRunner {
     events: RunnerEvents,
     identity: { containerId: string; imageId: string },
     command: string[],
+    captureReceipt: boolean,
   ): Promise<number> {
     const { containerId, imageId } = identity;
     const container = await engine.inspectContainer(containerId);
@@ -1020,7 +1045,7 @@ export class DockerAgentRunner implements AgentRunner {
     options.abortSignal?.throwIfAborted();
     const env = dockerEnvEntries(options.env, undefined).map(([name, value]) => `${name}=${value}`);
     let unregister: (() => void) | undefined;
-    let uncertainExecution = true;
+    let uncertainExecution = captureReceipt;
     try {
       // A lost create response does not prove absence. From this point through
       // receipt publication, leave the original retained execution unconfirmed.
@@ -1038,10 +1063,10 @@ export class DockerAgentRunner implements AgentRunner {
       if ((await inspect()).Running) throw new RetainedDockerExecUnconfirmedError();
       // An exact non-running Exec has no output to recover before Start.
       uncertainExecution = false;
-      if (!await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
+      if (!await options.beforeRetainedDispatch?.({ ...identity, ...(captureReceipt ? { engine: { execId, commandHash: hash } } : {}) })) {
         throw new Error("Retained Docker execution dispatch was not authorized");
       }
-      const redaction = options.receiptRedaction;
+      const redaction = captureReceipt ? options.receiptRedaction : undefined;
       const capture = redaction && await this.captureBoundRetainedExec?.available() ? this.captureBoundRetainedExec : undefined;
       const stream = new AbortController();
       unregister = this.registerExecution(options.taskId, { cancel: () => {
@@ -1058,9 +1083,10 @@ export class DockerAgentRunner implements AgentRunner {
         const exitCode = await capture.run({ identity: bound, prompt: options.prompt, redaction, signal: stream.signal, events });
         const result = await inspect();
         if (result.Running || result.ExitCode !== exitCode) throw new RetainedDockerExecUnconfirmedError();
+        options.onWorkspaceExitProof?.("confirmed");
         return exitCode;
       }
-      const observer = this.observeBoundRetainedExec?.(bound, options.receiptRedactor);
+      const observer = captureReceipt ? this.observeBoundRetainedExec?.(bound, options.receiptRedactor) : undefined;
       uncertainExecution = true;
       await engine.runAttachedOutput(execId, { stdin: options.prompt, signal: stream.signal }, (source, data) => {
         observer?.observe(source, data);
@@ -1075,10 +1101,12 @@ export class DockerAgentRunner implements AgentRunner {
         stream.signal.throwIfAborted();
         await observer.complete(result.ExitCode);
       }
+      options.onWorkspaceExitProof?.("confirmed");
       return result.ExitCode;
     } catch (error) {
       if (!uncertainExecution) throw error;
-      throw new RetainedDockerExecUnconfirmedError();
+      options.onWorkspaceExitProof?.("unconfirmed");
+      throw captureReceipt ? new RetainedDockerExecUnconfirmedError() : new Error("Docker workspace execution exit could not be verified");
     } finally { unregister?.(); }
   }
 

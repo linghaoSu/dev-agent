@@ -1,4 +1,5 @@
 import { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
+import { createDockerMrWorkspaceFence } from "./runtime/docker/mr-workspace-fence.ts";
 import { GitLabClient } from "@ci-agent/gitlab";
 import { createServerApp } from "./app.ts";
 import { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
@@ -419,6 +420,7 @@ const dockerLiveQuestion = config.runnerBackend === "docker" && !config.taskCont
     resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
 const worker = createWorkerForQueue({
   dockerLiveQuestion,
+  ownDockerMrWorkspace: createDockerMrWorkspaceFence(prisma),
   liveQuestionChannel: sessions.liveQuestionChannel.bind(sessions),
   ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),

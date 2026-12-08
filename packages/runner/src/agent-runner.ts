@@ -13,6 +13,8 @@ export interface InteractiveSessionOptions {
   nativeTerminal?: boolean;
   ownedNativeCodexPeer?: true;
   captureDockerCodexAccess?: () => Promise<DockerCodexAccessSnapshot | undefined>;
+  /** Prepare the stock terminal checkout only after durable ownership has bound its container. */
+  prepareOwnedDockerWorkspace?: () => Promise<void>;
   reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
   retainedCredentialContainerId?: string;
   abortSignal?: AbortSignal;
@@ -193,9 +195,10 @@ export interface DisposableDockerIdentity {
 }
 
 export interface DisposableCredentialReservation {
-  bind(container: DisposableDockerIdentity): Promise<boolean>;
+  bind(container: DisposableDockerIdentity, leaseOwner?: boolean): Promise<boolean>;
   /** Present for a signed-in terminal, which must still own the exact bound container. */
   ownsBoundSession?(container: DisposableDockerIdentity): Promise<boolean>;
+  renewBoundSession?(container: DisposableDockerIdentity): Promise<boolean>;
   confirmBoundSessionTurn?(container: DisposableDockerIdentity, approval: OwnedDockerTurnConfirmation): Promise<boolean>;
   releaseUnbound(): Promise<boolean>;
   retire(container: DisposableDockerIdentity, removeAndConfirm: (engineId: string, containerId: string) => Promise<boolean>): Promise<boolean>;
@@ -258,6 +261,8 @@ export interface PersistentContainerOptions {
 export interface RetainedContainerExecution {
   containerName: string;
   bindEngineExec?: boolean;
+  /** Request exact Engine exit inspection before releasing a shared workspace. */
+  onWorkspaceExitProof?: (proof: "confirmed" | "unconfirmed") => void;
   /** Original owner's redactor for the complete private receipt. */
   receiptRedactor?: { redact(text: string): string };
   receiptRedaction?: { secrets: string[]; patterns: boolean };

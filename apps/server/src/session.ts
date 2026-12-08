@@ -2019,14 +2019,17 @@ export class SessionManager {
       throw new Error("Session workspace is busy");
     }
     this.workspaceReleases.set(taskId, releaseWorkspace);
-    try {
+    const workspacePath = task.workspacePath;
+    const prepareWorkspace = this.workspaceProvider && (async () => {
       await this.workspaceProvider?.configureLocalGitIdentity(
-        task.workspacePath,
+        workspacePath,
         resolveTaskGitIdentity(task, {
           name: this.config.agentGitUserName,
           email: this.config.agentGitUserEmail,
         }, actorIdentityFromOAuth(user, this.config.gitlabUrl)),
       );
+    });
+    try {
       const session = await this.store.getSession(task.id);
       if (
         signal.aborted ||
@@ -2113,7 +2116,8 @@ export class SessionManager {
       }, providerInjection, task.mergeRequest && task.agent === "codex" && this.ownDockerSessionCredential &&
         credential.injection?.method === "oauth" && credential.injection.hostDir && providerLaunch.resolved.provider === "default" &&
         !this.config.serverEgressProxy ? { credentialId: credential.injection.credentialId, gitlabUserId: user.id,
-          serverDir: credential.injection.serverDir } : undefined);
+          serverDir: credential.injection.serverDir } : undefined,
+      prepareWorkspace);
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
       this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
       await this.confirmDockerExecutable(task.id, session, process, signal);
@@ -2162,6 +2166,7 @@ export class SessionManager {
     options: InteractiveSessionOptions & { workspaceContainerPath: string },
     injection: Pick<ProviderInjection, "codexConfigOverrides" | "extraArgs">,
     peerOwner?: { credentialId: string; gitlabUserId: number; serverDir?: string },
+    prepareWorkspace?: () => Promise<void>,
   ): Promise<InteractiveProcessHandle> {
     const command = buildRunnerCommand({
       agent: options.agent, mode: "interactive", workspace: options.workspaceContainerPath,
@@ -2169,17 +2174,20 @@ export class SessionManager {
       commandConfig: providerCommandConfig(injection), extraArgs: injection.extraArgs,
     });
     const launch = { ...options, command };
-    if (launch.containerName) return this.runner.startInteractive(launch);
-    const image = await this.inspectRunnerImage(launch.runnerImage);
-    if (image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] !== "1") return this.runner.startInteractive(launch);
+    const image = launch.containerName ? undefined : await this.inspectRunnerImage(launch.runnerImage);
+    if (image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] !== "1") {
+      await prepareWorkspace?.();
+      return this.runner.startInteractive(launch);
+    }
     const credential = peerOwner && image.labels[DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL] === "2" &&
       image.labels["io.dev-agent.codex-cli.version"] === "0.174.0" && !this.config.codexExecutableHost && (command[0] === "codex" || command[0] === "/usr/local/bin/codex")
       ? await this.store.getCredential(peerOwner.credentialId).catch(() => undefined) : undefined;
     const ownedNativeCodexPeer = credential && !credential.disabledReason && credential.agent === "codex" &&
       credential.method === "oauth" && credential.ownerGitlabUserId === peerOwner?.gitlabUserId;
+    if (!ownedNativeCodexPeer) await prepareWorkspace?.();
     const serverDir = peerOwner?.serverDir;
     return this.runner.startInteractive({ ...launch, runnerImage: image.imageId, nativeTerminal: true,
-      ...(ownedNativeCodexPeer ? { ownedNativeCodexPeer: true as const,
+      ...(ownedNativeCodexPeer ? { ownedNativeCodexPeer: true as const, prepareOwnedDockerWorkspace: prepareWorkspace,
         ...(serverDir ? { captureDockerCodexAccess: () => captureDockerCodexAccess(serverDir) } : {}) } : {}) });
   }
 

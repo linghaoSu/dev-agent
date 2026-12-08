@@ -750,6 +750,9 @@ model AxCredentialReservation {
   taskId             String
   attemptId          String
   executionJson      Json?
+  dockerSessionOwnerLeaseUntil DateTime?
+  dockerWorkspaceProjectId Int?
+  dockerWorkspaceMergeRequestIid Int?
   syncOperationToken String?
   syncComplete       Boolean  @default(false)
   createdAt          DateTime @default(now())
