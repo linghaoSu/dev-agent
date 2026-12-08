@@ -326,8 +326,10 @@ export async function verifyHostedWebtty(input: {
   const gitRelayExits = new Map<string, number>();
   const verifiedRunningActors = new Map<string, string>();
   const observedTemplates = new Map<string, { uid: string; name: string; atespace: string }>();
+  let templateRequests = 0;
   const readTemplate = backend.worker.client.observeGeneratedWorkspaceTemplate.bind(backend.worker.client);
   backend.worker.client.observeGeneratedWorkspaceTemplate = async (...args: Parameters<typeof readTemplate>) => {
+    templateRequests++;
     const template = await readTemplate(...args);
     if (template) observedTemplates.set(args[0].metadata.name, template);
     return template;
@@ -1378,6 +1380,8 @@ export async function verifyHostedWebtty(input: {
           return before !== undefined && after !== undefined && after >= before ? [[key, after - before]] : [];
         }));
         console.log("WebTTY fixture failure projection", JSON.stringify({
+          pairedPlan: { descriptorRequested: templateRequests > 0, descriptorVerified: observedTemplates.size > 0,
+            workspacePinned: Boolean(checkpoint?.borrowedWorkspace?.actorUid), gitOpened: ownedWorkspaceGit.has(sessionId) },
           socketCloseCodes: sockets.map(socket => socket.closeCode() ?? "not-closed"),
           screenHints: sockets.map(socket => socket.screenHints()),
           inputWrites,

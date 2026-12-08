@@ -1,6 +1,5 @@
-import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
-import type { AxClient, AxTask, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
+import { assertSameAxTaskLaunch, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { isReportedCodexReview } from "../../../review-question/published-review.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
@@ -44,9 +43,12 @@ export async function observePairedAxReviewTemplate(input: {
   const ref = input.source.runnerExecution?.execution.task;
   if (!ref || ref.atespace !== input.atespace || !/@sha256:[a-f0-9]{64}$/.test(input.image)) return;
   const task = await input.client.getTask(ref, input.signal);
-  if (!task || task.metadata.name !== ref.name || task.metadata.atespace !== ref.atespace ||
-      task.spec.image !== input.image || (task.spec.workerOptIn ?? "") !== (input.workerOptIn ?? "") ||
-      !isDeepStrictEqual(task.spec.resources, input.resources)) return;
+  if (!task) return;
+  try {
+    assertSameAxTaskLaunch(task, { apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
+      spec: { image: input.image, command: ["sleep", "infinity"], debug: true,
+        resources: input.resources, workerOptIn: input.workerOptIn } });
+  } catch { return; }
   const template = await input.client.observeGeneratedWorkspaceTemplate(task, input.signal);
   if (!template || !await verifyPairedAxSessionImage({ ...input, task: ref })) return;
   return template;
