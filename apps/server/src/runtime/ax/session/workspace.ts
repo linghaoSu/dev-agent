@@ -188,7 +188,8 @@ export async function prepareAxSessionWorkspace(input: {
       });
       await assertOwner();
     }
-    if (upload) {
+    const sealedUpload = upload;
+    if (sealedUpload) {
       const generation = axSandboxTaskGeneration(ready);
       if (!state.sandboxTaskGeneration && generation && isDeepStrictEqual(generation, axSandboxTaskGeneration(native))) {
         state = readAxSessionCheckpoint((await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: {
@@ -207,7 +208,7 @@ export async function prepareAxSessionWorkspace(input: {
       });
       await measure("workspace_upload", async () => {
         signal.throwIfAborted();
-        await uploadAxExecution(input.guest, upload, signal);
+        await uploadAxExecution(input.guest, sealedUpload, signal);
       });
     } else if (state.phase === "prepared") {
       // Recovery may start only the already sealed request. Failure before
