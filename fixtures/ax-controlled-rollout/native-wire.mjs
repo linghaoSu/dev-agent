@@ -133,6 +133,17 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
   };
+  const canonicalAskToolShapes = new Set();
+  const publicToolNames = new Set([
+    "apply_patch", "exec", "exec_command", "local_shell", "shell", "shell_command", "terminal", "write_stdin",
+    "mcp", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "mcp_tool_search",
+    "web_search", "web_search_preview", "view_image", "image_generation", "imagegen", "image_gen",
+  ]);
+  const publicToolTypes = new Set([
+    "function", "custom", "namespace", "local_shell", "shell", "mcp", "computer_use_preview",
+    "web_search", "web_search_preview", "image_generation",
+  ]);
+  let canonicalAskModel;
   const upstream = createTlsServer({
     key: readFileSync(`${source}/leaf.key`), cert: readFileSync(`${source}/leaf.pem`),
   }, async (request, reply) => {
@@ -208,8 +219,15 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
         wire.canonicalAskRequests++;
         if (oauthResponse) wire.oauthCanonicalAskRequests++;
         const tools = Array.isArray(parsed?.tools) ? parsed.tools : [];
-        const execution = tools.some(tool => /exec|shell|terminal|patch|mcp|web_search|image/i.test(`${tool?.name ?? ""} ${tool?.type ?? ""}`));
-        if (execution) wire.canonicalAskExecutionTools++;
+        const executionTools = tools.filter(tool => /exec|shell|terminal|patch|mcp|web_search|image/i.test(`${tool?.name ?? ""} ${tool?.type ?? ""}`));
+        if (executionTools.length) wire.canonicalAskExecutionTools++;
+        canonicalAskModel = ["gpt-5.4", "gpt-6-sol", "gpt-6.2-sol"].includes(parsed?.model) ? parsed.model : "other";
+        for (const tool of executionTools) {
+          // Only pinned stock schema labels may reach the fixture receipt.
+          const name = publicToolNames.has(tool?.name) ? tool.name : tool?.name == null ? "absent" : "unrecognized";
+          const type = publicToolTypes.has(tool?.type) ? tool.type : tool?.type == null ? "absent" : "unrecognized";
+          canonicalAskToolShapes.add(`${name}:${type}`);
+        }
         if (requestText.includes("WEBTTY_FIXTURE_REQUEST_EXPLICIT_APPROVAL") && requestText.includes("WEBTTY_FIXTURE_APPROVED_RESULT") &&
             !requestText.includes("WEBTTY_FIXTURE_REQUEST_ADJACENT_PRIVATE") && !requestText.includes("WEBTTY_FIXTURE_REQUEST_GIT")) {
           wire.canonicalAskApprovedOnly++;
@@ -268,7 +286,9 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
 
   const proxy = createHttpServer((request, reply) => {
     if (request.method === "GET" && request.url === "/diagnostics") {
-      return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(wire));
+      return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...wire,
+        canonicalAskModel, canonicalAskToolShapes: [...canonicalAskToolShapes].sort(),
+      }));
     }
     if (request.method === "GET" && request.url === "/receipt") {
       return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ responseCount }));

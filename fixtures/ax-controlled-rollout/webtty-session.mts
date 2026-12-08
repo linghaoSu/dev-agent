@@ -866,6 +866,12 @@ export async function verifyHostedWebtty(input: {
     assert.equal(askAfter.oauthCanonicalAskRequests, (askBefore.oauthCanonicalAskRequests ?? 0) + 1);
     assert.equal(askAfter.canonicalAskRequests, (askBefore.canonicalAskRequests ?? 0) + 1);
     assert.equal(askAfter.canonicalAskApprovedOnly, (askBefore.canonicalAskApprovedOnly ?? 0) + 1);
+    if (askAfter.canonicalAskExecutionTools !== askBefore.canonicalAskExecutionTools) {
+      const diagnosis = await fetch(`${input.fixtureWire}/diagnostics`, { signal: AbortSignal.timeout(3_000) });
+      assert.equal(diagnosis.status, 200);
+      const { canonicalAskModel, canonicalAskToolShapes } = await diagnosis.json();
+      console.log("WebTTY fixture: canonical answer advertised stock tool shapes", JSON.stringify({ canonicalAskModel, canonicalAskToolShapes }));
+    }
     assert.equal(askAfter.canonicalAskExecutionTools, askBefore.canonicalAskExecutionTools);
     assert.equal(verifiedRunningActors.get(after.credential.execution.task.name), credentialTask.status.pinnedActorUid);
     console.log("WebTTY fixture: AX Control verified the exact running pinned credential Actor for the approved turn");
