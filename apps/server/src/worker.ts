@@ -642,7 +642,8 @@ export class Worker {
     private readonly preparation: WorkerPreparationDependencies = {},
   ) {
     this.workspaceWaits = new WorkspaceWaits(workspaceBusyConfig(config));
-    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, store, preparation.retainedDockerReceipts);
+    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, store, preparation.retainedDockerReceipts,
+      () => preparation.workspaceProvider);
   }
 
   /** Tasks waiting for a busy lease: backoff, log summaries, one status note per holder. */
@@ -5179,21 +5180,19 @@ export class Worker {
     if (!task.issue || !task.workspacePath || !task.headSha) {
       return;
     }
-    const provider = this.preparation.workspaceProvider as Partial<WorkerWorkspaceProvider> | undefined;
-    if (!this.axFor(task) && typeof provider?.getWorkspaceChanges !== "function") {
-      return;
-    }
+    const ax = this.axFor(task);
     try {
-      const result = this.axFor(task) ? await this.operateAxWriteWorkspace(task, runOwner,
-        { kind: "changes", workspacePath: task.workspacePath, preparedHeadSha: task.headSha }, signal) : undefined;
-      const changes = result?.kind === "changes" ? result.value : await provider!.getWorkspaceChanges!(task.workspacePath, task.headSha);
-      if (!hasWorkspaceChanges(changes)) {
+      const changes = await (ax ?? this.dockerTaskRuntime).observeIssuePlanWorkspace({
+        task, runOwner, workspacePath: task.workspacePath, preparedHeadSha: task.headSha,
+        redactorFor: (secrets) => this.persistRedactorFor(secrets), signal,
+      });
+      if (!changes || !hasWorkspaceChanges(changes)) {
         return;
       }
       await this.store.addLog(task.id, "system", formatIssuePlanWorkspaceChangesLog(changes));
     } catch (error) {
       // AX: an unreadable remote workspace keeps the task recoverable instead.
-      if (this.axFor(task)) throw error;
+      if (ax) throw error;
       await this.store.addLog(task.id, "system", `Issue plan workspace changes unavailable: ${messageFromError(error)}`);
     }
   }

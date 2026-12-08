@@ -9,7 +9,7 @@ import type { Task } from "@ci-agent/shared";
 import type { CredentialDelivery } from "../../credential-delivery.ts";
 import { PrismaTaskStore, TERMINAL_TASK_STATUSES } from "../../prisma-store.ts";
 import type { TaskStore } from "../../store.ts";
-import type { WorkerAxRuntime } from "./worker-runtime.ts";
+import { observeAxIssuePlanWorkspace, type WorkerAxRuntime } from "./worker-runtime.ts";
 import { suspendIdleAxTaskSandboxes, sweepAxSandboxRetirement } from "./task/retention.ts";
 import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./native-credentials.ts";
 import { AxOAuthSessions } from "./session/oauth.ts";
@@ -164,6 +164,7 @@ export async function createAxBackend(
       db, client, guest, atespace: config.ax.atespace, image: config.ax.image,
       workerOptIn: config.ax.workerOptIn,
       startTask: (input) => startAxWorkerTask(store, config, worker, input),
+      observeIssuePlanWorkspace: (input) => observeAxIssuePlanWorkspace(worker, store, input),
       cancelSavedProcess: async (taskId, expectedRevision) => {
         // Cleanup may have advanced the checkpoint since the watcher detached.
         // Only the observed terminal revision can supply the remote identity.

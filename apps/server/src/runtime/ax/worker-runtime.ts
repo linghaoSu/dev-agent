@@ -1,6 +1,6 @@
 import type { AxClient, AxTask } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import type { AxExecutionIdentity, SecretRedactor, Task } from "@ci-agent/shared";
+import { redactDeep, type AxExecutionIdentity, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { PrismaClient } from "@prisma/client";
 import type { CredentialInjection } from "../../credential-injection.ts";
 import type { ControlledTaskExecution } from "../../ports/controlled-task-execution.ts";
@@ -8,6 +8,7 @@ import type { PreparedProjectPlatformInputs } from "../../ports/project-platform
 import type { TaskExecutionCancellation } from "../../ports/task-execution-cancellation.ts";
 import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts";
 import type { TaskExecutionFilePreparation } from "../../ports/task-execution-files.ts";
+import type { IssuePlanWorkspaceObservationInput, TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../store.ts";
@@ -32,7 +33,8 @@ export interface AxTaskExecutionStartInput extends TaskExecutionStartInput {
 }
 
 /** AX implementation of the Worker lifecycle ports, including its Guest and sandbox bindings. */
-export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup & TaskExecutionStart<AxTaskExecutionStartInput> & {
+export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup &
+  TaskExecutionObservation & TaskExecutionStart<AxTaskExecutionStartInput> & {
   guest: AxGuestClient;
   db: PrismaClient;
   client: Pick<AxClient, "ensureTask" | "resumeTask" | "waitForReady" | "getTask" | "suspendTask" | "deleteTask">;
@@ -166,6 +168,24 @@ export async function operateAxWorkerWorkspace(
     db: runtime.db, guest: runtime.guest, timeoutMs: runtime.timeoutMs,
     config: { ...runtime.workspaceConfig, gitlabToken: "" },
   }, operation);
+}
+
+export async function observeAxIssuePlanWorkspace(
+  runtime: Pick<WorkerAxRuntime, "db" | "guest" | "workspaceConfig" | "timeoutMs">,
+  store: AxTaskWorkspaceContext["store"],
+  input: IssuePlanWorkspaceObservationInput,
+) {
+  const { readAxMrAgentResult } = await import("./credentials/ax-credential-reservation.ts");
+  const { readAxExecutionCredentialTokens } = await import("./credentials/ax-credential-refresh.ts");
+  const { task, runOwner, signal, workspacePath, preparedHeadSha, redactorFor } = input;
+  const current = await store.getTask(task.id) ?? task;
+  const payload = current.payload as { axNativeResult?: Parameters<typeof readAxMrAgentResult>[0] } | undefined;
+  const native = readAxMrAgentResult(payload?.axNativeResult ?? null);
+  const redactor = redactorFor(native ? await readAxExecutionCredentialTokens(runtime.guest, native.execution, task.agent) : []);
+  const result = await operateAxWorkerWorkspace(runtime, { store, task, runOwner, stage: "issue-changes", redactor, signal },
+    { kind: "changes", workspacePath, preparedHeadSha });
+  if (result.kind !== "changes") throw new Error("Invalid AX workspace operation receipt");
+  return redactDeep(result.value, redactor);
 }
 
 /** Settle a recovered terminal AX task that no longer reaches the ordinary run finalizer. */

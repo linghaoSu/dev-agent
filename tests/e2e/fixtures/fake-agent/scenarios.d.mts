@@ -67,6 +67,7 @@ export const REVIEW_NO_ISSUES_JSON: {
 };
 
 export const FIX_PLAN_MARKER: string;
+export const ISSUE_PLAN_WORKSPACE_OBSERVATION: { readonly promptMarker: string; readonly fileName: string };
 
 
 export const IMPLEMENTATION_FILE_NAME: string;

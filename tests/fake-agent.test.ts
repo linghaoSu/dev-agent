@@ -26,6 +26,7 @@ import { MODULE_PROMPT_OPTIONS } from "./helpers/module-prompts.ts";
 import {
   IMPLEMENTATION_FILE_CONTENT,
   IMPLEMENTATION_FILE_NAME,
+  ISSUE_PLAN_WORKSPACE_OBSERVATION,
   LOGIN_STATUS_STDOUT,
   PLAN_ISSUE_REF,
   PLAN_SCHEMA_VERSION,
@@ -83,6 +84,21 @@ function stdoutToAgentLogs(stdout: string): AgentLogLike[] {
 }
 
 describe("fake-codex fixture (scenario-aware guard)", () => {
+  it("writes an untracked Issue plan marker only when the fixture requests it", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "fake-codex-issue-observation-"));
+    try {
+      const args = ["--yolo", "exec", "--json", "-C", workspace, "-"];
+      const marker = path.join(workspace, ISSUE_PLAN_WORKSPACE_OBSERVATION.fileName);
+      expect((await runFakeCodex(args, PLAN_PROMPT)).exitCode).toBe(0);
+      await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+      const run = await runFakeCodex(args, `${PLAN_PROMPT}\n${ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker}`);
+      expect(run.exitCode).toBe(0);
+      expect(await readFile(marker, "utf8")).toBe("Synthetic untracked plan workspace change.\n");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it("fails the first approved Issue attempt and rejects a retry with its dirty workspace", async () => {
     const workspace = await mkdtemp(path.join(os.tmpdir(), "fake-issue-retry-"));
     try {
