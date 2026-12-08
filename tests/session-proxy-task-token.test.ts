@@ -275,6 +275,9 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
         await sessions.attach(task.id, user, new FakeSocket());
         expect(labels).not.toHaveBeenCalled();
         expect(launch?.actualProvider).toBe("copilot");
+        if (agent === "codex") {
+          expect(launch?.command.commandConfig).toEqual({ agent: "codex", overrides: expect.arrayContaining(["model_provider=ci_agent_copilot"]) });
+        }
         expect(launch?.env).not.toHaveProperty(PROXY_TOKEN_FILE_ENV);
         expect(launch?.env).not.toHaveProperty(PROXY_TOKEN_ENV_NAME_ENV);
         const token = launch?.env[tokenKey];

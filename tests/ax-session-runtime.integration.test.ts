@@ -2501,7 +2501,7 @@ integration("AX Session durable ownership", () => {
     const launch = { env: { GITLAB_TOKEN: h.input.user.accessToken, OPENAI_API_KEY: issued.token, CODEX_HOME: "/global/codex" },
       nativeMethod: "unknown" as const, actualProvider: provider, proxyTokenHash: issued.tokenHash,
       injection: { agent: "codex" as const, credentialId: "user-provider", method: provider === "copilot" ? "copilot" as const : "openai_chat" as const },
-      command: { codexConfigOverrides: ["model_provider=ci_agent_custom"] } };
+      command: { commandConfig: { agent: "codex" as const, overrides: ["model_provider=ci_agent_custom"] } } };
     const started = await h.service.start({ ...h.input, resolveLaunch: async () => launch }); processes.push(started.process);
     expect(await first.axCredentialReservation.count()).toBe(0);
     const execution = (await h.saved()).execution;

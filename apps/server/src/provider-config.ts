@@ -410,7 +410,7 @@ export interface ProviderInjection {
   copilotResponsesPath?: CopilotResponsesPath;
 }
 
-export function providerCommandConfig(injection: ProviderInjection): AgentCommandConfig | undefined {
+export function providerCommandConfig(injection: Pick<ProviderInjection, "codexConfigOverrides">): AgentCommandConfig | undefined {
   if (injection.codexConfigOverrides.length) return { agent: "codex", overrides: injection.codexConfigOverrides };
 }
 

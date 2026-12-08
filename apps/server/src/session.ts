@@ -16,7 +16,7 @@ import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
-import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
+import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
 import type { SessionGitCredentialGrant } from "./git-credential-grant.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
 import { credentialDeniedNote } from "./credential-attribution.ts";
@@ -2048,7 +2048,7 @@ export class SessionManager {
     const command = buildRunnerCommand({
       agent: options.agent, mode: "interactive", workspace: options.workspaceContainerPath,
       supportsYolo: true, executable: options.executables?.[options.agent],
-      codexConfigOverrides: injection.codexConfigOverrides, extraArgs: injection.extraArgs,
+      commandConfig: providerCommandConfig(injection), extraArgs: injection.extraArgs,
     });
     const launch = { ...options, command };
     if (launch.containerName) return this.runner.startInteractive(launch);
@@ -2128,7 +2128,7 @@ export class SessionManager {
             // 2.9 R5: an AX Session gets the AX egress proxy under the rollout too (runner-options.ts axProxyEnv).
             env: { ...runnerEnvForSession(this.config, user, credential.injection, true), ...provider.injection.env },
             command: { executable: runnerExecutables(this.config)[task.agent], extraArgs: provider.injection.extraArgs,
-              codexConfigOverrides: provider.injection.codexConfigOverrides } };
+              commandConfig: providerCommandConfig(provider.injection) } };
         },
       });
     } catch (error) {
