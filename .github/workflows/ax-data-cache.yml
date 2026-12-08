@@ -533,6 +533,7 @@ jobs:
             webtty)
               FIXTURE_NATIVE_WEBTTY=1 FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
                 tee "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: AX Control returned the ordinary Workspace template only for its exact owned Session and Task generation' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: original reply restored from the archive in a distinct native process' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"

@@ -6,6 +6,7 @@ import WebSocket from "ws";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
 import { axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import { observeOwnedAxSessionWorkspaceTemplate } from "../../apps/server/src/runtime/ax/session/workspace.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { AxOAuthSessions } from "../../apps/server/src/runtime/ax/session/oauth.ts";
@@ -468,6 +469,20 @@ export async function verifyHostedWebtty(input: {
 
     const first = attach(owner);
     const before = await resize(first, 112, 37);
+    const savedOwner = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: row.id } });
+    const proof = { db, client: backend.worker.client, owner: {
+      taskId, sessionId: row.id, gitlabUserId: row.gitlabUserId, runOwner: savedOwner.runOwner,
+    } };
+    const descriptor = await observeOwnedAxSessionWorkspaceTemplate(proof);
+    assert(descriptor && descriptor.atespace === before.execution.task.atespace && descriptor.name !== before.execution.task.name);
+    await assert.rejects(observeOwnedAxSessionWorkspaceTemplate({ ...proof, owner: { ...proof.owner, gitlabUserId: 2 } }));
+    const native = await backend.worker.client.getTask(before.execution.task);
+    assert(native?.status?.id);
+    assert.equal(await backend.worker.client.observeGeneratedWorkspaceTemplate({
+      ...native, metadata: { ...native.metadata, creationTimestamp: { seconds: "1", nanos: 0 } },
+    }), undefined);
+    assert.equal(native.status.conditions?.some(condition => condition.type === "GeneratedWorkspaceTemplate") ?? false, false);
+    console.log("WebTTY fixture: AX Control returned the ordinary Workspace template only for its exact owned Session and Task generation");
     const unauthorized = attach(other);
     assert.equal(await until("another developer refused", unauthorized.closeCode), 4403);
     first.close();

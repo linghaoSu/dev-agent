@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { PrismaClient } from "@prisma/client";
 import type { SecretRedactor, Task } from "@ci-agent/shared";
 import { validateAxWorkerOptIn, type AxClient } from "@ci-agent/runner/src/ax/client.ts";
@@ -14,6 +15,27 @@ import type { AxStagedSourceHistory } from "./types.ts";
 
 export type AxSessionWorkspacePhase = "native_ensure" | "native_ready" | "guest_init" |
   "workspace_upload" | "workspace_run" | "workspace_receipt";
+
+/** Only the live Session execution owner can request its generated template. */
+export async function observeOwnedAxSessionWorkspaceTemplate(input: {
+  db: PrismaClient;
+  owner: Parameters<typeof ownedAxSessionRuntime>[1];
+  client: Pick<AxClient, "getTask" | "observeGeneratedWorkspaceTemplate">;
+  signal?: AbortSignal;
+}) {
+  const { db, owner, client, signal } = input;
+  signal?.throwIfAborted();
+  const current = async () => readAxSessionCheckpoint((await ownedAxSessionRuntime(db, owner, true)).checkpointJson);
+  const saved = await current();
+  if (!saved.sandboxImage || saved.execution.task.name !== axSessionSandboxName(owner.sessionId, owner.gitlabUserId)) return;
+  const task = await client.getTask(saved.execution.task, signal);
+  assertAxSessionSandbox(task, saved, { image: saved.sandboxImage });
+  const template = await client.observeGeneratedWorkspaceTemplate(task!, signal);
+  const latest = await current();
+  if (!isDeepStrictEqual(latest.execution, saved.execution)) return;
+  signal?.throwIfAborted();
+  return template;
+}
 
 /** Prepare a private Session workspace without changing Task status/claim/execution.
  * The returned owner is handed directly to agent startup; it remains fenced
