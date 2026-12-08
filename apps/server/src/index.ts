@@ -120,7 +120,7 @@ const credentialDeliveries = createCredentialDeliveryRegistry([
 // The worker takes a rollout backend as `axRollout` (2.9 R4a, below) and runs on it only
 // the tasks routed to AX at their claim (2.9 R2b); the SessionManager takes its Session
 // adapter and runs on it only the Sessions of tasks routed to AX (2.9 R5).
-const loadedAxBackend = await loadAxBackend(config, store, { credentialDelivery });
+const loadedAxBackend = await loadAxBackend(config, store, { credentialDelivery, userAuth });
 const axBackend = config.runnerBackend === "ax" ? loadedAxBackend : undefined;
 const retainedDockerReceipts = config.runnerBackend === "docker"
   ? await prepareDockerRetainedExecAssembly({ workspaceRoot: config.workspaceRoot, db: prisma })
