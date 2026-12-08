@@ -9,9 +9,11 @@ import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts
 import type { TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { RetainedReviewExecutionRecovery, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
+import type { IssueWorkspacePreparation } from "../../ports/task-workspace-preparation.ts";
 import { providerResolvedFromTask, type CopilotResponsesPath } from "../../provider-config.ts";
 import type { TaskStore } from "../../store.ts";
 import type { WorkspaceProvider } from "../../workspace.ts";
+import { withWorkspaceGitLog } from "../../workspace-git-retry.ts";
 import { startCodexResponsesRelay } from "./codex-responses-relay.ts";
 import { RUNNER_PROXY_TOKEN_FILE_LABEL } from "../../proxy-token-file.ts";
 import { IssuePolicyError } from "../../worker-support/issue-plan.ts";
@@ -46,7 +48,7 @@ export interface DockerTaskExecutionStartInput extends TaskExecutionStartInput {
 
 type ReserveRetainedCredential = NonNullable<AuthCheckOptions["reserveDisposableCredential"]>;
 
-type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & TaskExecutionObservation &
+type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & TaskExecutionObservation & IssueWorkspacePreparation &
   Pick<TaskExecutionCleanup, "discardIssueWorkspace"> & {
   readonly canRecoverRetainedReview: boolean;
   recoverRetainedReview(
@@ -66,13 +68,24 @@ export function createDockerTaskRuntime(
     "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer" |
     "cancelTask" | "checkAuth" | "imageId" | "imageLabels">,
   config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port">,
-  store: Pick<TaskStore, "getIssuePlanArtifact" | "getTask">,
+  store: Pick<TaskStore, "getIssuePlanArtifact" | "getTask" | "addLog">,
   receipts?: RetainedReviewExecutionRecovery,
-  workspaceProvider?: () => Partial<Pick<WorkspaceProvider, "getWorkspaceChanges" | "discardIssueWorkspace">> | undefined,
+  workspaceProvider?: () => (Pick<WorkspaceProvider, "prepareIssue"> &
+    Partial<Pick<WorkspaceProvider, "configureLocalGitIdentity" | "getWorkspaceChanges" | "discardIssueWorkspace">>) | undefined,
 ): DockerTaskRuntime {
   const proxyTokenFileSupport = new Map<string, boolean>();
   return {
     canRecoverRetainedReview: Boolean(receipts),
+    async prepareIssueWorkspace({ task, identity }) {
+      const provider = workspaceProvider?.();
+      if (!provider) throw new Error("WorkspaceProvider is required to prepare issue tasks");
+      await store.addLog(task.id, "system", "Preparing issue workspace");
+      const workspace = await withWorkspaceGitLog((message) => store.addLog(task.id, "system", message),
+        () => provider.prepareIssue(task.project, task.issue, task.id));
+      const currentProvider = workspaceProvider?.();
+      await currentProvider?.configureLocalGitIdentity?.(workspace.workspacePath, identity);
+      return workspace;
+    },
     async observeIssuePlanWorkspace({ workspacePath, preparedHeadSha }) {
       const provider = workspaceProvider?.();
       if (typeof provider?.getWorkspaceChanges === "function") return provider.getWorkspaceChanges(workspacePath, preparedHeadSha);

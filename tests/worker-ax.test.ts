@@ -1931,7 +1931,9 @@ describe("Worker optional AX path", () => {
   it("checks the issue plan artifact again after workspace preparation", async () => {
     const f = await issuePlanTextFixture("revision");
     remote.prepare.mockImplementation(async input => {
-      await input.store.updateTask(input.taskId, { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9", headSha: "a".repeat(40) });
+      const workspace = { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9", headSha: "a".repeat(40) };
+      await input.store.updateTask(input.taskId, workspace);
+      return workspace;
     });
     await f.prepareSandbox();
     expect(remote.prepare).toHaveBeenCalledOnce();
@@ -1943,7 +1945,9 @@ describe("Worker optional AX path", () => {
   it("carries the prior failed implementation as text and rechecks its approved plan at execution", async () => {
     const f = await issueImplementationRetryTextFixture();
     remote.prepare.mockImplementation(async input => {
-      await input.store.updateTask(input.taskId, { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9", headSha: "a".repeat(40) });
+      const workspace = { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9", headSha: "a".repeat(40) };
+      await input.store.updateTask(input.taskId, workspace);
+      return workspace;
     });
     await f.prepareSandbox();
     const run = await f.prepare();
@@ -2643,7 +2647,9 @@ describe("Worker optional AX path", () => {
     await f.store.claimProcessTask({ taskId: task.id, runOwner: owner, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
     remote.prepare.mockImplementation(async input => {
       expect(input.identity).toMatchObject({ source: "trigger", email: "actor@example.com" });
-      await f.store.updateTask(task.id, { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9", headSha: "a".repeat(40) });
+      const workspace = { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9", headSha: "a".repeat(40) };
+      await f.store.updateTask(task.id, workspace);
+      return workspace;
     });
     const boundary = f.worker as unknown as { prepareAxTask(candidate: typeof task, owner: string): Promise<typeof task>; ensureIssuePolicyHooks(candidate: typeof task): Promise<void> };
     const ready = await boundary.prepareAxTask((await f.store.getTask(task.id))!, owner);
@@ -2661,7 +2667,9 @@ describe("Worker optional AX path", () => {
     const task = await f.store.createTask({ trigger: "ISSUE_PLANNED_IMPLEMENTATION", agent: "codex", project: f.task.project,
       issue: { iid: 9 }, payload: { issueAutomation: { intent: "implementation", labels: ["copilot/planned"] } } });
     remote.prepare.mockImplementation(async input => {
-      await input.store.updateTask(input.taskId, { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9", headSha: "a".repeat(40) });
+      const workspace = { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9", headSha: "a".repeat(40) };
+      await input.store.updateTask(input.taskId, workspace);
+      return workspace;
     });
     const authenticateUserId = vi.fn(async () => undefined);
     const worker = await createEnforceWorker(f.store, loadConfig({ GITLAB_URL: "https://gitlab.example", CODEX_HOME: path.join(root, "auth") }),

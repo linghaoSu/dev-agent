@@ -5677,10 +5677,18 @@ export class Worker {
     let lifecycleBeforePrepare: MergeRequestLifecycle | undefined;
     if (!task.workspacePath) {
       if (task.mergeRequest) lifecycleBeforePrepare = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-      const { prepareTaskAxWorkspace } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
-      await prepareTaskAxWorkspace({ store: this.store, guest: ax.guest, taskRef, config: ax.workspaceConfig,
-        taskId: task.id, runOwner, stage: "prepare", timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), signal,
-        expectedHeadSha: task.headSha, identity: resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail }) });
+      const identity = resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail });
+      if (task.issue && !task.mergeRequest) {
+        await ax.prepareIssueWorkspace({
+          task: { ...task, issue: task.issue }, runOwner, taskRef, identity, signal,
+          redactorFor: (secrets) => this.persistRedactorFor(secrets),
+        });
+      } else {
+        const { prepareTaskAxWorkspace } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
+        await prepareTaskAxWorkspace({ store: this.store, guest: ax.guest, taskRef, config: ax.workspaceConfig,
+          taskId: task.id, runOwner, stage: "prepare", timeoutMs: ax.timeoutMs,
+          redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), signal, expectedHeadSha: task.headSha, identity });
+      }
       task = (await this.store.getTask(task.id))!;
     } else if (task.runnerExecution?.backend !== "ax") {
       throw new Error("AX Worker cannot reuse a workspace from another backend");
@@ -6014,21 +6022,14 @@ export class Worker {
     if (!task.issue) {
       return task;
     }
-    if (!this.preparation.workspaceProvider) {
-      throw new Error("WorkspaceProvider is required to prepare issue tasks");
-    }
-
-    await this.store.addLog(task.id, "system", "Preparing issue workspace");
-    const provider = this.preparation.workspaceProvider, issue = task.issue;
-    const preparedWorkspace = await withWorkspaceGitLog((message) => this.store.addLog(task.id, "system", message),
-      () => provider.prepareIssue(task.project, issue, task.id));
-    await this.preparation.workspaceProvider.configureLocalGitIdentity?.(
-      preparedWorkspace.workspacePath,
-      resolveTaskGitIdentity(task, {
+    const preparedWorkspace = await this.dockerTaskRuntime.prepareIssueWorkspace({
+      task: { ...task, issue: task.issue },
+      runOwner,
+      identity: resolveTaskGitIdentity(task, {
         name: this.config.agentGitUserName,
         email: this.config.agentGitUserEmail,
       }),
-    );
+    });
     await this.seedCodegraphIndex(task, preparedWorkspace.workspacePath);
     const latestTask = await this.store.getTask(task.id);
     if (!latestTask || latestTask.status !== "RUNNING" || latestTask.runOwner !== runOwner) {

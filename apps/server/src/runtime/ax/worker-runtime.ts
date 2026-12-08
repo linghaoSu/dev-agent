@@ -1,4 +1,4 @@
-import type { AxClient, AxTask } from "@ci-agent/runner/src/ax/client.ts";
+import type { AxClient, AxTask, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { redactDeep, type AxExecutionIdentity, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { PrismaClient } from "@prisma/client";
@@ -11,8 +11,10 @@ import type { TaskExecutionFilePreparation } from "../../ports/task-execution-fi
 import type { IssuePlanWorkspaceObservationInput, TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
+import type { IssueWorkspacePreparation, IssueWorkspacePreparationInput } from "../../ports/task-workspace-preparation.ts";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../store.ts";
 import { workspaceBusyRetryDelayMs } from "../../workspace-busy.ts";
+import type { PreparedWorkspace } from "../../workspace.ts";
 import { AX_WORKER_CAPACITY_WAIT_KEY, readAxWorkerCapacityWait } from "./task/refusal.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import type { AxTaskWorkspaceContext } from "./workspace/ax-task-workspace.ts";
@@ -32,9 +34,15 @@ export interface AxTaskExecutionStartInput extends TaskExecutionStartInput {
   onBrowserCleanupError: (message: string) => void;
 }
 
+export interface AxIssueWorkspacePreparationInput extends IssueWorkspacePreparationInput {
+  taskRef: AxTaskRef;
+  redactorFor: (secrets: string[]) => SecretRedactor;
+  signal?: AbortSignal;
+}
+
 /** AX implementation of the Worker lifecycle ports, including its Guest and sandbox bindings. */
 export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup &
-  TaskExecutionObservation & TaskExecutionStart<AxTaskExecutionStartInput> & {
+  TaskExecutionObservation & TaskExecutionStart<AxTaskExecutionStartInput> & IssueWorkspacePreparation<AxIssueWorkspacePreparationInput> & {
   guest: AxGuestClient;
   db: PrismaClient;
   client: Pick<AxClient, "ensureTask" | "resumeTask" | "waitForReady" | "getTask" | "suspendTask" | "deleteTask">;
@@ -181,6 +189,20 @@ export async function observeAxIssuePlanWorkspace(
     { kind: "changes", workspacePath, preparedHeadSha });
   if (result.kind !== "changes") throw new Error("Invalid AX workspace operation receipt");
   return redactDeep(result.value, redactor);
+}
+
+export async function prepareAxIssueWorkspace(
+  runtime: Pick<WorkerAxRuntime, "guest" | "workspaceConfig" | "timeoutMs">,
+  store: AxTaskWorkspaceContext["store"],
+  { task, runOwner, taskRef, identity, redactorFor, signal }: AxIssueWorkspacePreparationInput,
+): Promise<PreparedWorkspace> {
+  const { prepareTaskAxWorkspace } = await import("./workspace/ax-task-workspace.ts");
+  const { workspacePath, headSha } = await prepareTaskAxWorkspace({
+    store, guest: runtime.guest, taskRef, config: runtime.workspaceConfig,
+    taskId: task.id, runOwner, stage: "prepare", timeoutMs: runtime.timeoutMs,
+    redactor: redactorFor([runtime.workspaceConfig.gitlabToken]), signal, expectedHeadSha: task.headSha, identity,
+  });
+  return { workspacePath, headSha };
 }
 
 export async function discardAxIssueWorkspace(
