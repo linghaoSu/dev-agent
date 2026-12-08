@@ -10,7 +10,7 @@ import { createServerApp } from "../../apps/server/src/app.ts";
 import { isVerifiedEmptyReviewNote } from "../../apps/server/src/review-question/published-review.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { AX_OWNED_GIT_URL } from "../../apps/server/src/runtime/ax/session/owned-git.ts";
-import { axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import { axSessionCredentialGuestName, axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { AxOAuthSessions } from "../../apps/server/src/runtime/ax/session/oauth.ts";
@@ -316,8 +316,8 @@ export async function verifyHostedWebtty(input: {
   const sockets: ReturnType<typeof openSocket>[] = [];
   let opened: { id: string; gitlabUserId: number; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
-  let expiringExecutions: Array<{ execution: AxExecution; processId?: string }> = [];
-  const sealedExpiryResults = new Set<string>();
+  let cleanupExecutions: Array<{ execution: AxExecution; processId?: string }> = [];
+  const sealedCleanupResults = new Set<string>();
   const credentialOwners = new Map<string, NonNullable<NonNullable<ReturnType<typeof readAxSessionCheckpoint>["credentialGuest"]>["appServer"]>>();
   const credentialExits = new Set<string>();
   const ownedWorkspaceGit = new Set<string>();
@@ -542,14 +542,14 @@ export async function verifyHostedWebtty(input: {
     }
   };
   const observeBeforeRemoval = async (ref: Parameters<typeof deleteTask>[0]) => {
-    for (const { execution, processId } of expiringExecutions) {
+    for (const { execution, processId } of cleanupExecutions) {
       if (!processId || !isDeepStrictEqual(ref, execution.task)) continue;
       try {
         const signal = AbortSignal.timeout(2_000);
         const [native, result] = await Promise.all([getProcess(execution.task, processId, signal),
           readAxExecutionReceipt(backend.worker.guest, execution, signal)]);
         if (result && native.processId === processId && native.state === "PROCESS_STATE_EXITED" && result.exitCode === native.exitCode) {
-          sealedExpiryResults.add(execution.executionId);
+          sealedCleanupResults.add(execution.executionId);
         }
       } catch { /* Leave the proof missing without altering product cleanup. */ }
     }
@@ -1030,9 +1030,9 @@ export async function verifyHostedWebtty(input: {
     const expiring = attach(owner);
     const expiryProcess = await resize(expiring, 100, 33);
     assert.notEqual(expiryProcess.execution.executionId, after.execution.executionId);
-    expiringExecutions = [expiryProcess, expiryProcess.credential];
+    cleanupExecutions = [expiryProcess, expiryProcess.credential];
     const deadline = (await db.agentSession.findUniqueOrThrow({ where: { id: row.id } })).expiresAt.getTime();
-    for (const { execution } of expiringExecutions) {
+    for (const { execution } of cleanupExecutions) {
       const parts: Buffer[] = [];
       let bytes = 0;
       for await (const chunk of backend.worker.guest.readFile(execution.task, execution.requestPath, AbortSignal.timeout(3_000))) {
@@ -1073,7 +1073,7 @@ export async function verifyHostedWebtty(input: {
     await requireCleanup(row.id);
     assert.equal(inputWrites.length, beforeExpiredInput, "Expired terminal submitted input to the original Guest");
     assert.equal((await inspectModelWire()).webttyRequests, beforeExpiryRequests, "Expired terminal submitted a model request");
-    assert.equal(sealedExpiryResults.size, 2, "Both original Guests must publish their matching sealed result before retirement");
+    assert.equal(sealedCleanupResults.size, 2, "Both original Guests must publish their matching sealed result before retirement");
     assert(await db.axSessionHistoryArchive.findFirst({ where: { taskId, sourceSessionId: row.id,
       executionId: expiryProcess.credential.execution.executionId } }), "Credential Guest retirement must preserve its history archive");
     const reconnect = attach(owner);
@@ -1081,8 +1081,71 @@ export async function verifyHostedWebtty(input: {
     console.log("WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified");
 
     const expiredSessionId = row.id;
+    const beforeAgent = await open();
+    const credentialName = axSessionCredentialGuestName(beforeAgent.id, 1);
+    const finishStartupRead = Promise.withResolvers<void>();
+    const readFile = backend.worker.guest.readFile.bind(backend.worker.guest);
+    let observedBeforeAgent: ReturnType<typeof readAxSessionCheckpoint> | undefined;
+    backend.worker.guest.readFile = async function* (...args: Parameters<typeof readFile>) {
+      if (!observedBeforeAgent && args[0].name === credentialName && args[1].endsWith("/request.json")) {
+        const saved = await db.axSessionRuntime.findUnique({ where: { sessionId: beforeAgent.id } });
+        const checkpoint = saved && readAxSessionCheckpoint(saved.checkpointJson);
+        const server = checkpoint?.credentialGuest?.appServer;
+        if (checkpoint?.phase === "prepared" && server?.phase === "running" &&
+            isDeepStrictEqual(args[0], server.execution.task) && args[1] === server.execution.requestPath) {
+          observedBeforeAgent = checkpoint;
+          await finishStartupRead.promise;
+        }
+      }
+      yield* readFile(...args);
+    };
+    try {
+      const starting = attach(owner);
+      const checkpoint = await until("credential Guest running before Workspace agent launch", () => observedBeforeAgent, 75_000);
+      const server = checkpoint.credentialGuest?.appServer;
+      const workspaceActorUid = checkpoint.borrowedWorkspace?.actorUid;
+      const credentialActorUid = checkpoint.credentialGuest?.actorUid;
+      assert(server?.processId && workspaceActorUid && credentialActorUid);
+      assert.equal(checkpoint.execution.executionId, axSessionExecutionId(beforeAgent.id, 1, "agent"));
+      assert.equal(checkpoint.processId, undefined);
+      assert.equal(starting.control("ready"), undefined);
+      credentialOwners.set(beforeAgent.id, server);
+      cleanupExecutions = [server];
+      sealedCleanupResults.clear();
+      const closing = post("close", { sessionId: beforeAgent.id });
+      try {
+        await until("owner closed before Workspace agent launch", async () => {
+          const session = await store.getSession(taskId);
+          return session?.id === beforeAgent.id && session.status === "CLOSED" || undefined;
+        });
+      } finally {
+        finishStartupRead.resolve();
+      }
+      const response = await closing;
+      if (response.status === 409) assert.equal((await response.json()).reason, "cleanup_pending");
+      else assert.equal(response.status, 200);
+      await waitForReleasedClaim(beforeAgent.id);
+      await runtime.reconcile();
+      assert.equal(await db.axSessionRuntime.count({ where: { sessionId: beforeAgent.id } }), 0);
+      assert.equal(await db.axCredentialReservation.count({ where: { taskId,
+        attemptId: { in: [checkpoint.execution.executionId, server.execution.executionId] },
+      } }), 0);
+      assert(credentialExits.has(beforeAgent.id) && sealedCleanupResults.has(server.execution.executionId));
+      assert.equal(strictStops.get(server.execution.task.name), credentialActorUid);
+      assert.equal(strictStops.get(checkpoint.execution.task.name), workspaceActorUid);
+      assert.equal(await backend.worker.client.getTask(server.execution.task), undefined);
+      assert.equal(await backend.worker.client.getTask(checkpoint.execution.task), undefined);
+      assert(await backend.worker.client.getTask(original), "Closing before agent startup retired the ordinary review source");
+      assert.equal(starting.control("ready"), undefined);
+      console.log("WebTTY fixture: close after credential start and before Workspace agent launch retired both exact Guests");
+    } finally {
+      finishStartupRead.resolve();
+      backend.worker.guest.readFile = readFile;
+    }
+
     row = await open(other, 2);
     assert.notEqual(row.id, expiredSessionId);
+    assert.notEqual(row.id, beforeAgent.id);
     const replacement = attach(other);
     const replacementProcess = await resize(replacement, 100, 33, "single");
     assert.notEqual(replacementProcess.execution.task.name, expiryProcess.execution.task.name);
