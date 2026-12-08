@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/ax-reference-component-set.yml
       - fixtures/ax-reference-component-set/operator-template_test.go
+      - fixtures/ax-reference-component-set/worker-pool-preflight.sh
       - scripts/ax-project-reference-template.mjs
       - scripts/build-substrate-images.sh
       - scripts/verify-substrate-reference-oci.sh
@@ -43,6 +44,8 @@ jobs:
         env:
           SUBSTRATE_BUILD_MODE: verify-read-only-volume-oci
         run: bash scripts/build-substrate-images.sh
+      - name: Verify the nominated WorkerPool preflight
+        run: bash fixtures/ax-reference-component-set/worker-pool-preflight.sh substrate-build/ateom-gvisor.oci.json
       - name: Exercise the verified component images in a disposable gVisor cluster
         env:
           KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig

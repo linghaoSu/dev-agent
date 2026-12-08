@@ -10,6 +10,21 @@ AX 使用独立的控制面和 Guest 连接。按[部署指南](./deploy)与[环
 4. 获授权的用户可以连接原生会话、重连并关闭。
 5. 完成后检查任务和会话记录，确认资源已释放或仍待对账。
 
+## 配对会话灰度前核对工位池
+
+从已批准发布的 [Substrate 组件流水线](https://github.com/linghaoSu/dev-agent/actions/workflows/ax-reference-component-set.yml)
+的 `ax-reference-component-contract` 制品中下载 `ateom-gvisor.oci.json`。使用已有的 Kubernetes context，指定一个工位池。
+
+```shell
+bash scripts/verify-substrate-reference-runtime.sh \
+  --worker-pool approved-context worker-namespace nominated-pool \
+  ./ateom-gvisor.oci.json
+```
+
+命令以汇总计数报告结果。gVisor 工位池必须声明固定的镜像清单摘要，每个预期的 Pod 都必须就绪并实际运行该镜像。
+运行时镜像 ID 可用镜像清单摘要或 OCI 配置摘要确认。此命令只读取 Kubernetes。
+若现有路由可分配到多个工位池，请逐个核对，再走普通入口验证配对会话。
+
 ## 准备项目专用入口
 
 使用已验证的路由器镜像摘要、平台 Envoy 路由器的 Deployment JSON，以及目标工位池。在路由器命名空间准备包含 `serving.pem`（服务端证书及私钥）和 `ca.pem`（客户端证书 CA）的 Secret。服务端证书应匹配应用连接时使用的主机名。

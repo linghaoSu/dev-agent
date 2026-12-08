@@ -6,6 +6,72 @@ readonly source="$project_dir/.substrate-source"
 readonly fixture_commit=ffe9f4d59554da1ce0acddef7a85ddac0467afdf
 readonly fixture_hash=e1e9405a6a1e55c0e65488785c76e45d522d8d139711c9e891eebf7e255c469f
 
+# ContainerStatus.imageID may identify the manifest or the configuration.
+runtime_image_counts() {
+  jq -c --arg ref "$1" --arg manifest "$2" --arg config "$3" '
+    map({
+      ready: (.ready == true),
+      declarationMatches: (.declaredImage == $ref),
+      runtimeMatches: ((.imageID // "") | sub("^containerd://"; "") |
+        endswith("@" + $manifest) or . == $manifest or . == $config)
+    }) | {
+      observedPods: length,
+      readyPods: map(select(.ready)) | length,
+      matchingPodDeclarations: map(select(.declarationMatches)) | length,
+      matchingRuntimeImages: map(select(.runtimeMatches)) | length,
+      verifiedPods: map(select(.ready and .declarationMatches and .runtimeMatches)) | length
+    }
+  '
+}
+
+verify_worker_pool() {
+  if [[ $# != 4 || -z "$1" || -z "$2" || ! "$3" =~ ^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$ ]]; then
+    echo 'Usage: verify-substrate-reference-runtime.sh --worker-pool CONTEXT NAMESPACE NAME ATEOM-GVISOR.OCI.JSON' >&2
+    return 2
+  fi
+  local context=$1 namespace=$2 pool=$3 contract=$4
+  local digests manifest config worker_pool ref pods counts summary
+  digests=$(jq -er '
+    select(.component == "ateom-gvisor") | [.manifestDigest, .configDigest] |
+    select(all(.[]; type == "string" and test("^sha256:[a-f0-9]{64}$"))) | @tsv
+  ' "$contract") || { echo 'A verified gVisor OCI contract with both digests is required' >&2; return 1; }
+  IFS=$'\t' read -r manifest config <<<"$digests"
+  local kube=(kubectl --context="$context" --namespace="$namespace" --request-timeout=10s)
+  worker_pool=$("${kube[@]}" get "workerpools.ate.dev/$pool" -o json)
+  ref=$(jq -er '.spec.workerImage | strings | select(length > 0)' <<<"$worker_pool")
+
+  pods=$("${kube[@]}" get pods --selector="ate.dev/worker-pool=$pool" -o json)
+  counts=$(jq --arg pool "$pool" '
+    [.items[] | select(.metadata.labels["ate.dev/worker-pool"] == $pool) as $pod |
+      ([$pod.status.containerStatuses[]? | select(.name == "ateom")][0] // {}) as $status |
+      {
+        imageID: $status.imageID,
+        ready: ($pod.metadata.deletionTimestamp == null and $status.ready == true and
+          any($pod.status.conditions[]?; .type == "Ready" and .status == "True")),
+        declaredImage: ([$pod.spec.containers[] | select(.name == "ateom") | .image][0])
+      }]
+  ' <<<"$pods" | runtime_image_counts "$ref" "$manifest" "$config")
+  summary=$(jq -c --arg manifest "$manifest" --argjson counts "$counts" '
+    $counts + {
+      desiredPods: .spec.replicas,
+      workerPoolImageMatches: (
+        (.spec.sandboxClass // "gvisor") == "gvisor" and
+        (.spec.workerImage | endswith("@" + $manifest)))
+    }
+  ' <<<"$worker_pool")
+  printf '%s\n' "$summary"
+  jq -e '
+    .workerPoolImageMatches and .desiredPods > 0 and
+    .observedPods == .desiredPods and .verifiedPods == .desiredPods
+  ' <<<"$summary" >/dev/null
+}
+
+if [[ "${1:-}" == --worker-pool ]]; then
+  shift
+  verify_worker_pool "$@"
+  exit
+fi
+
 if [[ "${GITHUB_ACTIONS:-}" != true || "${KUBECTL_CONTEXT:-}" != kind-ax-reference-oci ]]; then
   echo 'Requires the disposable GitHub Actions Kind context' >&2
   exit 1
@@ -94,7 +160,6 @@ PY
 
 hack/install-ate-kind.sh --deploy-ate-system --atenet-dataplane=envoy
 
-# ContainerStatus.imageID may identify the manifest or the configuration.
 for pair in ateapi:ate-api-server atecontroller:ate-controller atelet:atelet; do
   component="${pair%%:*}"
   container="${pair##*:}"
@@ -106,11 +171,8 @@ for pair in ateapi:ate-api-server atecontroller:ate-controller atelet:atelet; do
       [.items[] as $pod | $pod.status.containerStatuses[]? | select(.name == $name) |
         {pod: $pod.metadata.name, podUid: $pod.metadata.uid, image, imageID, ready,
           declaredImage: ($pod.spec.containers[] | select(.name == $name) | .image)}]' > "$receipt"
-  if ! jq -e --arg ref "localhost:5001/reference-oci/$component@$manifest" \
-    --arg manifest "$manifest" --arg config "$config" '
-      length >= 1 and all(.[]; .ready and .declaredImage == $ref and
-        (.imageID | sub("^containerd://"; "") |
-          endswith("@" + $manifest) or . == $manifest or . == $config))' "$receipt" >/dev/null; then
+  if ! runtime_image_counts "localhost:5001/reference-oci/$component@$manifest" "$manifest" "$config" <"$receipt" |
+    jq -e '.observedPods > 0 and .verifiedPods == .observedPods' >/dev/null; then
     cat "$receipt"
     exit 1
   fi
