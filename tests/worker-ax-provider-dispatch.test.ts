@@ -15,6 +15,7 @@ import {
 } from "../apps/server/src/credential-delivery.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
 import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
+import { prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import * as providerConfig from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
@@ -39,7 +40,6 @@ import type { GitLabReporter } from "../apps/server/src/reporter.ts";
  * The Worker's routing, credential gate handling, token issuance and dispatch run for real.
  */
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), run: vi.fn(), providerRun: vi.fn(), finish: vi.fn() }));
-// Each path is the file worker.ts imports by the matching "./…" specifier.
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(),
   runTaskAxNativeAgent: remote.run, runTaskAxProviderAgent: remote.providerRun }));
@@ -91,7 +91,10 @@ function productionWorker(store: InMemoryStore, config: AppConfig, runner: Docke
     log: () => undefined, gitlabClient: () => undefined, enqueueTask: () => undefined, tasks: () => undefined, harvestGitLab: () => undefined,
   }));
   const ax = extra.axRollout;
-  if (ax) ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
+  if (ax) {
+    ax.prepareMergeRequestWorkspace = (input) => prepareAxWorkerWorkspace(ax, store, input);
+    ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
+  }
   return workerModule.createWorkerForQueue({
     store, config, runner,
     reporter: { reportSuccess: vi.fn(async () => {}), reportFailure: vi.fn(async () => {}) } as unknown as GitLabReporter,

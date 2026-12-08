@@ -78,6 +78,18 @@ try {
         const container = await runner.containerLaunch(task.containerId);
         assert(container?.running && container.containerId && container.imageId === image);
         assert.equal(docker("inspect", "--format", "{{.HostConfig.NetworkMode}}", container.containerId), network);
+        if (opencode) {
+          const lifecycle = await store.getMergeRequestLifecycle(projectId, iid);
+          const workspacePath = task.workspacePath;
+          assert(workspacePath);
+          assert.equal(workspacePath, join(config.workspaceRoot, `${projectId}-mr-${iid}`));
+          assert.equal(lifecycle?.workspacePath, workspacePath);
+          assert.equal(lifecycle?.containerId, task.containerId);
+          const preparedHead = execFileSync("git", ["-C", workspacePath, "rev-parse", "HEAD"],
+            { encoding: "utf8", timeout: 8_000 }).trim();
+          assert.equal(preparedHead, task.headSha);
+          console.log(`Ordinary Docker MR workspace confirmed its retained lifecycle checkout at ${preparedHead}`);
+        }
         verifiedContainer = container.containerId;
       },
     } : {}),

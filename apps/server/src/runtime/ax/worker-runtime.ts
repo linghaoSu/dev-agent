@@ -11,7 +11,8 @@ import type { TaskExecutionFilePreparation } from "../../ports/task-execution-fi
 import type { IssuePlanWorkspaceObservationInput, TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
-import type { IssueWorkspacePreparation, IssueWorkspacePreparationInput } from "../../ports/task-workspace-preparation.ts";
+import type { IssueWorkspacePreparation, IssueWorkspacePreparationInput, MergeRequestWorkspacePreparation,
+  MergeRequestWorkspacePreparationInput } from "../../ports/task-workspace-preparation.ts";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../store.ts";
 import { workspaceBusyRetryDelayMs } from "../../workspace-busy.ts";
 import type { PreparedWorkspace } from "../../workspace.ts";
@@ -34,7 +35,7 @@ export interface AxTaskExecutionStartInput extends TaskExecutionStartInput {
   onBrowserCleanupError: (message: string) => void;
 }
 
-export interface AxIssueWorkspacePreparationInput extends IssueWorkspacePreparationInput {
+interface AxWorkspacePreparationContext {
   taskRef: AxTaskRef;
   redactorFor: (secrets: string[]) => SecretRedactor;
   signal?: AbortSignal;
@@ -42,7 +43,9 @@ export interface AxIssueWorkspacePreparationInput extends IssueWorkspacePreparat
 
 /** AX implementation of the Worker lifecycle ports, including its Guest and sandbox bindings. */
 export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup &
-  TaskExecutionObservation & TaskExecutionStart<AxTaskExecutionStartInput> & IssueWorkspacePreparation<AxIssueWorkspacePreparationInput> & {
+  TaskExecutionObservation & TaskExecutionStart<AxTaskExecutionStartInput> &
+  IssueWorkspacePreparation<IssueWorkspacePreparationInput & AxWorkspacePreparationContext> &
+  MergeRequestWorkspacePreparation<MergeRequestWorkspacePreparationInput & AxWorkspacePreparationContext> & {
   guest: AxGuestClient;
   db: PrismaClient;
   client: Pick<AxClient, "ensureTask" | "resumeTask" | "waitForReady" | "getTask" | "suspendTask" | "deleteTask">;
@@ -191,18 +194,18 @@ export async function observeAxIssuePlanWorkspace(
   return redactDeep(result.value, redactor);
 }
 
-export async function prepareAxIssueWorkspace(
+export async function prepareAxWorkerWorkspace(
   runtime: Pick<WorkerAxRuntime, "guest" | "workspaceConfig" | "timeoutMs">,
   store: AxTaskWorkspaceContext["store"],
-  { task, runOwner, taskRef, identity, redactorFor, signal }: AxIssueWorkspacePreparationInput,
+  { task, runOwner, taskRef, identity, redactorFor, signal }:
+    (IssueWorkspacePreparationInput | MergeRequestWorkspacePreparationInput) & AxWorkspacePreparationContext,
 ): Promise<PreparedWorkspace> {
   const { prepareTaskAxWorkspace } = await import("./workspace/ax-task-workspace.ts");
-  const { workspacePath, headSha } = await prepareTaskAxWorkspace({
+  return prepareTaskAxWorkspace({
     store, guest: runtime.guest, taskRef, config: runtime.workspaceConfig,
     taskId: task.id, runOwner, stage: "prepare", timeoutMs: runtime.timeoutMs,
     redactor: redactorFor([runtime.workspaceConfig.gitlabToken]), signal, expectedHeadSha: task.headSha, identity,
   });
-  return { workspacePath, headSha };
 }
 
 export async function discardAxIssueWorkspace(

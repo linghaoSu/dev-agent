@@ -9,7 +9,7 @@ import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts
 import type { TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { RetainedReviewExecutionRecovery, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
-import type { IssueWorkspacePreparation } from "../../ports/task-workspace-preparation.ts";
+import type { IssueWorkspacePreparation, MergeRequestWorkspacePreparation } from "../../ports/task-workspace-preparation.ts";
 import { providerResolvedFromTask, type CopilotResponsesPath } from "../../provider-config.ts";
 import type { TaskStore } from "../../store.ts";
 import type { WorkspaceProvider } from "../../workspace.ts";
@@ -48,7 +48,8 @@ export interface DockerTaskExecutionStartInput extends TaskExecutionStartInput {
 
 type ReserveRetainedCredential = NonNullable<AuthCheckOptions["reserveDisposableCredential"]>;
 
-type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & TaskExecutionObservation & IssueWorkspacePreparation &
+type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & TaskExecutionObservation &
+  IssueWorkspacePreparation & MergeRequestWorkspacePreparation &
   Pick<TaskExecutionCleanup, "discardIssueWorkspace"> & {
   readonly canRecoverRetainedReview: boolean;
   recoverRetainedReview(
@@ -70,7 +71,7 @@ export function createDockerTaskRuntime(
   config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port">,
   store: Pick<TaskStore, "getIssuePlanArtifact" | "getTask" | "addLog">,
   receipts?: RetainedReviewExecutionRecovery,
-  workspaceProvider?: () => (Pick<WorkspaceProvider, "prepareIssue"> &
+  workspaceProvider?: () => (Pick<WorkspaceProvider, "prepareIssue" | "prepareMergeRequest"> &
     Partial<Pick<WorkspaceProvider, "configureLocalGitIdentity" | "getWorkspaceChanges" | "discardIssueWorkspace">>) | undefined,
 ): DockerTaskRuntime {
   const proxyTokenFileSupport = new Map<string, boolean>();
@@ -82,6 +83,18 @@ export function createDockerTaskRuntime(
       await store.addLog(task.id, "system", "Preparing issue workspace");
       const workspace = await withWorkspaceGitLog((message) => store.addLog(task.id, "system", message),
         () => provider.prepareIssue(task.project, task.issue, task.id));
+      const currentProvider = workspaceProvider?.();
+      await currentProvider?.configureLocalGitIdentity?.(workspace.workspacePath, identity);
+      return workspace;
+    },
+    async prepareMergeRequestWorkspace({ task, identity }) {
+      const provider = workspaceProvider?.();
+      if (!provider) throw new Error("WorkspaceProvider is required to prepare merge request tasks");
+      const generation = task.generation ?? 1;
+      const workspace = await withWorkspaceGitLog((message) => store.addLog(task.id, "system", message),
+        () => generation > 1
+          ? provider.prepareMergeRequest(task.project, task.mergeRequest, generation)
+          : provider.prepareMergeRequest(task.project, task.mergeRequest));
       const currentProvider = workspaceProvider?.();
       await currentProvider?.configureLocalGitIdentity?.(workspace.workspacePath, identity);
       return workspace;

@@ -19,6 +19,7 @@ import type { CredentialScopeGateOutcome } from "../apps/server/src/credential-g
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
 import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
+import { prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import * as providerConfig from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
@@ -42,7 +43,6 @@ import type { GitLabReporter } from "../apps/server/src/reporter.ts";
  * credential route). The Worker's retention decision, counting, failure, cleanup call and token revocation run for real.
  */
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), run: vi.fn(), providerRun: vi.fn(), finish: vi.fn(), cleanup: vi.fn() }));
-// Each path is the file worker.ts imports by the matching "./…" specifier.
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(),
   runTaskAxNativeAgent: remote.run, runTaskAxProviderAgent: remote.providerRun }));
@@ -88,6 +88,7 @@ function productionWorker(store: InMemoryStore, config: AppConfig, runner: Docke
   }));
   const ax = extra.axRollout;
   if (ax) {
+    ax.prepareMergeRequestWorkspace = (input) => prepareAxWorkerWorkspace(ax, store, input);
     ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
     ax.expireOwnedTerminalClaim = (input) => expireAxOwnedTerminalClaim(ax.db, store, input);
   }

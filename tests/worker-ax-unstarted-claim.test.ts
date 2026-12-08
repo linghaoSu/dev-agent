@@ -9,6 +9,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import type { CredentialScopeGateOutcome } from "../apps/server/src/credential-gate.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
 import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
+import { prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -31,7 +32,6 @@ import type { GitLabReporter } from "../apps/server/src/reporter.ts";
  * Worker's admission, claim, route write and requeue run for real on the in-memory store.
  */
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), run: vi.fn(), providerRun: vi.fn() }));
-// Each path is the file worker.ts imports by the matching "./…" specifier.
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(),
   runTaskAxNativeAgent: remote.run, runTaskAxProviderAgent: remote.providerRun }));
@@ -76,12 +76,14 @@ async function setup(backend: "ax" | "docker") {
   const enqueue = vi.fn(async () => undefined);
   const runner = { checkAuth: vi.fn(async () => 0), executePrompt: vi.fn(async () => { throw new Error("synthetic docker failure"); }) };
   const attribution = { credentialId: "cred-native", ownerUsername: "owner", label: "fixture", source: "project" as const, method: "oauth" as const };
+  const ax = backend === "ax" ? axRuntime(config) : undefined;
+  if (ax) ax.prepareMergeRequestWorkspace = (input) => prepareAxWorkerWorkspace(ax, store, input);
   const worker = workerModule.createWorkerForQueue({
     store, config, runner: runner as unknown as DockerAgentRunner,
     reporter: { reportSuccess: vi.fn(async () => {}), reportFailure: vi.fn(async () => {}) } as unknown as GitLabReporter,
     queue: { enqueue, enqueueReportRetry: async () => undefined } as never,
     taskHandlers: { registry, ports: {} as ModulePorts },
-    ...(backend === "ax" ? { ax: axRuntime(config) } : {}),
+    ...(ax ? { ax } : {}),
     resolveCredentialAttribution: async () => attribution,
     credentialScopeGate: async (): Promise<CredentialScopeGateOutcome> => ({ kind: "allowed", halt: false, attribution,
       resolution: { ...attribution, ok: true, bindingId: "binding-native", ownerGitlabUserId: 79, exclusions: [] } }),

@@ -10,6 +10,8 @@ import { createModulePorts } from "../../apps/server/src/module-ports.ts";
 import { moduleReviewContext } from "../../apps/server/src/modules/index.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
+import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
+import { AX_WORKSPACE_EXECUTION_PREFIX, readAxPreparedWorkspace } from "../../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import type { TaskStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
@@ -97,16 +99,28 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   });
   const submitWebhook = submitTo(app, config.webhookSecret);
   let firstReviewId: string | undefined;
+  let originalPreparation: NonNullable<Task["runnerExecution"]>["execution"] | undefined;
   let lostStart: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
   let handedOff = false;
   let firstReviewStarts = 0;
   let recoveryDeliveries = 0;
-  const startProcess = recovery?.guest.startProcess.bind(recovery.guest);
-  if (recovery && startProcess) recovery.guest.startProcess = async (ref, request, abortSignal) => {
+  const trackedGuest = runtime.kind === "ax" && (recovery || input.opencode) ? runtime.ax.guest : undefined;
+  const startProcess = trackedGuest?.startProcess.bind(trackedGuest);
+  if (trackedGuest && startProcess) trackedGuest.startProcess = async (ref, request, abortSignal) => {
     if (firstReviewId && request.command[1] === "/opt/ci-agent/ax-execute.mjs") {
       const task = await store.getTask(firstReviewId);
       const checkpoint = task?.runnerExecution;
-      if (checkpoint?.execution.executionId.startsWith("agent-") &&
+      if (input.opencode && checkpoint?.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX) &&
+          request.command[3] === checkpoint.execution.directory) {
+        assert.equal(task?.trigger, "SLASH_REVIEW");
+        assert(!task?.workspacePath);
+        assert.equal(checkpoint.phase, "starting");
+        assert.equal(request.command[2], checkpoint.execution.requestPath);
+        assert.deepEqual(ref, checkpoint.execution.task);
+        assert(!originalPreparation, "The first AX review issued a second workspace Start");
+        originalPreparation = checkpoint.execution;
+      }
+      if (recovery && checkpoint?.execution.executionId.startsWith("agent-") &&
           request.command[2] === checkpoint.execution.requestPath && request.command[3] === checkpoint.execution.directory) {
         assert.equal(checkpoint.phase, "starting");
         firstReviewStarts++;
@@ -120,7 +134,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   };
   queue.start({
     async processTask(id) {
-      if (recovery && !firstReviewId) {
+      if (trackedGuest && !firstReviewId) {
         assert.equal((await store.getTask(id))?.trigger, "SLASH_REVIEW");
         firstReviewId = id;
       }
@@ -231,6 +245,13 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       await gitlabFixture.assertReportedFinding(previousReview, finding);
       assert.equal(gitlabFixture.countCompletedReports(taskId), 1);
       console.log(`Stock OpenCode ${stockOpenCodeVersion} on ${runtime.kind} published the structured inline review of ${previousReview.headSha}`);
+      if (runtime.kind === "ax") {
+        assert(originalPreparation && firstReviewId === taskId && previousReview.workspacePath);
+        assert.deepEqual(originalPreparation.task, taskAxSandboxRef(previousReview));
+        assert.deepEqual(await readAxPreparedWorkspace(runtime.ax.guest, originalPreparation, input.history.h1, signal),
+          { workspacePath: previousReview.workspacePath, headSha: previousReview.headSha });
+        console.log(`Ordinary AX MR workspace confirmed its original sealed Guest preparation at ${previousReview.headSha}`);
+      }
       await input.assertFirstRun?.(previousReview);
       await closeReview(previousReview);
       return previousReview;
@@ -397,7 +418,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     await closeReview(reviewed);
     return reviewed;
   } finally {
-    if (recovery && startProcess) recovery.guest.startProcess = startProcess;
+    if (trackedGuest && startProcess) trackedGuest.startProcess = startProcess;
     if (input.cancelLostStart && recovery && lostStart) {
       await recovery.guest.stopProcess(lostStart.execution.task, lostStart.processId).catch(() => undefined);
     }
