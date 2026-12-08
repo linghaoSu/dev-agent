@@ -17,6 +17,7 @@ on:
       - 'packages/runner/src/launch-command.ts'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/docker-playwright-egress.ts'
+      - 'packages/runner/src/docker-codex-oauth-egress.ts'
       - 'apps/server/src/worker.ts'
       - 'apps/server/src/config.ts'
       - 'apps/server/src/app.ts'
@@ -77,6 +78,8 @@ jobs:
           COPY --chmod=0755 playwright-agent.mjs /opt/fixture/playwright-agent
           DOCKERFILE
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
+      - name: Verify the native OAuth tunnel for an approved isolated Issue
+        run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Verify normal Issue execution and task-owned browser cleanup
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright
       - name: Cancel an ordinary running browser task and verify teardown

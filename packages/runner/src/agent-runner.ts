@@ -147,6 +147,8 @@ export interface BatchExecutionOptions {
   abortSignal?: AbortSignal;
   playwrightBrowser?: RunnerPlaywrightPolicy;
   codexResponsesSocket?: string;
+  /** Host-owned CONNECT socket for a disposable native OAuth browser task. */
+  codexOAuthProxySocket?: string;
   continuation?: BatchExecutionContinuation;
   /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
   codexConfigOverrides?: string[];

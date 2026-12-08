@@ -25,6 +25,22 @@ async function requireEgressDenial() {
   assert.equal(status, 403);
 }
 
+async function requireOAuthConnectDenial(authority) {
+  const proxy = new URL(process.env.HTTPS_PROXY);
+  assert.equal(proxy.hostname, "127.0.0.1");
+  const status = await new Promise((resolve, reject) => {
+    const denied = request(proxy, { method: "CONNECT", path: authority, timeout: 5_000 });
+    denied.once("connect", (response, socket) => {
+      socket.destroy();
+      resolve(response.statusCode);
+    });
+    denied.once("timeout", () => denied.destroy(new Error("OAuth CONNECT denial did not respond")));
+    denied.once("error", reject);
+    denied.end();
+  });
+  assert.equal(status, 403);
+}
+
 
 let prompt;
 if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
@@ -46,19 +62,22 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     const copilotSetting = process.argv.find(arg => arg.startsWith(copilotKey));
     const base = gateway?.slice("openai_base_url=".length) ?? copilotSetting?.slice(copilotKey.length);
     const loopback = base && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(base);
-    if (loopback) {
+    const oauthConnect = await lstat("/run/ci-agent-codex-oauth.sock").then(stat => stat.isSocket(), () => false);
+    if (loopback || oauthConnect) {
       browserStep = "approved-plan";
       const chunks = [];
       for await (const chunk of process.stdin) chunks.push(chunk);
       prompt = Buffer.concat(chunks).toString("utf8");
       const approvedPlanPath = "/run/ci-agent-approved-issue-plan.md";
-      assert(prompt.includes(`Source: ${approvedPlanPath}`));
+      if (loopback) assert(prompt.includes(`Source: ${approvedPlanPath}`));
       const expectedHash = /^- Plan hash: ([a-f0-9]{64})$/m.exec(prompt)?.[1];
       assert(expectedHash);
       const approvedPlan = await readFile(approvedPlanPath, "utf8");
       assert(approvedPlan.startsWith("# Issue #7 Implementation Plan"));
       assert.equal(createHash("sha256").update(approvedPlan).digest("hex"), expectedHash);
       console.error("Task browser fixture read the exact approved Issue plan");
+    }
+    if (loopback) {
       browserStep = "codex-gateway";
       const denied = await fetch(base + "/responses", { method: "POST", headers: { authorization: "Bearer synthetic-wrong-token" } });
       assert.equal(denied.status, 401);
@@ -70,6 +89,17 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
         method: "POST", headers: auth,
       });
       assert.equal(anotherCredential.status, 404);
+    }
+    if (oauthConnect) {
+      browserStep = "native-oauth";
+      await requireOAuthConnectDenial("not-listed.invalid:443");
+      await requireOAuthConnectDenial("auth.openai.invalid:443");
+      const output = execFileSync("/usr/local/bin/codex", ["-c", "check_for_update_on_startup=false",
+        "exec", "--skip-git-repo-check", "--json", "--model", "gpt-5.4", "Confirm the synthetic native Codex route."], {
+        input: "", encoding: "utf8", timeout: 60_000, stdio: ["pipe", "pipe", "pipe"],
+      });
+      assert(output.includes("The synthetic native Codex route is ready."));
+      console.error("Stock Codex used its native OAuth route and unrelated CONNECT origins were refused");
     }
     if (gateway || copilotSetting) {
       browserStep = "stock-codex";
