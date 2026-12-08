@@ -16,7 +16,7 @@ interface DockerContainerIdentity {
 }
 
 type DockerCredentialClaim = DockerCredentialResource & { runOwner: string };
-type DockerSessionClaim = DockerCredentialResource & { sessionId: string; sessionCreatedAt: string };
+type DockerSessionClaim = DockerCredentialResource & { sessionId: string; sessionCreatedAt: string; gitlabUserId?: number };
 type DockerWriterClaim = DockerCredentialClaim | DockerSessionClaim;
 type DockerProbeClaim = DockerCredentialResource & { expiresAt: number };
 export type DockerCredentialReservation = (DockerWriterClaim | DockerProbeClaim) & { token: string };
@@ -189,6 +189,7 @@ async function lockDockerCredentialWriter(tx: Prisma.TransactionClient, claim: D
       SELECT "expiresAt" FROM "AgentSession"
       WHERE id = ${claim.sessionId} AND "taskId" = ${claim.taskId}
         AND "createdAt" = ${new Date(claim.sessionCreatedAt)} AND status = 'OPEN'
+        AND (${claim.gitlabUserId ?? null}::integer IS NULL OR "gitlabUserId" = ${claim.gitlabUserId ?? null}::integer)
       FOR UPDATE
     )
     SELECT "expiresAt" > clock_timestamp() AS live FROM locked
