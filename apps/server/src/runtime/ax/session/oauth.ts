@@ -332,6 +332,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           backend: "ax", revision: previous.revision + 1, phase: "prepared", execution, offsets: { stdout: 0, stderr: 0 },
           ...(Object.hasOwn(previous, "sandboxImage") ? { sandboxImage: previous.sandboxImage } : {}),
           ...(Object.hasOwn(previous, "sandboxWorkerOptIn") ? { sandboxWorkerOptIn: previous.sandboxWorkerOptIn } : {}),
+          ...(previous.sandboxTaskGeneration ? { sandboxTaskGeneration: previous.sandboxTaskGeneration } : {}),
         } });
         if (reservations.credential) await bindAxCredentialExecution(db, reservations.credential, execution);
         if (reservations.writer) await bindAxCredentialExecution(db, reservations.writer, execution);

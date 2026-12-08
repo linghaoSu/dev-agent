@@ -49,10 +49,28 @@ export type AxSessionCheckpoint = RunnerExecutionCheckpoint & {
   sandboxImage?: string;
   /** Fixed before native creation; absent retains legacy empty placement. */
   sandboxWorkerOptIn?: string;
+  /** The AX Control generation returned when this Session first started its Workspace. */
+  sandboxTaskGeneration?: AxSandboxTaskGeneration;
   /** Immutable native birth, plus a one-shot resize intent. Unknown work fences input. */
   terminalPty?: AxSessionTerminalState;
   cleanupRecovery?: AxSessionCleanupRecovery;
 };
+
+type AxSandboxTaskGeneration = { id: string; created: { seconds: string; nanos: number } };
+
+function validSandboxTaskGeneration(value: AxSandboxTaskGeneration): boolean {
+  return typeof value?.id === "string" && value.id.length > 0 && value.id.length <= 128 &&
+    typeof value.created?.seconds === "string" && /^[1-9][0-9]{0,11}$/.test(value.created.seconds) &&
+    Number.isInteger(value.created.nanos) && value.created.nanos >= 0 && value.created.nanos < 1_000_000_000;
+}
+
+export function axSandboxTaskGeneration(task?: AxTask): AxSandboxTaskGeneration | undefined {
+  const id = task?.status?.id;
+  const created = task?.metadata.creationTimestamp;
+  if (!id || typeof created?.seconds !== "string" || typeof created.nanos !== "number") return;
+  const binding = { id, created: { seconds: created.seconds, nanos: created.nanos } };
+  return validSandboxTaskGeneration(binding) ? binding : undefined;
+}
 
 export function resolveAxSessionSandboxImage(checkpoint: AxSessionCheckpoint, config: { image: string; legacyImage?: string }): string {
   assertSandboxLaunch(checkpoint);
@@ -91,6 +109,9 @@ function assertSandboxLaunch(checkpoint: AxSessionCheckpoint): void {
   validateAxWorkerOptIn(checkpoint.sandboxWorkerOptIn);
   if (Object.hasOwn(checkpoint, "sandboxWorkerOptIn") && !checkpoint.sandboxWorkerOptIn) {
     throw new Error("Invalid saved AX Session sandbox placement");
+  }
+  if (checkpoint.sandboxTaskGeneration !== undefined && !validSandboxTaskGeneration(checkpoint.sandboxTaskGeneration)) {
+    throw new Error("Invalid saved AX Session sandbox Task generation");
   }
 }
 
@@ -261,6 +282,10 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
         previous.sandboxImage !== input.checkpoint.sandboxImage) throw new Error("AX Session cannot add, remove or change its saved sandbox image");
     if (Object.hasOwn(previous, "sandboxWorkerOptIn") !== Object.hasOwn(input.checkpoint, "sandboxWorkerOptIn") ||
         previous.sandboxWorkerOptIn !== input.checkpoint.sandboxWorkerOptIn) throw new Error("AX Session cannot add, remove or change its saved sandbox placement");
+    if (!isDeepStrictEqual(previous.sandboxTaskGeneration, input.checkpoint.sandboxTaskGeneration) &&
+        (previous.sandboxTaskGeneration || !input.checkpoint.sandboxTaskGeneration || !isPreparedAxSessionWorkspace(previous, input) ||
+          !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, sandboxTaskGeneration: undefined },
+            { ...previous, sandboxTaskGeneration: undefined }))) throw new Error("AX Session sandbox Task generation cannot be replaced");
     assertSessionRoute(input, previous);
     assertSessionRoute(input, input.checkpoint);
     if (previous.execution.task.atespace !== input.checkpoint.execution.task.atespace) throw new Error("AX Session cannot move to another atespace");

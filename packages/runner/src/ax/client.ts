@@ -161,9 +161,43 @@ export class AxClient {
       observed.assignment === "assigned";
   }
 
+  /** Inspect the exact Task's generated workspace launch without reading template environment values. */
+  async observeGeneratedWorkspaceTemplate(expected: Pick<AxTask, "metadata" | "status">, signal?: AbortSignal):
+    Promise<(AxTaskRef & { uid: string }) | undefined> {
+    if (!taskReady(expected)) return;
+    const projected = await this.readTaskProjection(expected, "GeneratedWorkspaceTemplate", signal);
+    if (!projected) return;
+    try {
+      const { name, uid } = JSON.parse(projected) as { name: string; uid: string };
+      const ref = { name, atespace: expected.metadata.atespace };
+      validateAxTaskRef(ref);
+      if (isNonZeroAxUuid(uid)) return { ...ref, uid };
+    } catch {
+      return;
+    }
+  }
+
   private async readTaskBackendObservation(expected: Pick<AxTask, "metadata" | "status">, signal?: AbortSignal,
     runningActorUid?: string): Promise<AxBackendObservation | undefined> {
-    const phase = runningActorUid ? "Running" : "Suspended";
+    const projected = await this.readTaskProjection(expected, "BackendActorObservation", signal, runningActorUid);
+    if (!projected) return;
+    let value: Partial<AxBackendObservation> | null;
+    try { value = JSON.parse(projected); } catch { return; }
+    const pinned = expected.status?.pinnedActorUid;
+    if (!value || !isNonZeroAxUuid(value.actorUid) ||
+        (pinned ? value.actorIdentity !== "pinned" || value.actorUid !== pinned
+          : value.actorIdentity !== "unknown" || value.assignment !== "unknown") ||
+        !value.actorState || !actorStates.includes(value.actorState) || !value.assignment || !assignmentObservations.includes(value.assignment) ||
+        typeof value.externalSnapshot !== "boolean" || typeof value.localSnapshot !== "boolean" ||
+        typeof value.snapshotInProgress !== "boolean") return;
+    const { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress } = value;
+    return { actorIdentity: pinned ? "pinned" : "unknown", actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress };
+  }
+
+  private async readTaskProjection(expected: Pick<AxTask, "metadata" | "status">,
+    kind: "BackendActorObservation" | "GeneratedWorkspaceTemplate", signal?: AbortSignal, runningActorUid?: string): Promise<string | undefined> {
+    const generatedTemplate = kind === "GeneratedWorkspaceTemplate";
+    const phase = runningActorUid || generatedTemplate ? "Running" : "Suspended";
     const { name, atespace } = expected.metadata;
     const ref = { name, atespace };
     validateAxTaskRef(ref);
@@ -172,7 +206,7 @@ export class AxClient {
     if (!taskId || !created?.seconds || !Number.isInteger(created.nanos)) return;
     const metadata = new grpc.Metadata();
     const nonce = randomUUID();
-    metadata.set("x-ci-ax-backend-observation", nonce);
+    metadata.set(generatedTemplate ? "x-ci-ax-generated-template-observation" : "x-ci-ax-backend-observation", nonce);
     metadata.set("x-ci-ax-backend-task-id", taskId);
     metadata.set("x-ci-ax-backend-task-created", `${created.seconds}:${created.nanos}`);
     if (runningActorUid) metadata.set("x-ci-ax-backend-actor-uid", runningActorUid);
@@ -187,22 +221,12 @@ export class AxClient {
         !isDeepStrictEqual(task.metadata.creationTimestamp, created) || task.status?.id !== taskId ||
         task.status.pinnedActorUid !== expected.status?.pinnedActorUid || task.status.phase !== phase || task.status.actor !== name ||
         (phase === "Running" && !taskReady(task))) return;
-    const observed = task.status.conditions?.filter(condition => condition.type === "BackendActorObservation");
+    const observed = task.status.conditions?.filter(condition => condition.type === kind);
     const condition = observed?.[0];
     const prefix = `${nonce}\n`;
     if (observed?.length !== 1 || condition?.status !== "True" || condition.reason !== "Observed" ||
         !condition.message?.startsWith(prefix) || condition.message.length > 512) return;
-    let value: Partial<AxBackendObservation> | null;
-    try { value = JSON.parse(condition.message.slice(prefix.length)); } catch { return; }
-    const pinned = task.status.pinnedActorUid;
-    if (!value || !isNonZeroAxUuid(value.actorUid) ||
-        (pinned ? value.actorIdentity !== "pinned" || value.actorUid !== pinned
-          : value.actorIdentity !== "unknown" || value.assignment !== "unknown") ||
-        !value.actorState || !actorStates.includes(value.actorState) || !value.assignment || !assignmentObservations.includes(value.assignment) ||
-        typeof value.externalSnapshot !== "boolean" || typeof value.localSnapshot !== "boolean" ||
-        typeof value.snapshotInProgress !== "boolean") return;
-    const { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress } = value;
-    return { actorIdentity: pinned ? "pinned" : "unknown", actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress };
+    return condition.message.slice(prefix.length);
   }
 
   /** Recover an uncertain create by querying the same name, never by renaming. */
