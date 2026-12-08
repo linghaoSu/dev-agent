@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -293,18 +293,25 @@ try {
       if (frame.type === "data") screen.write(frame.data);
     });
     screen.onData(data => { if (terminal.ws.readyState === WebSocket.OPEN) write(data); });
-    void terminal.closed.then(() => screen.dispose());
+    let terminalCloseCode: number | undefined;
+    void terminal.closed.then(([code]) => { terminalCloseCode = code; screen.dispose(); });
     const visible = () => Array.from({ length: screen.rows }, (_, row) => screen.buffer.active.getLine(row)?.translateToString(true)).join("\n");
     await until("signed-in native Codex WebTTY readiness", () => terminal.control("ready"));
     const initialContainer = containerId(codexTask.id);
     assert.equal(execFileSync("docker", ["exec", initialContainer, "/usr/local/bin/codex", "--version"],
       { encoding: "utf8", timeout: 5_000 }).trim(), "codex-cli 0.174.0");
     await until("stock Codex exact private peer readiness", async () => {
+      if (terminalCloseCode !== undefined) throw new Error("The fixture PTY closed before the native peer was ready");
       if (await stat(join(control, "native-failed")).then(() => true, () => false)) {
         throw new Error("Stock Codex did not open its private socket in the disposable Docker container");
       }
       return stat(join(control, "native-ready")).then(() => true, () => undefined);
-    }).catch(error => {
+    }).catch(async error => {
+      const hostFlag = (name: string) => stat(join(control, name)).then(() => true, () => false);
+      const [shell, js, nativeFailed, exitText] = await Promise.all([
+        hostFlag("wrapper-invoked"), hostFlag("wrapper-js-started"), hostFlag("native-failed"),
+        readFile(join(control, "wrapper-status"), "utf8").catch(() => ""),
+      ]);
       const result = spawnSync("docker", ["exec", initialContainer, "/usr/local/bin/node", "-e", [
         "const fs = require('node:fs');",
         "const dir = '/run/ci-agent-selected-item-fixture';",
@@ -317,8 +324,10 @@ try {
         "  wrapper: args.some(argv => argv.includes('/fixture-selected-codex.mjs')),",
         "  appServer: args.some(argv => argv[0]?.includes('codex') && argv.includes('app-server')) }));",
       ].join("\n")], { encoding: "utf8", timeout: 5_000 });
-      const facts = result.status === 0 ? JSON.parse(result.stdout) : { exactContainerAvailable: false };
-      console.log("Stock Docker selected-item startup", JSON.stringify(facts));
+      console.log("Stock Docker selected-item startup", JSON.stringify({ terminalCloseCode, shell, js, nativeFailed,
+        wrapperExit: /^\d{1,3}\s*$/.test(exitText) ? Number(exitText) : undefined,
+        exactContainerPresent: hasContainer(initialContainer),
+        inspected: result.status === 0 ? JSON.parse(result.stdout) : undefined }));
       throw error;
     });
     peer = await openSelectedCodexItems(initialContainer, control, containerWorkspace);
