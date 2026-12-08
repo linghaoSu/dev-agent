@@ -1,8 +1,8 @@
 import { stripAnsi } from "./ansi.ts";
 import { claudeContentBlockItem, HIDDEN_REASONING } from "./agents/claude-transcript.ts";
-import { mergeOpencodeTextParts, opencodeTextItem, type UnmergedTranscriptItem } from "./agents/opencode-transcript.ts";
+import { mergeOpencodeTextParts, opencodePartItem, opencodeTextItem, type UnmergedTranscriptItem } from "./agents/opencode-transcript.ts";
 import { groupTerminalLogs } from "./terminal-logs.ts";
-import { compactJsonPreview, isRecord, splitCommandInput, stringValue } from "./transcript-format.ts";
+import { compactJsonPreview, isRecord, normalizedType, numberValue, splitCommandInput, stringValue } from "./transcript-format.ts";
 import type { AgentLog, LogStream } from "./types.ts";
 
 export { HIDDEN_REASONING } from "./agents/claude-transcript.ts";
@@ -1699,72 +1699,6 @@ function cursorToolCallItem(
 }
 
 /**
- * opencode `run --format json` frames other than `text` (handled by
- * `conversationalText`): `{"type":"tool_use","part":{type:"tool",tool,callID,
- * state:{status,input,output,title,time}}}`, `{"type":"reasoning","part":
- * {text}}`, and the `step_start`/`step_finish` bookends. The bookends carry
- * only ids, a snapshot sha and token counts (already consumed by the usage
- * parser), so they render as one compact event line each instead of raw JSON.
- *
- * `callID` is stable across the running/completed frames of one call, so it
- * is used as the lifecycle id and repeated frames fold into one tool row.
- */
-function opencodePartItem(
-  event: Record<string, unknown>,
-  type: string | undefined,
-  timestamp: string,
-): AgentTranscriptItem | undefined {
-  const part = isRecord(event.part) ? event.part : undefined;
-  if (!part) {
-    return undefined;
-  }
-  if (type === "step_start" || type === "step_finish") {
-    return {
-      kind: "event",
-      label: type === "step_start" ? "step.start" : "step.finish",
-      message: type === "step_start"
-        ? "step.start"
-        : `step.finish${stringValue(part.reason) ? ` · ${stringValue(part.reason)}` : ""}`,
-      stream: "stdout",
-      timestamp,
-    };
-  }
-  if (type === "reasoning") {
-    const text = stringValue(part.text)?.trim();
-    return text ? { kind: "reasoning", text, timestamp } : undefined;
-  }
-  if (type === "tool_use" || normalizedType(part.type) === "tool") {
-    const state = isRecord(part.state) ? part.state : {};
-    const tool = stringValue(part.tool) ?? "tool_call";
-    const id = stringValue(part.callID) ?? stringValue(part.callId) ?? stringValue(part.id);
-    const status = stringValue(state.status);
-    const error = stringValue(state.error);
-    const time = isRecord(state.time) ? state.time : undefined;
-    const start = time ? numberValue(time.start) : undefined;
-    const end = time ? numberValue(time.end) : undefined;
-    const decided = status === "completed" || status === "error";
-    const { command, rest } = splitCommandInput(tool, state.input);
-    return {
-      kind: "tool",
-      // opencode sets `state.title` to the whole invocation for shell calls;
-      // once the command is lifted out it is rendered as its own block, so the
-      // header keeps the tool name instead of wrapping the command twice.
-      title: command ? tool : stringValue(state.title) ?? tool,
-      tool,
-      provider: undefined,
-      input: compactJsonPreview(rest),
-      ...(command ? { command } : {}),
-      output: stripAnsi(error || (stringValue(state.output) ?? "")),
-      status: status === "error" || error ? "failed" : status === "completed" ? "succeeded" : status ? "running" : "unknown",
-      timestamp,
-      durationMs: start !== undefined && end !== undefined ? end - start : undefined,
-      ...(id ? { id, lifecycle: decided ? "completed" as const : "started" as const } : {}),
-    };
-  }
-  return undefined;
-}
-
-/**
  * Item id + lifecycle phase, the two fields `reduceLifecycleItems` needs to
  * collapse Codex's `item.started`/`item.completed` pair into one row. The id
  * lives on the envelope's `item`, not inside `details`, so both are checked.
@@ -2331,10 +2265,6 @@ function recordValue(value: unknown): Record<string, unknown> | undefined {
   return isRecord(value) ? value : undefined;
 }
 
-function numberValue(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
 function tokenNumber(...values: unknown[]): number {
   return tokenNumberOrUndefined(...values) ?? 0;
 }
@@ -2367,10 +2297,6 @@ function parseJsonIfComplete(value: string): unknown | undefined {
 
 function stringArray(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : undefined;
-}
-
-function normalizedType(value: unknown): string | undefined {
-  return typeof value === "string" ? value.replace(/\./g, "_").replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase() : undefined;
 }
 
 /** The transcript's last assistant message, if any (was modules/review-view/run.ts; consolidation-plan-2026-11 1.2 M8d-4). */

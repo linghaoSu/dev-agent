@@ -6,6 +6,14 @@ export function stringValue(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+export function numberValue(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function normalizedType(value: unknown): string | undefined {
+  return typeof value === "string" ? value.replace(/\./g, "_").replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase() : undefined;
+}
+
 /**
  * Lifts the shell command out of a bash-style tool call's input, so the
  * renderer can show it as a command block. The remaining keys (description,
