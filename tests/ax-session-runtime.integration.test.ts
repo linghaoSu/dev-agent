@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
 import { readFile, mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, chec
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireAxBorrowedSessionGuest, type AxBorrowedRetirement } from "../apps/server/src/runtime/ax/session/borrowed-retirement.ts";
 import { prepareAxCredentialGuest, startAxCredentialAppServer } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
+import { startAxCodexGuestRelay } from "../apps/server/src/runtime/ax/session/codex-guest-relay.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
@@ -1254,6 +1255,47 @@ integration("AX Session durable ownership", () => {
       phase: "running", processId: "credential-app-server",
     });
     expect(start).toHaveBeenCalledOnce();
+
+    const reply = Buffer.from([0, 128, 255]);
+    const offsets = { stdout: 0, stderr: 0 };
+    const relayProcess = { processId: "credential-relay", state: "PROCESS_STATE_EXITED", exitCode: 0 } as const;
+    const relayGuest = {
+      startProcess: vi.fn<AxGuestClient["startProcess"]>().mockResolvedValue({ ...relayProcess, state: "PROCESS_STATE_RUNNING" }),
+      followProcess: vi.fn<AxGuestClient["followProcess"]>().mockImplementation(async (_task, _processId, { onOutput }) => {
+        await onOutput!("stdout", Buffer.from("ready con"), offsets);
+        await onOutput!("stdout", Buffer.from("nected\nda"), offsets);
+        await onOutput!("stdout", Buffer.from(`ta ${reply.toString("base64")}\nend\n`), offsets);
+        return { process: relayProcess, offsets };
+      }),
+      writeProcessInput: vi.fn<AxGuestClient["writeProcessInput"]>().mockResolvedValue(undefined),
+      stopProcess: vi.fn<AxGuestClient["stopProcess"]>().mockResolvedValue(relayProcess),
+    };
+    const relayOptions = { ...options, guest: relayGuest, role: "app-server" as const };
+    await expect(startAxCodexGuestRelay({ ...relayOptions, claim: initial })).rejects.toThrow("requires its live runtime claim");
+    expect(relayGuest.startProcess).not.toHaveBeenCalled();
+    const relay = await startAxCodexGuestRelay(relayOptions);
+    try {
+      const write = Buffer.alloc(24 * 1024 + 1, 0xe3);
+      const finished = once(relay.stream, "finish");
+      relay.stream.end(write);
+      const chunks: Buffer[] = [];
+      for await (const chunk of relay.stream) chunks.push(Buffer.from(chunk));
+      await finished;
+      expect(Buffer.concat(chunks)).toEqual(reply);
+      expect(relayGuest.startProcess).toHaveBeenCalledOnce();
+      expect(relayGuest.startProcess).toHaveBeenCalledWith(credential.task, expect.objectContaining({
+        command: ["node", "/opt/ci-agent/ax-codex-session-relay.mjs", "app-server", attemptId], stdin: true,
+      }), expect.any(AbortSignal));
+      expect(relayGuest.writeProcessInput.mock.calls.map(([, , frame, opts]) => [frame, opts?.close])).toEqual([
+        [`data ${write.subarray(0, -1).toString("base64")}\n`, undefined],
+        [`data ${write.subarray(-1).toString("base64")}\n`, undefined],
+        ["end\n", true],
+      ]);
+    } finally {
+      await relay.close();
+    }
+    expect(relayGuest.stopProcess).toHaveBeenCalledOnce();
+    expect(relayGuest.stopProcess).toHaveBeenCalledWith(credential.task, relayProcess.processId);
 
     // Close after starting the credential process but before starting the Workspace agent.
     const appServer = (await h.saved()).credentialGuest!.appServer!;
