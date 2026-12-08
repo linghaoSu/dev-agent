@@ -86,7 +86,7 @@ export async function settleAxOrdinaryWriterStop(input: {
     }
     if (!original) throw new Error("AX writer stop lost its original Actor");
     const intent: Intent = { version: 1, binding, original, operationId: randomUUID() };
-    await tx.task.update({ where: { id: current.id }, data: { payloadJson: { ...payload, [STOP_FIELD]: intent } as Prisma.InputJsonValue } });
+    await tx.task.update({ where: { id: current.id }, data: { payloadJson: { ...payload, [STOP_FIELD]: intent } as unknown as Prisma.InputJsonValue } });
     return { intent, dispatch: true };
   });
 
@@ -112,7 +112,7 @@ export async function settleAxOrdinaryWriterStop(input: {
     const removed = await tx.axCredentialReservation.deleteMany({ where: { backend: "ax", key: claim.key, taskId: task.id,
       token: claim.token, attemptId: claim.attemptId } });
     if (removed.count !== 1) throw new Error("AX workspace writer changed before release");
-    await tx.task.update({ where: { id: task.id }, data: { payloadJson: { ...payload, [STOP_FIELD]: { ...intent, receipt } } as Prisma.InputJsonValue } });
+    await tx.task.update({ where: { id: task.id }, data: { payloadJson: { ...payload, [STOP_FIELD]: { ...intent, receipt } } as unknown as Prisma.InputJsonValue } });
   });
   return true;
 }
