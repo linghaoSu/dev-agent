@@ -800,8 +800,9 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(response.statusCode, 204);
       }
     }
-    const previewProvider = modelRelay ? providerResolvedFromTask(task) : undefined;
-    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!modelRelay || previewProvider)) {
+    const expectsBoundProvider = modelRelay || nativeOAuth;
+    const previewProvider = expectsBoundProvider ? providerResolvedFromTask(task) : undefined;
+    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!expectsBoundProvider || previewProvider)) {
       if (codexRelay) {
         assert.equal(previewProvider?.gateway, "codex-apikey");
         assert.equal(previewProvider?.credentialId, enforceCredentialId("codex"));
