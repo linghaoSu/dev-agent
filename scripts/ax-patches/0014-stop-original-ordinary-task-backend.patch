@@ -1,0 +1,1467 @@
+diff --git a/internal/controller/ordinary_backend_stop.go b/internal/controller/ordinary_backend_stop.go
+new file mode 100644
+index 0000000..141f70d
+--- /dev/null
++++ b/internal/controller/ordinary_backend_stop.go
+@@ -0,0 +1,46 @@
++package controller
++
++import (
++	"context"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
++)
++
++// ObserveOrdinaryBackendStop reads the current assignment of the recorded Actor.
++// Substrate must still enforce the same coordinates atomically at DeleteActorStrict.
++func (r *TaskReconciler) ObserveOrdinaryBackendStop(ctx context.Context, task *v1alpha1.Task, original v1alpha1.OriginalTaskActor, operationID string) (*v1alpha1.BackendStopIdentity, error) {
++	ref := task.GetMetadata()
++	actor, err := r.client.GetActor(ctx, ref.GetAtespace(), ref.GetName())
++	if err != nil {
++		return nil, status.Errorf(codes.Unavailable, "observing ordinary Task Actor: %v", err)
++	}
++	metadata, state, template := actor.GetMetadata(), actor.GetStatus(), actor.GetActorTemplate()
++	if metadata.GetName() != ref.GetName() || metadata.GetAtespace() != ref.GetAtespace() || metadata.GetUid() != original.ActorUID ||
++		template.GetName() != original.TemplateName || template.GetAtespace() != original.TemplateAtespace ||
++		state.GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING || state.GetCurrentActorTemplateUid() != original.TemplateUID {
++		return nil, status.Error(codes.FailedPrecondition, "the original ordinary Task Actor and template are not running")
++	}
++	currentTemplate, err := r.client.GetActorTemplate(ctx, template.GetAtespace(), template.GetName())
++	if err != nil {
++		return nil, status.Errorf(codes.Unavailable, "observing ordinary Task template: %v", err)
++	}
++	if currentTemplate.GetMetadata().GetName() != template.GetName() || currentTemplate.GetMetadata().GetAtespace() != template.GetAtespace() ||
++		currentTemplate.GetMetadata().GetUid() != original.TemplateUID || currentTemplate.GetSandboxConfig().GetSandboxClass() != ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR {
++		return nil, status.Error(codes.FailedPrecondition, "the original ordinary Task template does not support strict physical stop")
++	}
++	assignment := r.client.ObserveActorAssignment(ctx, actor)
++	identity := &v1alpha1.BackendStopIdentity{OperationId: operationID, ActorUid: original.ActorUID, ActorTemplateUid: original.TemplateUID,
++		WorkerUid: assignment.WorkerUID, WorkerPodUid: assignment.WorkerPodUID}
++	if err := v1alpha1.ValidateBackendStopIdentity(identity); err != nil {
++		return nil, status.Error(codes.FailedPrecondition, "the original ordinary Task Worker assignment is unconfirmed")
++	}
++	current, err := r.client.GetActor(ctx, ref.GetAtespace(), ref.GetName())
++	if err != nil || !proto.Equal(current, actor) {
++		return nil, status.Error(codes.FailedPrecondition, "the original ordinary Task Actor changed during observation")
++	}
++	return identity, nil
++}
+diff --git a/internal/controller/ordinary_backend_stop_test.go b/internal/controller/ordinary_backend_stop_test.go
+new file mode 100644
+index 0000000..d526a7c
+--- /dev/null
++++ b/internal/controller/ordinary_backend_stop_test.go
+@@ -0,0 +1,116 @@
++package controller_test
++
++import (
++	"context"
++	"net"
++	"testing"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"github.com/google/ax/internal/controller"
++	"github.com/google/ax/internal/substrate"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
++)
++
++type ordinaryStopControl struct {
++	ateapipb.UnimplementedControlServer
++	actor, expectedActor *ateapipb.Actor
++	worker               *ateapipb.Worker
++	dispatched           chan *ateapipb.DeleteActorRequest
++}
++
++func (m *ordinaryStopControl) GetActor(context.Context, *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
++	return m.actor, nil
++}
++
++func (m *ordinaryStopControl) GetWorker(context.Context, *ateapipb.GetWorkerRequest) (*ateapipb.Worker, error) {
++	return m.worker, nil
++}
++
++func (m *ordinaryStopControl) GetActorTemplate(context.Context, *ateapipb.GetActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
++	ref := m.expectedActor.GetActorTemplate()
++	return &ateapipb.ActorTemplate{Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: originalTemplateUID},
++		SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR}}, nil
++}
++
++func (m *ordinaryStopControl) ListWorkerActorAssignments(context.Context, *ateapipb.ListWorkerActorAssignmentsRequest) (*ateapipb.ListWorkerActorAssignmentsResponse, error) {
++	meta := m.expectedActor.GetMetadata()
++	return &ateapipb.ListWorkerActorAssignmentsResponse{ActorAssignments: []*ateapipb.ActorAssignment{{
++		Metadata: &ateapipb.ResourceMetadata{Name: meta.GetUid()}, ActorUid: meta.GetUid(),
++		Actor: &ateapipb.ObjectRef{Atespace: meta.GetAtespace(), Name: meta.GetName()}, ActorTemplateRef: m.expectedActor.GetActorTemplate(),
++	}}}, nil
++}
++
++func (m *ordinaryStopControl) DeleteActorStrict(_ context.Context, req *ateapipb.DeleteActorRequest) (*ateapipb.Actor, error) {
++	m.dispatched <- req
++	result := proto.CloneOf(m.actor)
++	result.DeleteStopReceipt = &ateapipb.BackendStopReceipt{Identity: req.GetStrictStop(), Completed: true}
++	return result, nil
++}
++
++func TestObserveOrdinaryStopFencesOriginalActorAndPhysicalAssignment(t *testing.T) {
++	const workerUID = "44444444-4444-4444-8444-444444444444"
++	const podUID = "55555555-5555-4555-8555-555555555555"
++	const opID = "66666666-6666-4666-8666-666666666666"
++	template := &ateapipb.ObjectRef{Atespace: "test", Name: "task-tmpl-deadbeef"}
++	original := v1alpha1.OriginalTaskActor{ActorUID: originalActorUID, TemplateAtespace: template.Atespace, TemplateName: template.Name, TemplateUID: originalTemplateUID}
++	actor := &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "test", Name: "task", Uid: originalActorUID}, ActorTemplate: template,
++		Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING, CurrentActorTemplateUid: originalTemplateUID,
++			WorkerAssignment: &ateapipb.WorkerAssignment{Worker: &ateapipb.ObjectRef{Name: "worker"}, WorkerPodUid: podUID}}}
++	task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Atespace: "test", Name: "task"}}
++	for _, actorReplaced := range []bool{false, true} {
++		name := "original"
++		if actorReplaced {
++			name = "replacement"
++		}
++		t.Run(name, func(t *testing.T) {
++			listener, err := net.Listen("tcp", "127.0.0.1:0")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer listener.Close()
++			fake := &ordinaryStopControl{actor: proto.CloneOf(actor), expectedActor: actor, dispatched: make(chan *ateapipb.DeleteActorRequest, 1),
++				worker: &ateapipb.Worker{Metadata: &ateapipb.ResourceMetadata{Name: "worker", Uid: workerUID}, WorkerPodUid: podUID}}
++			if actorReplaced {
++				fake.actor.Metadata.Uid = replacementActorUID
++			}
++			srv := grpc.NewServer()
++			ateapipb.RegisterControlServer(srv, fake)
++			go srv.Serve(listener)
++			defer srv.Stop()
++			client, err := substrate.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer client.Close()
++			reconciler := controller.NewTaskReconciler(client, "default", "test")
++			identity, err := reconciler.ObserveOrdinaryBackendStop(t.Context(), task, original, opID)
++			if actorReplaced {
++				if status.Code(err) != codes.FailedPrecondition || identity != nil || len(fake.dispatched) != 0 {
++					t.Fatalf("same-name replacement produced authority: %v %v", identity, err)
++				}
++				return
++			}
++			if err != nil || identity.GetWorkerUid() != workerUID || identity.GetWorkerPodUid() != podUID {
++				t.Fatalf("original exact stop coordinates = %v %v", identity, err)
++			}
++			receipt, err := reconciler.ReconcileDeleteStrict(t.Context(), "test", "task", identity)
++			if err != nil || !receipt.GetCompleted() || !proto.Equal(receipt.GetIdentity(), identity) {
++				t.Fatalf("original physical stop receipt = %v %v", receipt, err)
++			}
++			select {
++			case dispatch := <-fake.dispatched:
++				if stop := dispatch.GetStrictStop(); stop.GetActorUid() != originalActorUID || stop.GetActorTemplateUid() != originalTemplateUID ||
++					stop.GetWorkerUid() != workerUID || stop.GetWorkerPodUid() != podUID || stop.GetOperationId() != opID {
++					t.Fatalf("strict dispatch used changed coordinates: %v", dispatch)
++				}
++			default:
++				t.Fatal("no dedicated Substrate stop request")
++			}
++		})
++	}
++}
+diff --git a/internal/server/ordinary_backend_stop.go b/internal/server/ordinary_backend_stop.go
+new file mode 100644
+index 0000000..44416fc
+--- /dev/null
++++ b/internal/server/ordinary_backend_stop.go
+@@ -0,0 +1,90 @@
++package server
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++
++	"github.com/google/ax/internal/store"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"github.com/google/uuid"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
++)
++
++type ordinaryStopReconciler interface {
++	StrictStopReconciler
++	ObserveOrdinaryBackendStop(context.Context, *v1alpha1.Task, v1alpha1.OriginalTaskActor, string) (*v1alpha1.BackendStopIdentity, error)
++}
++
++// StopOrdinaryTaskBackend fences the previously captured Task and Actor. Older
++// Controls do not implement this RPC and cannot dispatch name-only deletion.
++func (s *Server) StopOrdinaryTaskBackend(ctx context.Context, req *v1alpha1.StopOrdinaryTaskBackendRequest) (*v1alpha1.DeleteTaskResponse, error) {
++	op, err := uuid.Parse(req.GetOperationId())
++	if req.GetName() == "" || req.GetTaskId() == "" || !req.GetTaskCreatedAt().IsValid() || err != nil || op == uuid.Nil || op.String() != req.GetOperationId() {
++		return nil, status.Error(codes.InvalidArgument, "exact Task incarnation and stop operation are required")
++	}
++	atespace, name := req.GetAtespace(), req.GetName()
++	if atespace == "" {
++		atespace = "default"
++	}
++	unlock, err := s.locker.Lock(ctx, "task", atespace, name)
++	if err != nil {
++		return nil, status.Errorf(codes.Aborted, "locking strict stop task: %v", err)
++	}
++	defer unlock()
++	task, err := s.store.GetTask(ctx, atespace, name)
++	if errors.Is(err, store.ErrNotFound) {
++		return nil, status.Error(codes.NotFound, "strict stop task not found")
++	}
++	if err != nil {
++		return nil, status.Errorf(codes.Internal, "getting strict stop task: %v", err)
++	}
++	ref, state := task.GetMetadata(), task.GetStatus()
++	if ref.GetAtespace() != atespace || ref.GetName() != name || state.GetId() != req.GetTaskId() || !proto.Equal(ref.GetCreationTimestamp(), req.GetTaskCreatedAt()) {
++		return nil, status.Error(codes.FailedPrecondition, "ordinary Task incarnation changed")
++	}
++	condition := v1alpha1.FindOriginalTaskActorCondition(state)
++	var original v1alpha1.OriginalTaskActor
++	if condition.GetStatus() != "True" || condition.GetReason() != "Created" ||
++		json.Unmarshal([]byte(condition.GetMessage()), &original) != nil ||
++		original.TaskID != state.GetId() || original.TaskBirthSeconds != ref.GetCreationTimestamp().GetSeconds() ||
++		original.TaskBirthNanos != ref.GetCreationTimestamp().GetNanos() || original.TemplateAtespace != atespace ||
++		original.ActorUID == "" || original.TemplateName == "" || original.TemplateUID == "" || task.GetSpec().GetPinnedActorTemplateUid() != "" {
++		return nil, status.Error(codes.FailedPrecondition, "ordinary Task has no matching original Actor receipt")
++	}
++	template := &v1alpha1.BackendStopTemplate{Atespace: original.TemplateAtespace, Name: original.TemplateName, Uid: original.TemplateUID}
++	if saved := state.GetStrictStop(); saved != nil {
++		identity := saved.GetIdentity()
++		if state.GetPhase() != v1alpha1.PhaseTerminating || v1alpha1.ValidateBackendStopIdentity(identity) != nil ||
++			identity.GetOperationId() != req.GetOperationId() || identity.GetActorUid() != original.ActorUID || identity.GetActorTemplateUid() != original.TemplateUID ||
++			(saved.GetCompleted() && (v1alpha1.ValidateBackendStopReceipt(saved, identity) != nil || !proto.Equal(saved.GetTemplateRef(), template))) {
++			return nil, status.Error(codes.FailedPrecondition, "ordinary Task has a different strict stop intent")
++		}
++		return &v1alpha1.DeleteTaskResponse{StrictStop: saved}, nil
++	}
++	if err := v1alpha1.ValidateStrictTaskStopCandidate(task); err != nil {
++		return nil, status.Error(codes.FailedPrecondition, err.Error())
++	}
++	reconciler, ok := s.reconciler.(ordinaryStopReconciler)
++	if !ok {
++		return nil, status.Error(codes.FailedPrecondition, "ordinary backend stop is unavailable")
++	}
++	identity, err := reconciler.ObserveOrdinaryBackendStop(ctx, task, original, req.GetOperationId())
++	if err != nil {
++		return nil, err
++	}
++	if err := v1alpha1.ValidateBackendStopIdentity(identity); err != nil || identity.GetOperationId() != req.GetOperationId() ||
++		identity.GetActorUid() != original.ActorUID || identity.GetActorTemplateUid() != original.TemplateUID {
++		return nil, status.Error(codes.FailedPrecondition, "strict stop did not observe the original Actor assignment")
++	}
++	_, claimed, err := s.store.CompareAndBeginStrictTaskStop(ctx, task, identity)
++	if err != nil {
++		return nil, status.Errorf(codes.FailedPrecondition, "saving strict stop for the observed Task: %v", err)
++	}
++	if !claimed {
++		return nil, status.Error(codes.FailedPrecondition, "strict stop did not claim the observed Task")
++	}
++	return s.finishStrictBackendStop(ctx, atespace, name, identity, template)
++}
+diff --git a/internal/server/ordinary_backend_stop_test.go b/internal/server/ordinary_backend_stop_test.go
+new file mode 100644
+index 0000000..9e0c6a7
+--- /dev/null
++++ b/internal/server/ordinary_backend_stop_test.go
+@@ -0,0 +1,133 @@
++package server_test
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"testing"
++
++	"github.com/google/ax/internal/server"
++	"github.com/google/ax/internal/store"
++	"github.com/google/ax/internal/store/memory"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
++	"google.golang.org/protobuf/types/known/timestamppb"
++)
++
++type ordinaryStopReconciler struct {
++	strictReconciler
++	observe func(context.Context, *v1alpha1.Task) error
++}
++
++func (r *ordinaryStopReconciler) ObserveOrdinaryBackendStop(ctx context.Context, task *v1alpha1.Task, _ v1alpha1.OriginalTaskActor, _ string) (*v1alpha1.BackendStopIdentity, error) {
++	if r.observe != nil {
++		if err := r.observe(ctx, task); err != nil {
++			return nil, err
++		}
++	}
++	return strictIdentity(), nil
++}
++
++func seedOrdinaryStopTask(t *testing.T, st store.Store) *v1alpha1.StopOrdinaryTaskBackendRequest {
++	t.Helper()
++	ref := &v1alpha1.ObjectMeta{Name: "strict-task", Atespace: "default", CreationTimestamp: &timestamppb.Timestamp{Seconds: 1796688000, Nanos: 100}}
++	identity := strictIdentity()
++	data, err := json.Marshal(v1alpha1.OriginalTaskActor{ActorUID: identity.ActorUid, TemplateAtespace: ref.Atespace,
++		TemplateName: ref.Name + "-tmpl-deadbeef", TemplateUID: identity.ActorTemplateUid, TaskID: "original-task",
++		TaskBirthSeconds: ref.CreationTimestamp.Seconds, TaskBirthNanos: ref.CreationTimestamp.Nanos})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := st.SaveTask(t.Context(), &v1alpha1.Task{Metadata: ref, Spec: &v1alpha1.TaskSpec{Image: "runner"}, Status: &v1alpha1.TaskStatus{
++		Phase: "Running", Actor: ref.Name, Id: "original-task", Conditions: []*v1alpha1.Condition{
++			{Type: "Ready", Status: "True"},
++			{Type: v1alpha1.OriginalTaskActorCondition, Status: "True", Reason: "Created", Message: string(data)},
++		},
++	}}); err != nil {
++		t.Fatal(err)
++	}
++	return &v1alpha1.StopOrdinaryTaskBackendRequest{Atespace: ref.Atespace, Name: ref.Name, TaskId: "original-task", TaskCreatedAt: ref.CreationTimestamp,
++		OperationId: identity.OperationId}
++}
++
++func TestOrdinaryTaskStopKeepsSingleDispatchAndReturnsSavedReceipt(t *testing.T) {
++	for _, hostLostACK := range []bool{false, true} {
++		name := "completed"
++		if hostLostACK {
++			name = "substrate reply lost"
++		}
++		t.Run(name, func(t *testing.T) {
++			ctx := t.Context()
++			st, _, _ := strictRedis(t)
++			req := seedOrdinaryStopTask(t, st)
++			rec := &ordinaryStopReconciler{}
++			if hostLostACK {
++				rec.onStrict = func(context.Context, *v1alpha1.BackendStopIdentity) (*v1alpha1.BackendStopReceipt, error) {
++					return nil, errors.New("Substrate reply lost")
++				}
++			}
++			srv := server.NewServer(st, server.Options{Reconciler: rec})
++			foreign := proto.CloneOf(req)
++			foreign.TaskCreatedAt.Nanos++
++			if _, err := srv.StopOrdinaryTaskBackend(ctx, foreign); status.Code(err) != codes.FailedPrecondition {
++				t.Fatalf("foreign generation stop: %v", err)
++			}
++			_, err := srv.StopOrdinaryTaskBackend(ctx, req)
++			if hostLostACK && status.Code(err) != codes.Unavailable || !hostLostACK && err != nil {
++				t.Fatalf("initial stop = %v, substrate reply lost %t", err, hostLostACK)
++			}
++			// A fresh server can read an existing operation even if the first response never reached the client.
++			reader := server.NewServer(st)
++			resp, err := reader.StopOrdinaryTaskBackend(ctx, req)
++			if err != nil || !proto.Equal(resp.GetStrictStop().GetIdentity(), strictIdentity()) || resp.GetStrictStop().GetCompleted() == hostLostACK {
++				t.Fatalf("replayed receipt = %v, err %v", resp, err)
++			}
++			if _, err := reader.StopOrdinaryTaskBackend(ctx, foreign); status.Code(err) != codes.FailedPrecondition {
++				t.Fatalf("readback across a different generation: %v", err)
++			}
++			if rec.calls.Load() != 1 || rec.deleteCount != 0 {
++				t.Fatalf("strict and legacy calls = %d, %d", rec.calls.Load(), rec.deleteCount)
++			}
++		})
++	}
++}
++
++func TestOrdinaryTaskStopComparesGenerationInsideIntentWrite(t *testing.T) {
++	for _, fixture := range []struct {
++		name string
++		open func(*testing.T) store.Store
++	}{
++		{"memory", func(*testing.T) store.Store { return memory.NewStore() }},
++		{"redis", func(t *testing.T) store.Store { st, _, _ := strictRedis(t); return st }},
++	} {
++		t.Run(fixture.name, func(t *testing.T) {
++			ctx := t.Context()
++			st := fixture.open(t)
++			req := seedOrdinaryStopTask(t, st)
++			rec := &ordinaryStopReconciler{observe: func(ctx context.Context, task *v1alpha1.Task) error {
++				if err := st.DeleteTask(ctx, req.Atespace, req.Name); err != nil {
++					return err
++				}
++				replacement := proto.CloneOf(task)
++				replacement.Metadata.CreationTimestamp.Nanos++
++				return st.SaveTask(ctx, replacement)
++			}}
++			srv := server.NewServer(st, server.Options{Reconciler: rec})
++			if _, err := srv.StopOrdinaryTaskBackend(ctx, req); status.Code(err) != codes.FailedPrecondition {
++				t.Fatalf("replacement generation could dispatch: %v", err)
++			}
++			task, err := st.GetTask(ctx, req.Atespace, req.Name)
++			if err != nil || task.GetStatus().GetPhase() != "Running" || task.GetStatus().GetStrictStop() != nil || rec.calls.Load() != 0 || rec.deleteCount != 0 {
++				t.Fatalf("replacement was changed or stopped: %v err %v", task, err)
++			}
++			// The own name and birth do not authorize an inherited condition from a previous incarnation.
++			current := proto.CloneOf(req)
++			current.TaskCreatedAt = task.GetMetadata().GetCreationTimestamp()
++			if _, err := srv.StopOrdinaryTaskBackend(ctx, current); status.Code(err) != codes.FailedPrecondition || rec.calls.Load() != 0 {
++				t.Fatalf("stale Actor receipt accepted on a current Task: %v", err)
++			}
++		})
++	}
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index b1a4edf..7965f96 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -519,15 +519,22 @@ func (s *Server) StopTaskBackend(ctx context.Context, req *v1alpha1.DeleteTaskRe
+ 	if !claimed {
+ 		return &v1alpha1.DeleteTaskResponse{StrictStop: stopped.GetStatus().GetStrictStop()}, nil
+ 	}
++	return s.finishStrictBackendStop(ctx, atespace, taskName, req.StrictStop, nil)
++}
++
++func (s *Server) finishStrictBackendStop(ctx context.Context, atespace, taskName string, identity *v1alpha1.BackendStopIdentity, expectedTemplate *v1alpha1.BackendStopTemplate) (*v1alpha1.DeleteTaskResponse, error) {
+ 	// No retry: even an RPC error or a lost receipt leaves this immutable intent in place.
+-	receipt, err := s.reconciler.(StrictStopReconciler).ReconcileDeleteStrict(ctx, atespace, taskName, proto.Clone(req.StrictStop).(*v1alpha1.BackendStopIdentity))
++	receipt, err := s.reconciler.(StrictStopReconciler).ReconcileDeleteStrict(ctx, atespace, taskName, proto.CloneOf(identity))
+ 	if err != nil {
+ 		return nil, status.Errorf(codes.Unavailable, "strict backend stop outcome is unconfirmed: %v", err)
+ 	}
+-	if err := v1alpha1.ValidateBackendStopReceipt(receipt, req.StrictStop); err != nil {
++	if err := v1alpha1.ValidateBackendStopReceipt(receipt, identity); err != nil {
+ 		return nil, status.Error(codes.FailedPrecondition, err.Error())
+ 	}
+-	stopped, err = s.store.CompleteStrictTaskStop(ctx, atespace, taskName, receipt)
++	if expectedTemplate != nil && !proto.Equal(receipt.GetTemplateRef(), expectedTemplate) {
++		return nil, status.Error(codes.FailedPrecondition, "strict stop did not confirm the original Task template")
++	}
++	stopped, err := s.store.CompleteStrictTaskStop(ctx, atespace, taskName, receipt)
+ 	if err != nil {
+ 		return nil, status.Errorf(codes.Unavailable, "strict stop receipt persistence is unconfirmed: %v", err)
+ 	}
+diff --git a/internal/store/memory/store.go b/internal/store/memory/store.go
+index c29c374..473b86d 100644
+--- a/internal/store/memory/store.go
++++ b/internal/store/memory/store.go
+@@ -335,6 +335,18 @@ func (s *MemoryStore) Close() error {
+ 
+ // BeginStrictTaskStop is an atomic write-ahead fence, independent of locker leases.
+ func (s *MemoryStore) BeginStrictTaskStop(ctx context.Context, atespace, name string, identity *v1alpha1.BackendStopIdentity) (*v1alpha1.Task, bool, error) {
++	return s.beginStrictTaskStop(ctx, atespace, name, nil, identity)
++}
++
++func (s *MemoryStore) CompareAndBeginStrictTaskStop(ctx context.Context, expected *v1alpha1.Task, identity *v1alpha1.BackendStopIdentity) (*v1alpha1.Task, bool, error) {
++	if expected == nil {
++		return nil, false, store.ErrTaskMutation
++	}
++	ref := expected.GetMetadata()
++	return s.beginStrictTaskStop(ctx, ref.GetAtespace(), ref.GetName(), expected, identity)
++}
++
++func (s *MemoryStore) beginStrictTaskStop(ctx context.Context, atespace, name string, expected *v1alpha1.Task, identity *v1alpha1.BackendStopIdentity) (*v1alpha1.Task, bool, error) {
+ 	if err := v1alpha1.ValidateBackendStopIdentity(identity); err != nil {
+ 		return nil, false, err
+ 	}
+@@ -344,6 +356,9 @@ func (s *MemoryStore) BeginStrictTaskStop(ctx context.Context, atespace, name st
+ 	if !ok {
+ 		return nil, false, store.ErrNotFound
+ 	}
++	if expected != nil && !proto.Equal(task, expected) {
++		return nil, false, store.ErrTaskMutation
++	}
+ 	if old := task.GetStatus().GetStrictStop(); old != nil {
+ 		if task.Status.Phase != v1alpha1.PhaseTerminating || !proto.Equal(old.Identity, identity) {
+ 			return nil, false, store.ErrStrictStop
+diff --git a/internal/store/redis/store.go b/internal/store/redis/store.go
+index f7da0e8..a901d6d 100644
+--- a/internal/store/redis/store.go
++++ b/internal/store/redis/store.go
+@@ -610,6 +610,18 @@ func (s *Store) writeTaskTx(ctx context.Context, tx *redis.Tx, atespace, name st
+ }
+ 
+ func (s *Store) BeginStrictTaskStop(ctx context.Context, atespace, name string, identity *v1alpha1.BackendStopIdentity) (*v1alpha1.Task, bool, error) {
++	return s.beginStrictTaskStop(ctx, atespace, name, nil, identity)
++}
++
++func (s *Store) CompareAndBeginStrictTaskStop(ctx context.Context, expected *v1alpha1.Task, identity *v1alpha1.BackendStopIdentity) (*v1alpha1.Task, bool, error) {
++	if expected == nil {
++		return nil, false, store.ErrTaskMutation
++	}
++	ref := expected.GetMetadata()
++	return s.beginStrictTaskStop(ctx, ref.GetAtespace(), ref.GetName(), expected, identity)
++}
++
++func (s *Store) beginStrictTaskStop(ctx context.Context, atespace, name string, expected *v1alpha1.Task, identity *v1alpha1.BackendStopIdentity) (*v1alpha1.Task, bool, error) {
+ 	if err := v1alpha1.ValidateBackendStopIdentity(identity); err != nil {
+ 		return nil, false, err
+ 	}
+@@ -623,6 +635,9 @@ func (s *Store) BeginStrictTaskStop(ctx context.Context, atespace, name string,
+ 		if err != nil {
+ 			return err
+ 		}
++		if expected != nil && !proto.Equal(task, expected) {
++			return store.ErrTaskMutation
++		}
+ 		if old := task.GetStatus().GetStrictStop(); old != nil {
+ 			if task.Status.Phase != v1alpha1.PhaseTerminating || !proto.Equal(old.Identity, identity) {
+ 				return store.ErrStrictStop
+diff --git a/internal/store/store.go b/internal/store/store.go
+index 708a566..2e3a61d 100644
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -40,6 +40,8 @@ type Store interface {
+ 	// BeginStrictTaskStop atomically saves a non-expiring write-ahead intent.
+ 	// claimed is true only for its first successful save; unknown writes never dispatch.
+ 	BeginStrictTaskStop(ctx context.Context, atespace, name string, identity *v1alpha1.BackendStopIdentity) (task *v1alpha1.Task, claimed bool, err error)
++	// CompareAndBeginStrictTaskStop admits a first stop only for the exact observed Task snapshot.
++	CompareAndBeginStrictTaskStop(ctx context.Context, expected *v1alpha1.Task, identity *v1alpha1.BackendStopIdentity) (task *v1alpha1.Task, claimed bool, err error)
+ 	// CompleteStrictTaskStop only accepts a matching positive receipt, preserving all other status.
+ 	CompleteStrictTaskStop(ctx context.Context, atespace, name string, receipt *v1alpha1.BackendStopReceipt) (*v1alpha1.Task, error)
+ 	// FreezeStrictTaskRetirement saves the original template UID set without TTL or re-listing on retries.
+diff --git a/pkg/apis/v1alpha1/ax.pb.go b/pkg/apis/v1alpha1/ax.pb.go
+index 9fb2332..3eec4c2 100644
+--- a/pkg/apis/v1alpha1/ax.pb.go
++++ b/pkg/apis/v1alpha1/ax.pb.go
+@@ -2136,6 +2136,82 @@ func (x *DeleteTaskResponse) GetStrictStop() *BackendStopReceipt {
+ 	return nil
+ }
+ 
++type StopOrdinaryTaskBackendRequest struct {
++	state         protoimpl.MessageState `protogen:"open.v1"`
++	Atespace      string                 `protobuf:"bytes,1,opt,name=atespace,proto3" json:"atespace,omitempty"`
++	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
++	TaskId        string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
++	TaskCreatedAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=task_created_at,json=taskCreatedAt,proto3" json:"task_created_at,omitempty"`
++	OperationId   string                 `protobuf:"bytes,5,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
++	unknownFields protoimpl.UnknownFields
++	sizeCache     protoimpl.SizeCache
++}
++
++func (x *StopOrdinaryTaskBackendRequest) Reset() {
++	*x = StopOrdinaryTaskBackendRequest{}
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[33]
++	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++	ms.StoreMessageInfo(mi)
++}
++
++func (x *StopOrdinaryTaskBackendRequest) String() string {
++	return protoimpl.X.MessageStringOf(x)
++}
++
++func (*StopOrdinaryTaskBackendRequest) ProtoMessage() {}
++
++func (x *StopOrdinaryTaskBackendRequest) ProtoReflect() protoreflect.Message {
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[33]
++	if x != nil {
++		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++		if ms.LoadMessageInfo() == nil {
++			ms.StoreMessageInfo(mi)
++		}
++		return ms
++	}
++	return mi.MessageOf(x)
++}
++
++// Deprecated: Use StopOrdinaryTaskBackendRequest.ProtoReflect.Descriptor instead.
++func (*StopOrdinaryTaskBackendRequest) Descriptor() ([]byte, []int) {
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{33}
++}
++
++func (x *StopOrdinaryTaskBackendRequest) GetAtespace() string {
++	if x != nil {
++		return x.Atespace
++	}
++	return ""
++}
++
++func (x *StopOrdinaryTaskBackendRequest) GetName() string {
++	if x != nil {
++		return x.Name
++	}
++	return ""
++}
++
++func (x *StopOrdinaryTaskBackendRequest) GetTaskId() string {
++	if x != nil {
++		return x.TaskId
++	}
++	return ""
++}
++
++func (x *StopOrdinaryTaskBackendRequest) GetTaskCreatedAt() *timestamppb.Timestamp {
++	if x != nil {
++		return x.TaskCreatedAt
++	}
++	return nil
++}
++
++func (x *StopOrdinaryTaskBackendRequest) GetOperationId() string {
++	if x != nil {
++		return x.OperationId
++	}
++	return ""
++}
++
+ type SuspendTaskRequest struct {
+ 	state         protoimpl.MessageState `protogen:"open.v1"`
+ 	Atespace      string                 `protobuf:"bytes,1,opt,name=atespace,proto3" json:"atespace,omitempty"`
+@@ -2146,7 +2222,7 @@ type SuspendTaskRequest struct {
+ 
+ func (x *SuspendTaskRequest) Reset() {
+ 	*x = SuspendTaskRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[33]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[34]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2158,7 +2234,7 @@ func (x *SuspendTaskRequest) String() string {
+ func (*SuspendTaskRequest) ProtoMessage() {}
+ 
+ func (x *SuspendTaskRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[33]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[34]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2171,7 +2247,7 @@ func (x *SuspendTaskRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use SuspendTaskRequest.ProtoReflect.Descriptor instead.
+ func (*SuspendTaskRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{33}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{34}
+ }
+ 
+ func (x *SuspendTaskRequest) GetAtespace() string {
+@@ -2198,7 +2274,7 @@ type ResumeTaskRequest struct {
+ 
+ func (x *ResumeTaskRequest) Reset() {
+ 	*x = ResumeTaskRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[34]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[35]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2210,7 +2286,7 @@ func (x *ResumeTaskRequest) String() string {
+ func (*ResumeTaskRequest) ProtoMessage() {}
+ 
+ func (x *ResumeTaskRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[34]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[35]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2223,7 +2299,7 @@ func (x *ResumeTaskRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use ResumeTaskRequest.ProtoReflect.Descriptor instead.
+ func (*ResumeTaskRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{34}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{35}
+ }
+ 
+ func (x *ResumeTaskRequest) GetAtespace() string {
+@@ -2250,7 +2326,7 @@ type WatchTaskRequest struct {
+ 
+ func (x *WatchTaskRequest) Reset() {
+ 	*x = WatchTaskRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[35]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[36]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2262,7 +2338,7 @@ func (x *WatchTaskRequest) String() string {
+ func (*WatchTaskRequest) ProtoMessage() {}
+ 
+ func (x *WatchTaskRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[35]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[36]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2275,7 +2351,7 @@ func (x *WatchTaskRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use WatchTaskRequest.ProtoReflect.Descriptor instead.
+ func (*WatchTaskRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{35}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{36}
+ }
+ 
+ func (x *WatchTaskRequest) GetAtespace() string {
+@@ -2302,7 +2378,7 @@ type WatchTaskResponse struct {
+ 
+ func (x *WatchTaskResponse) Reset() {
+ 	*x = WatchTaskResponse{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[36]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[37]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2314,7 +2390,7 @@ func (x *WatchTaskResponse) String() string {
+ func (*WatchTaskResponse) ProtoMessage() {}
+ 
+ func (x *WatchTaskResponse) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[36]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[37]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2327,7 +2403,7 @@ func (x *WatchTaskResponse) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use WatchTaskResponse.ProtoReflect.Descriptor instead.
+ func (*WatchTaskResponse) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{36}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{37}
+ }
+ 
+ func (x *WatchTaskResponse) GetTask() *Task {
+@@ -2355,7 +2431,7 @@ type GetWorkspaceRequest struct {
+ 
+ func (x *GetWorkspaceRequest) Reset() {
+ 	*x = GetWorkspaceRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[37]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[38]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2367,7 +2443,7 @@ func (x *GetWorkspaceRequest) String() string {
+ func (*GetWorkspaceRequest) ProtoMessage() {}
+ 
+ func (x *GetWorkspaceRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[37]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[38]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2380,7 +2456,7 @@ func (x *GetWorkspaceRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use GetWorkspaceRequest.ProtoReflect.Descriptor instead.
+ func (*GetWorkspaceRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{37}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{38}
+ }
+ 
+ func (x *GetWorkspaceRequest) GetAtespace() string {
+@@ -2406,7 +2482,7 @@ type ListWorkspacesRequest struct {
+ 
+ func (x *ListWorkspacesRequest) Reset() {
+ 	*x = ListWorkspacesRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[38]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[39]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2418,7 +2494,7 @@ func (x *ListWorkspacesRequest) String() string {
+ func (*ListWorkspacesRequest) ProtoMessage() {}
+ 
+ func (x *ListWorkspacesRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[38]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[39]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2431,7 +2507,7 @@ func (x *ListWorkspacesRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use ListWorkspacesRequest.ProtoReflect.Descriptor instead.
+ func (*ListWorkspacesRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{38}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{39}
+ }
+ 
+ func (x *ListWorkspacesRequest) GetAtespace() string {
+@@ -2450,7 +2526,7 @@ type ListWorkspacesResponse struct {
+ 
+ func (x *ListWorkspacesResponse) Reset() {
+ 	*x = ListWorkspacesResponse{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[39]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[40]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2462,7 +2538,7 @@ func (x *ListWorkspacesResponse) String() string {
+ func (*ListWorkspacesResponse) ProtoMessage() {}
+ 
+ func (x *ListWorkspacesResponse) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[39]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[40]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2475,7 +2551,7 @@ func (x *ListWorkspacesResponse) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use ListWorkspacesResponse.ProtoReflect.Descriptor instead.
+ func (*ListWorkspacesResponse) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{39}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{40}
+ }
+ 
+ func (x *ListWorkspacesResponse) GetWorkspaces() []*Workspace {
+@@ -2494,7 +2570,7 @@ type UpdateWorkspaceRequest struct {
+ 
+ func (x *UpdateWorkspaceRequest) Reset() {
+ 	*x = UpdateWorkspaceRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[40]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[41]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2506,7 +2582,7 @@ func (x *UpdateWorkspaceRequest) String() string {
+ func (*UpdateWorkspaceRequest) ProtoMessage() {}
+ 
+ func (x *UpdateWorkspaceRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[40]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[41]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2519,7 +2595,7 @@ func (x *UpdateWorkspaceRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use UpdateWorkspaceRequest.ProtoReflect.Descriptor instead.
+ func (*UpdateWorkspaceRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{40}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{41}
+ }
+ 
+ func (x *UpdateWorkspaceRequest) GetWorkspace() *Workspace {
+@@ -2539,7 +2615,7 @@ type DeleteWorkspaceRequest struct {
+ 
+ func (x *DeleteWorkspaceRequest) Reset() {
+ 	*x = DeleteWorkspaceRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[41]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[42]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2551,7 +2627,7 @@ func (x *DeleteWorkspaceRequest) String() string {
+ func (*DeleteWorkspaceRequest) ProtoMessage() {}
+ 
+ func (x *DeleteWorkspaceRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[41]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[42]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2564,7 +2640,7 @@ func (x *DeleteWorkspaceRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use DeleteWorkspaceRequest.ProtoReflect.Descriptor instead.
+ func (*DeleteWorkspaceRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{41}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{42}
+ }
+ 
+ func (x *DeleteWorkspaceRequest) GetAtespace() string {
+@@ -2589,7 +2665,7 @@ type DeleteWorkspaceResponse struct {
+ 
+ func (x *DeleteWorkspaceResponse) Reset() {
+ 	*x = DeleteWorkspaceResponse{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[42]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[43]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2601,7 +2677,7 @@ func (x *DeleteWorkspaceResponse) String() string {
+ func (*DeleteWorkspaceResponse) ProtoMessage() {}
+ 
+ func (x *DeleteWorkspaceResponse) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[42]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[43]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2614,7 +2690,7 @@ func (x *DeleteWorkspaceResponse) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use DeleteWorkspaceResponse.ProtoReflect.Descriptor instead.
+ func (*DeleteWorkspaceResponse) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{42}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{43}
+ }
+ 
+ // Models
+@@ -2628,7 +2704,7 @@ type GetModelRequest struct {
+ 
+ func (x *GetModelRequest) Reset() {
+ 	*x = GetModelRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[43]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[44]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2640,7 +2716,7 @@ func (x *GetModelRequest) String() string {
+ func (*GetModelRequest) ProtoMessage() {}
+ 
+ func (x *GetModelRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[43]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[44]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2653,7 +2729,7 @@ func (x *GetModelRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use GetModelRequest.ProtoReflect.Descriptor instead.
+ func (*GetModelRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{43}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{44}
+ }
+ 
+ func (x *GetModelRequest) GetAtespace() string {
+@@ -2679,7 +2755,7 @@ type ListModelsRequest struct {
+ 
+ func (x *ListModelsRequest) Reset() {
+ 	*x = ListModelsRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[44]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[45]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2691,7 +2767,7 @@ func (x *ListModelsRequest) String() string {
+ func (*ListModelsRequest) ProtoMessage() {}
+ 
+ func (x *ListModelsRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[44]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[45]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2704,7 +2780,7 @@ func (x *ListModelsRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use ListModelsRequest.ProtoReflect.Descriptor instead.
+ func (*ListModelsRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{44}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{45}
+ }
+ 
+ func (x *ListModelsRequest) GetAtespace() string {
+@@ -2723,7 +2799,7 @@ type ListModelsResponse struct {
+ 
+ func (x *ListModelsResponse) Reset() {
+ 	*x = ListModelsResponse{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[45]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[46]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2735,7 +2811,7 @@ func (x *ListModelsResponse) String() string {
+ func (*ListModelsResponse) ProtoMessage() {}
+ 
+ func (x *ListModelsResponse) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[45]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[46]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2748,7 +2824,7 @@ func (x *ListModelsResponse) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use ListModelsResponse.ProtoReflect.Descriptor instead.
+ func (*ListModelsResponse) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{45}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{46}
+ }
+ 
+ func (x *ListModelsResponse) GetModels() []*Model {
+@@ -2767,7 +2843,7 @@ type UpdateModelRequest struct {
+ 
+ func (x *UpdateModelRequest) Reset() {
+ 	*x = UpdateModelRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[46]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[47]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2779,7 +2855,7 @@ func (x *UpdateModelRequest) String() string {
+ func (*UpdateModelRequest) ProtoMessage() {}
+ 
+ func (x *UpdateModelRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[46]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[47]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2792,7 +2868,7 @@ func (x *UpdateModelRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use UpdateModelRequest.ProtoReflect.Descriptor instead.
+ func (*UpdateModelRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{46}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{47}
+ }
+ 
+ func (x *UpdateModelRequest) GetModel() *Model {
+@@ -2812,7 +2888,7 @@ type DeleteModelRequest struct {
+ 
+ func (x *DeleteModelRequest) Reset() {
+ 	*x = DeleteModelRequest{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[47]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[48]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2824,7 +2900,7 @@ func (x *DeleteModelRequest) String() string {
+ func (*DeleteModelRequest) ProtoMessage() {}
+ 
+ func (x *DeleteModelRequest) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[47]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[48]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2837,7 +2913,7 @@ func (x *DeleteModelRequest) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use DeleteModelRequest.ProtoReflect.Descriptor instead.
+ func (*DeleteModelRequest) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{47}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{48}
+ }
+ 
+ func (x *DeleteModelRequest) GetAtespace() string {
+@@ -2862,7 +2938,7 @@ type DeleteModelResponse struct {
+ 
+ func (x *DeleteModelResponse) Reset() {
+ 	*x = DeleteModelResponse{}
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[48]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[49]
+ 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 	ms.StoreMessageInfo(mi)
+ }
+@@ -2874,7 +2950,7 @@ func (x *DeleteModelResponse) String() string {
+ func (*DeleteModelResponse) ProtoMessage() {}
+ 
+ func (x *DeleteModelResponse) ProtoReflect() protoreflect.Message {
+-	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[48]
++	mi := &file_pkg_apis_v1alpha1_ax_proto_msgTypes[49]
+ 	if x != nil {
+ 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+ 		if ms.LoadMessageInfo() == nil {
+@@ -2887,7 +2963,7 @@ func (x *DeleteModelResponse) ProtoReflect() protoreflect.Message {
+ 
+ // Deprecated: Use DeleteModelResponse.ProtoReflect.Descriptor instead.
+ func (*DeleteModelResponse) Descriptor() ([]byte, []int) {
+-	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{48}
++	return file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP(), []int{49}
+ }
+ 
+ var File_pkg_apis_v1alpha1_ax_proto protoreflect.FileDescriptor
+@@ -3061,7 +3137,13 @@ const file_pkg_apis_v1alpha1_ax_proto_rawDesc = "" +
+ 	"strictStop\"V\n" +
+ 	"\x12DeleteTaskResponse\x12@\n" +
+ 	"\vstrict_stop\x18\x01 \x01(\v2\x1f.ax.v1alpha1.BackendStopReceiptR\n" +
+-	"strictStop\"D\n" +
++	"strictStop\"\xd0\x01\n" +
++	"\x1eStopOrdinaryTaskBackendRequest\x12\x1a\n" +
++	"\batespace\x18\x01 \x01(\tR\batespace\x12\x12\n" +
++	"\x04name\x18\x02 \x01(\tR\x04name\x12\x17\n" +
++	"\atask_id\x18\x03 \x01(\tR\x06taskId\x12B\n" +
++	"\x0ftask_created_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\rtaskCreatedAt\x12!\n" +
++	"\foperation_id\x18\x05 \x01(\tR\voperationId\"D\n" +
+ 	"\x12SuspendTaskRequest\x12\x1a\n" +
+ 	"\batespace\x18\x01 \x01(\tR\batespace\x12\x12\n" +
+ 	"\x04name\x18\x02 \x01(\tR\x04name\"C\n" +
+@@ -3101,7 +3183,7 @@ const file_pkg_apis_v1alpha1_ax_proto_rawDesc = "" +
+ 	"\x12DeleteModelRequest\x12\x1a\n" +
+ 	"\batespace\x18\x01 \x01(\tR\batespace\x12\x12\n" +
+ 	"\x04name\x18\x02 \x01(\tR\x04name\"\x15\n" +
+-	"\x13DeleteModelResponse2\x8d\n" +
++	"\x13DeleteModelResponse2\xf6\n" +
+ 	"\n" +
+ 	"\x02AX\x129\n" +
+ 	"\aGetTask\x12\x1b.ax.v1alpha1.GetTaskRequest\x1a\x11.ax.v1alpha1.Task\x12J\n" +
+@@ -3110,7 +3192,8 @@ const file_pkg_apis_v1alpha1_ax_proto_rawDesc = "" +
+ 	"CreateTask\x12\x1e.ax.v1alpha1.CreateTaskRequest\x1a\x11.ax.v1alpha1.Task\x12M\n" +
+ 	"\n" +
+ 	"DeleteTask\x12\x1e.ax.v1alpha1.DeleteTaskRequest\x1a\x1f.ax.v1alpha1.DeleteTaskResponse\x12R\n" +
+-	"\x0fStopTaskBackend\x12\x1e.ax.v1alpha1.DeleteTaskRequest\x1a\x1f.ax.v1alpha1.DeleteTaskResponse\x12T\n" +
++	"\x0fStopTaskBackend\x12\x1e.ax.v1alpha1.DeleteTaskRequest\x1a\x1f.ax.v1alpha1.DeleteTaskResponse\x12g\n" +
++	"\x17StopOrdinaryTaskBackend\x12+.ax.v1alpha1.StopOrdinaryTaskBackendRequest\x1a\x1f.ax.v1alpha1.DeleteTaskResponse\x12T\n" +
+ 	"\x11RetireStoppedTask\x12\x1e.ax.v1alpha1.DeleteTaskRequest\x1a\x1f.ax.v1alpha1.DeleteTaskResponse\x12A\n" +
+ 	"\vSuspendTask\x12\x1f.ax.v1alpha1.SuspendTaskRequest\x1a\x11.ax.v1alpha1.Task\x12?\n" +
+ 	"\n" +
+@@ -3138,62 +3221,63 @@ func file_pkg_apis_v1alpha1_ax_proto_rawDescGZIP() []byte {
+ 	return file_pkg_apis_v1alpha1_ax_proto_rawDescData
+ }
+ 
+-var file_pkg_apis_v1alpha1_ax_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
++var file_pkg_apis_v1alpha1_ax_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
+ var file_pkg_apis_v1alpha1_ax_proto_goTypes = []any{
+-	(*ObjectMeta)(nil),              // 0: ax.v1alpha1.ObjectMeta
+-	(*Task)(nil),                    // 1: ax.v1alpha1.Task
+-	(*TaskSpec)(nil),                // 2: ax.v1alpha1.TaskSpec
+-	(*EnvVar)(nil),                  // 3: ax.v1alpha1.EnvVar
+-	(*ResourceReqs)(nil),            // 4: ax.v1alpha1.ResourceReqs
+-	(*ResourceList)(nil),            // 5: ax.v1alpha1.ResourceList
+-	(*WorkspaceRef)(nil),            // 6: ax.v1alpha1.WorkspaceRef
+-	(*TaskStatus)(nil),              // 7: ax.v1alpha1.TaskStatus
+-	(*BackendStopIdentity)(nil),     // 8: ax.v1alpha1.BackendStopIdentity
+-	(*BackendStopReceipt)(nil),      // 9: ax.v1alpha1.BackendStopReceipt
+-	(*BackendStopTemplate)(nil),     // 10: ax.v1alpha1.BackendStopTemplate
+-	(*BackendStopRetirement)(nil),   // 11: ax.v1alpha1.BackendStopRetirement
+-	(*PendingApproval)(nil),         // 12: ax.v1alpha1.PendingApproval
+-	(*UsageStats)(nil),              // 13: ax.v1alpha1.UsageStats
+-	(*Condition)(nil),               // 14: ax.v1alpha1.Condition
+-	(*Workspace)(nil),               // 15: ax.v1alpha1.Workspace
+-	(*WorkspaceSpec)(nil),           // 16: ax.v1alpha1.WorkspaceSpec
+-	(*GitRepo)(nil),                 // 17: ax.v1alpha1.GitRepo
+-	(*File)(nil),                    // 18: ax.v1alpha1.File
+-	(*MCPConfig)(nil),               // 19: ax.v1alpha1.MCPConfig
+-	(*MCPRegistry)(nil),             // 20: ax.v1alpha1.MCPRegistry
+-	(*MCPServer)(nil),               // 21: ax.v1alpha1.MCPServer
+-	(*SkillsConfig)(nil),            // 22: ax.v1alpha1.SkillsConfig
+-	(*SkillRegistry)(nil),           // 23: ax.v1alpha1.SkillRegistry
+-	(*Model)(nil),                   // 24: ax.v1alpha1.Model
+-	(*ModelSpec)(nil),               // 25: ax.v1alpha1.ModelSpec
+-	(*SecretKeyRef)(nil),            // 26: ax.v1alpha1.SecretKeyRef
+-	(*GetTaskRequest)(nil),          // 27: ax.v1alpha1.GetTaskRequest
+-	(*ListTasksRequest)(nil),        // 28: ax.v1alpha1.ListTasksRequest
+-	(*ListTasksResponse)(nil),       // 29: ax.v1alpha1.ListTasksResponse
+-	(*CreateTaskRequest)(nil),       // 30: ax.v1alpha1.CreateTaskRequest
+-	(*DeleteTaskRequest)(nil),       // 31: ax.v1alpha1.DeleteTaskRequest
+-	(*DeleteTaskResponse)(nil),      // 32: ax.v1alpha1.DeleteTaskResponse
+-	(*SuspendTaskRequest)(nil),      // 33: ax.v1alpha1.SuspendTaskRequest
+-	(*ResumeTaskRequest)(nil),       // 34: ax.v1alpha1.ResumeTaskRequest
+-	(*WatchTaskRequest)(nil),        // 35: ax.v1alpha1.WatchTaskRequest
+-	(*WatchTaskResponse)(nil),       // 36: ax.v1alpha1.WatchTaskResponse
+-	(*GetWorkspaceRequest)(nil),     // 37: ax.v1alpha1.GetWorkspaceRequest
+-	(*ListWorkspacesRequest)(nil),   // 38: ax.v1alpha1.ListWorkspacesRequest
+-	(*ListWorkspacesResponse)(nil),  // 39: ax.v1alpha1.ListWorkspacesResponse
+-	(*UpdateWorkspaceRequest)(nil),  // 40: ax.v1alpha1.UpdateWorkspaceRequest
+-	(*DeleteWorkspaceRequest)(nil),  // 41: ax.v1alpha1.DeleteWorkspaceRequest
+-	(*DeleteWorkspaceResponse)(nil), // 42: ax.v1alpha1.DeleteWorkspaceResponse
+-	(*GetModelRequest)(nil),         // 43: ax.v1alpha1.GetModelRequest
+-	(*ListModelsRequest)(nil),       // 44: ax.v1alpha1.ListModelsRequest
+-	(*ListModelsResponse)(nil),      // 45: ax.v1alpha1.ListModelsResponse
+-	(*UpdateModelRequest)(nil),      // 46: ax.v1alpha1.UpdateModelRequest
+-	(*DeleteModelRequest)(nil),      // 47: ax.v1alpha1.DeleteModelRequest
+-	(*DeleteModelResponse)(nil),     // 48: ax.v1alpha1.DeleteModelResponse
+-	(*timestamppb.Timestamp)(nil),   // 49: google.protobuf.Timestamp
+-	(*structpb.Struct)(nil),         // 50: google.protobuf.Struct
++	(*ObjectMeta)(nil),                     // 0: ax.v1alpha1.ObjectMeta
++	(*Task)(nil),                           // 1: ax.v1alpha1.Task
++	(*TaskSpec)(nil),                       // 2: ax.v1alpha1.TaskSpec
++	(*EnvVar)(nil),                         // 3: ax.v1alpha1.EnvVar
++	(*ResourceReqs)(nil),                   // 4: ax.v1alpha1.ResourceReqs
++	(*ResourceList)(nil),                   // 5: ax.v1alpha1.ResourceList
++	(*WorkspaceRef)(nil),                   // 6: ax.v1alpha1.WorkspaceRef
++	(*TaskStatus)(nil),                     // 7: ax.v1alpha1.TaskStatus
++	(*BackendStopIdentity)(nil),            // 8: ax.v1alpha1.BackendStopIdentity
++	(*BackendStopReceipt)(nil),             // 9: ax.v1alpha1.BackendStopReceipt
++	(*BackendStopTemplate)(nil),            // 10: ax.v1alpha1.BackendStopTemplate
++	(*BackendStopRetirement)(nil),          // 11: ax.v1alpha1.BackendStopRetirement
++	(*PendingApproval)(nil),                // 12: ax.v1alpha1.PendingApproval
++	(*UsageStats)(nil),                     // 13: ax.v1alpha1.UsageStats
++	(*Condition)(nil),                      // 14: ax.v1alpha1.Condition
++	(*Workspace)(nil),                      // 15: ax.v1alpha1.Workspace
++	(*WorkspaceSpec)(nil),                  // 16: ax.v1alpha1.WorkspaceSpec
++	(*GitRepo)(nil),                        // 17: ax.v1alpha1.GitRepo
++	(*File)(nil),                           // 18: ax.v1alpha1.File
++	(*MCPConfig)(nil),                      // 19: ax.v1alpha1.MCPConfig
++	(*MCPRegistry)(nil),                    // 20: ax.v1alpha1.MCPRegistry
++	(*MCPServer)(nil),                      // 21: ax.v1alpha1.MCPServer
++	(*SkillsConfig)(nil),                   // 22: ax.v1alpha1.SkillsConfig
++	(*SkillRegistry)(nil),                  // 23: ax.v1alpha1.SkillRegistry
++	(*Model)(nil),                          // 24: ax.v1alpha1.Model
++	(*ModelSpec)(nil),                      // 25: ax.v1alpha1.ModelSpec
++	(*SecretKeyRef)(nil),                   // 26: ax.v1alpha1.SecretKeyRef
++	(*GetTaskRequest)(nil),                 // 27: ax.v1alpha1.GetTaskRequest
++	(*ListTasksRequest)(nil),               // 28: ax.v1alpha1.ListTasksRequest
++	(*ListTasksResponse)(nil),              // 29: ax.v1alpha1.ListTasksResponse
++	(*CreateTaskRequest)(nil),              // 30: ax.v1alpha1.CreateTaskRequest
++	(*DeleteTaskRequest)(nil),              // 31: ax.v1alpha1.DeleteTaskRequest
++	(*DeleteTaskResponse)(nil),             // 32: ax.v1alpha1.DeleteTaskResponse
++	(*StopOrdinaryTaskBackendRequest)(nil), // 33: ax.v1alpha1.StopOrdinaryTaskBackendRequest
++	(*SuspendTaskRequest)(nil),             // 34: ax.v1alpha1.SuspendTaskRequest
++	(*ResumeTaskRequest)(nil),              // 35: ax.v1alpha1.ResumeTaskRequest
++	(*WatchTaskRequest)(nil),               // 36: ax.v1alpha1.WatchTaskRequest
++	(*WatchTaskResponse)(nil),              // 37: ax.v1alpha1.WatchTaskResponse
++	(*GetWorkspaceRequest)(nil),            // 38: ax.v1alpha1.GetWorkspaceRequest
++	(*ListWorkspacesRequest)(nil),          // 39: ax.v1alpha1.ListWorkspacesRequest
++	(*ListWorkspacesResponse)(nil),         // 40: ax.v1alpha1.ListWorkspacesResponse
++	(*UpdateWorkspaceRequest)(nil),         // 41: ax.v1alpha1.UpdateWorkspaceRequest
++	(*DeleteWorkspaceRequest)(nil),         // 42: ax.v1alpha1.DeleteWorkspaceRequest
++	(*DeleteWorkspaceResponse)(nil),        // 43: ax.v1alpha1.DeleteWorkspaceResponse
++	(*GetModelRequest)(nil),                // 44: ax.v1alpha1.GetModelRequest
++	(*ListModelsRequest)(nil),              // 45: ax.v1alpha1.ListModelsRequest
++	(*ListModelsResponse)(nil),             // 46: ax.v1alpha1.ListModelsResponse
++	(*UpdateModelRequest)(nil),             // 47: ax.v1alpha1.UpdateModelRequest
++	(*DeleteModelRequest)(nil),             // 48: ax.v1alpha1.DeleteModelRequest
++	(*DeleteModelResponse)(nil),            // 49: ax.v1alpha1.DeleteModelResponse
++	(*timestamppb.Timestamp)(nil),          // 50: google.protobuf.Timestamp
++	(*structpb.Struct)(nil),                // 51: google.protobuf.Struct
+ }
+ var file_pkg_apis_v1alpha1_ax_proto_depIdxs = []int32{
+-	49, // 0: ax.v1alpha1.ObjectMeta.creation_timestamp:type_name -> google.protobuf.Timestamp
++	50, // 0: ax.v1alpha1.ObjectMeta.creation_timestamp:type_name -> google.protobuf.Timestamp
+ 	0,  // 1: ax.v1alpha1.Task.metadata:type_name -> ax.v1alpha1.ObjectMeta
+ 	2,  // 2: ax.v1alpha1.Task.spec:type_name -> ax.v1alpha1.TaskSpec
+ 	7,  // 3: ax.v1alpha1.Task.status:type_name -> ax.v1alpha1.TaskStatus
+@@ -3210,8 +3294,8 @@ var file_pkg_apis_v1alpha1_ax_proto_depIdxs = []int32{
+ 	8,  // 14: ax.v1alpha1.BackendStopReceipt.identity:type_name -> ax.v1alpha1.BackendStopIdentity
+ 	10, // 15: ax.v1alpha1.BackendStopReceipt.template_ref:type_name -> ax.v1alpha1.BackendStopTemplate
+ 	10, // 16: ax.v1alpha1.BackendStopRetirement.templates:type_name -> ax.v1alpha1.BackendStopTemplate
+-	49, // 17: ax.v1alpha1.PendingApproval.requested_at:type_name -> google.protobuf.Timestamp
+-	49, // 18: ax.v1alpha1.Condition.last_transition_time:type_name -> google.protobuf.Timestamp
++	50, // 17: ax.v1alpha1.PendingApproval.requested_at:type_name -> google.protobuf.Timestamp
++	50, // 18: ax.v1alpha1.Condition.last_transition_time:type_name -> google.protobuf.Timestamp
+ 	0,  // 19: ax.v1alpha1.Workspace.metadata:type_name -> ax.v1alpha1.ObjectMeta
+ 	16, // 20: ax.v1alpha1.Workspace.spec:type_name -> ax.v1alpha1.WorkspaceSpec
+ 	17, // 21: ax.v1alpha1.WorkspaceSpec.git:type_name -> ax.v1alpha1.GitRepo
+@@ -3225,55 +3309,58 @@ var file_pkg_apis_v1alpha1_ax_proto_depIdxs = []int32{
+ 	0,  // 29: ax.v1alpha1.Model.metadata:type_name -> ax.v1alpha1.ObjectMeta
+ 	25, // 30: ax.v1alpha1.Model.spec:type_name -> ax.v1alpha1.ModelSpec
+ 	26, // 31: ax.v1alpha1.ModelSpec.secret_key:type_name -> ax.v1alpha1.SecretKeyRef
+-	50, // 32: ax.v1alpha1.ModelSpec.parameters:type_name -> google.protobuf.Struct
++	51, // 32: ax.v1alpha1.ModelSpec.parameters:type_name -> google.protobuf.Struct
+ 	1,  // 33: ax.v1alpha1.ListTasksResponse.tasks:type_name -> ax.v1alpha1.Task
+ 	1,  // 34: ax.v1alpha1.CreateTaskRequest.task:type_name -> ax.v1alpha1.Task
+ 	8,  // 35: ax.v1alpha1.DeleteTaskRequest.strict_stop:type_name -> ax.v1alpha1.BackendStopIdentity
+ 	9,  // 36: ax.v1alpha1.DeleteTaskResponse.strict_stop:type_name -> ax.v1alpha1.BackendStopReceipt
+-	1,  // 37: ax.v1alpha1.WatchTaskResponse.task:type_name -> ax.v1alpha1.Task
+-	15, // 38: ax.v1alpha1.ListWorkspacesResponse.workspaces:type_name -> ax.v1alpha1.Workspace
+-	15, // 39: ax.v1alpha1.UpdateWorkspaceRequest.workspace:type_name -> ax.v1alpha1.Workspace
+-	24, // 40: ax.v1alpha1.ListModelsResponse.models:type_name -> ax.v1alpha1.Model
+-	24, // 41: ax.v1alpha1.UpdateModelRequest.model:type_name -> ax.v1alpha1.Model
+-	27, // 42: ax.v1alpha1.AX.GetTask:input_type -> ax.v1alpha1.GetTaskRequest
+-	28, // 43: ax.v1alpha1.AX.ListTasks:input_type -> ax.v1alpha1.ListTasksRequest
+-	30, // 44: ax.v1alpha1.AX.CreateTask:input_type -> ax.v1alpha1.CreateTaskRequest
+-	31, // 45: ax.v1alpha1.AX.DeleteTask:input_type -> ax.v1alpha1.DeleteTaskRequest
+-	31, // 46: ax.v1alpha1.AX.StopTaskBackend:input_type -> ax.v1alpha1.DeleteTaskRequest
+-	31, // 47: ax.v1alpha1.AX.RetireStoppedTask:input_type -> ax.v1alpha1.DeleteTaskRequest
+-	33, // 48: ax.v1alpha1.AX.SuspendTask:input_type -> ax.v1alpha1.SuspendTaskRequest
+-	34, // 49: ax.v1alpha1.AX.ResumeTask:input_type -> ax.v1alpha1.ResumeTaskRequest
+-	35, // 50: ax.v1alpha1.AX.WatchTask:input_type -> ax.v1alpha1.WatchTaskRequest
+-	37, // 51: ax.v1alpha1.AX.GetWorkspace:input_type -> ax.v1alpha1.GetWorkspaceRequest
+-	38, // 52: ax.v1alpha1.AX.ListWorkspaces:input_type -> ax.v1alpha1.ListWorkspacesRequest
+-	40, // 53: ax.v1alpha1.AX.UpdateWorkspace:input_type -> ax.v1alpha1.UpdateWorkspaceRequest
+-	41, // 54: ax.v1alpha1.AX.DeleteWorkspace:input_type -> ax.v1alpha1.DeleteWorkspaceRequest
+-	43, // 55: ax.v1alpha1.AX.GetModel:input_type -> ax.v1alpha1.GetModelRequest
+-	44, // 56: ax.v1alpha1.AX.ListModels:input_type -> ax.v1alpha1.ListModelsRequest
+-	46, // 57: ax.v1alpha1.AX.UpdateModel:input_type -> ax.v1alpha1.UpdateModelRequest
+-	47, // 58: ax.v1alpha1.AX.DeleteModel:input_type -> ax.v1alpha1.DeleteModelRequest
+-	1,  // 59: ax.v1alpha1.AX.GetTask:output_type -> ax.v1alpha1.Task
+-	29, // 60: ax.v1alpha1.AX.ListTasks:output_type -> ax.v1alpha1.ListTasksResponse
+-	1,  // 61: ax.v1alpha1.AX.CreateTask:output_type -> ax.v1alpha1.Task
+-	32, // 62: ax.v1alpha1.AX.DeleteTask:output_type -> ax.v1alpha1.DeleteTaskResponse
+-	32, // 63: ax.v1alpha1.AX.StopTaskBackend:output_type -> ax.v1alpha1.DeleteTaskResponse
+-	32, // 64: ax.v1alpha1.AX.RetireStoppedTask:output_type -> ax.v1alpha1.DeleteTaskResponse
+-	1,  // 65: ax.v1alpha1.AX.SuspendTask:output_type -> ax.v1alpha1.Task
+-	1,  // 66: ax.v1alpha1.AX.ResumeTask:output_type -> ax.v1alpha1.Task
+-	36, // 67: ax.v1alpha1.AX.WatchTask:output_type -> ax.v1alpha1.WatchTaskResponse
+-	15, // 68: ax.v1alpha1.AX.GetWorkspace:output_type -> ax.v1alpha1.Workspace
+-	39, // 69: ax.v1alpha1.AX.ListWorkspaces:output_type -> ax.v1alpha1.ListWorkspacesResponse
+-	15, // 70: ax.v1alpha1.AX.UpdateWorkspace:output_type -> ax.v1alpha1.Workspace
+-	42, // 71: ax.v1alpha1.AX.DeleteWorkspace:output_type -> ax.v1alpha1.DeleteWorkspaceResponse
+-	24, // 72: ax.v1alpha1.AX.GetModel:output_type -> ax.v1alpha1.Model
+-	45, // 73: ax.v1alpha1.AX.ListModels:output_type -> ax.v1alpha1.ListModelsResponse
+-	24, // 74: ax.v1alpha1.AX.UpdateModel:output_type -> ax.v1alpha1.Model
+-	48, // 75: ax.v1alpha1.AX.DeleteModel:output_type -> ax.v1alpha1.DeleteModelResponse
+-	59, // [59:76] is the sub-list for method output_type
+-	42, // [42:59] is the sub-list for method input_type
+-	42, // [42:42] is the sub-list for extension type_name
+-	42, // [42:42] is the sub-list for extension extendee
+-	0,  // [0:42] is the sub-list for field type_name
++	50, // 37: ax.v1alpha1.StopOrdinaryTaskBackendRequest.task_created_at:type_name -> google.protobuf.Timestamp
++	1,  // 38: ax.v1alpha1.WatchTaskResponse.task:type_name -> ax.v1alpha1.Task
++	15, // 39: ax.v1alpha1.ListWorkspacesResponse.workspaces:type_name -> ax.v1alpha1.Workspace
++	15, // 40: ax.v1alpha1.UpdateWorkspaceRequest.workspace:type_name -> ax.v1alpha1.Workspace
++	24, // 41: ax.v1alpha1.ListModelsResponse.models:type_name -> ax.v1alpha1.Model
++	24, // 42: ax.v1alpha1.UpdateModelRequest.model:type_name -> ax.v1alpha1.Model
++	27, // 43: ax.v1alpha1.AX.GetTask:input_type -> ax.v1alpha1.GetTaskRequest
++	28, // 44: ax.v1alpha1.AX.ListTasks:input_type -> ax.v1alpha1.ListTasksRequest
++	30, // 45: ax.v1alpha1.AX.CreateTask:input_type -> ax.v1alpha1.CreateTaskRequest
++	31, // 46: ax.v1alpha1.AX.DeleteTask:input_type -> ax.v1alpha1.DeleteTaskRequest
++	31, // 47: ax.v1alpha1.AX.StopTaskBackend:input_type -> ax.v1alpha1.DeleteTaskRequest
++	33, // 48: ax.v1alpha1.AX.StopOrdinaryTaskBackend:input_type -> ax.v1alpha1.StopOrdinaryTaskBackendRequest
++	31, // 49: ax.v1alpha1.AX.RetireStoppedTask:input_type -> ax.v1alpha1.DeleteTaskRequest
++	34, // 50: ax.v1alpha1.AX.SuspendTask:input_type -> ax.v1alpha1.SuspendTaskRequest
++	35, // 51: ax.v1alpha1.AX.ResumeTask:input_type -> ax.v1alpha1.ResumeTaskRequest
++	36, // 52: ax.v1alpha1.AX.WatchTask:input_type -> ax.v1alpha1.WatchTaskRequest
++	38, // 53: ax.v1alpha1.AX.GetWorkspace:input_type -> ax.v1alpha1.GetWorkspaceRequest
++	39, // 54: ax.v1alpha1.AX.ListWorkspaces:input_type -> ax.v1alpha1.ListWorkspacesRequest
++	41, // 55: ax.v1alpha1.AX.UpdateWorkspace:input_type -> ax.v1alpha1.UpdateWorkspaceRequest
++	42, // 56: ax.v1alpha1.AX.DeleteWorkspace:input_type -> ax.v1alpha1.DeleteWorkspaceRequest
++	44, // 57: ax.v1alpha1.AX.GetModel:input_type -> ax.v1alpha1.GetModelRequest
++	45, // 58: ax.v1alpha1.AX.ListModels:input_type -> ax.v1alpha1.ListModelsRequest
++	47, // 59: ax.v1alpha1.AX.UpdateModel:input_type -> ax.v1alpha1.UpdateModelRequest
++	48, // 60: ax.v1alpha1.AX.DeleteModel:input_type -> ax.v1alpha1.DeleteModelRequest
++	1,  // 61: ax.v1alpha1.AX.GetTask:output_type -> ax.v1alpha1.Task
++	29, // 62: ax.v1alpha1.AX.ListTasks:output_type -> ax.v1alpha1.ListTasksResponse
++	1,  // 63: ax.v1alpha1.AX.CreateTask:output_type -> ax.v1alpha1.Task
++	32, // 64: ax.v1alpha1.AX.DeleteTask:output_type -> ax.v1alpha1.DeleteTaskResponse
++	32, // 65: ax.v1alpha1.AX.StopTaskBackend:output_type -> ax.v1alpha1.DeleteTaskResponse
++	32, // 66: ax.v1alpha1.AX.StopOrdinaryTaskBackend:output_type -> ax.v1alpha1.DeleteTaskResponse
++	32, // 67: ax.v1alpha1.AX.RetireStoppedTask:output_type -> ax.v1alpha1.DeleteTaskResponse
++	1,  // 68: ax.v1alpha1.AX.SuspendTask:output_type -> ax.v1alpha1.Task
++	1,  // 69: ax.v1alpha1.AX.ResumeTask:output_type -> ax.v1alpha1.Task
++	37, // 70: ax.v1alpha1.AX.WatchTask:output_type -> ax.v1alpha1.WatchTaskResponse
++	15, // 71: ax.v1alpha1.AX.GetWorkspace:output_type -> ax.v1alpha1.Workspace
++	40, // 72: ax.v1alpha1.AX.ListWorkspaces:output_type -> ax.v1alpha1.ListWorkspacesResponse
++	15, // 73: ax.v1alpha1.AX.UpdateWorkspace:output_type -> ax.v1alpha1.Workspace
++	43, // 74: ax.v1alpha1.AX.DeleteWorkspace:output_type -> ax.v1alpha1.DeleteWorkspaceResponse
++	24, // 75: ax.v1alpha1.AX.GetModel:output_type -> ax.v1alpha1.Model
++	46, // 76: ax.v1alpha1.AX.ListModels:output_type -> ax.v1alpha1.ListModelsResponse
++	24, // 77: ax.v1alpha1.AX.UpdateModel:output_type -> ax.v1alpha1.Model
++	49, // 78: ax.v1alpha1.AX.DeleteModel:output_type -> ax.v1alpha1.DeleteModelResponse
++	61, // [61:79] is the sub-list for method output_type
++	43, // [43:61] is the sub-list for method input_type
++	43, // [43:43] is the sub-list for extension type_name
++	43, // [43:43] is the sub-list for extension extendee
++	0,  // [0:43] is the sub-list for field type_name
+ }
+ 
+ func init() { file_pkg_apis_v1alpha1_ax_proto_init() }
+@@ -3287,7 +3374,7 @@ func file_pkg_apis_v1alpha1_ax_proto_init() {
+ 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
+ 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_apis_v1alpha1_ax_proto_rawDesc), len(file_pkg_apis_v1alpha1_ax_proto_rawDesc)),
+ 			NumEnums:      0,
+-			NumMessages:   49,
++			NumMessages:   50,
+ 			NumExtensions: 0,
+ 			NumServices:   1,
+ 		},
+diff --git a/pkg/apis/v1alpha1/ax.proto b/pkg/apis/v1alpha1/ax.proto
+index 2e72fc1..8296f5e 100644
+--- a/pkg/apis/v1alpha1/ax.proto
++++ b/pkg/apis/v1alpha1/ax.proto
+@@ -33,6 +33,8 @@ service AX {
+   rpc DeleteTask(DeleteTaskRequest) returns (DeleteTaskResponse);
+   // Dedicated RPC: an old server returns UNIMPLEMENTED without legacy deletion.
+   rpc StopTaskBackend(DeleteTaskRequest) returns (DeleteTaskResponse);
++  // Stops only the original Actor of the named ordinary Task incarnation.
++  rpc StopOrdinaryTaskBackend(StopOrdinaryTaskBackendRequest) returns (DeleteTaskResponse);
+   // UID-bound template retirement for the exact completed stop; never legacy DeleteTask.
+   rpc RetireStoppedTask(DeleteTaskRequest) returns (DeleteTaskResponse);
+   rpc SuspendTask(SuspendTaskRequest) returns (Task);
+@@ -299,6 +301,14 @@ message DeleteTaskResponse {
+   BackendStopReceipt strict_stop = 1;
+ }
+ 
++message StopOrdinaryTaskBackendRequest {
++  string atespace = 1;
++  string name = 2;
++  string task_id = 3;
++  google.protobuf.Timestamp task_created_at = 4;
++  string operation_id = 5;
++}
++
+ message SuspendTaskRequest {
+   string atespace = 1;
+   string name = 2;
+diff --git a/pkg/apis/v1alpha1/ax_grpc.pb.go b/pkg/apis/v1alpha1/ax_grpc.pb.go
+index 636279e..9d52908 100644
+--- a/pkg/apis/v1alpha1/ax_grpc.pb.go
++++ b/pkg/apis/v1alpha1/ax_grpc.pb.go
+@@ -33,23 +33,24 @@ import (
+ const _ = grpc.SupportPackageIsVersion9
+ 
+ const (
+-	AX_GetTask_FullMethodName           = "/ax.v1alpha1.AX/GetTask"
+-	AX_ListTasks_FullMethodName         = "/ax.v1alpha1.AX/ListTasks"
+-	AX_CreateTask_FullMethodName        = "/ax.v1alpha1.AX/CreateTask"
+-	AX_DeleteTask_FullMethodName        = "/ax.v1alpha1.AX/DeleteTask"
+-	AX_StopTaskBackend_FullMethodName   = "/ax.v1alpha1.AX/StopTaskBackend"
+-	AX_RetireStoppedTask_FullMethodName = "/ax.v1alpha1.AX/RetireStoppedTask"
+-	AX_SuspendTask_FullMethodName       = "/ax.v1alpha1.AX/SuspendTask"
+-	AX_ResumeTask_FullMethodName        = "/ax.v1alpha1.AX/ResumeTask"
+-	AX_WatchTask_FullMethodName         = "/ax.v1alpha1.AX/WatchTask"
+-	AX_GetWorkspace_FullMethodName      = "/ax.v1alpha1.AX/GetWorkspace"
+-	AX_ListWorkspaces_FullMethodName    = "/ax.v1alpha1.AX/ListWorkspaces"
+-	AX_UpdateWorkspace_FullMethodName   = "/ax.v1alpha1.AX/UpdateWorkspace"
+-	AX_DeleteWorkspace_FullMethodName   = "/ax.v1alpha1.AX/DeleteWorkspace"
+-	AX_GetModel_FullMethodName          = "/ax.v1alpha1.AX/GetModel"
+-	AX_ListModels_FullMethodName        = "/ax.v1alpha1.AX/ListModels"
+-	AX_UpdateModel_FullMethodName       = "/ax.v1alpha1.AX/UpdateModel"
+-	AX_DeleteModel_FullMethodName       = "/ax.v1alpha1.AX/DeleteModel"
++	AX_GetTask_FullMethodName                 = "/ax.v1alpha1.AX/GetTask"
++	AX_ListTasks_FullMethodName               = "/ax.v1alpha1.AX/ListTasks"
++	AX_CreateTask_FullMethodName              = "/ax.v1alpha1.AX/CreateTask"
++	AX_DeleteTask_FullMethodName              = "/ax.v1alpha1.AX/DeleteTask"
++	AX_StopTaskBackend_FullMethodName         = "/ax.v1alpha1.AX/StopTaskBackend"
++	AX_StopOrdinaryTaskBackend_FullMethodName = "/ax.v1alpha1.AX/StopOrdinaryTaskBackend"
++	AX_RetireStoppedTask_FullMethodName       = "/ax.v1alpha1.AX/RetireStoppedTask"
++	AX_SuspendTask_FullMethodName             = "/ax.v1alpha1.AX/SuspendTask"
++	AX_ResumeTask_FullMethodName              = "/ax.v1alpha1.AX/ResumeTask"
++	AX_WatchTask_FullMethodName               = "/ax.v1alpha1.AX/WatchTask"
++	AX_GetWorkspace_FullMethodName            = "/ax.v1alpha1.AX/GetWorkspace"
++	AX_ListWorkspaces_FullMethodName          = "/ax.v1alpha1.AX/ListWorkspaces"
++	AX_UpdateWorkspace_FullMethodName         = "/ax.v1alpha1.AX/UpdateWorkspace"
++	AX_DeleteWorkspace_FullMethodName         = "/ax.v1alpha1.AX/DeleteWorkspace"
++	AX_GetModel_FullMethodName                = "/ax.v1alpha1.AX/GetModel"
++	AX_ListModels_FullMethodName              = "/ax.v1alpha1.AX/ListModels"
++	AX_UpdateModel_FullMethodName             = "/ax.v1alpha1.AX/UpdateModel"
++	AX_DeleteModel_FullMethodName             = "/ax.v1alpha1.AX/DeleteModel"
+ )
+ 
+ // AXClient is the client API for AX service.
+@@ -65,6 +66,8 @@ type AXClient interface {
+ 	DeleteTask(ctx context.Context, in *DeleteTaskRequest, opts ...grpc.CallOption) (*DeleteTaskResponse, error)
+ 	// Dedicated RPC: an old server returns UNIMPLEMENTED without legacy deletion.
+ 	StopTaskBackend(ctx context.Context, in *DeleteTaskRequest, opts ...grpc.CallOption) (*DeleteTaskResponse, error)
++	// Stops only the original Actor of the named ordinary Task incarnation.
++	StopOrdinaryTaskBackend(ctx context.Context, in *StopOrdinaryTaskBackendRequest, opts ...grpc.CallOption) (*DeleteTaskResponse, error)
+ 	// UID-bound template retirement for the exact completed stop; never legacy DeleteTask.
+ 	RetireStoppedTask(ctx context.Context, in *DeleteTaskRequest, opts ...grpc.CallOption) (*DeleteTaskResponse, error)
+ 	SuspendTask(ctx context.Context, in *SuspendTaskRequest, opts ...grpc.CallOption) (*Task, error)
+@@ -140,6 +143,16 @@ func (c *aXClient) StopTaskBackend(ctx context.Context, in *DeleteTaskRequest, o
+ 	return out, nil
+ }
+ 
++func (c *aXClient) StopOrdinaryTaskBackend(ctx context.Context, in *StopOrdinaryTaskBackendRequest, opts ...grpc.CallOption) (*DeleteTaskResponse, error) {
++	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
++	out := new(DeleteTaskResponse)
++	err := c.cc.Invoke(ctx, AX_StopOrdinaryTaskBackend_FullMethodName, in, out, cOpts...)
++	if err != nil {
++		return nil, err
++	}
++	return out, nil
++}
++
+ func (c *aXClient) RetireStoppedTask(ctx context.Context, in *DeleteTaskRequest, opts ...grpc.CallOption) (*DeleteTaskResponse, error) {
+ 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+ 	out := new(DeleteTaskResponse)
+@@ -282,6 +295,8 @@ type AXServer interface {
+ 	DeleteTask(context.Context, *DeleteTaskRequest) (*DeleteTaskResponse, error)
+ 	// Dedicated RPC: an old server returns UNIMPLEMENTED without legacy deletion.
+ 	StopTaskBackend(context.Context, *DeleteTaskRequest) (*DeleteTaskResponse, error)
++	// Stops only the original Actor of the named ordinary Task incarnation.
++	StopOrdinaryTaskBackend(context.Context, *StopOrdinaryTaskBackendRequest) (*DeleteTaskResponse, error)
+ 	// UID-bound template retirement for the exact completed stop; never legacy DeleteTask.
+ 	RetireStoppedTask(context.Context, *DeleteTaskRequest) (*DeleteTaskResponse, error)
+ 	SuspendTask(context.Context, *SuspendTaskRequest) (*Task, error)
+@@ -322,6 +337,9 @@ func (UnimplementedAXServer) DeleteTask(context.Context, *DeleteTaskRequest) (*D
+ func (UnimplementedAXServer) StopTaskBackend(context.Context, *DeleteTaskRequest) (*DeleteTaskResponse, error) {
+ 	return nil, status.Error(codes.Unimplemented, "method StopTaskBackend not implemented")
+ }
++func (UnimplementedAXServer) StopOrdinaryTaskBackend(context.Context, *StopOrdinaryTaskBackendRequest) (*DeleteTaskResponse, error) {
++	return nil, status.Error(codes.Unimplemented, "method StopOrdinaryTaskBackend not implemented")
++}
+ func (UnimplementedAXServer) RetireStoppedTask(context.Context, *DeleteTaskRequest) (*DeleteTaskResponse, error) {
+ 	return nil, status.Error(codes.Unimplemented, "method RetireStoppedTask not implemented")
+ }
+@@ -469,6 +487,24 @@ func _AX_StopTaskBackend_Handler(srv interface{}, ctx context.Context, dec func(
+ 	return interceptor(ctx, in, info, handler)
+ }
+ 
++func _AX_StopOrdinaryTaskBackend_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
++	in := new(StopOrdinaryTaskBackendRequest)
++	if err := dec(in); err != nil {
++		return nil, err
++	}
++	if interceptor == nil {
++		return srv.(AXServer).StopOrdinaryTaskBackend(ctx, in)
++	}
++	info := &grpc.UnaryServerInfo{
++		Server:     srv,
++		FullMethod: AX_StopOrdinaryTaskBackend_FullMethodName,
++	}
++	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
++		return srv.(AXServer).StopOrdinaryTaskBackend(ctx, req.(*StopOrdinaryTaskBackendRequest))
++	}
++	return interceptor(ctx, in, info, handler)
++}
++
+ func _AX_RetireStoppedTask_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+ 	in := new(DeleteTaskRequest)
+ 	if err := dec(in); err != nil {
+@@ -705,6 +741,10 @@ var AX_ServiceDesc = grpc.ServiceDesc{
+ 			MethodName: "StopTaskBackend",
+ 			Handler:    _AX_StopTaskBackend_Handler,
+ 		},
++		{
++			MethodName: "StopOrdinaryTaskBackend",
++			Handler:    _AX_StopOrdinaryTaskBackend_Handler,
++		},
+ 		{
+ 			MethodName: "RetireStoppedTask",
+ 			Handler:    _AX_RetireStoppedTask_Handler,
