@@ -11,8 +11,19 @@ export const CLIENT_UNCONFIRMED = 4011;
 export type TerminalInputOptions = { kind: "wheel" };
 export type TerminalStatus = "idle" | "connecting" | "connecting-slow" | "preparing" | "preparing-slow"
   | "resizing" | "ready" | "disconnected" | "error";
+export type CompletedTurnPreview = { text: string; answer: string };
 
 const SLOW_CONNECTION_MS = 15_000;
+const TURN_PREVIEW_BYTES = 16 * 1024;
+const TURN_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function completedTurnPreview(value: unknown): CompletedTurnPreview | undefined {
+  if (!value || typeof value !== "object") return;
+  const { text, answer } = value as Partial<CompletedTurnPreview>;
+  if (typeof text !== "string" || typeof answer !== "string" || !text.trim() || !answer.trim()) return;
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= TURN_PREVIEW_BYTES && encoder.encode(answer).length <= TURN_PREVIEW_BYTES) return { text, answer };
+}
 
 function validTerminalSize(value: unknown): value is { cols: number; rows: number } {
   if (!value || typeof value !== "object") return false;
@@ -49,7 +60,9 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
   onResizeSupported?: (supported: boolean) => void;
   onResizeConfirmed?: () => void;
   onSelectCompletedTurnSupported?: (supported: boolean) => void;
-  onCompletedTurn?: (turnId: string | null) => void;
+  onConfirmCompletedTurnSupported?: (supported: boolean) => void;
+  onCompletedTurn?: (turnId: string | null, preview?: CompletedTurnPreview) => void;
+  onConfirmedCompletedTurn?: (approvalId: string | null) => void;
   /**
    * Docker sessions only: a server that predates the subprotocol (it confirms
    * none, or answers with raw output instead of a ready packet) falls back to
@@ -59,6 +72,8 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
 }): (input: string, options?: TerminalInputOptions) => void {
   let ready = false;
   let receivedReady = false;
+  let canSelectCompletedTurn = false;
+  let canConfirmCompletedTurn = false;
   let legacy = false;
   let failed = false;
   let sequence = 0;
@@ -136,7 +151,7 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
     if (!options.isCurrent() || failed) return;
     if (legacy) { writeRaw(event.data); return; }
     let packet: { type?: unknown; data?: unknown; resize?: unknown; size?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown;
-      selectCompletedTurn?: unknown; turnId?: unknown } | undefined;
+      selectCompletedTurn?: unknown; confirmCompletedTurn?: unknown; turnId?: unknown; preview?: unknown; approvalId?: unknown } | undefined;
     try { packet = typeof event.data === "string" ? JSON.parse(event.data) : undefined; }
     catch { /* Raw output from an older server cannot confirm readiness. */ }
     if (!ready && options.allowLegacy && packet?.type !== "ready") {
@@ -153,7 +168,10 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
       ready = true;
       clearTimeout(connectionTimer);
       options.onResizeSupported?.(packet.resize === true);
-      options.onSelectCompletedTurnSupported?.(packet.selectCompletedTurn === true);
+      canSelectCompletedTurn = packet.selectCompletedTurn === true;
+      canConfirmCompletedTurn = canSelectCompletedTurn && packet.confirmCompletedTurn === true;
+      options.onSelectCompletedTurnSupported?.(canSelectCompletedTurn);
+      options.onConfirmCompletedTurnSupported?.(canConfirmCompletedTurn);
       if (validTerminalSize(packet.size)) terminal.resize(packet.size.cols, packet.size.rows);
       if (packet.resize === true && options.onResizeSupported) {
         resizeSubscription = terminal.onResize(resize);
@@ -166,9 +184,15 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
       clearTimeout(resizeTimer);
       options.onResizeConfirmed?.();
       resize(); // A newer local size waits for this acknowledgment, then replaces it.
-    } else if (ready && packet?.type === "completed-turn" && (packet.turnId === null ||
-        (typeof packet.turnId === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(packet.turnId)))) {
-      options.onCompletedTurn?.(packet.turnId);
+    } else if (ready && packet?.type === "completed-turn" &&
+      (packet.turnId === null || (typeof packet.turnId === "string" && TURN_ID.test(packet.turnId)))) {
+      if (options.onConfirmCompletedTurnSupported ? canConfirmCompletedTurn : canSelectCompletedTurn) {
+        options.onCompletedTurn?.(packet.turnId, completedTurnPreview(packet.preview));
+      }
+    } else if (ready && packet?.type === "confirmed-completed-turn" &&
+      (packet.approvalId === null || (typeof packet.approvalId === "string" && TURN_ID.test(packet.approvalId) &&
+        packet.approvalId !== "00000000-0000-0000-0000-000000000000"))) {
+      if (canConfirmCompletedTurn) options.onConfirmedCompletedTurn?.(packet.approvalId);
     } else if (ready && packet?.type === "data" && typeof packet.data === "string") {
       terminal.write(packet.data);
     } else {
