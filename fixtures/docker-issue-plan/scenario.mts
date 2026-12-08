@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { existsSync, writeSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -34,6 +34,7 @@ import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../.
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { axBrowserPublisherRef, createBoundAxBrowserPreviewFrames } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
+import { AX_WORKSPACE_EXECUTION_PREFIX, readAxPreparedWorkspace } from "../../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { axIssueWorkspaceWriterKey, findAxWorkspaceWriterRow } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
@@ -470,6 +471,7 @@ let releaseDockerHolder: (() => Promise<void>) | undefined;
 let observedAxHoldingCredential = false;
 let deliveredTaskId: string | undefined;
 const finishedTasks = new Set<string>();
+let originalIssuePreparation: { taskId: string; execution: NonNullable<Task["runnerExecution"]>["execution"] } | undefined;
 let loseRevisedPlanStart = false;
 let lostPlanStart: { taskId: string; execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string; runOwner: string } | undefined;
 let originalPlanDetached = false;
@@ -501,12 +503,21 @@ if (ax && recoveryWorker) {
     yield* readGuestFile(ref, path, signal, timeoutMs);
   };
   guest.startProcess = async (ref, request, signal) => {
-    if (!loseRevisedPlanStart || request.command[1] !== "/opt/ci-agent/ax-execute.mjs") {
+    const observePreparation = observeIssuePlanWorkspace && step === "initial-plan";
+    if ((!observePreparation && !loseRevisedPlanStart) || request.command[1] !== "/opt/ci-agent/ax-execute.mjs") {
       return startProcess(ref, request, signal);
     }
     const task = deliveredTaskId ? await store.getTask(deliveredTaskId) : undefined;
     const checkpoint = task?.runnerExecution;
-    if (!checkpoint?.execution.executionId.startsWith("agent-")) return startProcess(ref, request, signal);
+    if (observePreparation && task?.trigger === "ISSUE_PLAN_REVISED" && !task.workspacePath &&
+        checkpoint?.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX)) {
+      assert.equal(checkpoint.phase, "starting");
+      assert.equal(request.command[3], checkpoint.execution.directory);
+      assert.deepEqual(ref, checkpoint.execution.task);
+      assert(!originalIssuePreparation);
+      originalIssuePreparation = { taskId: task.id, execution: checkpoint.execution };
+    }
+    if (!loseRevisedPlanStart || !checkpoint?.execution.executionId.startsWith("agent-")) return startProcess(ref, request, signal);
     assert(task && task.trigger === "ISSUE_PLAN_REVISED" && task.runOwner);
     assert.equal(checkpoint.phase, "starting");
     assert.equal(request.command[3], checkpoint.execution.directory);
@@ -1285,6 +1296,17 @@ async function verifyIssuePlan() {
     assert(observedAxHoldingCredential);
   }
   if (observeIssuePlanWorkspace) {
+    step = "verify-plan-prepared-workspace";
+    assert(initial.issue && initial.workspacePath);
+    assert.equal(basename(initial.workspacePath), `${initial.project.id}-issue-${initial.issue.iid}-${initial.id}`);
+    if (ax && recoveryWorker) {
+      const preparation = originalIssuePreparation;
+      assert(preparation && preparation.taskId === initial.id);
+      assert.deepEqual(preparation.execution.task, taskAxSandboxRef(initial));
+      assert.deepEqual(await readAxPreparedWorkspace(ax.backend.worker.guest, preparation.execution, git.head),
+        { workspacePath: initial.workspacePath, headSha: initial.headSha });
+      console.log("Ordinary AX Issue plan confirmed its original Guest preparation receipt and owned checkout");
+    }
     step = "verify-plan-route-and-report";
     assert.equal(initial.reportStatus, "REPORTED");
     assert.equal(savedRunnerRoute(initial) === "ax", Boolean(ax));
