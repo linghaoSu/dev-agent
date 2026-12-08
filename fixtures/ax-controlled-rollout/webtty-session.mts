@@ -682,13 +682,13 @@ export async function verifyHostedWebtty(input: {
       const observed = readAxSessionCheckpoint(runtime.checkpointJson);
       assert(observed.processId && observed.terminalPty, "Native AX process has no pinned PTY binding");
       return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty,
-        credential: observed.credentialGuest?.appServer };
+        credential: observed.credentialGuest?.appServer, hasCredentialGuest: observed.credentialGuest !== undefined };
     }
     type NativeCheckpoint = Awaited<ReturnType<typeof checkpoint>>;
     async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number):
       Promise<NativeCheckpoint & { credential: NonNullable<NativeCheckpoint["credential"]> }>;
-    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number, scope: "scoped"): Promise<NativeCheckpoint>;
-    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number, scope: "paired" | "scoped" = "paired") {
+    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number, scope: "single"): Promise<NativeCheckpoint>;
+    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number, scope: "paired" | "single" = "paired") {
       const ready = await until("native terminal readiness", () => {
         const code = connection.closeCode();
         if (code !== undefined) throw new Error(`WebTTY closed before native readiness (${code})`);
@@ -703,8 +703,8 @@ export async function verifyHostedWebtty(input: {
       assert.equal(result.pty.resize?.phase, "confirmed");
       assert.deepEqual([result.pty.resize?.cols, result.pty.resize?.rows], [cols, rows]);
       const { credential } = result;
-      if (scope === "scoped") {
-        assert.equal(credential, undefined, "Scoped Copilot Session should use its established native process");
+      if (scope === "single") {
+        assert.equal(result.hasCredentialGuest, false, "This native Session must not create a separate credential Guest");
       } else {
         assert(credential?.phase === "running" && credential.processId, "Paired AX WebTTY did not launch a separate credential Guest");
         assert.notDeepEqual(credential.execution.task, result.execution.task);
@@ -907,12 +907,12 @@ export async function verifyHostedWebtty(input: {
     } else {
       assert.equal(close.status, 200);
     }
-    async function requireCleanup(sessionId: string, scope: "paired" | "scoped" = "paired") {
+    async function requireCleanup(sessionId: string, scope: "paired" | "single" = "paired") {
       await until("native exit, sandbox deletion and release", async () => {
         const bound = expectedExit!;
         const credential = credentialOwners.get(sessionId);
         if (scope === "paired") assert(credential, "Owned credential process was never observed");
-        else assert.equal(credential, undefined, "Scoped Copilot unexpectedly created a paired credential process");
+        else assert.equal(credential, undefined, "This native Session unexpectedly created a paired credential process");
         const [current, sandboxAbsent, credentialAbsent, runtimeCount, reservations] = await Promise.all([
           store.getSession(taskId),
           backend.worker.client.getTask(bound.task, AbortSignal.timeout(3_000)).then(task => !task),
@@ -1084,7 +1084,7 @@ export async function verifyHostedWebtty(input: {
     row = await open(other, 2);
     assert.notEqual(row.id, expiredSessionId);
     const replacement = attach(other);
-    const replacementProcess = await resize(replacement, 100, 33);
+    const replacementProcess = await resize(replacement, 100, 33, "single");
     assert.notEqual(replacementProcess.execution.task.name, expiryProcess.execution.task.name);
     const previousOwner = attach(owner);
     assert.equal(await until("previous owner refused by the replacement Session", previousOwner.closeCode), 4403);
@@ -1099,7 +1099,7 @@ export async function verifyHostedWebtty(input: {
     exitedBeforeDelete = false;
     expectedExit = { task: replacementProcess.execution.task, processId: replacementProcess.processId };
     assert.equal((await post("close", { sessionId: row.id }, other)).status, 200);
-    await requireCleanup(row.id);
+    await requireCleanup(row.id, "single");
     console.log("WebTTY fixture: replacement owner reached the native composer without the previous owner's history, and cleanup completed");
 
     const claudeSource = await input.prepareClaudeSource();
@@ -1164,7 +1164,7 @@ export async function verifyHostedWebtty(input: {
     };
     const oldAccess = attach(owner);
     let originalProcess;
-    try { originalProcess = await resize(oldAccess, 112, 37, "scoped"); }
+    try { originalProcess = await resize(oldAccess, 112, 37, "single"); }
     finally { backend.worker.guest.startProcess = startProcess; }
     const savedOwner = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: row.id } });
     const templateProof = { db, client: backend.worker.client, owner: {
@@ -1258,7 +1258,7 @@ export async function verifyHostedWebtty(input: {
     oldAccess.close();
     await until("pre-refresh terminal socket disconnected", oldAccess.closeCode);
     const refreshedAccess = attach(owner);
-    const refreshedProcess = await resize(refreshedAccess, 100, 33, "scoped");
+    const refreshedProcess = await resize(refreshedAccess, 100, 33, "single");
     assert.equal(refreshedProcess.processId, originalProcess.processId);
     assert.deepEqual(refreshedProcess.execution, originalProcess.execution);
     terminalInput = { processId: refreshedProcess.processId, task: refreshedProcess.execution.task };
@@ -1305,7 +1305,7 @@ export async function verifyHostedWebtty(input: {
     await sessions.revalidateAuthorizations();
     await waitForReleasedClaim(row.id);
     await runtime.reconcile();
-    await requireCleanup(row.id, "scoped");
+    await requireCleanup(row.id, "single");
     const exited = stopReceipts.filter(receipt => receipt.state === "exited");
     assert.deepEqual(exited.map(receipt => receipt.role), ["workspace"]);
     const revokedModelToken = await db.proxyTaskToken.findFirst({ where: { sessionId: row.id, credentialId: scoped.id } });
