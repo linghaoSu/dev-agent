@@ -84,7 +84,7 @@ const nativeOAuth = process.argv.includes("--native-oauth-connect");
 const modelRelay = codexRelay || copilotRelay;
 assert(!modelRelay || dockerPreview);
 assert(!(codexRelay && copilotRelay));
-assert(!nativeOAuth || (dockerPreview && cancelPlaywright && !modelRelay));
+assert(!nativeOAuth || (dockerPreview && !modelRelay));
 const fixtureApiKey = randomUUID();
 const fixtureAnswer = "The synthetic Codex gateway connection is ready.";
 const copilotModel = "gpt-5.4";
@@ -229,7 +229,7 @@ if (controlledRebase || codexRelay) {
 }
 const queue = createTaskQueue(undefined);
 const runner = !mixedAxBrowser && ax ? ax.backend.runner : new DockerAgentRunner();
-const oauthStaging = new Map<string, string[]>();
+const oauthStaging = new Map<string, { paths: string[]; responsesBefore: number }>();
 if (oauthWire) {
   assert(runner instanceof DockerAgentRunner);
   const execute = runner.executePrompt.bind(runner);
@@ -253,7 +253,10 @@ if (oauthWire) {
           (current.generation ?? 1) === (task.generation ?? 1) && Date.parse(current.runClaimUntil ?? "") > Date.now();
       },
     });
-    oauthStaging.set(task.id, [productionSocket, approved.source, relay.socketPath]);
+    oauthStaging.set(task.id, {
+      paths: [productionSocket, approved.source, relay.socketPath],
+      responsesBefore: oauthWire.counts.responses,
+    });
     try {
       await oauthWire.assertRejectsMismatchedServerName(relay.socketPath);
       return await execute({ ...options, providerTransport: { ...transport, socketPath: relay.socketPath },
@@ -647,8 +650,10 @@ async function command(note: string, id: number, status: TaskStatus) {
   let lastFrameStatus: number | undefined;
   let recordedCopilotContainer = false;
   const issueImplementation = note === "/plan approve";
+  const expectsBoundProvider = modelRelay || nativeOAuth;
   const expectOrdinaryIssueReport = (observeIssuePlanWorkspace && issueImplementation) ||
     note.includes(ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker);
+  const waitForDelivery = status === "CANCELLED" || (expectsBoundProvider && issueImplementation) || expectOrdinaryIssueReport;
   const expectPreview = dockerPreview && issueImplementation;
   const expectAxPreview = Boolean(ax && playwright && issueImplementation);
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
@@ -803,7 +808,6 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(response.statusCode, 204);
       }
     }
-    const expectsBoundProvider = modelRelay || nativeOAuth;
     const previewProvider = expectsBoundProvider ? providerResolvedFromTask(task) : undefined;
     if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!expectsBoundProvider || previewProvider)) {
       if (codexRelay) {
@@ -865,8 +869,10 @@ async function command(note: string, id: number, status: TaskStatus) {
           assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-oauth.sock" || mount.Destination === dockerApprovedIssuePlanPath));
           assert(oauthWire.counts.accountChecks > 0);
           assert.equal(oauthWire.counts.refreshes, 1);
-          assert.equal(oauthWire.counts.responses, 1);
-          console.log("Stock Codex refreshed native OAuth and completed Responses with both task containers in network-none");
+          const staging = oauthStaging.get(taskId);
+          assert(staging);
+          assert.equal(oauthWire.counts.responses, staging.responsesBefore + 1);
+          console.log("Stock Codex completed native OAuth Responses with the refreshed credential and both task containers in network-none");
         }
         if (modelRelay) {
           assert(acceptedModelRequests > 0);
@@ -919,8 +925,7 @@ async function command(note: string, id: number, status: TaskStatus) {
       // An earlier delivery can return while the replacement still has to report this task.
       const reportPending = expectOrdinaryIssueReport && hasRecoverableReportState(task.reportStatus);
       if (expectOrdinaryIssueReport && !reportPending) assert.equal(task.reportStatus, "REPORTED");
-      if (reportPending || ((status === "CANCELLED" || (modelRelay && issueImplementation) || expectOrdinaryIssueReport) &&
-          !finishedTasks.has(taskId))) {
+      if (reportPending || (waitForDelivery && !finishedTasks.has(taskId))) {
         await sleep(250);
         continue;
       }
@@ -972,6 +977,16 @@ async function command(note: string, id: number, status: TaskStatus) {
           "Task cleanup must remove the egress socket and its directory");
         if (status === "CANCELLED") await assertCancelledBrowserOutcome(task);
         else assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
+        if (oauthWire) {
+          step = "verify-native-oauth-staging-retirement";
+          const staging = oauthStaging.get(taskId);
+          assert(staging);
+          for (const path of staging.paths) await assert.rejects(access(path), { code: "ENOENT" });
+          assert((await store.getLogs(taskId)).some(log => log.message.includes(
+            "Stock Codex used its native OAuth route and unrelated CONNECT origins were refused")));
+          await oauthWire.assertRefreshed();
+          console.log(`Ordinary isolated Docker Issue retired its stock native OAuth tunnel after ${status}`);
+        }
       }
       if (ax) {
         const checkpoint = task.runnerExecution;
@@ -1459,18 +1474,7 @@ async function verifyIssuePlan() {
       console.log("AX Issue Worker retired the cancelled publisher and retained protected playback");
     } else {
       step = "approve-before-live-cancellation";
-      const cancelled = await command("/plan approve", 103, "CANCELLED");
-      if (oauthWire) {
-        step = "verify-cancelled-native-oauth-staging-retirement";
-        const staging = oauthStaging.get(cancelled.id);
-        assert(staging);
-        for (const path of staging) await assert.rejects(access(path), { code: "ENOENT" });
-        assert((await store.getLogs(cancelled.id)).some(log => log.message.includes(
-          "Stock Codex used its native OAuth route and unrelated CONNECT origins were refused")));
-        step = "verify-retained-native-oauth-refresh";
-        await oauthWire.assertRefreshed();
-        console.log("Ordinary isolated Docker Issue received stock native OAuth Responses and retired its TLS tunnel after cancellation");
-      }
+      await command("/plan approve", 103, "CANCELLED");
       console.log("Docker Issue Worker removed the cancelled browser and retained protected playback");
     }
   } else {

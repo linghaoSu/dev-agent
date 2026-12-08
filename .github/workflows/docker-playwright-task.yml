@@ -80,6 +80,8 @@ jobs:
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
+      - name: Complete an approved isolated Issue with stock native OAuth and Playwright
+        run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect
       - name: Verify normal Issue execution and task-owned browser cleanup
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright
       - name: Cancel an ordinary running browser task and verify teardown
