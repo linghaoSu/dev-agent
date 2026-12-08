@@ -114,7 +114,7 @@ try {
   await assert.rejects(guest.getProcess(ref, process.processId), (error: unknown) => {
     if (typeof error !== "object" || error === null || !("code" in error)) return false;
     return error.code === grpc.status.NOT_FOUND || (error.code === grpc.status.UNIMPLEMENTED &&
-      "details" in error && typeof error.details === "string" && error.details.includes("404"));
+      "details" in error && error.details === `actor ${ref.atespace}/${ref.name} not found`);
   });
 
   assert.deepEqual(await control.retireStoppedTask(ref, expected.identity), { completed: true, identity: expected.identity });
