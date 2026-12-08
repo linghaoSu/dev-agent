@@ -486,6 +486,101 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     expect(after.runClaimUntil).toBeNull();
   });
 
+  it.each(["sealed", "legacy", "wrong-process", "unsent-intent", "lost-ack", "foreign-receipt"] as const)(
+    "settles a provider writer only from its sealed result or original physical stop: %s", async mode => {
+      const f = await claimed(`ordinary-stop-${mode}`, 13);
+      const writerClaim = { ...f.input, key: axMergeRequestWriterKey(1, 13), mrWriter: true as const };
+      const writer = { ...writerClaim, token: (await acquireAxCredentialReservation(first, writerClaim))!.token };
+      const ref = { name: `ci-agent-${createHash("sha256").update(f.task.id).digest("hex").slice(0, 40)}`, atespace: "ci-agent" };
+      const execution = { task: ref, executionId: writer.attemptId, requestHash: "a".repeat(64),
+        requestPath: "/workspace/input/request.json", directory: "/workspace/execution" };
+      await bindAxCredentialExecution(first, writer, execution);
+      for (const [revision, phase] of (["prepared", "starting", "running"] as const).entries()) {
+        const checkpoint: RunnerExecutionCheckpoint = { backend: "ax", revision, phase, execution, offsets: { stdout: 0, stderr: 0 },
+          ...(phase === "running" ? { processId: "original-process" } : {}) };
+        expect(await f.store.checkpointRunnerExecution({ ...writer, expectedRevision: revision - 1, checkpoint })).toBeDefined();
+      }
+      const incarnation = { id: "original", created: { seconds: "1796688000", nanos: 123 } };
+      const original = { actorUid: randomUUID(), templateUid: randomUUID(), templateName: `${ref.name}-tmpl-deadbeef`, templateAtespace: ref.atespace,
+        taskId: incarnation.id, taskBirthSeconds: Number(incarnation.created.seconds), taskBirthNanos: incarnation.created.nanos };
+      await f.store.updateTask(f.task.id, { payload: { providerResolved: { actual: "copilot", credentialId: "fixture-provider" },
+        runnerSandbox: { ...ref, image: "fixture-runner", version: 1, backend: "ax", ...(mode === "legacy" ? {} : { incarnation }) } } });
+      await first.task.update({ where: { id: f.task.id }, data: { status: "SUPERSEDED", runClaimUntil: null } });
+
+      const status: NonNullable<AxTask["status"]> = { id: incarnation.id, phase: "Running", actor: ref.name,
+        conditions: [{ type: "Ready", status: "True" }, { type: "OriginalTaskActor", status: "True", reason: "Created", message: JSON.stringify(original) }] };
+      const sandbox: AxTask = { apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: { ...ref, creationTimestamp: incarnation.created },
+        spec: { image: "fixture-runner", command: ["sleep", "infinity"] }, status };
+      const stopProcess = vi.fn().mockResolvedValue({ processId: mode === "wrong-process" ? "foreign-process" : "original-process",
+        state: "PROCESS_STATE_EXITED", exitCode: 130 });
+      const readFile = vi.fn(async function* (_ref: unknown, filePath: string) {
+        if (!filePath.endsWith("/result.json")) return;
+        if (mode !== "sealed") throw Object.assign(new Error("Original sealed result is unavailable"), { code: grpcStatus.NOT_FOUND });
+        yield Buffer.from(JSON.stringify({ version: 1, executionId: execution.executionId, requestHash: execution.requestHash, exitCode: 130 }));
+      });
+      const startProcess = vi.fn();
+      const lostAck = new Error("synthetic Control response lost after persistence");
+      const stopOrdinaryTaskBackend = vi.fn<AxClient["stopOrdinaryTaskBackend"]>(async (actualRef, birth, operationId) => {
+        expect(actualRef).toEqual(ref);
+        expect(birth).toEqual(incarnation);
+        status.phase = "Terminating";
+        status.strictStop = { completed: true,
+          identity: { operationId, actorUid: mode === "foreign-receipt" ? randomUUID() : original.actorUid,
+            actorTemplateUid: original.templateUid, workerUid: randomUUID(), workerPodUid: randomUUID() },
+          templateRef: { atespace: ref.atespace, name: original.templateName, uid: original.templateUid } };
+        if (mode === "lost-ack") throw lostAck;
+      });
+      const input = { ...cleanupInput(f), guest: { stopProcess, readFile, startProcess } as unknown as AxGuestClient,
+        client: { getTask: vi.fn<AxClient["getTask"]>().mockResolvedValue(sandbox), observeTaskBackend: vi.fn<AxClient["observeTaskBackend"]>(), stopOrdinaryTaskBackend } };
+      if (mode === "sealed") {
+        await expect(cleanupTaskAxNativeAgent(input)).resolves.toBe("released");
+        expect(stopOrdinaryTaskBackend).not.toHaveBeenCalled();
+        await expect(f.store.getTask(f.task.id)).resolves.toMatchObject({ runnerExecution: { phase: "exited", exitCode: 130 } });
+      } else if (mode === "legacy" || mode === "wrong-process") {
+        await expect(cleanupTaskAxNativeAgent(input)).rejects.toThrow("no durable exit receipt");
+        expect(stopOrdinaryTaskBackend).not.toHaveBeenCalled();
+        expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id, token: writer.token } })).toBe(1);
+      } else if (mode === "unsent-intent") {
+        const disconnected = new Proxy(first, { get(target, property) {
+          if (property === "$transaction") return async (callback: Parameters<PrismaClient["$transaction"]>[0]) => {
+            const result = await target.$transaction(callback);
+            if (result && typeof result === "object" && "dispatch" in result && result.dispatch) {
+              throw new Error("synthetic process disconnect after committing the app intent");
+            }
+            return result;
+          };
+          const value = Reflect.get(target, property);
+          return typeof value === "function" ? value.bind(target) : value;
+        } });
+        await expect(cleanupTaskAxNativeAgent({ ...input, db: disconnected })).rejects.toThrow("after committing the app intent");
+        expect(stopOrdinaryTaskBackend).not.toHaveBeenCalled();
+        expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id, token: writer.token } })).toBe(1);
+        const saved = await f.store.getTask(f.task.id);
+        const operationId = (saved?.payload as { axProviderWriterStop: { operationId: string } }).axProviderWriterStop.operationId;
+        await expect(cleanupTaskAxNativeAgent({ ...input, db: second, store: new PrismaTaskStore(second) })).resolves.toBe("released");
+        expect(stopOrdinaryTaskBackend).toHaveBeenCalledOnce();
+        expect(stopOrdinaryTaskBackend).toHaveBeenCalledWith(ref, incarnation, operationId, expect.any(AbortSignal));
+        expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id } })).toBe(0);
+      } else {
+        await expect(cleanupTaskAxNativeAgent(input)).rejects.toThrow(mode === "lost-ack" ? lostAck.message : "matching physical receipt");
+        expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id, token: writer.token } })).toBe(1);
+        const retry = cleanupTaskAxNativeAgent({ ...input, db: second, store: new PrismaTaskStore(second) });
+        if (mode === "lost-ack") {
+          await expect(retry).resolves.toBe("released");
+          expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id } })).toBe(0);
+          await expect(f.store.getTask(f.task.id)).resolves.toMatchObject({ payload: { axProviderWriterStop: { receipt: status.strictStop } } });
+        } else {
+          await expect(retry).rejects.toThrow("matching physical receipt");
+          expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id, token: writer.token } })).toBe(1);
+        }
+        expect(stopOrdinaryTaskBackend).toHaveBeenCalledOnce();
+        await expect(f.store.getTask(f.task.id)).resolves.toMatchObject({ status: "SUPERSEDED", runnerExecution: { phase: "unconfirmed", execution } });
+      }
+      expect(stopProcess).toHaveBeenCalledOnce();
+      expect(stopProcess).toHaveBeenCalledWith(ref, "original-process");
+      expect(startProcess).not.toHaveBeenCalled();
+    });
+
   it.each(["legacy Guest diagnostics", "current Control observation"] as const)(
     "fences a superseded provider review until AX yields its original exit receipt: %s", async diagnostic => {
     const store = new PrismaTaskStore(first);

@@ -7,6 +7,10 @@ import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type Checkpoin
 
 export type WithAxProjectPreparerGuest = <T>(actor: AxExecution["task"], useGuest: (guest: AxGuestClient) => Promise<T>) => Promise<T>;
 
+export class AxCleanupMissingExecutionReceiptError extends Error {
+  constructor() { super("AX stopped execution has no durable exit receipt; cleanup remains unconfirmed"); }
+}
+
 /** A persisted preparation stays on its original Guest after Worker takeover. */
 export async function withAxCheckpointGuest<T>(
   execution: AxExecution, defaultGuest: AxGuestClient, withPreparer: WithAxProjectPreparerGuest | undefined,
@@ -93,10 +97,13 @@ export async function runAxExecution(input: {
   }
   if (state!.phase === "exited") return state!.exitCode!;
   let stoppedExitCode: number | undefined;
+  let exactProcessStopped = false;
   let missingProcess: unknown;
   if (input.cleanupStatus && state!.processId) {
     try {
-      stoppedExitCode = (await stopOwnedAxExecution(input.guest, state!.execution, state!.processId)).exitCode;
+      const stopped = await stopOwnedAxExecution(input.guest, state!.execution, state!.processId);
+      stoppedExitCode = stopped.exitCode;
+      exactProcessStopped = stopped.processId === state!.processId && stopped.state === "PROCESS_STATE_EXITED";
     } catch (error) {
       // A Guest can lose its process table while the saved workspace retains
       // the sealed exit receipt. Use the receipt before deciding what is lost.
@@ -177,6 +184,7 @@ export async function runAxExecution(input: {
       }
     }
     if (!result) {
+      if (input.cleanupStatus && exactProcessStopped) throw new AxCleanupMissingExecutionReceiptError();
       if (input.cleanupStatus) throw new Error("AX stopped execution has no durable exit receipt; cleanup remains unconfirmed");
       if (!state!.processId) throw new TaskExecutionUnconfirmedError("AX start is unconfirmed; inspect durable state before a new attempt");
       // A saved process ID lets us observe, but does not prove the process still runs.
