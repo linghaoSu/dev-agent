@@ -105,6 +105,11 @@ disabled. Keep the resulting JSON receipt as a restricted CI artifact. It
 records the image digest, base digest, release and recipe commits, installed
 version, and the BuildKit SLSA v0.2 predicate.
 
+The Claude package is built as a separate filesystem layer shared by the
+Docker and AX add-ons. When the package and its build recipe stay the same,
+changing the Runner base preserves the Claude layer's digest so a worker
+with that layer already cached can reuse it.
+
 For a direct Compose deployment, set `CLAUDE_RUNNER_IMAGE` to the Docker
 receipt's `image` and, for AX, set `AX_RUNNER_IMAGE` to the AX receipt's
 `image`. If you deploy through an automated release receiver, it must support
