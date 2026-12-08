@@ -494,6 +494,9 @@ try {
     assert.equal(await backend.worker.controlled.store.get(ordinaryReviewId), undefined);
     const ordinaryNative = await backend.worker.client.getTask(ordinarySource.runnerExecution!.execution.task);
     assert.deepEqual(ordinaryNative?.spec.command, ["sleep", "infinity"]);
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) }, {
+      perAgent: { codex: { model: "gpt-5.4" } },
+    });
     stage = "native WebTTY lifecycle";
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
     await verifyHostedWebtty({ config, taskId: ordinaryReviewId, hostGitLab, fixtureWire, backend, db: prisma, store, substrate,

@@ -1042,7 +1042,13 @@ export async function verifyHostedWebtty(input: {
       }
       const sealed = Buffer.concat(parts);
       assert.equal(createHash("sha256").update(sealed).digest("hex"), execution.requestHash);
-      assert.equal(JSON.parse(sealed.toString()).pairedSessionDeadline, deadline);
+      const request = JSON.parse(sealed.toString());
+      assert.equal(request.pairedSessionDeadline, deadline);
+      if (execution.executionId === expiryProcess.credential.execution.executionId) {
+        const overrides = JSON.parse(request.command[3]);
+        assert(Array.isArray(overrides) && overrides.includes("model=gpt-5.4"), "The paired app-server lost the ordinary Session's model preference");
+        console.log("WebTTY fixture: ordinary Session command configuration reached its sealed credential Guest");
+      }
     }
     terminalInput = { processId: expiryProcess.processId, task: expiryProcess.execution.task };
     const resumedScreen = await until("resumed Codex screen", () => {

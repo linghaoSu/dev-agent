@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { PrismaClient } from "@prisma/client";
 import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 import { createSecretRedactor, type Task } from "@ci-agent/shared";
+import { codexCommandOverrides } from "@ci-agent/runner/src/agents/codex.ts";
 import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
 import type { AxClient, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
@@ -427,7 +428,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
             workspace: workspace.workspacePath, threadId: metadata.history?.sessionId, credentialId, deadline, signal: startupSignal,
             reservation: reservations.credential!, upload: planAxCredentialCodexServer(companion.task, {
               ...launchInputs, executionId: credentialAttempt, executionRoot: "/workspace", workspace: workspace.workspacePath,
-              configOverrides: launch.command.codexConfigOverrides, pairedSessionDeadline: deadline,
+              configOverrides: codexCommandOverrides(launch.command), pairedSessionDeadline: deadline,
             }),
           }));
           transports.push(pairedTransport.close);
