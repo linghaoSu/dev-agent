@@ -88,7 +88,12 @@ interface SocketLike {
   on(event: "close", listener: () => void): void;
 }
 
-type SessionAttachOptions = { terminalProtocol?: SessionTerminalProtocol; terminalResize?: boolean; allowFixedFallback?: boolean };
+type SessionAttachOptions = {
+  terminalProtocol?: SessionTerminalProtocol;
+  terminalResize?: boolean;
+  allowFixedFallback?: boolean;
+  advertiseDockerTurnConfirmation?: boolean;
+};
 type SessionAuthorizationValidator = (gitlabUserId: number, projectId: number) => Promise<boolean | string>;
 
 export interface SessionOpenResult {
@@ -1749,6 +1754,7 @@ export class SessionManager {
     } : dockerAuthorization ? readDockerCompletedTurn : undefined;
     // The existing copy action stays gated on the answering runtime.
     const canSelectCompletedTurn = ax ? await readCompletedTurn?.() !== undefined : Boolean(readCompletedTurn);
+    const canConfirmDockerTurn = Boolean(dockerAuthorization && options?.advertiseDockerTurnConfirmation);
     if (socketDisconnected()) return;
 
     // 实时终端与 scrollback / 任务日志用同一个脱敏器：否则同一段 stdout 在三个出口
@@ -1910,6 +1916,7 @@ export class SessionManager {
     if (options?.terminalProtocol) socket.send(JSON.stringify({
       type: "ready", ...(resize ? { resize: true } : {}), ...(fixedSize ? { size: fixedSize } : {}),
       ...(ax && canSelectCompletedTurn ? { selectCompletedTurn: true } : {}),
+      ...(canConfirmDockerTurn ? { selectCompletedTurn: true, confirmCompletedTurn: true } : {}),
     }));
     if (scrollback && liveOAuth()) sendOutput(scrollback);
   }
