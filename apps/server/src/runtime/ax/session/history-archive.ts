@@ -5,7 +5,7 @@ import { createTaskRedactor, type Task, type AxExecutionIdentity } from "@ci-age
 import { isCodexSessionRolloutPath, parseCodexSessionRollout, rebindCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
 import { encrypt, decrypt } from "../../../token-cipher.ts";
 import type { AxHistoryArchiveBinding, AxHistoryArchiveScope as Scope, AxSessionHistory, AxStagedSourceHistory } from "./types.ts";
-import { axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
+import { axSessionCredentialExit, lockOwnedAxSessionRuntime, readAxSessionCheckpoint, type AxSessionCheckpoint } from "./runtime.ts";
 
 export type { AxHistoryArchiveBinding } from "./types.ts";
 export const MAX_AX_HISTORY_ROLLOUT_BYTES = 8 * 1024 * 1024;
@@ -117,6 +117,11 @@ function matchesTask(binding: AxHistoryArchiveBinding, task: { id: string; agent
     (task.headSha ?? undefined) === binding.headSha && (task.generation ?? undefined) === binding.generation;
 }
 
+function assertArchiveExecution(checkpoint: AxSessionCheckpoint, execution: AxExecutionIdentity) {
+  const source = axSessionCredentialExit(checkpoint, execution.executionId);
+  if (!source || !isDeepStrictEqual(source.execution, execution)) invalid();
+}
+
 export async function saveAxHistoryArchive(db: PrismaClient, input: {
   binding: AxHistoryArchiveBinding; history: AxSessionHistory; runOwner: string; key: Buffer | undefined;
 }) {
@@ -128,8 +133,8 @@ export async function saveAxHistoryArchive(db: PrismaClient, input: {
       gitlabUserId: binding.gitlabUserId, runOwner: input.runOwner });
     const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
     const task = await tx.task.findUniqueOrThrow({ where: { id: binding.taskId } });
-    if (!matchesTask(binding, task) || session.agent !== "codex" || session.workspacePath !== binding.workspace || !axSessionStoppedForCleanup(checkpoint) ||
-        !isDeepStrictEqual(checkpoint.execution, binding.execution)) invalid();
+    if (!matchesTask(binding, task) || session.agent !== "codex" || session.workspacePath !== binding.workspace) invalid();
+    assertArchiveExecution(checkpoint, binding.execution);
     const previous = await tx.axSessionHistoryArchive.findUnique({ where: { bindingKey } });
     if (previous?.sourceSessionId === binding.sourceSessionId) {
       if (previous.executionId !== binding.execution.executionId || previous.requestHash !== binding.execution.requestHash ||
@@ -192,7 +197,7 @@ export async function confirmedAxHistoryArchive(db: PrismaClient, input: {
   return db.$transaction(async tx => {
     const { runtime } = await lockOwnedAxSessionRuntime(tx, input);
     const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
-    if (!axSessionStoppedForCleanup(checkpoint) || !isDeepStrictEqual(checkpoint.execution, input.execution)) invalid();
+    assertArchiveExecution(checkpoint, input.execution);
     const rows = await tx.axSessionHistoryArchive.findMany({ where: { taskId: input.taskId,
       gitlabUserId: input.gitlabUserId, sourceSessionId: input.sessionId,
       executionId: input.execution.executionId, requestHash: input.execution.requestHash }, take: 2 });

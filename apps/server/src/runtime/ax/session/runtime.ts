@@ -45,6 +45,7 @@ export interface AxCredentialGuestCheckpoint {
   generation?: AxSandboxTaskGeneration;
   actorUid?: string;
   appServer?: RunnerExecutionCheckpoint;
+  neverCreated?: true;
   retirement?: AxBorrowedRetirement;
 }
 
@@ -145,6 +146,17 @@ function assertSandboxLaunch(checkpoint: AxSessionCheckpoint): void {
 export function axSessionStoppedForCleanup(checkpoint: RunnerExecutionCheckpoint): boolean {
   const saved = readCheckpoint(checkpoint as unknown as Prisma.JsonValue);
   return saved.phase === "exited" || saved.cleanupRecovery?.phase === "confirmed";
+}
+
+/** A sealed companion can exit before the Workspace issues its first launch. */
+export function axSessionCredentialExit(checkpoint: AxSessionCheckpoint, executionId: string): RunnerExecutionCheckpoint | undefined {
+  if (checkpoint.credentialGuest) {
+    const appServer = checkpoint.credentialGuest.appServer;
+    if (appServer?.execution.executionId === executionId && appServer.phase === "exited" &&
+        (checkpoint.phase === "prepared" || axSessionStoppedForCleanup(checkpoint))) return appServer;
+  } else if (checkpoint.execution.executionId === executionId && axSessionStoppedForCleanup(checkpoint)) {
+    return checkpoint;
+  }
 }
 
 interface SessionIdentity { taskId: string; sessionId: string; gitlabUserId: number }
@@ -524,7 +536,7 @@ async function finishSessionCleanup(db: PrismaClient, input: SessionClaim & { ch
           isPreparedAxSessionWorkspace(saved, input))) &&
       (session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx));
     if ((saved.borrowedWorkspace && !borrowedWorkspaceRetired(saved)) ||
-        (saved.credentialGuest && saved.credentialGuest.retirement?.phase !== "retired")) {
+        (saved.credentialGuest && !saved.credentialGuest.neverCreated && saved.credentialGuest.retirement?.phase !== "retired")) {
       throw new Error("AX Session borrowed Workspace requires strict retirement");
     }
     if (!(safePrepared || (!unstarted && axSessionStoppedForCleanup(saved))) || !isDeepStrictEqual(saved, input.checkpoint)) {
@@ -552,6 +564,7 @@ function assertCredentialGuestTransition(previous: AxSessionCheckpoint, next: Ax
         previous.phase === "exited" && previous.exitCode === 0 &&
         previous.execution.executionId === axSessionExecutionId(owner.sessionId, owner.gitlabUserId, "workspace")) return;
     if (before && isDeepStrictEqual(before.task, after.task) && isDeepStrictEqual(before.template, after.template) && before.image === after.image) {
+      if (!open && before.phase === "planned" && isDeepStrictEqual(after, { ...before, neverCreated: true })) return;
       if (open && before.phase === "planned" && isDeepStrictEqual(after, { ...before, phase: "creating" })) return;
       if (open && before.phase === "creating" && after.generation && after.actorUid &&
           isDeepStrictEqual(after, { ...before, phase: "bound", generation: after.generation, actorUid: after.actorUid })) return;
@@ -647,7 +660,8 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
         !["planned", "creating", "bound", "ready"].includes(pair.phase) ||
         (["bound", "ready"].includes(pair.phase) ? !isNonZeroAxUuid(pair.actorUid) || !pair.generation ||
           !validSandboxTaskGeneration(pair.generation) : pair.actorUid !== undefined || pair.generation !== undefined) ||
-        (pair.appServer && (pair.phase !== "ready" || !isDeepStrictEqual(pair.appServer.execution.task, pair.task)))) {
+        (pair.appServer && (pair.phase !== "ready" || !isDeepStrictEqual(pair.appServer.execution.task, pair.task))) ||
+        (pair.neverCreated !== undefined && (pair.neverCreated !== true || pair.phase !== "planned" || pair.appServer || pair.retirement))) {
       throw new Error("Invalid AX Session credential Guest binding");
     }
     if (pair.appServer) assertStoredExecution(pair.appServer);
