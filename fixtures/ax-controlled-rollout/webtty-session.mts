@@ -8,9 +8,7 @@ import WebSocket from "ws";
 import { createServerApp } from "../../apps/server/src/app.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { hostedLiveMrQuestions } from "./live-mr-question.mts";
-import { GIT_CREDENTIAL_PATH, SESSION_GIT_CREDENTIAL_GRANT_PREFIX, SESSION_GIT_TRANSPORT_GRANT_PREFIX } from "../../apps/server/src/git-credential-grant.ts";
-import { pairedGitPrefix, startPairedGitTransport } from "./paired-git-transport.mts";
-import { guestGitPort, startGuestGitPipe } from "./guest-git-pipe.mts";
+import { AX_OWNED_GIT_URL } from "../../apps/server/src/runtime/ax/session/owned-git.ts";
 import { axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
@@ -51,7 +49,7 @@ const wireCounters = ["connect", "tls", "tlsErrors", "postResponses", "unauthori
   "canonicalAskRequests", "canonicalAskApprovedOnly", "canonicalAskExecutionTools"] as const;
 const startupPhases = [
   "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
-  "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
+  "workspace_upload", "workspace_run", "workspace_receipt", "workspace_git", "credential_preparation",
   "history", "app_server_image", "credential_guest_plan", "credential_guest_ensure", "credential_guest_resume", "credential_guest_ready",
   "credential_guest_actor", "credential_guest_bind", "credential_guest", "paired_transport", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
 ] as const;
@@ -268,9 +266,8 @@ export async function verifyHostedWebtty(input: {
   const runtimeDeps = { db, client: backend.worker.client, guest: backend.worker.guest, store, delivery };
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
   const liveQuestions = hostedLiveMrQuestions(store, reporter);
-  const gitTransportBaseUrl = new URL(pairedGitPrefix, input.config.gitlabUrl).href;
   const runtime = new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig, substrate: input.substrate,
-    gitTransportBaseUrl, observeOwnedQuestionSession: liveQuestions.observe,
+    ownedGit: { gitlabUrl: input.hostGitLab, auth: userAuth }, observeOwnedQuestionSession: liveQuestions.observe,
     async credentialGuestTemplate(workspace, image, signal) {
       const native = await backend.worker.client.getTask(workspace, signal);
       assert(native?.spec.image === image && native.spec.env?.length === 0 && native.spec.workspaces?.length === 0);
@@ -307,15 +304,16 @@ export async function verifyHostedWebtty(input: {
       ? model.fetcher(input, init) : fetchNetwork(input, init);
   };
   const sockets: ReturnType<typeof openSocket>[] = [];
-  let gitTransport: Awaited<ReturnType<typeof startPairedGitTransport>> | undefined;
   let opened: { id: string; gitlabUserId: number; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
   let expiringExecutions: Array<{ execution: AxExecution; processId?: string }> = [];
   const sealedExpiryResults = new Set<string>();
   const credentialOwners = new Map<string, NonNullable<NonNullable<ReturnType<typeof readAxSessionCheckpoint>["credentialGuest"]>["appServer"]>>();
   const credentialExits = new Set<string>();
-  const workspaceGrants = new Map<string, string>();
+  const ownedWorkspaceGit = new Set<string>();
   const verifiedPreparationFences = new Set<string>();
+  const gitRelayProcesses = new Map<string, string>();
+  const gitRelayExits = new Set<string>();
   const verifiedRunningActors = new Map<string, string>();
   const ensureTask = backend.worker.client.ensureTask.bind(backend.worker.client);
   backend.worker.client.ensureTask = async (...args: Parameters<typeof ensureTask>) => {
@@ -351,10 +349,11 @@ export async function verifyHostedWebtty(input: {
     if (verified && args[0].status?.pinnedActorUid) verifiedRunningActors.set(args[0].metadata.name, args[0].status.pinnedActorUid);
     return verified;
   };
-  const requestGit = (grant: string, repo: string, service = "git-upload-pack") =>
-    fetch(`${input.hostGitLab}${pairedGitPrefix}/${repo}.git/info/refs?service=${service}`, {
-      headers: { authorization: `Basic ${Buffer.from(`oauth2:${grant}`).toString("base64")}` }, signal: AbortSignal.timeout(5_000),
-    });
+  async function gitEvidence(): Promise<{ reads: number; writes: number; published: boolean }> {
+    const response = await fetch(`${input.hostGitLab}/fixture/paired-git-result`, { signal: AbortSignal.timeout(5_000) });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
   let wireBeforeInput: Partial<Record<(typeof wireCounters)[number], number>> | undefined;
   async function inspectModelWire() {
     const response = await fetch(`${input.fixtureWire}/diagnostics`, { signal: AbortSignal.timeout(3_000) });
@@ -402,13 +401,12 @@ export async function verifyHostedWebtty(input: {
         args[1].includes(`/${axSessionExecutionId(opened.id, opened.gitlabUserId, "workspace")}/`) && args[1].endsWith("/prompt.txt")) {
       const raw = Buffer.from(args[2]).toString("utf8");
       const setup = JSON.parse(raw);
-      if (setup.gitTransport === true) {
+      if (setup.config?.gitlabUrl === AX_OWNED_GIT_URL) {
         const owner = await store.getGitLabUserCredential(opened.gitlabUserId);
         assert(owner && !raw.includes(decrypt(owner.encryptedAccessToken, key)), "Workspace preparation received raw GitLab OAuth");
-        const grant = setup.config?.gitlabToken;
-        assert(typeof grant === "string" && grant.startsWith(SESSION_GIT_TRANSPORT_GRANT_PREFIX) &&
-          setup.config?.gitlabUrl === gitTransportBaseUrl, "Paired workspace preparation did not receive its fixed transport grant");
-        workspaceGrants.set(opened.id, grant);
+        assert.equal(setup.config.gitlabToken, "", "Owned Workspace checkout sealed a bearer");
+        assert.equal(setup.gitTransport, undefined, "Owned Workspace checkout wrote a persistent authorization header");
+        ownedWorkspaceGit.add(opened.id);
       }
     }
     return writeFile(...args);
@@ -416,18 +414,38 @@ export async function verifyHostedWebtty(input: {
   const startProcess = backend.worker.guest.startProcess.bind(backend.worker.guest);
   backend.worker.guest.startProcess = async (...args: Parameters<typeof startProcess>) => {
     const session = opened;
-    const grant = session && workspaceGrants.get(session.id);
-    if (session && grant && args[0].name === axSessionSandboxName(session.id, session.gitlabUserId) &&
+    if (session && ownedWorkspaceGit.has(session.id) && args[0].name === axSessionSandboxName(session.id, session.gitlabUserId) &&
         args[1].command[1] === "/opt/ci-agent/ax-execute.mjs" &&
         args[1].command[3]?.endsWith(`/${axSessionExecutionId(session.id, session.gitlabUserId, "workspace")}`)) {
-      const read = await requestGit(grant, "synthetic/project");
-      assert.equal(read.status, 200, "The exact prepared workspace could not discover upload-pack");
-      await read.body?.cancel();
-      const write = await requestGit(grant, "synthetic/project", "git-receive-pack");
-      assert.equal(write.status, 403, "Workspace preparation accepted Git receive-pack");
+      const route = AX_OWNED_GIT_URL + "/synthetic/project.git";
+      const probe = await startProcess(args[0], { cwd: "/workspace", timeoutMs: 15_000,
+        command: ["node", "-e", `(async () => {
+          const status = async url => (await fetch(url)).status;
+          if (await status("${route}/info/refs?service=git-receive-pack") !== 403 ||
+              await status("${AX_OWNED_GIT_URL}/synthetic/outside-session.git/info/refs?service=git-upload-pack") !== 403) process.exitCode = 1;
+        })().catch(() => { process.exitCode = 1; })`],
+      });
+      const denied = await backend.worker.guest.followProcess(args[0], probe.processId, { timeoutMs: 15_000 });
+      assert.equal(denied.process.processId, probe.processId);
+      assert.equal(denied.process.exitCode, 0, "Initial checkout relay accepted a write or unrelated repository");
       verifiedPreparationFences.add(session.id);
     }
-    return startProcess(...args);
+    const started = await startProcess(...args);
+    if (session && args[0].name === axSessionSandboxName(session.id, session.gitlabUserId) &&
+        args[1].command[1] === "/opt/ci-agent/ax-codex-session-relay.mjs" && args[1].command[2] === "workspace-git") {
+      assert(!gitRelayProcesses.has(session.id), "Workspace relay was started more than once");
+      gitRelayProcesses.set(session.id, started.processId);
+    }
+    return started;
+  };
+  const followProcess = backend.worker.guest.followProcess.bind(backend.worker.guest);
+  backend.worker.guest.followProcess = async (...args: Parameters<typeof followProcess>) => {
+    const followed = await followProcess(...args);
+    for (const [sessionId, processId] of gitRelayProcesses) {
+      if (args[1] === processId && followed.process.processId === processId &&
+          followed.process.state === "PROCESS_STATE_EXITED" && followed.process.exitCode === 0) gitRelayExits.add(sessionId);
+    }
+    return followed;
   };
   backend.worker.guest.writeProcessInput = async (...args: Parameters<typeof writeProcessInput>) => {
     if (args[1] !== terminalInput?.processId || !isDeepStrictEqual(args[0], terminalInput.task)) {
@@ -534,11 +552,6 @@ export async function verifyHostedWebtty(input: {
       body: JSON.stringify({ git: Number(new URL(gitOrigin).port), model: Number(new URL(origin).port) }),
       signal: AbortSignal.timeout(5_000) });
     assert.equal(registered.status, 204);
-    const liveGit = gitTransport = await startPairedGitTransport({ host, hostGitLab: input.hostGitLab,
-      key, store, auth: userAuth, runtime });
-    const pairedRegistered = await fetch(`${input.hostGitLab}/fixture/paired-git-port`, { method: "POST",
-      body: String(liveGit.port), signal: AbortSignal.timeout(5_000) });
-    assert.equal(pairedRegistered.status, 204);
     const headers = { Origin: origin };
     const get = (url: string, cookie?: string) => fetch(new URL(url, origin), {
       redirect: "manual", headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) }, signal: AbortSignal.timeout(10_000),
@@ -651,15 +664,9 @@ export async function verifyHostedWebtty(input: {
 
     const first = attach(owner);
     const before = await resize(first, 112, 37);
-    const transportGrant = workspaceGrants.get(row.id);
-    assert(transportGrant && verifiedPreparationFences.has(row.id) && liveGit.evidence().reads > 1,
-      "Original workspace preparation did not use the read-only Git transport");
-    const wrongGrant = SESSION_GIT_CREDENTIAL_GRANT_PREFIX + transportGrant.slice(SESSION_GIT_TRANSPORT_GRANT_PREFIX.length);
-    for (const candidate of [transportGrant, wrongGrant]) {
-      const raw = await app.inject({ method: "GET", url: GIT_CREDENTIAL_PATH, headers: { authorization: `Bearer ${candidate}` } });
-      assert.equal(raw.statusCode, 401);
-    }
-    assert.equal((await requestGit(transportGrant, "synthetic/outside-session")).status, 403);
+    const initialGit = await gitEvidence();
+    assert(ownedWorkspaceGit.has(row.id) && verifiedPreparationFences.has(row.id) && initialGit.reads > 1 && initialGit.writes === 0,
+      "Original workspace preparation did not use the read-only owned Guest relay");
     const unauthorized = attach(other);
     assert.equal(await until("another developer refused", unauthorized.closeCode), 4403);
     first.close();
@@ -798,41 +805,31 @@ export async function verifyHostedWebtty(input: {
     console.log("WebTTY fixture: AX Control verified the exact running pinned credential Actor for the approved turn");
     assert.equal((await backend.worker.guest.getProcess(after.execution.task, after.processId)).processId, before.processId);
     console.log("WebTTY fixture: canonical owner note used one approved completed native turn, read-only model context and one deduplicated GitLab answer");
-    const scope = workspaceGrants.get(row.id);
-    assert(scope);
     const gitPipeSignal = AbortSignal.timeout(40_000);
-    const pipe = await startGuestGitPipe({ guest: backend.worker.guest, task: after.execution.task,
-      authorizedAdapter: new URL("http://" + host + ":" + liveGit.port), prefix: pairedGitPrefix, signal: gitPipeSignal });
-    try {
-      const proof = await backend.worker.guest.startProcess(after.execution.task, { cwd: workspacePath, timeoutMs: 30_000,
-        command: ["sh", "-ec", 'git -c protocol.version=2 -c "http.extraHeader=Authorization: Basic $PIPED_GIT_AUTH" ls-remote "$PIPED_GIT_URL" HEAD && git -c protocol.version=2 -c "http.extraHeader=Authorization: Basic $PIPED_GIT_AUTH" fetch --no-tags "$PIPED_GIT_URL" HEAD'],
-        env: { PIPED_GIT_AUTH: Buffer.from("oauth2:" + scope).toString("base64"),
-          PIPED_GIT_URL: "http://127.0.0.1:" + guestGitPort + pairedGitPrefix + "/" + source.project.pathWithNamespace + ".git" },
-      }, gitPipeSignal);
-      let listing = "";
-      const followed = await backend.worker.guest.followProcess(after.execution.task, proof.processId, {
-        signal: gitPipeSignal, timeoutMs: 30_000,
-        onOutput(kind, bytes) {
-          if (kind === "stdout") {
-            listing += bytes.toString("utf8");
-            assert(listing.length <= 4096);
-          }
-        },
-      });
-      assert(followed.process.processId === proof.processId && followed.process.exitCode === 0 &&
-        source.headSha && listing.split("\n").some(line => line === source.headSha + "\tHEAD"));
-      assert(pipe.requests() >= 3, "Stock Git did not make multiple requests through the same owned Guest stream");
-    } finally {
-      await pipe.close();
-    }
-    console.log("WebTTY fixture: stock Git ls-remote and fetch used multiple requests and closed the original Guest pipe");
+    const readsBeforeStockGit = (await gitEvidence()).reads;
+    const proof = await backend.worker.guest.startProcess(after.execution.task, { cwd: workspacePath, timeoutMs: 30_000,
+      command: ["sh", "-ec", 'git -c protocol.version=2 ls-remote origin HEAD && git -c protocol.version=2 fetch --no-tags origin HEAD'],
+    }, gitPipeSignal);
+    let listing = "";
+    const followed = await backend.worker.guest.followProcess(after.execution.task, proof.processId, {
+      signal: gitPipeSignal, timeoutMs: 30_000,
+      onOutput(kind, bytes) {
+        if (kind === "stdout") {
+          listing += bytes.toString("utf8");
+          assert(listing.length <= 4096);
+        }
+      },
+    });
+    assert(followed.process.processId === proof.processId && followed.process.exitCode === 0 &&
+      source.headSha && listing.split("\n").some(line => line === source.headSha + "\tHEAD"));
+    assert((await gitEvidence()).reads >= readsBeforeStockGit + 3, "Stock Git did not make multiple requests through the original owned Guest relay");
+    console.log("WebTTY fixture: stock Git ls-remote and fetch used the existing owned Guest relay");
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_AFTER_LIVE_READ");
-    const gitBefore = liveGit.evidence();
+    const gitBefore = await gitEvidence();
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_GIT");
     await until("stock Codex completed Git inside the original workspace", () => next.hasReply("WEBTTY_FIXTURE_GIT_SUCCESS") || undefined, 45_000);
-    assert(liveGit.evidence().reads > gitBefore.reads && liveGit.evidence().writes === gitBefore.writes + 1);
-    const gitReceipt = await fetch(`${input.hostGitLab}/fixture/paired-git-result`, { signal: AbortSignal.timeout(5_000) }).then(response => response.json());
-    assert.deepEqual(gitReceipt, { published: true });
+    const gitReceipt = await gitEvidence();
+    assert(gitReceipt.reads > gitBefore.reads && gitReceipt.writes === gitBefore.writes + 1 && gitReceipt.published);
     console.log("WebTTY fixture: original paired Workspace used scoped Git for initial checkout, stock fetch and one push");
     console.log("WebTTY fixture: native rollout contained a completed synthetic turn while the same terminal remained writable");
     expectedExit = { task: after.execution.task, processId: after.processId };
@@ -865,7 +862,7 @@ export async function verifyHostedWebtty(input: {
       });
     }
     await requireCleanup(row.id);
-    assert.equal((await requestGit(transportGrant, "synthetic/project")).status, 403);
+    assert(gitRelayExits.has(row.id), "The original Guest relay did not produce its own exit evidence");
     console.log("WebTTY fixture: separate signed-in workspace and credential Guests exited and retired");
     console.log("WebTTY fixture: authenticated task, pinned native PTY changed twice, same process on reconnect, native response and close verified");
 
@@ -1293,6 +1290,7 @@ export async function verifyHostedWebtty(input: {
   } finally {
     backend.worker.client.ensureTask = ensureTask;
     backend.worker.client.verifyRunningPinnedActor = verifyRunningActor;
+    backend.worker.guest.followProcess = followProcess;
     backend.worker.client.deleteTask = deleteTask;
     backend.worker.guest.getProcess = getProcess;
     backend.worker.guest.stopProcess = stopProcess;
@@ -1305,7 +1303,7 @@ export async function verifyHostedWebtty(input: {
       if (opened && (await store.getSession(taskId))?.status === "OPEN") await sessions.close(taskId);
     } finally {
       globalThis.fetch = fetchNetwork;
-      await Promise.all([app.close(), gitReplica.close(), gitTransport?.close()]);
+      await Promise.all([app.close(), gitReplica.close()]);
     }
   }
 }

@@ -15,6 +15,7 @@ const pairedGitPrefix = "/fixture/paired-session-git";
 const pairedHost = process.env.FIXTURE_SESSION_BRIDGE_HOST;
 const localConnection = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 let pairedPort;
+const ownedGit = { reads: 0, writes: 0 };
 const env = { PATH: process.env.PATH, HOME: root,
   GIT_AUTHOR_NAME: "Synthetic Fixture", GIT_AUTHOR_EMAIL: "synthetic@example.com",
   GIT_COMMITTER_NAME: "Synthetic Fixture", GIT_COMMITTER_EMAIL: "synthetic@example.com",
@@ -160,7 +161,7 @@ createServer(async (request, reply) => {
     if (request.method === "GET" && url.pathname === "/fixture/paired-git-result") {
       let published = false;
       try { published = git(bare, "rev-parse", "refs/heads/paired-session-git-proof") === head; } catch { /* No published ref yet. */ }
-      return oauthJson(reply, 200, { published });
+      return oauthJson(reply, 200, { ...ownedGit, published });
     }
     const noteRoute = /^\/api\/v4\/projects\/123\/merge_requests\/([12])\/notes(?:\/([1-9]\d*))?$/.exec(url.pathname);
     if (noteRoute && request.method === "GET" && noteRoute[2]) {
@@ -293,10 +294,12 @@ createServer(async (request, reply) => {
     (info && url.searchParams.get("service") === "git-receive-pack" ||
       request.method === "POST" && url.pathname === `${route}/git-receive-pack`);
   if (!uploadPack && !receivePack) return reply.writeHead(404).end();
-  if (request.headers["x-fixture-owned-git"] === "paired") {
-    const owner = request.headers.authorization === `Basic ${Buffer.from("oauth2:fixture-oauth-owner").toString("base64")}`;
-    const other = request.headers.authorization === `Basic ${Buffer.from("oauth2:fixture-oauth-other").toString("base64")}`;
-    if (!pairedPort || !localConnection.has(request.socket.remoteAddress) || !(owner || other) || (receivePack && !owner)) return reply.writeHead(403).end();
+  const owner = request.headers.authorization === `Basic ${Buffer.from("oauth2:fixture-oauth-owner").toString("base64")}`;
+  const other = request.headers.authorization === `Basic ${Buffer.from("oauth2:fixture-oauth-other").toString("base64")}`;
+  if (process.env.FIXTURE_NATIVE_WEBTTY === "1" && localConnection.has(request.socket.remoteAddress) && (owner || other)) {
+    if (receivePack && !owner) return reply.writeHead(403).end();
+    if (uploadPack) ownedGit.reads++;
+    if (receivePack && request.method === "POST") ownedGit.writes++;
   } else {
     const proof = latestOwnerAccess && !accessRevoked &&
       request.headers.authorization === `Basic ${Buffer.from(`oauth2:${latestOwnerAccess}`).toString("base64")}`;

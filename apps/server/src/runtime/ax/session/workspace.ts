@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import type { SecretRedactor, Task } from "@ci-agent/shared";
-import { validateAxWorkerOptIn, type AxClient } from "@ci-agent/runner/src/ax/client.ts";
+import { validateAxWorkerOptIn, type AxClient, type AxTask } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { uploadAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import { runAxExecution } from "../execution/checkpoint.ts";
@@ -13,7 +13,7 @@ import type { TaskQueueStore } from "../../../store.ts";
 import type { AxStagedSourceHistory } from "./types.ts";
 
 export type AxSessionWorkspacePhase = "native_ensure" | "native_ready" | "guest_init" |
-  "workspace_upload" | "workspace_run" | "workspace_receipt";
+  "workspace_upload" | "workspace_run" | "workspace_receipt" | "workspace_git";
 
 /** Prepare a private Session workspace without changing Task status/claim/execution.
  * The returned owner is handed directly to agent startup; it remains fenced
@@ -38,6 +38,8 @@ export async function prepareAxSessionWorkspace(input: {
   timeoutMs: number;
   signal?: AbortSignal;
   measure?: <T>(phase: AxSessionWorkspacePhase, operation: () => T | Promise<T>) => Promise<T>;
+  beforeWorkspaceStage?: (claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    placement: AxTask, signal: AbortSignal) => Promise<void>;
   beforeEnsure?: (runOwner: string, signal: AbortSignal, sourceCleanupHash?: string) => Promise<AxStagedSourceHistory | undefined>;
 }) {
   const measure: NonNullable<typeof input.measure> = input.measure ?? (async (_phase, operation) => operation());
@@ -114,12 +116,19 @@ export async function prepareAxSessionWorkspace(input: {
       return native!;
     });
     await assertOwner();
-    await measure("native_ready", async () => {
+    const placement = await measure("native_ready", async () => {
       if (native.status?.phase === "Suspended") await input.client.resumeTask(ref, { timeoutMs: input.timeoutMs, signal });
       const ready = await input.client.waitForReady(ref, { timeoutMs: input.timeoutMs, signal });
       assertAxSessionSandbox(ready, state, input);
+      return ready;
     });
     await assertOwner();
+    if (input.beforeWorkspaceStage) {
+      // A lost host relay cannot be reattached to an existing sealed stage.
+      if (!upload) throw new Error("AX Session lost its owned Workspace Git relay");
+      await measure("workspace_git", () => input.beforeWorkspaceStage!(claim, placement, signal));
+      await assertOwner();
+    }
     if (upload) {
       // Guest WriteFile may create broad parent directories. Initialize and
       // check them before sending credentials, while the durable Session claim
