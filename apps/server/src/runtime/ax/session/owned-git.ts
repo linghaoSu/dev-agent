@@ -27,6 +27,7 @@ function parseRequest(line: string, repositories: readonly string[]) {
           const header = headers?.[name];
           if (typeof header === "string") safeHeaders[name] = header;
         }
+        if (headers?.["content-encoding"] === "gzip") safeHeaders["content-encoding"] = "gzip";
         return { path: path as string, method: method as string, headers: safeHeaders,
           write: service === "git-receive-pack", contentType: `application/x-${service}-${discovery ? "advertisement" : "result"}` };
       }
@@ -58,7 +59,7 @@ export async function startAxOwnedGit(input: {
   const opening = AbortSignal.any([startupSignal, AbortSignal.timeout(10_000)]);
   const process = await guest.startProcess(task, { command: ["node", "/opt/ci-agent/ax-codex-session-relay.mjs", "workspace-git", String(PORT)],
     cwd: "/workspace", stdin: true, timeoutMs }, opening);
-  type Exchange = { request: ClientRequest; response: Promise<IncomingMessage>; contentType: string };
+  type Exchange = { request: ClientRequest; response: Promise<IncomingMessage>; contentType: string; writeFailed?: boolean };
   let exchange: Exchange | null | undefined;
   let pending = "";
   let ready = false;
@@ -96,20 +97,31 @@ export async function startAxOwnedGit(input: {
           const encoded = line.slice(5);
           const data = Buffer.from(encoded, "base64");
           if (!data.length || data.length > FRAME_BYTES || data.toString("base64") !== encoded) throw new Error("Invalid AX Git request data");
-          const outbound = exchange?.request;
-          if (outbound) await new Promise<void>((resolve, reject) => outbound.write(data, error => error ? reject(error) : resolve()));
+          if (exchange && !exchange.writeFailed) {
+            const outbound = exchange.request;
+            exchange.writeFailed = !await new Promise<boolean>(resolve => outbound.write(data, error => resolve(!error)));
+            if (exchange.writeFailed) outbound.destroy();
+          }
         } else if (exchange !== undefined && line === "end") {
+          let completion = "end";
           if (!exchange) {
             await send('response {"status":403}');
           } else {
-            exchange.request.end();
-            const reply = await exchange.response;
-            if (reply.statusCode !== 200 || reply.headers["content-type"] !== exchange.contentType) {
-              reply.destroy();
+            if (!exchange.writeFailed) exchange.request.end();
+            const reply = exchange.writeFailed ? undefined : await exchange.response.catch(() => undefined);
+            if (!reply || reply.statusCode !== 200 || reply.headers["content-type"] !== exchange.contentType) {
+              reply?.destroy();
               await send('response {"status":502}');
             } else {
               await send("response " + JSON.stringify({ status: 200, contentType: exchange.contentType }));
-              for await (const body of reply) {
+              const chunks = reply[Symbol.asyncIterator]();
+              for (;;) {
+                const chunk = await chunks.next().catch(() => undefined);
+                if (!chunk || chunk.done) {
+                  if (!chunk || !reply.complete) completion = "abort";
+                  break;
+                }
+                const body = chunk.value;
                 for (let offset = 0; offset < body.length; offset += FRAME_BYTES) {
                   await send("data " + body.subarray(offset, offset + FRAME_BYTES).toString("base64"));
                 }
@@ -117,7 +129,7 @@ export async function startAxOwnedGit(input: {
             }
           }
           exchange = undefined;
-          await send("end");
+          await send(completion);
         } else {
           throw new Error("Unexpected AX Git request frame");
         }
