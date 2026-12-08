@@ -625,7 +625,7 @@ export class DockerAgentRunner implements AgentRunner {
       const name = "credential-webtty-" + randomBytes(16).toString("hex");
       return this.startReservedInteractive(
         this.buildDockerArgs(options, "interactive", startupMarker, undefined, false, true, name),
-        options.reserveDisposableCredential, name, startupMarker, options.abortSignal, ownedPeer,
+        options.reserveDisposableCredential, name, startupMarker, options.abortSignal, ownedPeer, options.captureDockerCodexAccess,
       );
     }
     const invocation = options.containerName
@@ -660,6 +660,7 @@ export class DockerAgentRunner implements AgentRunner {
   private async startReservedInteractive(
     invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
     name: string, startupMarker?: string, signal?: AbortSignal, ownedPeer = false,
+    captureAccess?: InteractiveSessionOptions["captureDockerCodexAccess"],
   ): Promise<InteractiveProcess> {
     const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal);
     let retirement: Promise<void> | undefined;
@@ -668,10 +669,13 @@ export class DockerAgentRunner implements AgentRunner {
       if (ownedPeer && (!(await prepared.ownsBoundSession?.()) || await disposableDockerEngineId() !== prepared.engineId)) {
         throw new Error("Disposable Docker terminal ownership changed before start");
       }
+      let snapshot = ownedPeer ? await captureAccess?.().catch(() => undefined) : undefined;
+      if (snapshot && !await prepared.ownsBoundSession?.()) throw new Error("Disposable Docker terminal ownership changed before start");
       signal?.throwIfAborted();
       const child = spawnDocker({ args: ["start", "--attach", "--interactive", prepared.containerId] }, "pipe");
       const process = Object.assign(new InteractiveProcess(child, retire, startupMarker, ownedPeer), { confirmCredentialStopped: retire });
       if (!ownedPeer) return process;
+      process.once("close", () => { snapshot = undefined; });
       const currentOwner = async () => {
         if (retirement || await disposableDockerEngineId() !== prepared.engineId) return false;
         const live = await new DockerCliContainerClient().inspectContainer(prepared.containerId);
@@ -683,7 +687,11 @@ export class DockerAgentRunner implements AgentRunner {
         if (!turn) return;
         const { threadId, turnId: selectedId, items } = turn;
         const saveConfirmation = prepared.confirmBoundSessionTurn;
-        return { ...turn, ...(saveConfirmation ? { async confirm(approvalId: string, digest: string) {
+        const { imageId, containerId, engineId } = prepared;
+        return { ...turn, binding: { imageId, containerId, engineId, attemptId: name },
+          ...(snapshot ? { async borrowOAuth() {
+            return turn.isCurrent() && await currentOwner() && turn.isCurrent() ? snapshot : undefined;
+          } } : {}), ...(saveConfirmation ? { async confirm(approvalId: string, digest: string) {
           if (!turn.isCurrent() || !await currentOwner() || !turn.isCurrent()) return false;
           return await saveConfirmation({ threadId, turnId: selectedId, items, approvalId, digest }) && turn.isCurrent();
         } } : {}) };

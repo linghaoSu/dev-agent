@@ -12,6 +12,7 @@ export interface RunnerVolumeMount {
 export interface InteractiveSessionOptions {
   nativeTerminal?: boolean;
   ownedNativeCodexPeer?: true;
+  captureDockerCodexAccess?: () => Promise<DockerCodexAccessSnapshot | undefined>;
   reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
   retainedCredentialContainerId?: string;
   abortSignal?: AbortSignal;
@@ -105,6 +106,11 @@ export interface DockerNativeCodexTurn {
 }
 
 /** Interactive IO contract shared by local and remote process transports. */
+export interface DockerCodexAccessSnapshot {
+  authJson: string;
+  secrets: readonly string[];
+}
+
 export interface OwnedDockerTurnConfirmation extends DockerNativeCodexTurn {
   approvalId: string;
   digest: string;
@@ -134,6 +140,8 @@ export interface InteractiveProcessHandle extends EventEmitter {
     preview: CodexCompletedTurn;
     isCurrent(): boolean;
     confirm?(approvalId: string, digest: string): Promise<boolean>;
+    binding: DisposableDockerIdentity & { attemptId: string; engineId: string };
+    borrowOAuth?(): Promise<DockerCodexAccessSnapshot | undefined>;
   }) | undefined>;
 }
 
