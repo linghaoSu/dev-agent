@@ -1,9 +1,9 @@
 diff --git a/internal/controller/generated_template_observation.go b/internal/controller/generated_template_observation.go
 new file mode 100644
-index 0000000..b13b003
+index 0000000..c3929dd
 --- /dev/null
 +++ b/internal/controller/generated_template_observation.go
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,89 @@
 +package controller
 +
 +import (
@@ -82,16 +82,23 @@ index 0000000..b13b003
 +}
 +
 +func matchesGeneratedWorkspaceTemplate(template, expected *ateapipb.ActorTemplate) bool {
-+	return len(template.GetContainers()) == 1 && proto.Equal(template.GetContainers()[0], expected.GetContainers()[0]) &&
++	if len(template.GetContainers()) != 1 {
++		return false
++	}
++	// Substrate's CreateActorTemplate persists its 30-second readiness default
++	// even when the generated launch left the deadline unset.
++	container := proto.CloneOf(expected.GetContainers()[0])
++	container.Readyz.TimeoutSeconds = 30
++	return proto.Equal(template.GetContainers()[0], container) &&
 +		len(template.GetVolumes()) == 1 && proto.Equal(template.GetVolumes()[0], expected.GetVolumes()[0]) &&
 +		proto.Equal(template.GetSandboxConfig(), expected.GetSandboxConfig())
 +}
 diff --git a/internal/controller/generated_template_observation_test.go b/internal/controller/generated_template_observation_test.go
 new file mode 100644
-index 0000000..ed169b6
+index 0000000..be5f2ca
 --- /dev/null
 +++ b/internal/controller/generated_template_observation_test.go
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,34 @@
 +package controller
 +
 +import (
@@ -105,6 +112,7 @@ index 0000000..ed169b6
 +func TestGeneratedWorkspaceTemplateRefusesAmbientEnvironmentAndMounts(t *testing.T) {
 +	expected := substrate.BuildActorTemplate("fixture", "workspace", "fixture-runner", map[string]string{"AX_TASK_YAML": "fixture"}, nil, "")
 +	template := proto.CloneOf(expected)
++	template.GetContainers()[0].Readyz.TimeoutSeconds = 30
 +	if !matchesGeneratedWorkspaceTemplate(template, expected) {
 +		t.Fatal("the original generated template must match")
 +	}
@@ -114,9 +122,15 @@ index 0000000..ed169b6
 +		t.Fatal("a generated workspace template with ambient auth must be refused")
 +	}
 +	template = proto.CloneOf(expected)
++	template.GetContainers()[0].Readyz.TimeoutSeconds = 30
 +	template.GetVolumes()[0].Name = "other-mount"
 +	if matchesGeneratedWorkspaceTemplate(template, expected) {
 +		t.Fatal("a changed workspace volume must be refused")
++	}
++	template = proto.CloneOf(expected)
++	template.GetContainers()[0].Readyz.TimeoutSeconds = 31
++	if matchesGeneratedWorkspaceTemplate(template, expected) {
++		t.Fatal("an overridden readiness deadline must be refused")
 +	}
 +}
 diff --git a/internal/controller/reconciler.go b/internal/controller/reconciler.go

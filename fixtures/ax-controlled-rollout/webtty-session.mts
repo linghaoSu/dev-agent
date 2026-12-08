@@ -473,11 +473,15 @@ export async function verifyHostedWebtty(input: {
     const proof = { db, client: backend.worker.client, owner: {
       taskId, sessionId: row.id, gitlabUserId: row.gitlabUserId, runOwner: savedOwner.runOwner,
     } };
-    const descriptor = await observeOwnedAxSessionWorkspaceTemplate(proof);
-    assert(descriptor && descriptor.atespace === before.execution.task.atespace && descriptor.name !== before.execution.task.name);
-    await assert.rejects(observeOwnedAxSessionWorkspaceTemplate({ ...proof, owner: { ...proof.owner, gitlabUserId: 2 } }));
+    assert(readAxSessionCheckpoint(savedOwner.checkpointJson).sandboxTaskGeneration, "WebTTY did not save the original Workspace Task generation");
     const native = await backend.worker.client.getTask(before.execution.task);
     assert(native?.status?.id);
+    const projected = await backend.worker.client.observeGeneratedWorkspaceTemplate(native);
+    assert(projected, "AX Control did not prove the generated Workspace template");
+    const descriptor = await observeOwnedAxSessionWorkspaceTemplate(proof);
+    assert(descriptor && descriptor.atespace === before.execution.task.atespace && descriptor.name !== before.execution.task.name);
+    assert.deepEqual(descriptor, projected);
+    await assert.rejects(observeOwnedAxSessionWorkspaceTemplate({ ...proof, owner: { ...proof.owner, gitlabUserId: 2 } }));
     assert.equal(await observeOwnedAxSessionWorkspaceTemplate({ ...proof, client: {
       getTask: async () => ({ ...native, status: { ...native.status, id: "same-name-replacement" } }),
       observeGeneratedWorkspaceTemplate: async () => { throw new Error("A replacement Workspace reached Control projection"); },
