@@ -26,7 +26,9 @@ const diagnosticToolNames = new Set(["apply_patch", "exec_command", "write_stdin
   "list_mcp_resource_templates", "read_mcp_resource"]);
 
 export async function startFixtureCodexOAuthWire(root: string, codexHome: string,
-  turns?: ReadonlyArray<{ prompt: string; answer: string }>, borrowedReply?: { prompt: string; answer: string }) {
+  turns?: ReadonlyArray<{ prompt: string; answer: string }>, borrowedReply?: {
+    prompt: string; answer: string; beforeReply?: () => Promise<void>; sourceAlreadyCurrent?: boolean;
+  }) {
   const ca = join(root, "codex-oauth-ca.pem");
   const caKey = join(root, "codex-oauth-ca.key");
   const key = join(root, "codex-oauth-wire.key");
@@ -41,7 +43,8 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
     "-extfile", extensions, "-out", cert);
   const authFile = join(codexHome, "auth.json");
   await writeFile(authFile, JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, last_refresh: new Date().toISOString(),
-    tokens: { id_token: idToken, access_token: originalAccess, refresh_token: originalRefresh, account_id: account },
+    tokens: { id_token: idToken, account_id: account, access_token: borrowedReply?.sourceAlreadyCurrent ? refreshedAccess : originalAccess,
+      refresh_token: borrowedReply?.sourceAlreadyCurrent ? refreshedRefresh : originalRefresh },
   }), { mode: 0o600 });
 
   const counts = { dials: 0, accountChecks: 0, refreshes: 0, responses: 0, titleResponses: 0, borrowedReplies: 0, borrowedRefusals: 0 };
@@ -100,6 +103,7 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
             return reply.writeHead(422).end();
           }
           counts.borrowedReplies++;
+          await borrowedReply.beforeReply?.();
           answer = borrowedReply.answer;
         } else if (format?.type === "json_schema" && format.name === "codex_output_schema" &&
             isDeepStrictEqual(format.schema, threadTitleSchema)) {

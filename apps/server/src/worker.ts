@@ -913,6 +913,11 @@ export class Worker {
       this.workspaceWaits.forget(taskId);
       return undefined;
     }
+    const dockerQuestion = readDockerLiveQuestionPin(task);
+    if (dockerQuestion && (this.preparation.ax || !this.preparation.dockerLiveQuestion)) {
+      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
+      return undefined;
+    }
     const privateQuestion = task.privateReviewQuestion === true;
     if (privateQuestion && savedRunnerRoute(task) === "docker") {
       if (task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command &&
@@ -986,7 +991,7 @@ export class Worker {
         return undefined;
       }
     }
-    if (task.status === "PENDING" && !privateQuestion) {
+    if (task.status === "PENDING" && !privateQuestion && !dockerQuestion) {
       // H4: a registered agent task handler's precheck (PENDING only; the review view's stand-down since M8d-3).
       if (agentHandler && !(await applyTaskPrecheck(agentHandler, task, { store: this.store, ports: this.preparation.taskHandlers!.ports }))) {
         return undefined;
@@ -2999,8 +3004,8 @@ export class Worker {
     }, task);
     const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner, admitted.ax);
     try {
-      if (!admitted.ax && runningTask.trigger === "SESSION_ASK" && runningTask.command?.kind === "ask" &&
-          runningTask.command.message.startsWith("approved-terminal-turn=")) {
+      if (readDockerLiveQuestionPin(runningTask) || (!admitted.ax && runningTask.trigger === "SESSION_ASK" && runningTask.command?.kind === "ask" &&
+          runningTask.command.message.startsWith("approved-terminal-turn="))) {
         state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
           runningTask.id, runOwner, runnerAbortController, () => undefined, undefined, true);
         await this.runDockerLiveQuestion(runningTask, runOwner, runnerAbortController.signal);
@@ -6244,7 +6249,7 @@ export class Worker {
     if (!pin || !this.reporter || !await authorized() ||
         (isReportSuccessStatus(task.status) && readDockerLiveQuestionExecution(task)?.phase !== "answered")) throw refuse();
     const target = task.statusNoteId ? task : await ensurePublicQuestionStatusNote(task, this.store, this.reporter, signal);
-    if (!task.statusNoteId && !await authorized()) throw refuse();
+    if (!target.statusNoteId || (!task.statusNoteId && !await authorized())) throw refuse();
     const current = await this.store.getTask(task.id);
     signal.throwIfAborted();
     if (!current || current.status !== task.status || current.reportStatus !== "SENDING" || current.nextReportAt !== task.nextReportAt ||
@@ -8165,7 +8170,7 @@ export class Worker {
       return "newer pending merge request head was observed";
     }
     if (
-      !isAxMergeRequestAsk(task) &&
+      !isAxMergeRequestAsk(task) && !readDockerLiveQuestionPin(task) &&
       reportableHeadSha &&
       lifecycle.activeHeadSha &&
       lifecycle.activeTaskId !== task.id &&

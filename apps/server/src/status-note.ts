@@ -1,6 +1,7 @@
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import { axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
+import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { classifyGitLabReportError, nextReportDelayMs, type GitLabReporter } from "./reporter.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 import type { TaskStore, UpdateTaskPatch } from "./store.ts";
@@ -135,17 +136,22 @@ export function scheduleClaimedQueuedStatusNote(
   trackAxStatusNoteBackgroundWork(store, claimedTask?.id, createClaimedQueuedStatusNote(claimedTask, store, statusReporter).then(() => undefined));
 }
 
+function isBoundPublicQuestion(task: Task): boolean {
+  return Boolean(readDockerLiveQuestionPin(task) || (isAxMergeRequestAsk(task) && axPublicMrQuestionFromTask(task)));
+}
+
 export async function ensurePublicQuestionStatusNote(
   task: Task,
   store: TaskStore,
   statusReporter: StatusReporter,
   signal?: AbortSignal,
 ): Promise<Task> {
-  if (!isAxMergeRequestAsk(task) || !axPublicMrQuestionFromTask(task) || task.statusNoteId) return task;
+  if (!isBoundPublicQuestion(task) || task.statusNoteId) return task;
+  const unconfirmed = () => new Error(`${readDockerLiveQuestionPin(task) ? "Docker" : "AX"} question status note was not confirmed`);
   // FAILED includes legacy and ambiguous writes. Retrying those could create
   // a second note even if no response or note ID reached the server.
   if (task.statusNoteState !== undefined && task.statusNoteState !== "RETRYABLE") {
-    throw new Error("AX question status note was not confirmed");
+    throw unconfirmed();
   }
   signal?.throwIfAborted();
   if (task.reportStatus !== "SENDING" || !task.nextReportAt) throw new StatusNoteCreationInProgressError();
@@ -154,7 +160,7 @@ export async function ensurePublicQuestionStatusNote(
   });
   if (!claimed) throw new StatusNoteCreationInProgressError();
   const created = await trackAxStatusNoteWork(store, task.id, createClaimedQueuedStatusNote(claimed, store, statusReporter, true, signal));
-  if (!created?.statusNoteId) throw new Error("AX question status note was not confirmed");
+  if (!created?.statusNoteId) throw unconfirmed();
   return created;
 }
 
@@ -263,7 +269,7 @@ async function createClaimedQueuedStatusNote(
   try {
     const latestTask = await store.getTask(claimedTask.id);
     if (!latestTask || latestTask.statusNoteState !== "CREATING" || latestTask.statusNoteId) return;
-    const publicQuestion = isAxMergeRequestAsk(latestTask) && Boolean(axPublicMrQuestionFromTask(latestTask));
+    const publicQuestion = isBoundPublicQuestion(latestTask);
     const eligible = reportingPublicQuestion
       ? publicQuestion && isReportableStatus(latestTask.status)
       : publicQuestion && isReportSuccessStatus(latestTask.status) || latestTask.status === "PENDING" || latestTask.status === "RUNNING";
