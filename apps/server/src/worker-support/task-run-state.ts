@@ -92,6 +92,7 @@ export interface TaskRunMutableState {
   releaseWorkspace: (() => void) | undefined;
   closeRetainedCredential?: () => Promise<void>;
   dockerRetainedWorkspaceStopped?: true;
+  dockerWorkspaceExitProof?: "confirmed" | "unconfirmed";
   releaseDockerMrWorkspace?: () => Promise<void>;
   releaseMergeRequest: (() => void) | undefined;
   /** §17.2: the review view's own snapshot, removed in the finally. */

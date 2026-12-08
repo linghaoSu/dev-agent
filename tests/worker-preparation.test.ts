@@ -18,7 +18,7 @@ import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { enforceCredentialId, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
 import type { WorkspaceChangeSummary } from "../apps/server/src/workspace-changes.ts";
-import type { DockerAgentRunner, ExecutePromptOptions, RunnerEvents } from "../packages/runner/src/index.ts";
+import { DockerAgentRunner, type ExecutePromptOptions, type RunnerEvents } from "../packages/runner/src/index.ts";
 import {
   ensurePersistentContainerWithClient,
   type DockerContainerClient,
@@ -4797,6 +4797,53 @@ describe("worker-owned task preparation", () => {
     expect(release).toHaveBeenCalledTimes(confirmed ? 1 : 0);
     expect((await store.getTask(task.id))?.status).toBe("CANCELLED");
   });
+
+  it.each(["lost stream", "still running", "confirmed exit"] as const)(
+    "releases an ordinary retained Docker workspace only after exact Engine exit (%s)", async scenario => {
+      const containerId = "a".repeat(64);
+      const imageId = `sha256:${"b".repeat(64)}`;
+      const execId = "c".repeat(64);
+      let command: readonly string[] = [];
+      let dispatched = false;
+      const runAttachedOutput = vi.fn(async () => {
+        dispatched = true;
+        if (scenario === "lost stream") throw new Error("Fixture Engine output disconnected");
+      });
+      const inspectExec = vi.fn(async () => ({ ID: execId, ContainerID: containerId,
+        ProcessConfig: { entrypoint: command[0]!, arguments: command.slice(1) },
+        Running: dispatched && scenario !== "confirmed exit", ExitCode: 23 }));
+      const publishReceipt = vi.fn();
+      const runner = new DockerAgentRunner(undefined, {
+        async inspectContainer() { return { Id: containerId, Image: imageId, State: { Running: true } }; },
+        async createAttachedExec(_id, argv) { command = argv; return execId; },
+        inspectExec, runAttachedOutput,
+      }, publishReceipt);
+      vi.spyOn(runner, "containerLaunch").mockResolvedValue({ image: "runner:latest", imageId, containerId, running: true });
+      vi.spyOn(runner, "ensurePersistentContainer").mockResolvedValue("ci-agent-mr-123-45");
+      vi.spyOn(runner, "checkAuth").mockResolvedValue(0);
+      const store = new InMemoryStore();
+      const record = vi.spyOn(store, "recordDockerRetainedExecution");
+      const task = await store.createTask(createReviewInput({ agent: "claude" }));
+      const release = vi.fn(async () => undefined);
+      const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
+        ownDockerMrWorkspace: async () => release,
+        workspaceProvider: {
+          prepareMergeRequest: vi.fn(async () => ({ workspacePath: "/tmp/ci-agent/123-mr-45", headSha: "sha-1" })),
+          prepareIssue: vi.fn(), ...createNoopIssuePolicyHooks(),
+        },
+      });
+
+      await worker.processTask(task.id);
+
+      expect(runAttachedOutput).toHaveBeenCalledOnce();
+      expect(inspectExec).toHaveBeenCalledTimes(scenario === "lost stream" ? 1 : 2);
+      expect(record).toHaveBeenCalledOnce();
+      expect(record.mock.calls[0]?.[0]).not.toHaveProperty("execId");
+      expect(publishReceipt).not.toHaveBeenCalled();
+      expect((await store.getTask(task.id))?.status).toBe("FAILED");
+      expect(release).toHaveBeenCalledTimes(scenario === "confirmed exit" ? 1 : 0);
+    },
+  );
 
   it("does not write failure when an MR lifecycle closes at the guarded failure transition", async () => {
     const store = new InMemoryStore();

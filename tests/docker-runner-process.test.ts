@@ -976,6 +976,19 @@ describe("DockerAgentRunner parallel executions of one task (review-view-design 
   };
   const events = () => ({ onStdout: vi.fn(), onStderr: vi.fn() });
 
+  it("returns the ordinary Docker CLI result without treating it as workspace exit proof", async () => {
+    const child = createChildProcess();
+    spawnMock.mockReturnValueOnce(child);
+    const proof = vi.fn();
+    const runner = new DockerAgentRunner();
+    const result = runner.executePromptInContainer({ ...base, agent: "claude", containerName: "ci-agent-mr-123-45",
+      onWorkspaceExitProof: proof }, events());
+    child.emit("close", 1);
+    await expect(result).resolves.toBe(1);
+    expect(proof).toHaveBeenCalledOnce();
+    expect(proof).toHaveBeenCalledWith("unconfirmed");
+  });
+
   it("keys each retained-container execution's pid file by its execution id, and cancelTask stops them all", async () => {
     const first = createChildProcess();
     const second = createChildProcess();

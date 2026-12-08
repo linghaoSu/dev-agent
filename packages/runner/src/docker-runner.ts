@@ -834,14 +834,17 @@ export class DockerAgentRunner implements AgentRunner {
         throw new Error("Retained Docker launch identity could not be recorded");
       }
       const identity = { containerId: inspected.containerId, imageId: inspected.imageId };
-      if (options.bindEngineExec && this.retainedEngine &&
-          (!this.observeBoundRetainedExec?.requiresOriginalRedactor || options.receiptRedactor)) {
-        return this.executeBoundRetainedExec(this.retainedEngine, options, events, identity, command);
+      const captureReceipt = Boolean(options.bindEngineExec &&
+        (!this.observeBoundRetainedExec?.requiresOriginalRedactor || options.receiptRedactor));
+      if (this.retainedEngine && (captureReceipt || options.onWorkspaceExitProof)) {
+        return this.executeBoundRetainedExec(this.retainedEngine, options, events, identity, command, captureReceipt);
       }
       if (!await options.beforeRetainedDispatch(identity)) throw new Error("Retained Docker launch identity could not be recorded");
       container = inspected.containerId;
     }
     const child = spawnDocker(buildDockerExecArgs({ containerName: container, env: options.env, command }), "pipe");
+    // A local CLI exit cannot certify the original Engine Exec stopped.
+    options.onWorkspaceExitProof?.("unconfirmed");
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -1032,6 +1035,7 @@ export class DockerAgentRunner implements AgentRunner {
     events: RunnerEvents,
     identity: { containerId: string; imageId: string },
     command: string[],
+    captureReceipt: boolean,
   ): Promise<number> {
     const { containerId, imageId } = identity;
     const container = await engine.inspectContainer(containerId);
@@ -1041,7 +1045,7 @@ export class DockerAgentRunner implements AgentRunner {
     options.abortSignal?.throwIfAborted();
     const env = dockerEnvEntries(options.env, undefined).map(([name, value]) => `${name}=${value}`);
     let unregister: (() => void) | undefined;
-    let uncertainExecution = true;
+    let uncertainExecution = captureReceipt;
     try {
       // A lost create response does not prove absence. From this point through
       // receipt publication, leave the original retained execution unconfirmed.
@@ -1059,10 +1063,10 @@ export class DockerAgentRunner implements AgentRunner {
       if ((await inspect()).Running) throw new RetainedDockerExecUnconfirmedError();
       // An exact non-running Exec has no output to recover before Start.
       uncertainExecution = false;
-      if (!await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
+      if (!await options.beforeRetainedDispatch?.({ ...identity, ...(captureReceipt ? { engine: { execId, commandHash: hash } } : {}) })) {
         throw new Error("Retained Docker execution dispatch was not authorized");
       }
-      const redaction = options.receiptRedaction;
+      const redaction = captureReceipt ? options.receiptRedaction : undefined;
       const capture = redaction && await this.captureBoundRetainedExec?.available() ? this.captureBoundRetainedExec : undefined;
       const stream = new AbortController();
       unregister = this.registerExecution(options.taskId, { cancel: () => {
@@ -1079,9 +1083,10 @@ export class DockerAgentRunner implements AgentRunner {
         const exitCode = await capture.run({ identity: bound, prompt: options.prompt, redaction, signal: stream.signal, events });
         const result = await inspect();
         if (result.Running || result.ExitCode !== exitCode) throw new RetainedDockerExecUnconfirmedError();
+        options.onWorkspaceExitProof?.("confirmed");
         return exitCode;
       }
-      const observer = this.observeBoundRetainedExec?.(bound, options.receiptRedactor);
+      const observer = captureReceipt ? this.observeBoundRetainedExec?.(bound, options.receiptRedactor) : undefined;
       uncertainExecution = true;
       await engine.runAttachedOutput(execId, { stdin: options.prompt, signal: stream.signal }, (source, data) => {
         observer?.observe(source, data);
@@ -1096,10 +1101,12 @@ export class DockerAgentRunner implements AgentRunner {
         stream.signal.throwIfAborted();
         await observer.complete(result.ExitCode);
       }
+      options.onWorkspaceExitProof?.("confirmed");
       return result.ExitCode;
     } catch (error) {
       if (!uncertainExecution) throw error;
-      throw new RetainedDockerExecUnconfirmedError();
+      options.onWorkspaceExitProof?.("unconfirmed");
+      throw captureReceipt ? new RetainedDockerExecUnconfirmedError() : new Error("Docker workspace execution exit could not be verified");
     } finally { unregister?.(); }
   }
 

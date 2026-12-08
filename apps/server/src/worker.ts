@@ -2135,6 +2135,11 @@ export class Worker {
             issuedToken && options.env?.OPENAI_API_KEY === issuedToken ? state.persistRedactor : undefined;
           return this.dockerTaskRuntime.startTask({ task: launchTask, runOwner, options, events, retained: {
             containerName, bindEngineExec: coldReview,
+            ...(state.releaseDockerMrWorkspace && !state.closeRetainedCredential ? {
+              onWorkspaceExitProof: (proof: "confirmed" | "unconfirmed") => {
+                if (state.dockerWorkspaceExitProof !== "unconfirmed") state.dockerWorkspaceExitProof = proof;
+              },
+            } : {}),
             ...(receiptRedactor ? {
               receiptRedactor,
               receiptRedaction: {
@@ -3071,8 +3076,10 @@ export class Worker {
     } finally {
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
-      if (!state.dockerRetainedWorkspaceStopped && (workspaceExecutionUnconfirmed ||
-          (workspaceExecutionStarted && runnerAbortController.signal.aborted))) state.releaseDockerMrWorkspace = undefined;
+      if (!state.dockerRetainedWorkspaceStopped && (state.dockerWorkspaceExitProof === "unconfirmed" || workspaceExecutionUnconfirmed ||
+          (workspaceExecutionStarted && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"))) {
+        state.releaseDockerMrWorkspace = undefined;
+      }
       if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId, runOwner).catch(() => undefined);
       }

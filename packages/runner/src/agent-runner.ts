@@ -261,6 +261,8 @@ export interface PersistentContainerOptions {
 export interface RetainedContainerExecution {
   containerName: string;
   bindEngineExec?: boolean;
+  /** Request exact Engine exit inspection before releasing a shared workspace. */
+  onWorkspaceExitProof?: (proof: "confirmed" | "unconfirmed") => void;
   /** Original owner's redactor for the complete private receipt. */
   receiptRedactor?: { redact(text: string): string };
   receiptRedaction?: { secrets: string[]; patterns: boolean };
