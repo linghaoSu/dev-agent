@@ -11,6 +11,11 @@ const repositories = join(root, "repositories");
 const projectPath = "synthetic/project";
 const origin = "http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080";
 const route = `/${projectPath}.git`;
+const pairedGitPrefix = "/fixture/paired-session-git";
+const pairedHost = process.env.FIXTURE_SESSION_BRIDGE_HOST;
+const localConnection = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+let pairedPort;
+const ownedGit = { reads: 0, writes: 0 };
 const env = { PATH: process.env.PATH, HOME: root,
   GIT_AUTHOR_NAME: "Synthetic Fixture", GIT_AUTHOR_EMAIL: "synthetic@example.com",
   GIT_COMMITTER_NAME: "Synthetic Fixture", GIT_COMMITTER_EMAIL: "synthetic@example.com",
@@ -30,18 +35,21 @@ git(working, "commit", "-m", "Synthetic change");
 const head = git(working, "rev-parse", "HEAD");
 const bare = join(repositories, route.slice(1));
 git(working, "clone", "--bare", working, bare);
+if (pairedHost) git(bare, "config", "http.receivepack", "true");
 git(bare, "update-ref", "refs/merge-requests/1/head", head);
 git(bare, "update-ref", "refs/merge-requests/2/head", head);
+git(bare, "update-ref", "refs/merge-requests/3/head", head);
 if (process.env.FIXTURE_NATIVE_WEBTTY === "1") git(bare, "config", "http.receivepack", "true");
 const file = "example.ts";
 const diff = git(working, "diff", base, head, "--", file);
 const project = { id: 123, name: basename(projectPath), path_with_namespace: projectPath, web_url: `${origin}/${projectPath}`,
   http_url_to_repo: `${origin}${route}`, default_branch: "main" };
-const mr = { iid: 1, project_id: 123, source_project_id: 123, target_project_id: 123, state: "opened",
+const mr = { id: 1001, iid: 1, project_id: 123, source_project_id: 123, target_project_id: 123, state: "opened",
   title: "Synthetic controlled rollout", description: "Synthetic one-turn fixture", source_branch: "fixture-change", target_branch: "main",
   sha: head, diff_refs: { base_sha: base, start_sha: base, head_sha: head }, web_url: `${project.web_url}/-/merge_requests/1` };
 const changes = [{ old_path: file, new_path: file, new_file: false, renamed_file: false, deleted_file: false, diff }];
 const claudeMr = { ...mr, iid: 2, title: "Synthetic Claude terminal source", web_url: `${project.web_url}/-/merge_requests/2` };
+const ordinaryMr = { ...mr, id: 1003, iid: 3, title: "Synthetic ordinary review template source", web_url: `${project.web_url}/-/merge_requests/3` };
 const supplied = new Map([
   ["/receipt", { project, mergeRequest: mr, head, base }],
   ["/api/v4/projects/123", project],
@@ -56,6 +64,11 @@ const supplied = new Map([
   ["/api/v4/projects/123/merge_requests/2/changes", { ...claudeMr, changes }],
   ["/api/v4/projects/123/merge_requests/2/notes", []],
   ["/api/v4/projects/123/merge_requests/2/discussions", []],
+  ["/api/v4/projects/123/merge_requests/3", ordinaryMr],
+  ["/api/v4/projects/123/merge_requests/3/diffs", changes],
+  ["/api/v4/projects/123/merge_requests/3/changes", { ...ordinaryMr, changes }],
+  ["/api/v4/projects/123/merge_requests/3/notes", []],
+  ["/api/v4/projects/123/merge_requests/3/discussions", []],
   ["/api/v4/projects/123/repository/branches/fixture-change", { name: "fixture-change", commit: { id: head } }],
   ["/api/v4/projects/123/members/all/1", { id: 1, username: "fixture", access_level: 40 }],
 ]);
@@ -89,7 +102,15 @@ const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const modelRoutes = new Set(["/proxy/copilot/models", "/proxy/copilot/v1/models",
   "/proxy/copilot/responses", "/proxy/copilot/v1/responses"]);
 const isPort = value => Number.isInteger(value) && value > 1024 && value <= 65535;
-const reviewNoteReceipt = { count: 0, taskLink: null, completed: false };
+const reviewNoteReceipts = new Map([
+  [1, { count: 0, taskLink: null, completed: false }],
+  [3, { count: 0, taskLink: null, completed: false }],
+]);
+const diffVersion = { id: 1, merge_request_id: mr.id, head_commit_sha: head, created_at: new Date().toISOString() };
+const bot = { id: 3, username: "dev-agent-bot", state: "active" };
+const canonicalNotes = new Map();
+let lastNoteId = 12347;
+const askReceipt = { created: 0, updated: 0, answer: "" };
 const oauthJson = (reply, status, value) =>
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 
@@ -123,8 +144,45 @@ createServer(async (request, reply) => {
       request.pipe(forward);
       return;
     }
-    if (request.method === "POST" && /^\/api\/v4\/projects\/123\/merge_requests\/[12]\/notes$/.test(url.pathname)) {
-      if (request.headers["private-token"] !== "synthetic-gitlab-key") return reply.writeHead(403).end();
+    if (request.method === "POST" && url.pathname === "/fixture/paired-git-port") {
+      if (!pairedHost || pairedPort || !localConnection.has(request.socket.remoteAddress)) return reply.writeHead(403).end();
+      let suppliedPort = "";
+      for await (const chunk of request) {
+        suppliedPort += chunk.toString();
+        if (suppliedPort.length > 5) return reply.writeHead(413).end();
+      }
+      if (!/^\d{4,5}$/.test(suppliedPort) || Number(suppliedPort) < 1024 || Number(suppliedPort) > 65535) return reply.writeHead(400).end();
+      pairedPort = Number(suppliedPort);
+      return reply.writeHead(204).end();
+    }
+    if (pairedPort && url.pathname.startsWith(`${pairedGitPrefix}/`)) {
+      const forward = forwardRequest({ hostname: pairedHost, port: pairedPort, method: request.method,
+        path: url.pathname + url.search, timeout: 30_000, headers: request.headers }, response => {
+        reply.writeHead(response.statusCode ?? 502, response.headers);
+        response.pipe(reply);
+      });
+      forward.on("error", () => reply.destroy());
+      forward.on("timeout", () => forward.destroy());
+      request.on("error", () => forward.destroy());
+      reply.on("close", () => forward.destroy());
+      request.pipe(forward);
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/fixture/paired-git-result") {
+      let published = false;
+      try { published = git(bare, "rev-parse", "refs/heads/paired-session-git-proof") === head; } catch { /* No published ref yet. */ }
+      return oauthJson(reply, 200, { ...ownedGit, published });
+    }
+    const noteRoute = /^\/api\/v4\/projects\/123\/merge_requests\/([123])\/notes(?:\/([1-9]\d*))?$/.exec(url.pathname);
+    if (noteRoute && request.method === "GET" && noteRoute[2]) {
+      const note = canonicalNotes.get(Number(noteRoute[2]));
+      return note?.noteable_iid === Number(noteRoute[1]) ? oauthJson(reply, 200, note) : reply.writeHead(404).end();
+    }
+    if (noteRoute && (request.method === "POST" || request.method === "PUT")) {
+      const actingBot = request.headers["private-token"] === "synthetic-gitlab-key";
+      const actorKey = /^Bearer fixture-oauth-(owner|other)$/.exec(request.headers.authorization ?? "")?.[1];
+      const actor = actingBot ? bot : fixtureOauthUsers.get(actorKey);
+      if (!actor) return reply.writeHead(403).end();
       let bytes = 0;
       const fragments = [];
       for await (const fragment of request) {
@@ -136,11 +194,35 @@ createServer(async (request, reply) => {
       try { body = JSON.parse(Buffer.concat(fragments).toString("utf8")).body; }
       catch { return reply.writeHead(400).end(); }
       if (typeof body !== "string") return reply.writeHead(400).end();
+      if (request.method === "PUT") {
+        const note = canonicalNotes.get(Number(noteRoute[2]));
+        if (!actingBot || note?.author.id !== bot.id || note.noteable_iid !== Number(noteRoute[1])) return reply.writeHead(403).end();
+        if (note.kind === "ask") { askReceipt.updated++; askReceipt.answer = body; }
+        if (note.kind === "review") {
+          const receipt = reviewNoteReceipts.get(note.noteable_iid);
+          receipt.completed = body.includes("CI Agent 任务已完成");
+        }
+        note.body = body;
+        return oauthJson(reply, 200, note);
+      }
       if (url.pathname.endsWith("/2/notes")) return oauthJson(reply, 201, { id: 12346, body: "Synthetic Claude review note" });
+      const targetMr = Number(noteRoute[1]) === ordinaryMr.iid ? ordinaryMr : mr;
+      const shape = { body, author: actor, system: false, internal: false, project_id: 123,
+        noteable_iid: targetMr.iid, noteable_id: targetMr.id, noteable_type: "MergeRequest", created_at: new Date().toISOString() };
+      if (!actingBot || body.includes("trigger=SESSION_ASK")) {
+        const note = { ...shape, id: ++lastNoteId, kind: actingBot ? "ask" : "owner" };
+        canonicalNotes.set(note.id, note);
+        if (actingBot) askReceipt.created++;
+        return oauthJson(reply, 201, note);
+      }
+      const reviewNoteReceipt = reviewNoteReceipts.get(targetMr.iid);
       reviewNoteReceipt.count++;
       reviewNoteReceipt.taskLink = /http:\/\/127[.]0[.]0[.]1\/\?task=([a-f0-9-]{36})/.exec(body)?.[1] ?? null;
       reviewNoteReceipt.completed = body.includes("CI Agent 任务已完成");
-      return oauthJson(reply, 201, { id: 12345, body: "Synthetic completed note" });
+      const original = targetMr.iid === 1 ? 12345 : 12347;
+      const id = reviewNoteReceipt.count === 1 ? original : ++lastNoteId;
+      if (reviewNoteReceipt.count === 1) canonicalNotes.set(id, { ...shape, id, kind: "review" });
+      return oauthJson(reply, 201, { id, body });
     }
     if (request.method === "GET" && url.pathname === "/fixture/rotation-git") {
       let published = false;
@@ -155,8 +237,13 @@ createServer(async (request, reply) => {
         /^\/api\/v4\/projects\/123(?:\/members\/all\/1)?$/.test(url.pathname)) {
       return reply.writeHead(403).end();
     }
+    if (request.method === "GET" && url.pathname === "/api/v4/projects/123/merge_requests/1/versions") return oauthJson(reply, 200, [diffVersion]);
+    if (request.method === "GET" && url.pathname === "/api/v4/projects/123/merge_requests/3/versions") {
+      return oauthJson(reply, 200, [{ ...diffVersion, merge_request_id: ordinaryMr.id }]);
+    }
+    if (request.method === "GET" && url.pathname === "/fixture/ask-note") return oauthJson(reply, 200, askReceipt);
     if (request.method === "GET" && url.pathname === "/fixture/review-note") {
-      return oauthJson(reply, 200, reviewNoteReceipt);
+      return oauthJson(reply, 200, reviewNoteReceipts.get(Number(url.searchParams.get("iid") ?? 1)));
     }
     if (request.method === "GET" && url.pathname === "/oauth/authorize") {
       const username = url.searchParams.get("fixture_user");
@@ -208,6 +295,7 @@ createServer(async (request, reply) => {
         refresh_token: `fixture-refresh-${receipt.username}`, expires_in: 1800, scope: "api write_repository" });
     }
     if (request.method === "GET" && url.pathname === "/api/v4/user") {
+      if (request.headers["private-token"] === "synthetic-gitlab-key") return oauthJson(reply, 200, bot);
       const authorization = request.headers.authorization ?? "";
       const user = /^Bearer fixture-oauth-(owner|other)$/.exec(authorization)?.[1] ?? refreshedAccessTokens.get(authorization.slice(7));
       if (!authorization.startsWith("Bearer ") || !user) return oauthJson(reply, 401, { error: "fixture identity required" });
@@ -227,13 +315,21 @@ createServer(async (request, reply) => {
     (info && url.searchParams.get("service") === "git-receive-pack" ||
       request.method === "POST" && url.pathname === `${route}/git-receive-pack`);
   if (!uploadPack && !receivePack) return reply.writeHead(404).end();
-  const proof = latestOwnerAccess && !accessRevoked &&
-    request.headers.authorization === `Basic ${Buffer.from(`oauth2:${latestOwnerAccess}`).toString("base64")}`;
-  if ((receivePack || (uploadPack && latestOwnerAccess)) && !proof) {
-    return reply.writeHead(401, { "www-authenticate": 'Basic realm="Synthetic AX owner"' }).end();
+  const owner = request.headers.authorization === `Basic ${Buffer.from("oauth2:fixture-oauth-owner").toString("base64")}`;
+  const other = request.headers.authorization === `Basic ${Buffer.from("oauth2:fixture-oauth-other").toString("base64")}`;
+  if (process.env.FIXTURE_NATIVE_WEBTTY === "1" && localConnection.has(request.socket.remoteAddress) && (owner || other)) {
+    if (receivePack && !owner) return reply.writeHead(403).end();
+    if (uploadPack) ownedGit.reads++;
+    if (receivePack && request.method === "POST") ownedGit.writes++;
+  } else {
+    const proof = latestOwnerAccess && !accessRevoked &&
+      request.headers.authorization === `Basic ${Buffer.from(`oauth2:${latestOwnerAccess}`).toString("base64")}`;
+    if ((receivePack || (uploadPack && latestOwnerAccess)) && !proof) {
+      return reply.writeHead(401, { "www-authenticate": 'Basic realm="Synthetic AX owner"' }).end();
+    }
+    if (proof && uploadPack && info) gitRotationReceipt.fetched++;
+    if (proof && receivePack && request.method === "POST") gitRotationReceipt.pushed++;
   }
-  if (proof && uploadPack && info) gitRotationReceipt.fetched++;
-  if (proof && receivePack && request.method === "POST") gitRotationReceipt.pushed++;
   const child = spawn("/usr/bin/git", ["http-backend"], { env: { ...env, REQUEST_METHOD: request.method,
     GIT_PROJECT_ROOT: repositories, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1),
     CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: request.headers["content-length"] ?? "",
