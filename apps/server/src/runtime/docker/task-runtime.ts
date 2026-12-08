@@ -1,7 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Task } from "@ci-agent/shared";
-import type { AgentRunner, AuthCheckOptions, ExecutePromptOptions, PersistentContainerOptions, RunnerEvents } from "@ci-agent/runner";
+import { TaskExecutionUnconfirmedError, type AgentRunner, type AuthCheckOptions, type ExecutePromptOptions,
+  type PersistentContainerOptions, type RunnerEvents } from "@ci-agent/runner";
 import type { RetainedContainerExecution } from "@ci-agent/runner/src/agent-runner.ts";
 import type { AppConfig } from "../../config.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
@@ -77,6 +78,9 @@ export function createDockerTaskRuntime(
   const proxyTokenFileSupport = new Map<string, boolean>();
   return {
     canRecoverRetainedReview: Boolean(receipts),
+    async observeExecutionFailure({ task, error }) {
+      return { status: task.status === "RUNNING" && error instanceof TaskExecutionUnconfirmedError ? "unconfirmed" : "unclassified" };
+    },
     async prepareIssueWorkspace({ task, identity }) {
       const provider = workspaceProvider?.();
       if (!provider) throw new Error("WorkspaceProvider is required to prepare issue tasks");

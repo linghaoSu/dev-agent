@@ -8,7 +8,8 @@ import type { PreparedProjectPlatformInputs } from "../../ports/project-platform
 import type { TaskExecutionCancellation } from "../../ports/task-execution-cancellation.ts";
 import type { IssueWorkspaceCleanupInput, TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts";
 import type { TaskExecutionFilePreparation } from "../../ports/task-execution-files.ts";
-import type { IssuePlanWorkspaceObservationInput, TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
+import type { IssuePlanWorkspaceObservationInput, TaskExecutionFailureInput, TaskExecutionFailureObservation,
+  TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
 import type { IssueWorkspacePreparation, IssueWorkspacePreparationInput, MergeRequestWorkspacePreparation,
@@ -16,7 +17,8 @@ import type { IssueWorkspacePreparation, IssueWorkspacePreparationInput, MergeRe
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../store.ts";
 import { workspaceBusyRetryDelayMs } from "../../workspace-busy.ts";
 import type { PreparedWorkspace } from "../../workspace.ts";
-import { AX_WORKER_CAPACITY_WAIT_KEY, readAxWorkerCapacityWait } from "./task/refusal.ts";
+import { isTaskExecutionOccupancyWait, TaskExecutionPendingError } from "../task-execution-pending.ts";
+import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, readAxWorkerCapacityWait } from "./task/refusal.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import type { AxTaskWorkspaceContext } from "./workspace/ax-task-workspace.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperation } from "./workspace/ax-workspace-types.ts";
@@ -147,15 +149,29 @@ export async function hasSealedAxWorkerExecution(
     }));
 }
 
-/** If an exited task's credential state cannot be checked, retain it for recovery. */
-export async function holdsAxWorkerCredentialAfterExit(
+export async function observeAxWorkerExecutionFailure(
   runtime: Pick<WorkerAxRuntime, "db">,
-  task: Pick<Task, "id" | "runnerExecution">,
-): Promise<boolean> {
-  if (task.runnerExecution?.phase !== "exited") return false;
+  { task, error }: TaskExecutionFailureInput,
+): Promise<TaskExecutionFailureObservation> {
+  const checkpoint = task.runnerExecution;
+  if (error instanceof AxDeterministicRefusalError && (!checkpoint || checkpoint.phase === "exited")) {
+    return { status: "refused", reason: error.message };
+  }
+  if (isTaskExecutionOccupancyWait(error)) return { status: "occupancy-wait" };
+  if (error instanceof TaskExecutionPendingError ||
+      (error instanceof Error && "code" in error && error.code === "ax_agent_execution_pending") ||
+      (checkpoint && checkpoint.phase !== "exited") ||
+      (!checkpoint && (task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox)) {
+    return { status: "recovery-pending" };
+  }
+  if (checkpoint?.phase !== "exited") return { status: "unclassified" };
   const reservations = runtime.db.axCredentialReservation;
-  if (typeof reservations?.findFirst !== "function") return false;
-  return reservations.findFirst({ where: { taskId: task.id }, select: { key: true } }).then(Boolean).catch(() => true);
+  // After exit, an unavailable credential read still leaves the reservation unconfirmed.
+  if (typeof reservations?.findFirst === "function" &&
+      await reservations.findFirst({ where: { taskId: task.id }, select: { key: true } }).then(Boolean).catch(() => true)) {
+    return { status: "recovery-pending" };
+  }
+  return { status: "unclassified" };
 }
 
 /** Run a stage against the saved task workspace without the global GitLab token. */

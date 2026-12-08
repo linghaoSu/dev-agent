@@ -19,7 +19,7 @@ import type { CredentialScopeGateOutcome } from "../apps/server/src/credential-g
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
 import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
-import { prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
+import { observeAxWorkerExecutionFailure, prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import * as providerConfig from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
@@ -89,6 +89,7 @@ function productionWorker(store: InMemoryStore, config: AppConfig, runner: Docke
   const ax = extra.axRollout;
   if (ax) {
     ax.prepareMergeRequestWorkspace = (input) => prepareAxWorkerWorkspace(ax, store, input);
+    ax.observeExecutionFailure = (input) => observeAxWorkerExecutionFailure(ax, input);
     ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
     ax.expireOwnedTerminalClaim = (input) => expireAxOwnedTerminalClaim(ax.db, store, input);
   }
