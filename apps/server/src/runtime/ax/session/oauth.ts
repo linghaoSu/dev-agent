@@ -19,7 +19,7 @@ import type { CredentialInjection } from "../../../credential-injection.ts";
 import { hasReadScope, hasWriteScope, type AuthenticatedGitLabUser, type GitLabUserAuth } from "../../../http/gitlab-user-auth.ts";
 import { DEVELOPER_ACCESS } from "../../../http/route-access.ts";
 import { AX_OWNED_GIT_URL, startAxOwnedGit } from "./owned-git.ts";
-import type { InteractiveSessionLaunch, InteractiveSessionRuntime } from "../../../ports/interactive-session-runtime.ts";
+import type { AxLiveQuestionScope, InteractiveSessionLaunch, InteractiveSessionRuntime } from "../../../ports/interactive-session-runtime.ts";
 import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "../../../actor-identity.ts";
 import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./workspace.ts";
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
@@ -110,6 +110,7 @@ export const axSessionSandboxImages = (config: AppConfig) => ({ image: config.ax
 
 /** User sessions own their route and checkpoints; business Task metadata is read-only. */
 export class AxOAuthSessions implements InteractiveSessionRuntime {
+  private readonly ownedQuestions = new Map<string, AxOwnedQuestionSession & { runOwner: string }>();
   constructor(private readonly deps: {
     db: PrismaClient; client: AxClient; guest: AxGuestClient; config: AppConfig; store: TaskStore;
     substrate?: Pick<AxSubstrateReader, "getActor">;
@@ -120,6 +121,25 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
     delivery: Pick<CredentialDelivery, "revoke">;
   }) {}
+
+  async liveQuestionChannel(scope: AxLiveQuestionScope, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const source = this.ownedQuestions.get(scope.sessionId);
+    if (!source || source.taskId !== scope.taskId || source.gitlabUserId !== scope.gitlabUserId ||
+        source.credentialId !== scope.credentialId || !source.hasCompletedTurn(scope.turnId)) return;
+    const current = await this.deps.store.getTask(scope.taskId);
+    if (!current || current.project.id !== scope.projectId || current.mergeRequest?.iid !== scope.mergeRequestIid ||
+        current.generation !== scope.generation || current.headSha !== scope.headSha) return;
+    await source.assertOwned();
+    return { runOwner: source.runOwner, async answer(question: string, options: { stillAuthorized(): Promise<boolean>; signal: AbortSignal }) {
+      const answer = await source.answer(scope.turnId, question, async () => {
+        options.signal.throwIfAborted();
+        if (!await options.stillAuthorized()) throw new Error("AX public question authorization changed");
+      }, options.signal);
+      if (!answer) throw new Error("AX original Session did not confirm the approved answer");
+      return answer;
+    } };
+  }
 
   recordGitCredentialRedemption(grant: SessionGitCredentialGrant, token: string): Promise<boolean> {
     const key = requireEncryptionKey(parseEncryptionKey(this.deps.config.gitlabUserTokenEncryptionKey));
@@ -593,6 +613,9 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     let closing: Promise<void> | undefined;
     const close = () => closing ??= (async () => {
       lifecycle.abort();
+      if (this.ownedQuestions.get(input.claim.sessionId)?.runOwner === input.claim.runOwner) {
+        this.ownedQuestions.delete(input.claim.sessionId);
+      }
       await Promise.allSettled(relays.map(stop => stop()));
     })();
     input.onPairedTransport(close);
@@ -608,7 +631,6 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     relays.push(credential.close);
     const terminal = await startAxCodexGuestRelay({ ...options, role: "workspace" });
     relays.push(terminal.close);
-    const observeQuestion = this.deps.observeOwnedQuestionSession;
     const recentTurns = new Map<string, string>();
     const policy = createAxCodexSessionPolicy({ workspace: input.workspace, executorId: "remote", threadId: input.threadId,
       assertOwner: async () => {
@@ -617,10 +639,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         if (Date.now() >= input.pairedSessionDeadline) throw new Error("AX Session is closed or expired");
       },
       allowWorkspaceTrust: true, projectTrust: async () => undefined, requirements: async () => null,
-      ...(observeQuestion ? { onCompletedTurn: (threadId: string, turnId: string) => {
+      onCompletedTurn: (threadId, turnId) => {
         recentTurns.set(turnId, threadId);
         if (recentTurns.size > 8) recentTurns.delete(recentTurns.keys().next().value!);
-      } } : {}),
+      },
     });
     const bridge = await startAxCodexSessionWebSocketBridge({ workspace: terminal.stream, credential: credential.stream, policy, signal });
     // A failure before the native terminal connects must leave the saved
@@ -628,7 +650,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     const startup = setTimeout(() => { void close(); }, 30_000);
     startup.unref();
     void bridge.connected.finally(() => clearTimeout(startup)).catch(() => {});
-    const registerQuestion = observeQuestion && ((credentialId: string, allowText: (text: string) => boolean) => {
+    const registerQuestion = (credentialId: string, allowText: (text: string) => boolean) => {
       const assertPinned = async () => {
         await policy.assertOwner();
         const current = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, input.claim, true)).checkpointJson);
@@ -638,23 +660,25 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         await verifyAxRunningCredentialGuest(client, paired, current.sandboxWorkerOptIn, signal);
         await policy.assertOwner();
       };
-      observeQuestion({ sessionId: input.claim.sessionId, taskId: input.claim.taskId, gitlabUserId: input.claim.gitlabUserId, credentialId,
-        assertOwned: assertPinned,
+      const binding: AxOwnedQuestionSession & { runOwner: string } = { ...input.claim, credentialId, assertOwned: assertPinned,
         latestCompletedTurn: () => signal.aborted ? undefined : [...recentTurns.keys()].at(-1),
-        async answer(turnId, question, assertAuthorization) {
+        hasCompletedTurn: turnId => !signal.aborted && recentTurns.has(turnId),
+        async answer(turnId, question, assertAuthorization, workerSignal) {
           const threadId = recentTurns.get(turnId);
           if (!threadId || signal.aborted) return;
           const authorized = async () => { await assertAuthorization(); await policy.assertOwner(); };
           await authorized();
           await assertPinned();
-          const askSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+          const askSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000), ...(workerSignal ? [workerSignal] : [])]);
           const peer = await startAxCodexGuestRelay({ ...options, signal: askSignal, timeoutMs: 30_000, role: "app-server" });
           try { return await answerAxApprovedTurn({ stream: peer.stream, signal: askSignal, threadId, turnId, question,
             assertAuthorization: authorized, allowText }); }
           finally { await peer.close(); }
         },
-      });
-    });
+      };
+      this.ownedQuestions.set(input.claim.sessionId, binding);
+      this.deps.observeOwnedQuestionSession?.(binding);
+    };
     return { execution: server.execution, connected: bridge.connected, close, registerQuestion };
   }
 

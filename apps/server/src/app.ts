@@ -55,7 +55,6 @@ import { registerCredentialRoutes } from "./http/credentials.ts";
 import { createSystemCredentialRouting } from "./http/system-credential-routing.ts";
 import { authorizeAxSessionModel, developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
 import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
-import type { ContinueAxLiveQuestion } from "./http/ax-public-mr-question.ts";
 import { registerTaskListRoutes } from "./http/task-list.ts";
 import { createModuleConsole } from "./http/module-console.ts";
 import { registerHealthRoute } from "./http/health.ts";
@@ -166,7 +165,6 @@ export interface ServerAppDependencies {
   };
   statusReporter?: StatusReporter;
   sessions?: SessionManager;
-  continueAxLiveQuestion?: ContinueAxLiveQuestion;
   plannotatorProxy?: LocalPlannotatorProxy;
   autoFixDecider?: MergeRequestAutoFixDecider;
   userAuth?: GitLabUserAuth;
@@ -269,7 +267,6 @@ export async function createServerApp({
   skillResolver,
   gitlabClient,
   statusReporter,
-  continueAxLiveQuestion,
   sessions = new SessionManager(store, config, runner),
   plannotatorProxy,
   autoFixDecider = permissiveMergeRequestAutoFixDecider,
@@ -402,7 +399,6 @@ export async function createServerApp({
   const lifecycleHooks = moduleLifecycleHooks({ store, config, tasks: () => modulePorts.tasks });
   registerGitLabWebhookRoute(fastify, {
     config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate,
-    continueAxLiveQuestion,
     userAuth, gitlabUserClientFactory,
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed: lifecycleClosedDispatcher(lifecycleHooks),
     onHeadMoved: headMovedDispatcher(lifecycleHooks), onMerged: mergedDispatcher(lifecycleHooks),

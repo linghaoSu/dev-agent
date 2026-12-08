@@ -537,7 +537,7 @@ jobs:
             webtty)
               FIXTURE_NATIVE_WEBTTY=1 FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
                 tee "$receipt/native-webtty.log"
-              grep -Fx 'WebTTY fixture: canonical owner note used one approved completed native turn, read-only model context and one deduplicated GitLab answer' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: ordinary Worker reported one canonically approved native turn with read-only model context and one deduplicated GitLab answer' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX Control verified the exact running pinned credential Actor for the approved turn' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: original owned Guest relay served initial checkout, stock ls-remote and fetch, then exited exactly once' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: original reply restored from the archive in a distinct native process' "$receipt/native-webtty.log"

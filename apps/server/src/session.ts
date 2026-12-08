@@ -59,7 +59,7 @@ import { CustomProviderError, loadCustomProvider } from "./custom-provider.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeRequestLeaseRelease } from "./workspace-lease.ts";
-import type { InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
+import type { AxLiveQuestionScope, InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
 import { assertLaunchWithholdsSecrets } from "./runtime/launch-secrets.ts";
 import { savedRunnerRoute } from "./runner-route.ts";
 import { SessionTerminalReplay } from "./session-terminal-replay.ts";
@@ -266,6 +266,10 @@ export class SessionManager {
    * the process started.
    */
   private readonly axSessionTaskIds = new Set<string>();
+
+  async liveQuestionChannel(scope: AxLiveQuestionScope, signal?: AbortSignal) {
+    if (!this.axDraining) return this.axOAuthSessions?.liveQuestionChannel?.(scope, signal);
+  }
 
   constructor(
     private readonly store: TaskStore,

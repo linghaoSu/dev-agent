@@ -7,7 +7,7 @@ import WebSocket from "ws";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
-import { hostedLiveMrQuestions } from "./live-mr-question.mts";
+import type { AxOwnedQuestionSession } from "../../apps/server/src/runtime/ax/session/codex-approved-turn.ts";
 import { AX_OWNED_GIT_URL } from "../../apps/server/src/runtime/ax/session/owned-git.ts";
 import { axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
@@ -240,6 +240,7 @@ export async function verifyHostedWebtty(input: {
   workspace: WorkspaceProvider; workerFinished: () => boolean;
   prepareClaudeSource: () => Promise<string>;
   scopedCopilotStarted: () => void;
+  bindWorker: (sessions: SessionManager, userAuth: GitLabUserAuth) => void;
 }) {
   const { taskId, db, store, backend, queue, runner } = input;
   assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -265,9 +266,10 @@ export async function verifyHostedWebtty(input: {
   const runtimeConfig = { ...config, gitlabUrl: input.config.gitlabUrl, publicBaseUrl: input.config.gitlabUrl };
   const runtimeDeps = { db, client: backend.worker.client, guest: backend.worker.guest, store, delivery };
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
-  const liveQuestions = hostedLiveMrQuestions(store, reporter);
+  const liveQuestions = new Map<string, AxOwnedQuestionSession>();
   const runtime = new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig, substrate: input.substrate,
-    ownedGit: { gitlabUrl: input.hostGitLab, auth: userAuth }, observeOwnedQuestionSession: liveQuestions.observe,
+    ownedGit: { gitlabUrl: input.hostGitLab, auth: userAuth },
+    observeOwnedQuestionSession: source => liveQuestions.set(source.sessionId, source),
     async credentialGuestTemplate(workspace, image, signal) {
       const native = await backend.worker.client.getTask(workspace, signal);
       assert(native?.spec.image === image && native.spec.env?.length === 0 && native.spec.workspaces?.length === 0);
@@ -288,18 +290,24 @@ export async function verifyHostedWebtty(input: {
     } });
   const sessions = new SessionManager(store, runtimeConfig, runner, input.workspace,
     createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, runtime);
+  input.bindWorker(sessions, userAuth);
   const replica = new SessionManager(store, runtimeConfig, runner, input.workspace,
     undefined, undefined, delivery, new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig }));
   const launchGate = createTaskLaunchGate(gates);
   const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, userAuth, sessions, copilotAuth,
-    credentialDelivery: delivery, launchGate, statusReporter: reporter, continueAxLiveQuestion: liveQuestions.continueQuestion, modelUpstream: { fetch: model.fetcher, redactionSecrets: [] } });
+    credentialDelivery: delivery, launchGate, statusReporter: reporter, modelUpstream: { fetch: model.fetcher, redactionSecrets: [] } });
   const gitReplica = await createServerApp({ config: runtimeConfig, store, queue, runner, gitlabClient: gitlab,
     userAuth: new GitLabUserAuth(config, store), sessions: replica, credentialDelivery: delivery, launchGate });
   app.log.level = "silent";
   gitReplica.log.level = "silent";
   const fetchNetwork = globalThis.fetch;
+  const gitlabServiceOrigin = new URL(input.config.gitlabUrl).origin;
   globalThis.fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin === gitlabServiceOrigin && url.pathname.startsWith("/api/v4/")) {
+      const configured = new URL(url.pathname + url.search, config.gitlabUrl);
+      return fetchNetwork(input instanceof Request ? new Request(configured, input) : configured, init);
+    }
     return url.origin === COPILOT_API_BASE || url.href === "https://api.github.com/copilot_internal/v2/token"
       ? model.fetcher(input, init) : fetchNetwork(input, init);
   };
@@ -748,7 +756,7 @@ export async function verifyHostedWebtty(input: {
     assert.equal(liveProcess.state, "PROCESS_STATE_RUNNING");
     assert.equal(liveProcess.processId, before.processId);
     assert.equal((await store.getSession(taskId))?.status, "OPEN");
-    const activeQuestion = liveQuestions.sources.get(row.id);
+    const activeQuestion = liveQuestions.get(row.id);
     assert(activeQuestion && activeQuestion.taskId === taskId && activeQuestion.gitlabUserId === row.gitlabUserId);
     await until("initial completed turn on the bound original thread", () => activeQuestion.latestCompletedTurn(), 25_000);
     async function terminalTurn(text: string) {
@@ -794,8 +802,13 @@ export async function verifyHostedWebtty(input: {
     assert.equal(queued.status, "queued");
     assert(queued.taskId);
     assert.deepEqual(redelivery, queued);
-    await liveQuestions.jobs.get(queued.taskId);
-    assert.equal((await store.getTask(queued.taskId))?.reportStatus, "REPORTED");
+    const report = await until("ordinary Worker reported the authorized terminal answer", async () => {
+      const task = await store.getTask(queued.taskId!);
+      assert.notEqual(task?.status, "FAILED", "The ordinary Worker refused the approved terminal turn");
+      return task?.reportStatus === "REPORTED" ? task : undefined;
+    }, 45_000);
+    assert.equal(report.runnerExecution, undefined, "The Worker started a second AX execution for a live question");
+    assert.equal((report.payload as Record<string, unknown>)?.axLiveQuestionDispatch, "answered");
     assert.deepEqual(await deliver(ownerNote), queued);
     const written = await get(`${input.hostGitLab}/fixture/ask-note`);
     assert.deepEqual(await written.json(), { created: 1, updated: 1, answer: "WEBTTY_FIXTURE_CANONICAL_ANSWER_FROM_APPROVED_TURN" });
@@ -806,7 +819,7 @@ export async function verifyHostedWebtty(input: {
     assert.equal(verifiedRunningActors.get(after.credential.execution.task.name), credentialTask.status.pinnedActorUid);
     console.log("WebTTY fixture: AX Control verified the exact running pinned credential Actor for the approved turn");
     assert.equal((await backend.worker.guest.getProcess(after.execution.task, after.processId)).processId, before.processId);
-    console.log("WebTTY fixture: canonical owner note used one approved completed native turn, read-only model context and one deduplicated GitLab answer");
+    console.log("WebTTY fixture: ordinary Worker reported one canonically approved native turn with read-only model context and one deduplicated GitLab answer");
     const gitPipeSignal = AbortSignal.timeout(40_000);
     const readsBeforeStockGit = (await gitEvidence()).reads;
     const proof = await backend.worker.guest.startProcess(after.execution.task, { cwd: workspacePath, timeoutMs: 30_000,

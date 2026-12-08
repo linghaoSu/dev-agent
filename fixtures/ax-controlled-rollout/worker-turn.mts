@@ -13,6 +13,8 @@ import { createCopilotCredentialDelivery } from "../../apps/server/src/credentia
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
+import { hasWriteScope, type GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
+import type { SessionManager } from "../../apps/server/src/session.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
@@ -231,8 +233,11 @@ try {
 
   const workspaceProvider = new WorkspaceProvider({ gitlabUrl: hostGitLab, gitlabToken: config.gitlabToken,
     gitlabUsername: config.botUsername, defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot });
+  let sessionOwner: { sessions: SessionManager; auth: GitLabUserAuth } | undefined;
   const worker = createWorkerForQueue({ store, config, runner: docker, queue, axRollout: backend.worker,
     credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider, reporter,
+    ...(withNativeWebtty ? { liveQuestionChannel: (scope, signal) => sessionOwner?.sessions.liveQuestionChannel(scope, signal) ?? Promise.resolve(undefined),
+      userAuth: { authenticateUserId: id => sessionOwner?.auth.authenticateUserId(id) ?? Promise.resolve(undefined), hasWriteScope } } : {}),
     taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
     ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
   });
@@ -434,6 +439,7 @@ try {
     await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store, substrate,
       queue, runner: docker, workspace: workspaceProvider,
       workerFinished: () => finished.has(task.id),
+      bindWorker(sessions, auth) { sessionOwner = { sessions, auth }; },
       scopedCopilotStarted() { stage = "scoped Copilot OAuth renewal"; },
       async prepareClaudeSource() {
         stage = "ordinary AX Claude source";

@@ -21,7 +21,8 @@ export interface AxOwnedQuestionSession {
   credentialId: string;
   assertOwned(): Promise<void>;
   latestCompletedTurn(): string | undefined;
-  answer(turnId: string, question: string, assertAuthorization: () => Promise<void>): Promise<string | undefined>;
+  hasCompletedTurn(turnId: string): boolean;
+  answer(turnId: string, question: string, assertAuthorization: () => Promise<void>, signal?: AbortSignal): Promise<string | undefined>;
 }
 
 /** An independently owned peer on the credential Guest's existing private socket. */
