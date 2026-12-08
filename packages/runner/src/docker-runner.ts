@@ -629,6 +629,7 @@ export class DockerAgentRunner implements AgentRunner {
       return this.startReservedInteractive(
         this.buildDockerArgs(options, "interactive", startupMarker, undefined, false, true, name),
         options.reserveDisposableCredential, name, startupMarker, options.abortSignal, ownedPeer, options.captureDockerCodexAccess,
+        options.prepareOwnedDockerWorkspace,
       );
     }
     const invocation = options.containerName
@@ -664,13 +665,19 @@ export class DockerAgentRunner implements AgentRunner {
     invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
     name: string, startupMarker?: string, signal?: AbortSignal, ownedPeer = false,
     captureAccess?: InteractiveSessionOptions["captureDockerCodexAccess"],
+    prepareOwnedWorkspace?: InteractiveSessionOptions["prepareOwnedDockerWorkspace"],
   ): Promise<InteractiveProcess> {
     const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal, ownedPeer);
     let retirement: Promise<void> | undefined;
     const retire = () => retirement ??= prepared.retire();
     try {
-      if (ownedPeer && (!(await prepared.ownsBoundSession?.()) || await disposableDockerEngineId() !== prepared.engineId)) {
-        throw new Error("Disposable Docker terminal ownership changed before start");
+      if (ownedPeer) {
+        signal?.throwIfAborted();
+        if (!await prepared.ownsBoundSession?.() || await disposableDockerEngineId() !== prepared.engineId) {
+          throw new Error("Disposable Docker terminal ownership changed before start");
+        }
+        await prepareOwnedWorkspace?.();
+        if (prepareOwnedWorkspace && !await prepared.ownsBoundSession?.()) throw new Error("Disposable Docker terminal ownership changed before start");
       }
       let snapshot = ownedPeer ? await captureAccess?.().catch(() => undefined) : undefined;
       if (snapshot && !await prepared.ownsBoundSession?.()) throw new Error("Disposable Docker terminal ownership changed before start");

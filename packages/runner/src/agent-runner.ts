@@ -13,6 +13,8 @@ export interface InteractiveSessionOptions {
   nativeTerminal?: boolean;
   ownedNativeCodexPeer?: true;
   captureDockerCodexAccess?: () => Promise<DockerCodexAccessSnapshot | undefined>;
+  /** Prepare the stock terminal checkout only after durable ownership has bound its container. */
+  prepareOwnedDockerWorkspace?: () => Promise<void>;
   reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
   retainedCredentialContainerId?: string;
   abortSignal?: AbortSignal;

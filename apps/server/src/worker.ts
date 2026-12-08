@@ -3024,6 +3024,7 @@ export class Worker {
     }, task);
     const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner, admitted.ax);
     let workspaceExecutionStarted = false;
+    let workspaceExecutionUnconfirmed = false;
     try {
       if (readDockerLiveQuestionPin(runningTask) || (!admitted.ax && runningTask.trigger === "SESSION_ASK" && runningTask.command?.kind === "ask" &&
           runningTask.command.message.startsWith("approved-terminal-turn="))) {
@@ -3059,7 +3060,7 @@ export class Worker {
       await this.closeRetainedCredential(state);
       await this.completeRun(state, admitted, run, exitCode, runnerAbortController);
     } catch (error) {
-      if (error instanceof TaskExecutionUnconfirmedError) state.releaseDockerMrWorkspace = undefined;
+      workspaceExecutionUnconfirmed = error instanceof TaskExecutionUnconfirmedError;
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (runningTask.privateReviewQuestion) {
@@ -3068,9 +3069,10 @@ export class Worker {
         await this.failRun(state, admitted, error, runnerAbortController);
       }
     } finally {
-      if (workspaceExecutionStarted && runnerAbortController.signal.aborted) state.releaseDockerMrWorkspace = undefined;
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
+      if (!state.dockerRetainedWorkspaceStopped && (workspaceExecutionUnconfirmed ||
+          (workspaceExecutionStarted && runnerAbortController.signal.aborted))) state.releaseDockerMrWorkspace = undefined;
       if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId, runOwner).catch(() => undefined);
       }
@@ -3146,8 +3148,10 @@ export class Worker {
   private async closeRetainedCredential(state: TaskRunState): Promise<void> {
     const close = state.closeRetainedCredential;
     state.closeRetainedCredential = undefined;
+    if (!close) return;
     try {
-      await close?.();
+      await close();
+      state.dockerRetainedWorkspaceStopped = true;
     } catch (error) {
       state.releaseDockerMrWorkspace = undefined;
       throw error;

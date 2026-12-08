@@ -26,6 +26,7 @@ import { dockerAskNoteDedupeKey, InMemoryStore } from "../../apps/server/src/sto
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { workspaceContainerPathForTask } from "../../apps/server/src/workspace-container-path.ts";
+import { PROTECTED_GIT_HOOKS_PATH, WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { InteractiveProcessHandle, InteractiveSessionOptions } from "../../packages/runner/src/agent-runner.ts";
 import { startDockerCodexOAuthEgress } from "../../packages/runner/src/docker-codex-oauth-egress.ts";
@@ -271,7 +272,8 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
   const durableConfig = { ...config, credentialsRoot: credentials, credentialsRootHost: credentials,
     codexExecutable: "/usr/local/bin/codex" };
   const gate = enforceSessionGate(durableStore, durableConfig);
-  const durableSessions = new SessionManager(durableStore, durableConfig, durableRunner, undefined,
+  const workspaceProvider = interruptOwner ? new WorkspaceProvider(durableConfig) : undefined;
+  const durableSessions = new SessionManager(durableStore, durableConfig, durableRunner, workspaceProvider,
     gate.resolveCredentialAttribution, gate.credentialScopeGate, undefined, undefined, undefined, undefined,
     createDockerSessionCredentialOwner(db));
   const bot = new GitLabClient({ baseUrl: durableConfig.gitlabUrl, token: "fixture-bot" });
@@ -350,11 +352,15 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
     } });
     if (interruptOwner) {
       assert(process.send);
+      const gitConfig = join(workspacePath, ".git", "config");
+      const originalGitConfig = await readFile(gitConfig);
       const startCompetingAttach = once(process, "message", { signal: AbortSignal.timeout(30_000) });
       process.send({ taskId: task.id });
       const [firstAttach] = await startCompetingAttach;
       assert.equal(firstAttach, "worker-preparing");
       assert.equal((await attach(address, task.id, owner).closed)[0], 1011);
+      assert.deepEqual(await readFile(gitConfig), originalGitConfig);
+      await assert.rejects(stat(join(workspacePath, PROTECTED_GIT_HOOKS_PATH)), { code: "ENOENT" });
       const beginOwnedAttach = once(process, "message", { signal: AbortSignal.timeout(30_000) });
       process.send("terminal-refused-while-worker-preparing");
       const [secondAttach] = await beginOwnedAttach;
@@ -400,6 +406,7 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
     if (interruptOwner) {
       const initialLease = reservation.dockerSessionOwnerLeaseUntil;
       assert(initialLease && process.send);
+      assert((await stat(join(workspacePath, PROTECTED_GIT_HOOKS_PATH, "pre-push"))).isFile());
       await writeFile(draftFile, "uncommitted terminal edit\n");
       await until("the original native terminal renewed its durable owner lease", async () => {
         const saved = await db.axCredentialReservation.findUnique({ where: { key } });

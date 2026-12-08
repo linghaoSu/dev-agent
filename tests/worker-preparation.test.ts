@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +18,7 @@ import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { enforceCredentialId, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
 import type { WorkspaceChangeSummary } from "../apps/server/src/workspace-changes.ts";
-import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
+import type { DockerAgentRunner, ExecutePromptOptions, RunnerEvents } from "../packages/runner/src/index.ts";
 import {
   ensurePersistentContainerWithClient,
   type DockerContainerClient,
@@ -4763,6 +4764,38 @@ describe("worker-owned task preparation", () => {
     expect((await store.getTask(task.id))?.errorMessage).toBe("Merge request lifecycle is closed");
     expect(reporter.reportFailure).not.toHaveBeenCalled();
     expect(reporter.reportSuccess).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("settles the Docker workspace fence after agent cancellation when stop confirmed = %s", async (confirmed) => {
+    const store = new InMemoryStore();
+    const task = await store.createTask(createReviewInput());
+    const release = vi.fn(async () => undefined);
+    const close = vi.fn(async () => { if (!confirmed) throw new Error("Exact retained Docker shutdown is unconfirmed"); });
+    const startRetainedCredentialContainer = vi.fn(async () => close);
+    const executePromptInContainer = vi.fn(async ({ abortSignal }: ExecutePromptOptions) => {
+      if (!abortSignal) throw new Error("Expected a cancellable Docker run");
+      const abort = once(abortSignal, "abort", { signal: AbortSignal.timeout(3_000) });
+      expect(await store.updateTaskIfStatus(task.id, "RUNNING", { status: "CANCELLED" })).toBeDefined();
+      await abort;
+      return 143;
+    });
+    const runner = { startRetainedCredentialContainer, executePromptInContainer } as unknown as DockerAgentRunner;
+    const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
+      ownDockerMrWorkspace: async () => release,
+      ownDockerDisposableCredential: async () => { throw new Error("The runner fixture owns retained credential teardown"); },
+      workspaceProvider: {
+        prepareMergeRequest: vi.fn(async () => ({ workspacePath: "/tmp/ci-agent/123-mr-45", headSha: "sha-1" })),
+        prepareIssue: vi.fn(), ...createNoopIssuePolicyHooks(),
+      },
+    });
+
+    await worker.processTask(task.id);
+
+    expect(executePromptInContainer).toHaveBeenCalledOnce();
+    expect(startRetainedCredentialContainer).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    expect((await store.getTask(task.id))?.status).toBe("CANCELLED");
   });
 
   it("does not write failure when an MR lifecycle closes at the guarded failure transition", async () => {
