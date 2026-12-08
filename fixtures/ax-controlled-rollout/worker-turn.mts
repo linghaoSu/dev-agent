@@ -270,6 +270,12 @@ try {
   fixtureTaskId = task.id;
   assert.equal(task.status, "PENDING");
   assert.equal(savedRunnerRoute(task), undefined);
+  let requireCliRecovery: ((terminal: Task) => void) | undefined;
+  if (withNativeWebtty) {
+    const { verifyControlledCliRecovery } = await import("./controlled-cli-recovery.mts");
+    requireCliRecovery = verifyControlledCliRecovery({ config: { ...config, redisUrl: `redis://${redis.host}/1` },
+      store, queue, runner: docker, gitlabClient: client, hostGitLab, taskId: task.id }, backend.worker);
+  }
   async function readWire() {
     const read = async (endpoint: string, fields: string[]) => fetch(`${fixtureWire}/${endpoint}`, {
       redirect: "error", signal: AbortSignal.timeout(3_000),
@@ -384,6 +390,7 @@ try {
   const terminal = await awaitTerminal(task.id);
   if (terminal.status !== "COMPLETED") await observeCompletion(terminal);
   assert.equal(terminal.status, "COMPLETED");
+  requireCliRecovery?.(terminal);
   assert.equal(dockerCommands, 0);
   assert.equal(savedRunnerRoute(terminal), "ax");
   assert.equal(terminal?.headSha, fixture.head);

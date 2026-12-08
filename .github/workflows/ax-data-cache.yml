@@ -296,8 +296,9 @@ jobs:
                 apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts apps/server/src/agents/codex/controlled-launch-options.ts \
                 fixtures/ax-controlled-rollout/native-wire.mjs \
                 fixtures/ax-controlled-rollout/with-control-plane.sh)
-              native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs \
-                apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
+              native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts \
+                fixtures/ax-controlled-rollout/controlled-cli-recovery.mts fixtures/ax-controlled-rollout/worker-turn.mts \
+                docker/ax-session-pty.mjs apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
                 packages/runner/src/agents/codex.ts packages/runner/src/commands.ts packages/runner/src/ax/execution.ts \
                 packages/runner/src/terminal-resize.ts packages/runner/src/launch-command.ts)
               scoped_copilot=$(path_changed fixtures/ax-controlled-rollout/scoped-copilot-session.mts \
@@ -568,6 +569,7 @@ jobs:
             webtty)
               FIXTURE_NATIVE_WEBTTY=1 FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
                 tee "$receipt/native-webtty.log"
+              grep -Fx 'Controlled CLI owner approved the original Worker; a lost shutdown reply recovered from the exact stop receipt' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX Control returned the ordinary Workspace template only for its exact owned Session and Task generation' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX Control bound the pinned companion and its observed Worker to an exact strict stop' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: strict retirement removed only the stopped companion and preserved the original Workspace template' "$receipt/native-webtty.log"
