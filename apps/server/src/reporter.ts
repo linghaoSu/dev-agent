@@ -186,7 +186,7 @@ export class GitLabReporter {
       taskUrl: this.taskUrl(task.id),
     });
     const recoverable = task.mergeRequest && !task.statusNoteId && !sourceDiscussionId(task.payload) &&
-      isAxMergeRequestAsk(task) && axPublicMrQuestionFromTask(task);
+      (readDockerLiveQuestionPin(task) || (isAxMergeRequestAsk(task) && axPublicMrQuestionFromTask(task)));
     try {
       const noteId = await this.writeTaskNote(task, body);
       return noteId ?? (recoverable ? await this.findCreatedQuestionNote(task, body) : undefined);

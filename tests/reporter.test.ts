@@ -12,6 +12,7 @@ import {
   nextReportDelayMs,
   notableEventText,
 } from "../apps/server/src/reporter.ts";
+import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
 import { reviewResultOfLogs } from "../apps/server/src/review-result.ts";
 import { formatIssuePlanWorkspaceChangesLog } from "../apps/server/src/workspace-changes.ts";
 import { GitLabClient, GitLabRequestError, type CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
@@ -106,8 +107,11 @@ describe("GitLabReporter", () => {
     expect(other).not.toHaveBeenCalled();
   });
 
-  it.each(["persisted", "different author", "ambiguous", "rate limited"] as const)(
-    "recovers an AX question's original queued note only from one matching bot note (%s)", async mode => {
+  it.each([
+    ["ax", "persisted"], ["ax", "different author"], ["ax", "ambiguous"], ["ax", "rate limited"],
+    ["docker", "persisted"],
+  ] as const)(
+    "recovers a %s question's original queued note only from one matching bot note (%s)", async (backend, mode) => {
       const mrNotes = "/api/v4/projects/1/merge_requests/7/notes";
       const recent = mrNotes + "?per_page=20&sort=desc&order_by=created_at";
       let persisted = "";
@@ -138,10 +142,15 @@ describe("GitLabReporter", () => {
         if (!address || typeof address === "string") throw new Error("Cannot bind synthetic GitLab HTTP server");
         const client = new GitLabClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: "synthetic", requestTimeoutMs: 2_000 });
         const reporter = new GitLabReporter(client, "https://bot.example/tasks");
+        const approvalId = "10000000-0000-4000-8000-000000000001";
         const task = baseTask({
-          status: "PENDING", trigger: "SESSION_ASK", command: { kind: "ask", message: "Explain the change" },
+          status: "PENDING", trigger: "SESSION_ASK", command: { kind: "ask",
+            message: backend === "docker" ? `approved-terminal-turn=${approvalId}\nExplain the change` : "Explain the change" },
           triggerActor: { gitlabUserId: 42, username: "fixture" },
-          payload: { runnerRoute: "ax", axPublicMrQuestion: {
+          payload: backend === "docker" ? { runnerRoute: "docker", [DOCKER_LIVE_QUESTION_KEY]: {
+            sourceTaskId: "original-review", sessionId: "owner-session", approvalId, digest: "a".repeat(64),
+            gitlabUserId: 42, noteId: 21, noteDigest: "b".repeat(64), credentialId: "fixture-credential",
+          } } : { runnerRoute: "ax", axPublicMrQuestion: {
             gitlabUserId: 42, noteId: 21, reviewTaskId: "original-review", credentialId: "fixture-credential",
           } },
         });
