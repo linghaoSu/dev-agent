@@ -43,6 +43,7 @@ interface IncrementalFixtureInput {
   cancelLostStart?: boolean;
   codegraph?: true;
   opencode?: Awaited<ReturnType<typeof startStockOpenCodeUpstream>>;
+  readOpencodeAuthFailure?: (task: Task) => Promise<object>;
 }
 
 /** Compose the actual HTTP, review context, queue and Worker shared by the
@@ -201,7 +202,10 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       signal.throwIfAborted();
       const task = await store.getTask(taskId);
       if (input.opencode && task && (task.status === "BLOCKED_AUTH" || task.status === "FAILED" || task.reportStatus === "FAILED_FINAL")) {
-        console.log("Stock OpenCode fixture failure " + JSON.stringify(input.opencode.failureReceipt(task, await store.getLogs(taskId))));
+        const probe = input.opencode.failureReceipt(task, await store.getLogs(taskId));
+        console.log("Stock OpenCode fixture failure " + JSON.stringify({ ...probe,
+          authPaths: task.status === "BLOCKED_AUTH" ? await input.readOpencodeAuthFailure?.(task) : undefined,
+        }));
       }
       if (input.codegraph && task?.status === "FAILED") {
         const lines = (await store.getLogs(taskId)).filter(log => log.stream === "stderr" || log.stream === "system")
