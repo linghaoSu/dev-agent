@@ -14,6 +14,7 @@ import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { driveIncrementalReview } from "./drive.mts";
 import { startIncrementalGitLab } from "./gitlab.mts";
+import { stageStockOpenCodeAuth, startStockOpenCodeUpstream } from "./opencode.mts";
 import { seedIncrementalReviewHistory } from "./scenario.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -25,10 +26,11 @@ assert(redisUrl && new URL(redisUrl).hostname === "127.0.0.1");
 const image = process.env.INCREMENTAL_FIXTURE_IMAGE;
 assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
 const codegraph = process.argv[2] === "codegraph";
-const scenario = codegraph ? "indexed" : process.argv[2];
+const opencode = process.argv[2] === "opencode";
+const scenario = codegraph || opencode ? "indexed" : process.argv[2];
 assert(scenario === "indexed" || scenario === "missing-head");
-const projectId = codegraph ? 706 : scenario === "indexed" ? 701 : 702;
-const iid = codegraph ? 4 : scenario === "indexed" ? 1 : 2;
+const projectId = opencode ? 707 : codegraph ? 706 : scenario === "indexed" ? 701 : 702;
+const iid = opencode ? 5 : codegraph ? 4 : scenario === "indexed" ? 1 : 2;
 const root = await mkdtemp(join(process.env.RUNNER_TEMP, "incremental-review-"));
 const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
 const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
@@ -36,36 +38,47 @@ const runner = new DockerAgentRunner(undefined, createLocalDockerControlledDrive
 const docker = (...args: string[]) => execFileSync("docker", args,
   { timeout: 8_000, maxBuffer: 65_536, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 let gitlab: Awaited<ReturnType<typeof startIncrementalGitLab>> | undefined;
+let upstream: Awaited<ReturnType<typeof startStockOpenCodeUpstream>> | undefined;
 try {
   const source = join(root, "source");
   const credentials = join(root, "credentials");
   await mkdir(source);
   await mkdir(join(credentials, enforceCredentialId("codex"), "sessions"), { recursive: true, mode: 0o700 });
   const history = await seedIncrementalReviewHistory(source);
-  gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid });
+  const host = opencode ? process.env.OPENCODE_REVIEW_HOST : undefined;
+  if (opencode) {
+    assert(host);
+    await stageStockOpenCodeAuth(credentials);
+    upstream = await startStockOpenCodeUpstream(host, history.h1);
+  }
+  gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid, host, captureFindings: opencode });
+  const network = opencode ? "bridge" : "none";
   const config = loadConfig({
     GITLAB_URL: gitlab.origin, GITLAB_FE_PR_TOKEN: gitlab.botToken, GITLAB_FE_PR_TOKEN_NAME: gitlab.reviewer.username,
     GITLAB_WEBHOOK_SECRET: "synthetic-incremental-webhook", PUBLIC_BASE_URL: "https://dev-agent.example",
     REDIS_URL: redisUrl, WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials,
     CREDENTIALS_ROOT_HOST: credentials,
     CODEX_EXECUTABLE: codegraph ? "/opt/incremental-fixture/codegraph-codex.mjs" : "/opt/incremental-fixture/codex.mjs",
-    RUNNER_BACKEND: "docker", RUNNER_IMAGE: image, DEFAULT_AGENT: "codex", RUNNER_DOCKER_NETWORK: "none",
+    OPENCODE_EXECUTABLE: opencode ? "/opt/fixture/opencode/node_modules/.bin/opencode" : undefined,
+    RUNNER_BACKEND: "docker", RUNNER_IMAGE: image, DEFAULT_AGENT: opencode ? "opencode" : "codex", RUNNER_DOCKER_NETWORK: network,
     CODEGRAPH_INIT_ENABLED: codegraph ? "1" : "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "1",
     REVIEW_VIEW_HOVER_ROOT: join(root, "review-view"), REVIEW_VIEW_HOVER_ENABLED: "1", REVIEW_VIEW_CODE_INDEX_ENABLED: "1",
     REVIEW_VIEW_CODE_INDEX_TIMEOUT_MS: "30000", REVIEW_INCREMENTAL_ENABLED: "1",
   });
   const hover = reviewViewHoverConfig(config);
-  assert(hover && config.runnerDockerNetwork === "none");
+  assert(hover && config.runnerDockerNetwork === network);
   let verifiedContainer: string | undefined;
   const verified = await driveIncrementalReview({
     config, store, gitlabFixture: gitlab, history, scenario, signal: AbortSignal.timeout(150_000),
     runtime: { kind: "docker", runner },
-    ...(codegraph ? { codegraph: true as const,
+    ...(codegraph ? { codegraph: true as const } : {}),
+    ...(upstream ? { opencode: upstream } : {}),
+    ...(codegraph || opencode ? {
       async assertFirstRun(task: Task) {
         assert(task.containerId && task.headSha === history.h1);
         const container = await runner.containerLaunch(task.containerId);
         assert(container?.running && container.containerId && container.imageId === image);
-        assert.equal(docker("inspect", "--format", "{{.HostConfig.NetworkMode}}", container.containerId), "none");
+        assert.equal(docker("inspect", "--format", "{{.HostConfig.NetworkMode}}", container.containerId), network);
         verifiedContainer = container.containerId;
       },
     } : {}),
@@ -99,7 +112,8 @@ try {
   assert(verified.containerId && verifiedContainer);
   assert.equal(await runner.containerLaunch(verifiedContainer), undefined, "Normal MR close must remove the observed Docker container");
   assert.equal(docker("ps", "-aq", "--filter", "ancestor=" + image), "", "The isolated scenario left Docker containers behind");
-  console.log(JSON.stringify({ runtime: "docker", scenario: codegraph ? "codegraph" : scenario, exactCheckout: true, promptVerified: !codegraph,
+  console.log(JSON.stringify({ runtime: "docker", scenario: opencode ? "opencode" : codegraph ? "codegraph" : scenario, exactCheckout: true,
+    promptVerified: !codegraph && !opencode,
     writebackVerified: true, lifecycleClosed: true, engineContainerRemoved: true }));
 } finally {
   try {
@@ -108,9 +122,9 @@ try {
     }
   } finally {
     try {
-      await Promise.all([gitlab?.close(), db.$disconnect()]);
+      await Promise.all([gitlab?.close(), upstream?.close(), db.$disconnect()]);
     } finally {
-      if (codegraph) {
+      if (codegraph || opencode) {
         // The real CLI and indexer create files as root in the fixture mounts.
         execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), root], { timeout: 10_000 });
       }

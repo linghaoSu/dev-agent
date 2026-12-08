@@ -35,6 +35,9 @@ on:
       - 'packages/runner/src/agents/**'
       - 'packages/runner/src/launch-command.ts'
       - 'packages/runner/src/docker-runner.ts'
+      - 'packages/shared/src/agent-transcript.ts'
+      - 'packages/shared/src/agents/opencode-transcript.ts'
+      - 'packages/shared/src/review-payload.ts'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
 
@@ -52,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [indexed, missing-head, codegraph]
+        scenario: [indexed, missing-head, codegraph, opencode]
     env:
       FIXTURE_RUNNER_IMAGE: ${{ matrix.scenario == 'codegraph' && 'ghcr.io/linghaosu/dev-agent-runner@sha256:28cf535ac9cf9c5b8c548108a392e4e84f8f68acd0aa8dbbfb8fefe5468688c1' || 'ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b' }}
     services:
@@ -103,6 +106,11 @@ jobs:
           COPY codex-responses-fixture.mjs ax-native-codegraph-config.mjs /opt/incremental-fixture/
           RUN if [ "$SCENARIO" = codegraph ]; then install -m 0644 /opt/incremental-fixture/ax-native-codegraph-config.mjs /opt/ci-agent/; fi
           DOCKERFILE
+          if [[ "$SCENARIO" == opencode ]]; then
+            host=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+            bash fixtures/incremental-review-parity/build-opencode-image.sh docker-incremental-review:fixture docker-incremental-review:fixture "$host"
+            echo "OPENCODE_REVIEW_HOST=$host" >> "$GITHUB_ENV"
+          fi
           echo "INCREMENTAL_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-incremental-review:fixture)" >> "$GITHUB_ENV"
       - name: Exercise driver push and verify exact re-review
         env:

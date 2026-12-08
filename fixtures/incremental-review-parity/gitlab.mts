@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Task } from "@ci-agent/shared";
-import { GitLabClient } from "../../packages/gitlab/src/client.ts";
+import { GitLabClient, type GitLabDiscussionNotePosition, type GitLabMergeRequestDiscussion } from "../../packages/gitlab/src/client.ts";
 import { gitHttp } from "../docker-issue-plan/gitlab.mts";
 import { seedIncrementalReviewHistory } from "./scenario.mts";
 
@@ -26,15 +26,15 @@ function send(reply: ServerResponse, status: number, payload?: unknown) {
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(payload));
 }
 
-async function readNoteBody(request: IncomingMessage) {
+async function readNote(request: IncomingMessage) {
   let body = "";
   for await (const chunk of request) {
     body += String(chunk);
     assert(Buffer.byteLength(body) <= 128 * 1024);
   }
-  const result = JSON.parse(body) as { body?: unknown };
+  const result = JSON.parse(body) as { body?: unknown; position?: GitLabDiscussionNotePosition };
   assert(typeof result.body === "string");
-  return result.body;
+  return { body: result.body, position: result.position };
 }
 
 export async function startIncrementalGitLab(input: {
@@ -44,6 +44,7 @@ export async function startIncrementalGitLab(input: {
   projectId: number;
   iid: number;
   host?: string;
+  captureFindings?: boolean;
 }) {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   const host = input.host ?? "127.0.0.1";
@@ -60,6 +61,7 @@ export async function startIncrementalGitLab(input: {
   const ref = async (branch: string) => (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim();
   const current = () => ref(history.branch);
   const api = `/api/v4/projects/${projectId}`;
+  const discussions: GitLabMergeRequestDiscussion[] = [];
   const mrPath = `${api}/merge_requests/${iid}`;
   const mrId = 1000 + iid;
   const project = { id: projectId, path_with_namespace: slug, default_branch: "main" };
@@ -140,7 +142,7 @@ export async function startIncrementalGitLab(input: {
         }
         if (route === mrPath + "/notes") return send(reply, 200, [...notes.values()]);
         if (noteMatch !== undefined) return send(reply, notes.has(noteMatch) ? 200 : 404, notes.get(noteMatch));
-        if (route === mrPath + "/discussions") return send(reply, 200, []);
+        if (route === mrPath + "/discussions") return send(reply, 200, discussions);
         if (route === mrPath + "/commits") {
           const head = await current();
           return send(reply, 200, (await git(["rev-list", "--reverse", `${history.base}..${head}`])).trim().split("\n").map(id => ({ id })));
@@ -150,15 +152,25 @@ export async function startIncrementalGitLab(input: {
         }
       }
       if (request.method === "POST" && route === mrPath + "/notes") {
-        const note = { id: 1000 + notes.size, body: await readNoteBody(request), author: reviewer, system: false, internal: false, confidential: false };
+        const { body } = await readNote(request);
+        const note = { id: 1000 + notes.size, body, author: reviewer, system: false, internal: false, confidential: false };
         notes.set(note.id, note);
         recordCompletedNote(note.body);
         return send(reply, 201, note);
       }
+      if (input.captureFindings && request.method === "POST" && route === mrPath + "/discussions") {
+        if (request.headers["private-token"] !== botToken) return send(reply, 401);
+        const { body, position } = await readNote(request);
+        const id = 2000 + discussions.length;
+        const discussion = { id: `fixture-review-${id}`, individual_note: false,
+          notes: [{ id, body, position, author: reviewer, resolvable: true }] } satisfies GitLabMergeRequestDiscussion;
+        discussions.push(discussion);
+        return send(reply, 201, discussion);
+      }
       if (request.method === "PUT" && noteMatch !== undefined && noteMatch !== sourceNote.id) {
         const note = notes.get(noteMatch);
         if (!note) return send(reply, 404);
-        note.body = await readNoteBody(request);
+        note.body = (await readNote(request)).body;
         recordCompletedNote(note.body);
         const revisions = updates.get(noteMatch) ?? new Set<string>();
         revisions.add(await current());
@@ -216,6 +228,19 @@ export async function startIncrementalGitLab(input: {
       assert(note && Number(note.id) === id && note.author?.id === reviewer.id &&
         note.body?.includes("- 状态: `COMPLETED`") && note.body.includes(`- 提交 SHA: \`${task.headSha}\``) &&
         note.body.includes(`/?task=${encodeURIComponent(task.id)}`));
+      return note.body;
+    },
+    async assertReportedFinding(task: Task, finding: { title: string; body: string; path: string; line: number }) {
+      const published = await client.listMergeRequestDiscussions(projectId, iid);
+      assert.equal(published.length, 1);
+      const discussion = published[0]!;
+      assert(discussion.notes?.length === 1);
+      const note = discussion.notes[0]!;
+      assert.equal(note.author?.id, reviewer.id);
+      assert(note.body?.includes(finding.title) && note.body.includes(finding.body));
+      assert.deepEqual(note.position, { position_type: "text", base_sha: history.base, start_sha: history.base,
+        head_sha: task.headSha, old_path: finding.path, new_path: finding.path, new_line: finding.line });
+      assert.equal(task.publishedReviewDiscussions?.[0]?.discussionId, discussion.id);
     },
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())),
   };
