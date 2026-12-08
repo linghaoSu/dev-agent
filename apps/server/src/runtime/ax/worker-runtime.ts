@@ -6,7 +6,7 @@ import type { CredentialInjection } from "../../credential-injection.ts";
 import type { ControlledTaskExecution } from "../../ports/controlled-task-execution.ts";
 import type { PreparedProjectPlatformInputs } from "../../ports/project-platform-input.ts";
 import type { TaskExecutionCancellation } from "../../ports/task-execution-cancellation.ts";
-import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts";
+import type { IssueWorkspaceCleanupInput, TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts";
 import type { TaskExecutionFilePreparation } from "../../ports/task-execution-files.ts";
 import type { IssuePlanWorkspaceObservationInput, TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
@@ -175,17 +175,36 @@ export async function observeAxIssuePlanWorkspace(
   store: AxTaskWorkspaceContext["store"],
   input: IssuePlanWorkspaceObservationInput,
 ) {
-  const { readAxMrAgentResult } = await import("./credentials/ax-credential-reservation.ts");
-  const { readAxExecutionCredentialTokens } = await import("./credentials/ax-credential-refresh.ts");
   const { task, runOwner, signal, workspacePath, preparedHeadSha, redactorFor } = input;
-  const current = await store.getTask(task.id) ?? task;
-  const payload = current.payload as { axNativeResult?: Parameters<typeof readAxMrAgentResult>[0] } | undefined;
-  const native = readAxMrAgentResult(payload?.axNativeResult ?? null);
-  const redactor = redactorFor(native ? await readAxExecutionCredentialTokens(runtime.guest, native.execution, task.agent) : []);
+  const redactor = await axIssueWorkspaceRedactor(runtime.guest, store, task, redactorFor);
   const result = await operateAxWorkerWorkspace(runtime, { store, task, runOwner, stage: "issue-changes", redactor, signal },
     { kind: "changes", workspacePath, preparedHeadSha });
   if (result.kind !== "changes") throw new Error("Invalid AX workspace operation receipt");
   return redactDeep(result.value, redactor);
+}
+
+export async function discardAxIssueWorkspace(
+  runtime: Pick<WorkerAxRuntime, "db" | "guest" | "workspaceConfig" | "timeoutMs">,
+  store: AxTaskWorkspaceContext["store"],
+  { task, runOwner, signal, workspacePath, redactorFor }: IssueWorkspaceCleanupInput,
+): Promise<void> {
+  const redactor = await axIssueWorkspaceRedactor(runtime.guest, store, task, redactorFor);
+  await operateAxWorkerWorkspace(runtime, { store, task, runOwner, stage: "issue-discardIssue", redactor, signal },
+    { kind: "discardIssue", workspacePath });
+}
+
+async function axIssueWorkspaceRedactor(
+  guest: AxGuestClient,
+  store: Pick<AxTaskWorkspaceContext["store"], "getTask">,
+  task: Task,
+  redactorFor: IssueWorkspaceCleanupInput["redactorFor"],
+) {
+  const { readAxMrAgentResult } = await import("./credentials/ax-credential-reservation.ts");
+  const { readAxExecutionCredentialTokens } = await import("./credentials/ax-credential-refresh.ts");
+  const current = await store.getTask(task.id) ?? task;
+  const payload = current.payload as { axNativeResult?: Parameters<typeof readAxMrAgentResult>[0] } | undefined;
+  const native = readAxMrAgentResult(payload?.axNativeResult ?? null);
+  return redactorFor(native ? await readAxExecutionCredentialTokens(guest, native.execution, task.agent) : []);
 }
 
 /** Settle a recovered terminal AX task that no longer reaches the ordinary run finalizer. */

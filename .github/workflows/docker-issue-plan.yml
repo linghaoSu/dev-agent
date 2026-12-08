@@ -13,6 +13,7 @@ on:
       - "apps/server/src/workspace.ts"
       - "apps/server/src/workspace-changes.ts"
       - "apps/server/src/ports/task-execution-observation.ts"
+      - "apps/server/src/ports/task-execution-cleanup.ts"
       - "apps/server/src/runtime/docker/task-runtime.ts"
       - "apps/server/src/plan-artifacts.ts"
       - "apps/server/src/runtime/native-credential-key.ts"
