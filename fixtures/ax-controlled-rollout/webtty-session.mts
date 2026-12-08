@@ -323,7 +323,7 @@ export async function verifyHostedWebtty(input: {
   const ownedWorkspaceGit = new Set<string>();
   const verifiedPreparationFences = new Set<string>();
   const gitRelayProcesses = new Map<string, string>();
-  const gitRelayExits = new Set<string>();
+  const gitRelayExits = new Map<string, number>();
   const verifiedRunningActors = new Map<string, string>();
   const ensureTask = backend.worker.client.ensureTask.bind(backend.worker.client);
   backend.worker.client.ensureTask = async (...args: Parameters<typeof ensureTask>) => {
@@ -453,7 +453,9 @@ export async function verifyHostedWebtty(input: {
     const followed = await followProcess(...args);
     for (const [sessionId, processId] of gitRelayProcesses) {
       if (args[1] === processId && followed.process.processId === processId &&
-          followed.process.state === "PROCESS_STATE_EXITED" && followed.process.exitCode === 0) gitRelayExits.add(sessionId);
+          followed.process.state === "PROCESS_STATE_EXITED" && followed.process.exitCode === 0) {
+        gitRelayExits.set(sessionId, (gitRelayExits.get(sessionId) ?? 0) + 1);
+      }
     }
     return followed;
   };
@@ -834,7 +836,6 @@ export async function verifyHostedWebtty(input: {
     assert(followed.process.processId === proof.processId && followed.process.exitCode === 0 &&
       source.headSha && listing.split("\n").some(line => line === source.headSha + "\tHEAD"));
     assert((await gitEvidence()).reads >= readsBeforeStockGit + 3, "Stock Git did not make multiple requests through the original owned Guest relay");
-    console.log("WebTTY fixture: stock Git ls-remote and fetch used the existing owned Guest relay");
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_AFTER_LIVE_READ");
     const gitBefore = await gitEvidence();
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_GIT");
@@ -873,7 +874,8 @@ export async function verifyHostedWebtty(input: {
       });
     }
     await requireCleanup(row.id);
-    assert(gitRelayExits.has(row.id), "The original Guest relay did not produce its own exit evidence");
+    assert.equal(gitRelayExits.get(row.id), 1, "The original Guest relay did not produce one exact exit receipt");
+    console.log("WebTTY fixture: original owned Guest relay served initial checkout, stock ls-remote and fetch, then exited exactly once");
     console.log("WebTTY fixture: separate signed-in workspace and credential Guests exited and retired");
     console.log("WebTTY fixture: authenticated task, pinned native PTY changed twice, same process on reconnect, native response and close verified");
 

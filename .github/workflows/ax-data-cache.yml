@@ -539,7 +539,7 @@ jobs:
                 tee "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: canonical owner note used one approved completed native turn, read-only model context and one deduplicated GitLab answer' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX Control verified the exact running pinned credential Actor for the approved turn' "$receipt/native-webtty.log"
-              grep -Fx 'WebTTY fixture: stock Git ls-remote and fetch used multiple requests and closed the original Guest pipe' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: original owned Guest relay served initial checkout, stock ls-remote and fetch, then exited exactly once' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: original reply restored from the archive in a distinct native process' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
