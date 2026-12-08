@@ -45,7 +45,6 @@ import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.
 import { encrypt } from "../../apps/server/src/token-cipher.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
-import { readApprovedIssuePlanMarkdown } from "../../apps/server/src/worker-support/issue-plan-text-source.ts";
 import { extractLatestIssuePlanWorkspaceChanges } from "../../apps/server/src/workspace-changes.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
@@ -162,7 +161,7 @@ if (browserProxy) {
 }
 
 const mixedAxBrowser = axBrowser && cancelPlaywright;
-const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || codexRelay || copilotV1 ? "bridge" : "none";
+const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || codexRelay || copilotV1 || nativeOAuth ? "bridge" : "none";
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost || dockerRebase ? {
@@ -230,7 +229,7 @@ if (controlledRebase || codexRelay) {
 }
 const queue = createTaskQueue(undefined);
 const runner = !mixedAxBrowser && ax ? ax.backend.runner : new DockerAgentRunner();
-const oauthSockets = new Map<string, string>();
+const oauthStaging = new Map<string, string[]>();
 if (oauthWire) {
   const execute = runner.executePrompt.bind(runner);
   runner.executePrompt = async (options, events) => {
@@ -239,6 +238,12 @@ if (oauthWire) {
     assert(task?.runOwner && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && options.dockerNetwork === "none");
     const expected = providerResolvedFromTask(task);
     assert(expected?.actual === "default" && expected.nativeMethod === "oauth" && expected.credentialId === enforceCredentialId("codex"));
+    const productionSocket = options.codexOAuthProxySocket;
+    const approved = options.volumeMounts?.find(mount => mount.destination === dockerApprovedIssuePlanPath);
+    assert(productionSocket && approved?.readOnly && !options.codexResponsesSocket);
+    await access(productionSocket);
+    await access(approved.source);
+    // Exercise the production relay against the local wire instead of dialing either public origin.
     const relay = await startDockerCodexOAuthEgress({ root, signal: options.abortSignal, connect: oauthWire.connect,
       async stillCurrent() {
         const current = await store.getTask(task.id);
@@ -246,19 +251,16 @@ if (oauthWire) {
           (current.generation ?? 1) === (task.generation ?? 1) && Date.parse(current.runClaimUntil ?? "") > Date.now();
       },
     });
-    oauthSockets.set(task.id, relay.socketPath);
-    const plan = join(root, `.oauth-approved-${task.id}.md`);
+    oauthStaging.set(task.id, [productionSocket, approved.source, relay.socketPath]);
     try {
-      await writeFile(plan, await readApprovedIssuePlanMarkdown(store, task), { mode: 0o600, flag: "wx" });
+      await oauthWire.assertRejectsMismatchedServerName(relay.socketPath);
       return await execute({ ...options, codexOAuthProxySocket: relay.socketPath,
         env: { ...options.env, CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
         volumeMounts: [...(options.volumeMounts ?? []),
-          { source: oauthWire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true },
-          { source: plan, destination: dockerApprovedIssuePlanPath, readOnly: true }],
+          { source: oauthWire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true }],
       }, events);
     } finally {
       await relay.close();
-      await rm(plan, { force: true });
     }
   };
 }
@@ -798,8 +800,9 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(response.statusCode, 204);
       }
     }
-    const previewProvider = modelRelay ? providerResolvedFromTask(task) : undefined;
-    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!modelRelay || previewProvider)) {
+    const expectsBoundProvider = modelRelay || nativeOAuth;
+    const previewProvider = expectsBoundProvider ? providerResolvedFromTask(task) : undefined;
+    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!expectsBoundProvider || previewProvider)) {
       if (codexRelay) {
         assert.equal(previewProvider?.gateway, "codex-apikey");
         assert.equal(previewProvider?.credentialId, enforceCredentialId("codex"));
@@ -1453,10 +1456,9 @@ async function verifyIssuePlan() {
       const cancelled = await command("/plan approve", 103, "CANCELLED");
       if (oauthWire) {
         step = "verify-cancelled-native-oauth-staging-retirement";
-        const socket = oauthSockets.get(cancelled.id);
-        assert(socket);
-        await assert.rejects(access(socket), { code: "ENOENT" });
-        await assert.rejects(access(join(root, `.oauth-approved-${cancelled.id}.md`)), { code: "ENOENT" });
+        const staging = oauthStaging.get(cancelled.id);
+        assert(staging);
+        for (const path of staging) await assert.rejects(access(path), { code: "ENOENT" });
         assert((await store.getLogs(cancelled.id)).some(log => log.message.includes(
           "Stock Codex used its native OAuth route and unrelated CONNECT origins were refused")));
         step = "verify-retained-native-oauth-refresh";

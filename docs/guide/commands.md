@@ -149,6 +149,7 @@ On AX, sign in with a GitLab account that can push to the source branch. Dev Age
 ```
 
 For approved Issue implementations on Docker or ordinary native AX where Playwright is enabled, open the live browser from the task detail. The view is read-only and requires GitLab sign-in. Recordings remain subject to the project's usual task permissions.
+Docker supports a bound native ChatGPT OAuth credential when the deployment allows direct model access. See [the browser deployment requirements](../operations/selenium-preview).
 
 On an **Issue** it manages the Issue implementation plan; on an **MR** it manages the fix plan produced by `/fix` / `/batch`.
 

@@ -9,14 +9,21 @@ import type { AppConfig } from "./config.ts";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 
 const maxFrameBytes = 2 * 1024 * 1024;
-export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "axProjects">, task: Task): boolean {
+export function canTunnelNativeDockerCodexOAuth(config: Pick<AppConfig, "serverEgressProxy">, task: Task): boolean {
+  const provider = providerResolvedFromTask(task);
+  return task.agent === "codex" && !config.serverEgressProxy && provider?.actual === "default" &&
+    provider.nativeMethod === "oauth" && Boolean(provider.credentialId);
+}
+
+export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "axProjects" | "serverEgressProxy">, task: Task): boolean {
   if (savedRunnerRoute(task) === "ax" || task.containerId || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
       !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
   if (config.runnerDockerNetwork === "none") return true;
-  // Bound Codex Responses providers can use the task's private socket.
+  // Bound Codex providers with a supported model transport can use a task-private socket.
   const provider = providerResolvedFromTask(task);
   return task.agent === "codex" && Boolean(provider?.credentialId) &&
-    (provider?.actual === "copilot" || (provider?.actual === "custom" && provider.gateway === "codex-apikey")) &&
+    (provider?.actual === "copilot" || (provider?.actual === "custom" && provider.gateway === "codex-apikey") ||
+      canTunnelNativeDockerCodexOAuth(config, task)) &&
     !matchesAxProject(task.project, config.axProjects ?? []);
 }
 

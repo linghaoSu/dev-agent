@@ -12,7 +12,7 @@ import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
-import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding } from "./runtime/docker/task-runtime.ts";
+import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding, isolatedCodexOAuthIssue } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
@@ -1864,7 +1864,8 @@ export class Worker {
           }
           const dockerNetwork = !ax && playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)
             ? "none" : this.config.runnerDockerNetwork;
-          const isolatedIssue = !ax && isolatedCodexIssueBinding(taskForRun, { dockerNetwork, playwrightBrowser, env }, copilotResponses);
+          const isolatedIssue = !ax && (isolatedCodexOAuthIssue(this.config, taskForRun, { dockerNetwork, playwrightBrowser }) ||
+            isolatedCodexIssueBinding(taskForRun, { dockerNetwork, playwrightBrowser, env }, copilotResponses));
           const { prompt, composition, blockTexts } = buildPromptWithComposition(
             taskForRun,
             stageFiles?.skills ?? skills,

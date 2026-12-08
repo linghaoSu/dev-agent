@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import type { TLSSocket } from "node:tls";
+import { connect as connectTls, type TLSSocket } from "node:tls";
 import { zstdDecompressSync } from "node:zlib";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 
@@ -37,7 +37,7 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
     tokens: { id_token: idToken, access_token: originalAccess, refresh_token: originalRefresh, account_id: account },
   }), { mode: 0o600 });
 
-  const counts = { accountChecks: 0, refreshes: 0, responses: 0 };
+  const counts = { dials: 0, accountChecks: 0, refreshes: 0, responses: 0 };
   const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (request, reply) => {
     const json = (value: unknown) => reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
     void (async () => {
@@ -79,6 +79,7 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
   return {
     ca, counts,
     async connect(_origin: "chatgpt.com" | "auth.openai.com", signal: AbortSignal) {
+      counts.dials++;
       const socket = createConnection({ port: address.port, host: "127.0.0.1" });
       try {
         await once(socket, "connect", { signal });
@@ -86,6 +87,25 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
       } catch (error) {
         socket.destroy();
         throw error;
+      }
+    },
+    async assertRejectsMismatchedServerName(socketPath: string) {
+      const before = counts.dials;
+      const socket = createConnection(socketPath);
+      const signal = AbortSignal.timeout(5_000);
+      let secure: TLSSocket | undefined;
+      try {
+        await once(socket, "connect", { signal });
+        socket.write("CONNECT chatgpt.com:443 HTTP/1.1\r\nHost: chatgpt.com:443\r\n\r\n");
+        const [response] = await once(socket, "data", { signal });
+        assert.equal(response.toString(), "HTTP/1.1 200 Connection Established\r\n\r\n");
+        secure = connectTls({ socket, servername: "wrong-model-origin.invalid" });
+        await assert.rejects(once(secure, "secureConnect", { signal }), { code: "ECONNRESET" });
+        assert.equal(counts.dials, before, "A mismatched TLS name reached the mock upstream");
+        console.log("Native OAuth relay closed a mismatched TLS name before dialing the mock upstream");
+      } finally {
+        secure?.destroy();
+        socket.destroy();
       }
     },
     async assertRefreshed() {

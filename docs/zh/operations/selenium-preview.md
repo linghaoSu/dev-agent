@@ -8,7 +8,9 @@
 PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","projectOrigins":{"123":["https://preview.example"]}}'
 ```
 
-策略名单内的 Docker Issue 实施任务在 Codex 使用已绑定的 API Key 或支持 Responses 的作用域内 Copilot 模型时，会以 `none` 网络模式启动。Codex 通过该任务的私有 Unix socket 访问已配置的模型网关。请安装包含此传输能力的 Runner 镜像。Docker 上的其他浏览器配置仍需设置 `RUNNER_DOCKER_NETWORK=none`，并确认 Agent 在该模式下可以访问模型服务。浏览器通过独立的任务 Unix socket 访问正向代理。请在代理上配置目标访问策略。启用 GitLab OAuth 后，任务运行期间可以从详情页打开只读实时预览，把链接分享给已登录用户。完成后的录像继续按项目权限在任务详情页查看。
+策略名单内的 Docker Issue 实施任务在 Codex 使用已绑定的 API Key、支持 Responses 的作用域内 Copilot 模型，或使用已绑定的原生 ChatGPT OAuth 凭据且服务器可直连模型时，以 `none` 网络模式启动。请安装支持任务私有模型传输的 Runner 镜像。原生 OAuth 要求未设置 `SERVER_EGRESS_PROXY`，并且服务器可通过 TLS 直连 `chatgpt.com:443` 和 `auth.openai.com:443`。隧道校验 TLS 主机名，保留 Codex 与上游之间的 TLS 会话。Docker 上的其他浏览器配置仍需设置 `RUNNER_DOCKER_NETWORK=none`，并确认 Agent 在该模式下可以访问模型服务。
+
+浏览器通过独立的任务 Unix socket 访问正向代理。请在代理上配置目标访问策略。启用 GitLab OAuth 后，任务运行期间可以从详情页打开只读实时预览，把链接分享给已登录用户。完成后的录像继续按项目权限在任务详情页查看。
 
 混合部署可在 `RUNNER_AX_PROJECTS` 中按数字 ID 列出策略包含的全部项目，使 Playwright 在 AX 生效，同时保留 Docker 当前的网络。在 AX 灰度项目中，已经固定为 Docker 路由的任务仅在部署的 Docker 网络为 `none` 时使用 Playwright。
 
