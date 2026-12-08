@@ -29,7 +29,7 @@ export interface InteractiveSessionLaunch {
   renewableOAuth?: true;
   injection?: CredentialInjection;
   nativeMethod: "apiKey" | "oauth" | "unknown";
-  command: Pick<RunnerCommandOptions, "executable" | "extraArgs" | "codexConfigOverrides">;
+  command: Pick<RunnerCommandOptions, "executable" | "extraArgs" | "commandConfig">;
 }
 
 /** Attach to a session whose execution and output are owned by the runtime. */
