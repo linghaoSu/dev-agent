@@ -262,6 +262,12 @@ globalThis.fetch = (input, init) => {
 const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
 const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
 const queue = createTaskQueue(undefined);
+const delayedDeliveries = new Map<string, number>();
+const enqueue = queue.enqueue.bind(queue);
+queue.enqueue = (taskId, options) => {
+  if (options?.delayMs) delayedDeliveries.set(taskId, (delayedDeliveries.get(taskId) ?? 0) + 1);
+  return enqueue(taskId, options);
+};
 const runner = new DockerAgentRunner();
 const batch = runner.executePrompt.bind(runner);
 const retained = runner.executePromptInContainer.bind(runner);
@@ -307,10 +313,15 @@ const sessionTaskIds: string[] = [];
 const dockerContainerIds = new Set<string>();
 const sockets = new Set<WebSocket>();
 const processed = new Map<string, Promise<void>>();
-queue.start(id => {
-  const result = worker.processTask(id);
-  processed.set(id, result);
-  return result;
+const deliveries = new Map<string, number>();
+queue.start({
+  processTask(id) {
+    deliveries.set(id, (deliveries.get(id) ?? 0) + 1);
+    const result = worker.processTask(id);
+    processed.set(id, result);
+    return result;
+  },
+  processReportRetry: worker.processReportRetry.bind(worker),
 });
 
 function cookie(response: Response, name: string): string {
@@ -536,7 +547,7 @@ async function verify() {
     const waitingTask = await until("ordinary /ask deferred on the live MR workspace", async () => {
       const task = await store.getTask(taskId);
       const log = (await store.getLogs(taskId)).find(entry => entry.stream === "system" && entry.message.startsWith("Workspace is busy"));
-      return task?.status === "PENDING" && log ? task : undefined;
+      return task?.status === "PENDING" && log && delayedDeliveries.has(taskId) ? task : undefined;
     });
     assert.equal(waitingTask.trigger, "SESSION_ASK");
     assert.equal(waitingTask.agent, original.agent);
@@ -564,7 +575,21 @@ async function verify() {
     const complete = async (taskId: string) => {
       const result = await until("ordinary Docker /ask Worker reported on the originating MR", async () => {
         const task = await store.getTask(taskId);
+        if (task?.status === "FAILED" || task?.reportStatus === "SUPPRESSED" || task?.reportStatus === "FAILED_FINAL") {
+          throw new Error("Docker /ask could no longer report");
+        }
         return task?.status === "COMPLETED" && task.reportStatus === "REPORTED" ? task : undefined;
+      }).catch(async error => {
+        const task = await store.getTask(taskId);
+        const logs = await store.getLogs(taskId);
+        console.log("Docker /ask report diagnostic", JSON.stringify({
+          status: task?.status, report: task?.reportStatus, reportAttempts: task?.reportAttempts ?? 0,
+          deliveries: deliveries.get(taskId) ?? 0, delayedDeliveries: delayedDeliveries.get(taskId) ?? 0,
+          acquiredWorkspace: logs.some(entry => entry.message.startsWith("Workspace acquired after waiting")),
+          answerProduced: logs.some(entry => entry.stream === "stdout" && entry.message.includes(askAnswer)),
+          notesWithAnswer: reviewNotes.filter(note => note.body?.includes(askAnswer)).length,
+        }));
+        throw error;
       });
       assert.equal(result.headSha, fixtureGit.head);
       assert.equal(providerResolvedFromTask(result)?.credentialId, scoped.id);
