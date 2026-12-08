@@ -59,9 +59,10 @@ export async function createEnforceWorker(
       const { startAxWorkerTask } = await import("../../apps/server/src/runtime/ax/execution/worker-task-start.ts");
       ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
     }
-    if (ax && (!ax.prepareIssueWorkspace || !ax.observeIssuePlanWorkspace || !ax.discardIssueWorkspace)) {
-      const { discardAxIssueWorkspace, observeAxIssuePlanWorkspace, prepareAxIssueWorkspace } = await import("../../apps/server/src/runtime/ax/worker-runtime.ts");
-      ax.prepareIssueWorkspace ??= (input) => prepareAxIssueWorkspace(ax, store, input);
+    if (ax && (!ax.prepareIssueWorkspace || !ax.prepareMergeRequestWorkspace || !ax.observeIssuePlanWorkspace || !ax.discardIssueWorkspace)) {
+      const { discardAxIssueWorkspace, observeAxIssuePlanWorkspace, prepareAxWorkerWorkspace } = await import("../../apps/server/src/runtime/ax/worker-runtime.ts");
+      ax.prepareIssueWorkspace ??= (input) => prepareAxWorkerWorkspace(ax, store, input);
+      ax.prepareMergeRequestWorkspace ??= (input) => prepareAxWorkerWorkspace(ax, store, input);
       ax.observeIssuePlanWorkspace ??= (input) => observeAxIssuePlanWorkspace(ax, store, input);
       ax.discardIssueWorkspace ??= (input) => discardAxIssueWorkspace(ax, store, input);
     }

@@ -5683,11 +5683,13 @@ export class Worker {
           task: { ...task, issue: task.issue }, runOwner, taskRef, identity, signal,
           redactorFor: (secrets) => this.persistRedactorFor(secrets),
         });
+      } else if (task.mergeRequest) {
+        await ax.prepareMergeRequestWorkspace({
+          task: { ...task, mergeRequest: task.mergeRequest }, runOwner, taskRef, identity, signal,
+          redactorFor: (secrets) => this.persistRedactorFor(secrets),
+        });
       } else {
-        const { prepareTaskAxWorkspace } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
-        await prepareTaskAxWorkspace({ store: this.store, guest: ax.guest, taskRef, config: ax.workspaceConfig,
-          taskId: task.id, runOwner, stage: "prepare", timeoutMs: ax.timeoutMs,
-          redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), signal, expectedHeadSha: task.headSha, identity });
+        throw new Error("AX workspace requires a task MR or issue");
       }
       task = (await this.store.getTask(task.id))!;
     } else if (task.runnerExecution?.backend !== "ax") {
@@ -5741,7 +5743,12 @@ export class Worker {
       runOwner,
     );
     await this.store.addLog(task.id, "system", "Preparing merge request workspace");
-    const preparedWorkspace = await this.prepareMergeRequestWorkspace(task);
+    if (!task.mergeRequest) throw new Error("WorkspaceProvider is required to prepare merge request tasks");
+    const preparedWorkspace = await this.dockerTaskRuntime.prepareMergeRequestWorkspace({
+      task: { ...task, mergeRequest: task.mergeRequest }, runOwner,
+      identity: resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail }),
+    });
+    await this.seedCodegraphIndex(task, preparedWorkspace.workspacePath);
     if (task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON && task.headSha && task.headSha !== preparedWorkspace.headSha) {
       const reason = "Merge request head changed after the GitLab review note was verified";
       await this.cancelRunningTask(task.id, reason, runOwner);
@@ -5968,26 +5975,6 @@ export class Worker {
       throw new Error("Task claimed by another worker before merge request preparation started");
     }
     return updated;
-  }
-
-  private async prepareMergeRequestWorkspace(task: Task): Promise<{ workspacePath: string; headSha: string }> {
-    if (!task.mergeRequest || !this.preparation.workspaceProvider) {
-      throw new Error("WorkspaceProvider is required to prepare merge request tasks");
-    }
-    const generation = task.generation ?? 1;
-    const provider = this.preparation.workspaceProvider, mergeRequest = task.mergeRequest;
-    const prepared = await withWorkspaceGitLog((message) => this.store.addLog(task.id, "system", message), () => generation > 1
-      ? provider.prepareMergeRequest(task.project, mergeRequest, generation)
-      : provider.prepareMergeRequest(task.project, mergeRequest));
-    await this.preparation.workspaceProvider.configureLocalGitIdentity?.(
-      prepared.workspacePath,
-      resolveTaskGitIdentity(task, {
-        name: this.config.agentGitUserName,
-        email: this.config.agentGitUserEmail,
-      }),
-    );
-    await this.seedCodegraphIndex(task, prepared.workspacePath);
-    return prepared;
   }
 
   /**

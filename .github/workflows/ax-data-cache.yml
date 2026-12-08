@@ -326,6 +326,7 @@ jobs:
                 docker/runner.Dockerfile docker/ax-runner.Dockerfile \
                 apps/server/src/runtime/ax/review/ax-review-incremental.ts apps/server/src/review-incremental.ts \
                 apps/server/src/services/code-index apps/server/src/worker.ts apps/server/src/config.ts \
+                apps/server/src/ports/task-workspace-preparation.ts apps/server/src/runtime/ax/ax-backend.ts apps/server/src/runtime/ax/worker-runtime.ts \
                 apps/server/src/reporter.ts apps/server/src/runtime/ax/execution/ax-task-agent.ts packages/runner/src/agents/opencode.ts \
                 packages/shared/src/agent-transcript.ts packages/shared/src/agents/opencode-transcript.ts packages/shared/src/review-payload.ts \
                 apps/server/src/runtime/ax/workspace/ax-task-workspace.ts apps/server/src/modules/index.ts \
