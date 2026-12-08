@@ -61,7 +61,7 @@ async function gitHttpListener(portText, signal) {
     response = reply;
     transmitting = (async () => {
       const headers = {};
-      for (const name of ["authorization", "git-protocol", "content-type", "content-length"]) {
+      for (const name of ["authorization", "git-protocol", "content-type", "content-length", "content-encoding"]) {
         const value = request.headers[name];
         if (typeof value === "string") headers[name] = value;
       }
@@ -103,9 +103,10 @@ async function gitHttpListener(portText, signal) {
         const bytes = Buffer.from(encoded, "base64");
         if (!bytes.length || bytes.length > frameBytes || bytes.toString("base64") !== encoded) throw new Error("Invalid AX Git response data");
         if (!response.destroyed) await write(response, bytes);
-      } else if (line === "end" && response.headersSent) {
+      } else if ((line === "end" || line === "abort") && response.headersSent) {
         await transmitting;
-        response.end();
+        if (line === "abort") response.destroy();
+        else response.end();
         response = undefined;
       } else {
         throw new Error("Unexpected AX Git response frame");
