@@ -1256,24 +1256,45 @@ integration("AX Session durable ownership", () => {
     expect(start).toHaveBeenCalledOnce();
 
     // Close after starting the credential process but before starting the Workspace agent.
+    const appServer = (await h.saved()).credentialGuest!.appServer!;
+    const getProcess = vi.fn<AxGuestClient["getProcess"]>().mockResolvedValue({ processId: appServer.processId!, state: "PROCESS_STATE_EXITED", exitCode: 137,
+      command: ["node", "/opt/ci-agent/ax-execute.mjs", appServer.execution.requestPath, appServer.execution.directory, appServer.execution.requestHash] });
+    const stopTaskBackend = vi.fn(), deleteTask = vi.fn();
+    const service = new AxOAuthSessions({ db: second, store: h.f.store, delivery: copilotDelivery(h.f.store),
+      config: { ax: { image, timeoutMs: 10_000 } } as AppConfig,
+      client: { ...credentialClient, getTask: async (ref: typeof credential.task) =>
+        ref.name === credential.task.name ? credentialNative : native, stopTaskBackend, deleteTask } as unknown as AxClient,
+      guest: { ...h.input.guest, getProcess, async *readFile() { throw Object.assign(new Error("no sealed result"), { code: 5 }); } } as unknown as AxGuestClient,
+    });
+    await h.f.store.closeSession(h.f.task.id, claim.sessionId, claim.gitlabUserId);
+    await first.axSessionRuntime.update({ where: { sessionId: claim.sessionId }, data: { runClaimUntil: new Date(0) } });
+    await expect(service.reconcile()).resolves.toEqual({ cleaned: 0, retained: 1 });
+    expect(getProcess).toHaveBeenCalledWith(credential.task, appServer.processId);
+    expect(stopTaskBackend).not.toHaveBeenCalled();
+    expect(deleteTask).not.toHaveBeenCalled();
+    expect((await h.saved()).credentialGuest?.appServer).toEqual(appServer);
+    expect(await first.axCredentialReservation.count({ where: { key: reservation!.key } })).toBe(1);
+
+    await second.axSessionRuntime.update({ where: { sessionId: claim.sessionId }, data: { runClaimUntil: new Date(0) } });
+    const cleanupOwner = await claimAxSessionRuntime(second, { ...h.f.identity, allowClosed: true });
+    const cleanupClaim = { ...h.f.identity, runOwner: cleanupOwner!.runOwner };
     const beforeClose = await h.saved();
     expect(beforeClose.phase).toBe("prepared");
-    await h.f.store.closeSession(h.f.task.id, claim.sessionId, claim.gitlabUserId);
     const pair = beforeClose.credentialGuest!;
     const exited = { ...pair.appServer!, phase: "exited" as const, exitCode: 0, revision: pair.appServer!.revision + 1 };
     const recordExit = { ...beforeClose, revision: beforeClose.revision + 1,
       credentialGuest: { ...pair, appServer: exited } };
-    await expect(checkpointAxSessionRuntime(second, { ...claim, checkpoint: {
+    await expect(checkpointAxSessionRuntime(second, { ...cleanupClaim, checkpoint: {
       ...recordExit, phase: "starting",
     } })).rejects.toThrow("AX Session startup is closed or expired");
-    await checkpointAxSessionRuntime(second, { ...claim, checkpoint: recordExit });
+    await checkpointAxSessionRuntime(second, { ...cleanupClaim, checkpoint: recordExit });
     const identity = { actorUid: credentialActorUid, actorTemplateUid: template.uid,
       operationId: "10000000-0000-4000-8000-000000000004", workerUid: "10000000-0000-4000-8000-000000000005",
       workerPodUid: "10000000-0000-4000-8000-000000000006" };
     let revision = recordExit.revision;
     for (const phase of ["dispatched", "stopped", "retired"] as const) {
       revision += 1;
-      await checkpointAxSessionRuntime(second, { ...claim, checkpoint: { ...recordExit, revision,
+      await checkpointAxSessionRuntime(second, { ...cleanupClaim, checkpoint: { ...recordExit, revision,
         credentialGuest: { ...recordExit.credentialGuest, retirement: { phase, identity } } } });
     }
     expect(await h.saved()).toMatchObject({ phase: "prepared",
