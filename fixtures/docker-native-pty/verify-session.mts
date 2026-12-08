@@ -406,7 +406,7 @@ try {
       stillCurrent, connect: wire.connect }).catch(error => {
       console.log("Workspace-free native OAuth fixture scope", JSON.stringify({
         replies: wire.counts.borrowedReplies, scopeRefusals: wire.counts.borrowedRefusals,
-        liveRefreshes: wire.counts.refreshes - refreshes,
+        liveRefreshes: wire.counts.refreshes - refreshes, refusal: wire.borrowedScopeRefusal(),
       }));
       throw error;
     });

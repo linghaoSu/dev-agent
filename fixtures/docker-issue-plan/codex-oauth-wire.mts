@@ -21,6 +21,9 @@ const idToken = `${encoded({ alg: "none", typ: "JWT" })}.${encoded({ email: "fix
 })}.c2ln`;
 const threadTitleSchema = { type: "object", properties: { title: { type: "string", minLength: 1, maxLength: 36 } },
   required: ["title"], additionalProperties: false };
+const diagnosticToolNames = new Set(["apply_patch", "exec_command", "write_stdin", "update_plan", "request_user_input",
+  "request_permissions", "web_search", "image_generation", "code_mode", "clock", "list_mcp_resources",
+  "list_mcp_resource_templates", "read_mcp_resource"]);
 
 export async function startFixtureCodexOAuthWire(root: string, codexHome: string,
   turns?: ReadonlyArray<{ prompt: string; answer: string }>, borrowedReply?: { prompt: string; answer: string }) {
@@ -43,6 +46,7 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
 
   const counts = { dials: 0, accountChecks: 0, refreshes: 0, responses: 0, titleResponses: 0, borrowedReplies: 0, borrowedRefusals: 0 };
   const turnResponses = (turns ?? []).map(() => 0);
+  let borrowedScopeRefusal: { outputFormat: boolean; userItems: number; environmentContext: boolean; continuation: boolean; tools: string[] } | undefined;
   const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (request, reply) => {
     const json = (value: unknown) => reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
     void (async () => {
@@ -81,8 +85,17 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
           .map((part: { text: string }) => part.text).join("\n");
         const format = body.text?.format;
         if (borrowedReply && input === borrowedReply.prompt) {
-          if (format !== undefined || body.input.filter((item: { role?: string }) => item?.role === "user").length !== 1 ||
-              body.previous_response_id != null || body.conversation != null || !isDeepStrictEqual(body.tools ?? [], [])) {
+          const userItems = body.input.filter((item: { role?: string }) => item?.role === "user");
+          const continuation = body.previous_response_id != null || body.conversation != null;
+          if (format !== undefined || userItems.length !== 1 || continuation || !isDeepStrictEqual(body.tools ?? [], [])) {
+            const tools = Array.isArray(body.tools) ? body.tools.slice(0, 32).map(tool => {
+              const name = typeof tool?.name === "string" ? tool.name : tool?.type;
+              return diagnosticToolNames.has(name) ? name : "other";
+            }) : [];
+            borrowedScopeRefusal = { outputFormat: format !== undefined, userItems: userItems.length,
+              environmentContext: userItems.some((item: { content?: Array<{ text?: unknown }> }) =>
+                item.content?.some(part => typeof part?.text === "string" && part.text.startsWith("<environment_context>"))),
+              continuation, tools };
             counts.borrowedRefusals++;
             return reply.writeHead(422).end();
           }
@@ -118,7 +131,7 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
   const address = server.address();
   assert(address && typeof address !== "string");
   return {
-    ca, counts, turnResponses,
+    ca, counts, turnResponses, borrowedScopeRefusal: () => borrowedScopeRefusal,
     async connect(_origin: "chatgpt.com" | "auth.openai.com", signal: AbortSignal) {
       counts.dials++;
       const socket = createConnection({ port: address.port, host: "127.0.0.1" });
