@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,10 +15,12 @@ import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { createCopilotRouteProbe } from "../../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
+import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
 import { copilotModelsForAgent, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
@@ -26,7 +28,7 @@ import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { encrypt } from "../../apps/server/src/token-cipher.ts";
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
-import { GitLabClient } from "../../packages/gitlab/src/client.ts";
+import { GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
@@ -61,11 +63,26 @@ const actor = { gitlabUserId: 7, username: "fixture-user" };
 const boundProject = { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
 const unboundProject = { id: 456, pathWithNamespace: "synthetic/unbound", defaultBranch: "main" };
 const fixtureAnswer = "synthetic scoped Copilot answer";
+const finding = { category: "issue", severity: "High", title: "Keep the fixture marker stable",
+  body: "Changing the marker breaks readers that expect the original text.", path: "seed.txt", line: 1 };
 const mergeRequest = { iid: 1, sourceBranch: "feature", targetBranch: "main", title: "Synthetic scoped Copilot review" };
+const mrPath = `/api/v4/projects/${boundProject.id}/merge_requests/${mergeRequest.iid}`;
 const gitRoot = join(root, "git");
 await mkdir(gitRoot);
 const fixtureGit = await startIssueGitLab(gitRoot, true, mergeRequest.iid);
 const networkFetch = globalThis.fetch;
+const bot = { id: 8, username: "fixture-bot" };
+const reviewNotes: GitLabMergeRequestNote[] = [];
+const reviewDiscussions: GitLabMergeRequestDiscussion[] = [];
+
+async function readReviewWrite(request: IncomingMessage): Promise<Pick<GitLabMergeRequestNote, "body" | "position">> {
+  let text = "";
+  for await (const chunk of request) {
+    text += String(chunk);
+    assert(text.length <= 32_768);
+  }
+  return JSON.parse(text);
+}
 
 const gitlab = createServer(async (request, response) => {
   const path = request.url?.split("?", 1)[0];
@@ -81,7 +98,7 @@ const gitlab = createServer(async (request, response) => {
     return json({ id: actor.gitlabUserId, username: actor.username, state: "active" });
   }
   if (path === "/api/v4/user" && request.headers["private-token"] === "synthetic-gitlab-bot") {
-    return json({ id: 8, username: "fixture-bot", state: "active" });
+    return json({ ...bot, state: "active" });
   }
   if (path === `/api/v4/users/${actor.gitlabUserId}`) {
     return json({ id: actor.gitlabUserId, username: actor.username, state: "active" });
@@ -95,8 +112,32 @@ const gitlab = createServer(async (request, response) => {
       return json({ id: actor.gitlabUserId, username: actor.username, access_level: 40 });
     }
   }
-  if (request.method === "POST" && path === `/api/v4/projects/${boundProject.id}/merge_requests/${mergeRequest.iid}/notes`
+  if (stockReview && request.method === "GET") {
+    if (path === `${mrPath}/notes`) return json(reviewNotes);
+    if (path === `${mrPath}/discussions`) return json(reviewDiscussions);
+  }
+  if (stockReview && request.headers["private-token"] === "synthetic-gitlab-bot") {
+    if (request.method === "POST" && path === `${mrPath}/discussions`) {
+      const { body, position } = await readReviewWrite(request);
+      const id = 2001 + reviewDiscussions.length;
+      const discussion = { id: `fixture-review-${id}`, notes: [{ id, body, position, author: bot }] };
+      reviewDiscussions.push(discussion);
+      return json(discussion);
+    }
+    if (request.method === "PUT" && path?.startsWith(`${mrPath}/notes/`)) {
+      const note = reviewNotes.find(entry => path === `${mrPath}/notes/${entry.id}`);
+      if (!note) return response.writeHead(404).end();
+      note.body = (await readReviewWrite(request)).body;
+      return json(note);
+    }
+  }
+  if (request.method === "POST" && path === `${mrPath}/notes`
       && request.headers["private-token"] === "synthetic-gitlab-bot") {
+    if (stockReview) {
+      const note = { id: 1001 + reviewNotes.length, body: (await readReviewWrite(request)).body, author: bot };
+      reviewNotes.push(note);
+      return json(note);
+    }
     request.resume();
     return json({ id: 1001 });
   }
@@ -156,7 +197,7 @@ const modelFetch: typeof fetch = async (input, init) => {
   assert(body.messages.length > 0);
   const interactive = body.messages.some(message => JSON.stringify(message.content ?? "").includes("fixture interactive request"));
   modelCalls.push(interactive ? "interactive" : "task");
-  const text = interactive ? fixtureAnswer : JSON.stringify({ changeSummary: fixtureAnswer, comments: [] });
+  const text = interactive ? fixtureAnswer : JSON.stringify({ changeSummary: fixtureAnswer, comments: stockReview ? [finding] : [] });
   const message = { id: "msg_fixture", type: "message", role: "assistant", model: body.model,
     content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null,
     usage: { input_tokens: 4, output_tokens: 5 } };
@@ -217,9 +258,12 @@ credentialDelivery.resolve = async candidate => {
 };
 const sessions = new SessionManager(store, config, runner, workspaceProvider,
   gates.resolveCredentialAttribution, gates.credentialScopeGate, credentialDelivery);
-const worker = createWorkerForQueue({ config, store, queue, runner, workspaceProvider, gitlabClient, credentialDelivery, ...gates });
+const reporter = stockReview ? new GitLabReporter(gitlabClient, config.publicBaseUrl) : undefined;
+const contextProvider = stockReview ? new GitLabContextProvider(gitlabClient) : undefined;
+const worker = createWorkerForQueue({ config, store, queue, runner, workspaceProvider, gitlabClient, credentialDelivery,
+  reporter, contextProvider, ...gates });
 const app = await createServerApp({ config, store, queue, runner, gitlabClient, sessions, copilotAuth, credentialDelivery,
-  launchGate: createTaskLaunchGate(gateDeps), modelUpstream: { fetch: modelFetch, redactionSecrets: [] } });
+  statusReporter: reporter, launchGate: createTaskLaunchGate(gateDeps), modelUpstream: { fetch: modelFetch, redactionSecrets: [] } });
 app.log.level = "silent";
 const sessionTaskIds: string[] = [];
 const dockerContainerIds = new Set<string>();
@@ -335,7 +379,30 @@ async function verify() {
       return;
     }
     console.log("Stock Claude completed an ordinary Docker review through scoped Copilot with legacy auth disabled.");
-    if (stockReview) return;
+    if (stockReview) {
+      assert.equal(completed.headSha, fixtureGit.head);
+      const selectedLine = fixtureGit.show("feature", finding.path);
+      assert.equal(selectedLine, "synthetic review change");
+      assert.notEqual(fixtureGit.show("main", finding.path), selectedLine);
+      assert.equal(completed.reportStatus, "REPORTED");
+      const notes = await gitlabClient.listMergeRequestNotes(boundProject.id, mergeRequest.iid);
+      assert.equal(notes.length, 1);
+      const [note] = notes;
+      assert(note?.body?.includes("- 状态: `COMPLETED`") && note.body.includes(fixtureAnswer) &&
+        note.body.includes(fixtureGit.head) && note.body.includes(`/?task=${encodeURIComponent(taskId)}`));
+      assert.equal(String(note.id), completed.statusNoteId);
+      const discussions = await gitlabClient.listMergeRequestDiscussions(boundProject.id, mergeRequest.iid);
+      assert.equal(discussions.length, 1);
+      const [discussion] = discussions;
+      assert.equal(discussion?.notes?.length, 1);
+      const inline = discussion?.notes?.[0];
+      assert(inline?.body?.includes(finding.title) && inline.body.includes(finding.body));
+      assert.deepEqual(inline.position, { position_type: "text", base_sha: fixtureGit.targetHead,
+        start_sha: fixtureGit.targetHead, head_sha: fixtureGit.head, old_path: finding.path, new_path: finding.path, new_line: finding.line });
+      assert.deepEqual(completed.publishedReviewDiscussions?.map(item => item.discussionId), [discussion.id]);
+      console.log("Stock Claude published one ordinary Docker GitLab review status note and one inline finding at the pinned revision.");
+      return;
+    }
   } else assert.deepEqual(modelCalls, ["task"]);
   const reviewCallCount = modelCalls.length;
 
