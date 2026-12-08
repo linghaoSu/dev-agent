@@ -10,6 +10,7 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/
 import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
   axSessionGitFingerprints, recordAxSessionGitFingerprint, type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
+import { retireAxBorrowedSessionGuest, type AxBorrowedRetirement } from "../apps/server/src/runtime/ax/session/borrowed-retirement.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
@@ -1145,7 +1146,7 @@ integration("AX Session durable ownership", () => {
     h.client.ensureTask.mockImplementation(async spec => {
       const saved = await h.saved();
       expect(saved.sourceReadPending).toBeUndefined();
-      expect(saved.borrowedWorkspace).toEqual({ template });
+      expect(saved.borrowedWorkspace).toEqual({ template, createIntent: true });
       expect(saved.execution.requestHash).not.toBe(provisionalHash);
       expect(spec.spec).toMatchObject({ pinnedActorTemplateName: template.name, pinnedActorTemplateUid: template.uid });
       expect(spec.spec.workerOptIn).toBeUndefined();
@@ -1154,13 +1155,13 @@ integration("AX Session durable ownership", () => {
     });
     h.client.waitForReady.mockImplementation(async () => native!);
     const resumePinnedTask = vi.fn(async (ref: NonNullable<typeof native>) => {
-      expect((await h.saved()).borrowedWorkspace).toEqual({ template, actorUid });
+      expect((await h.saved()).borrowedWorkspace).toEqual({ template, createIntent: true, actorUid });
       expect((await h.saved()).sandboxTaskGeneration?.id).toBe("original-task");
       return native = { ...ref, status: { ...ref.status, phase: "Running" } };
     });
     const startBorrowedWorkspaceGit = vi.fn(async () => {
       const saved = await h.saved();
-      expect(saved.borrowedWorkspace).toEqual({ template, actorUid });
+      expect(saved.borrowedWorkspace).toEqual({ template, createIntent: true, actorUid });
       expect(h.writes.has(saved.execution.requestPath)).toBe(false);
     });
     await expect(prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumePinnedTask,
@@ -1175,6 +1176,49 @@ integration("AX Session durable ownership", () => {
     expect(JSON.parse(sealed!).config).toMatchObject({ gitlabUrl: "http://127.0.0.1:42021", gitlabToken: "" });
     expect(sealed).not.toContain("private-oauth-token");
   });
+
+  it.each(["before dispatch", "after lost acknowledgement"] as const)(
+    "recovers the exact borrowed Workspace stop after interruption %s", async interruption => {
+      const task = { name: "borrowed-workspace", atespace: "ci-agent-validation" };
+      const template = { name: "owned-template", atespace: task.atespace, uid: "10000000-0000-4000-8000-000000000001" };
+      const generation = { id: "workspace-generation", created: { seconds: "1", nanos: 0 } };
+      const actorUid = "10000000-0000-4000-8000-000000000002";
+      const coordinates = { actorUid, actorTemplateUid: template.uid, workerUid: "10000000-0000-4000-8000-000000000003",
+        workerPodUid: "10000000-0000-4000-8000-000000000004" };
+      let native: Awaited<ReturnType<AxClient["getTask"]>> = { apiVersion: "ax.io/v1alpha1", kind: "Task",
+        metadata: { ...task, creationTimestamp: generation.created },
+        spec: { image: "test-image", command: ["sleep", "infinity"], pinnedActorTemplateName: template.name, pinnedActorTemplateUid: template.uid },
+        status: { id: generation.id, phase: "Running", pinnedActorUid: actorUid } };
+      const client = { getTask: vi.fn(async () => native), observeRunningPinnedActorStopCoordinates: vi.fn(async () => coordinates),
+        stopTaskBackend: vi.fn<AxClient["stopTaskBackend"]>().mockImplementation(async (_ref, identity) => {
+          native = { ...native!, status: { ...native!.status, phase: "Terminating", strictStop: { identity, completed: false } } };
+          if (interruption === "after lost acknowledgement") throw new Error("lost stop response");
+          return { identity, completed: true };
+        }),
+        readBackendStopReceipt: vi.fn<AxClient["readBackendStopReceipt"]>().mockResolvedValue(undefined),
+        retireStoppedTask: vi.fn<AxClient["retireStoppedTask"]>().mockImplementation(async (_ref, identity) => {
+          native = undefined;
+          return { identity, completed: true };
+        }),
+      };
+      let retirement: AxBorrowedRetirement | undefined;
+      const save = async (record: AxBorrowedRetirement) => { retirement = record; };
+      const interruptedSave = async (record: AxBorrowedRetirement) => {
+        await save(record);
+        if (interruption === "before dispatch") throw new Error("worker exited before sending the saved operation");
+      };
+      const input = { task, template, actorUid, generation, client, save, assertOwned: async () => {} };
+      await expect(retireAxBorrowedSessionGuest({ ...input, save: interruptedSave })).rejects.toThrow();
+      expect(retirement).toMatchObject({ phase: "dispatched", identity: coordinates });
+      const identity = retirement!.identity;
+      expect(client.stopTaskBackend).toHaveBeenCalledTimes(interruption === "before dispatch" ? 0 : 1);
+      client.readBackendStopReceipt.mockResolvedValue({ identity, completed: true });
+      await retireAxBorrowedSessionGuest({ ...input, retirement });
+      expect(client.stopTaskBackend).toHaveBeenCalledExactlyOnceWith(task, identity);
+      expect(client.retireStoppedTask).toHaveBeenCalledExactlyOnceWith(task, identity);
+      expect(retirement).toEqual({ phase: "retired", identity });
+    },
+  );
 
   it("releases the workspace intent claim when the pre-provision read fails so the next attach can retry", async () => {
     const h = await workspaceHarness();

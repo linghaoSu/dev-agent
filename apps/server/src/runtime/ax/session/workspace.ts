@@ -149,6 +149,11 @@ export async function prepareAxSessionWorkspace(input: {
           ...(input.resources ? { resources: input.resources } : {}),
         }) } };
     const native = await measure("native_ensure", async () => {
+      if (borrowed) {
+        state = readAxSessionCheckpoint((await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: {
+          ...state, revision: state.revision + 1, borrowedWorkspace: { ...borrowed, createIntent: true },
+        } })).checkpointJson);
+      }
       const native = upload ? await input.client.ensureTask(specification) : await input.client.getTask(ref);
       // Missing old sandboxes must never become empty replacements for a saved
       // command whose side effects or launch response may already exist.
@@ -163,7 +168,7 @@ export async function prepareAxSessionWorkspace(input: {
         throw new Error("AX borrowed Workspace launch has no exact Actor binding");
       }
       state = readAxSessionCheckpoint((await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: {
-        ...state, revision: state.revision + 1, sandboxTaskGeneration: generation, borrowedWorkspace: { ...borrowed, actorUid },
+        ...state, revision: state.revision + 1, sandboxTaskGeneration: generation, borrowedWorkspace: { ...borrowed, createIntent: true, actorUid },
       } })).checkpointJson);
     }
     const ready = await measure("native_ready", async () => {
