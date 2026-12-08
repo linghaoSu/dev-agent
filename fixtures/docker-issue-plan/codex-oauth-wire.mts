@@ -89,7 +89,13 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
       }
     },
     async assertRefreshed() {
-      const { tokens } = JSON.parse(await readFile(authFile, "utf8"));
+      const auth = await readFile(authFile, "utf8").catch(async error => {
+        if (error?.code !== "EACCES") throw error;
+        // Stock Codex atomically replaces this synthetic file as the Runner's root user.
+        execFileSync("sudo", ["chown", "--no-dereference", String(process.getuid!()), authFile], { stdio: "ignore", timeout: 5_000 });
+        return readFile(authFile, "utf8");
+      });
+      const { tokens } = JSON.parse(auth);
       assert(tokens?.access_token === refreshedAccess && tokens.refresh_token === refreshedRefresh);
     },
     async close() {

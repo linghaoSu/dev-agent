@@ -860,6 +860,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           assert(oauthWire.counts.accountChecks > 0);
           assert.equal(oauthWire.counts.refreshes, 1);
           assert.equal(oauthWire.counts.responses, 1);
+          console.log("Stock Codex refreshed native OAuth and completed Responses with both task containers in network-none");
         }
         if (modelRelay) {
           assert(acceptedModelRequests > 0);
@@ -1451,10 +1452,14 @@ async function verifyIssuePlan() {
       step = "approve-before-live-cancellation";
       const cancelled = await command("/plan approve", 103, "CANCELLED");
       if (oauthWire) {
+        step = "verify-cancelled-native-oauth-staging-retirement";
         const socket = oauthSockets.get(cancelled.id);
         assert(socket);
         await assert.rejects(access(socket), { code: "ENOENT" });
         await assert.rejects(access(join(root, `.oauth-approved-${cancelled.id}.md`)), { code: "ENOENT" });
+        assert((await store.getLogs(cancelled.id)).some(log => log.message.includes(
+          "Stock Codex used its native OAuth route and unrelated CONNECT origins were refused")));
+        step = "verify-retained-native-oauth-refresh";
         await oauthWire.assertRefreshed();
         console.log("Ordinary isolated Docker Issue received stock native OAuth Responses and retired its TLS tunnel after cancellation");
       }
