@@ -19,7 +19,8 @@ const idToken = `${encoded({ alg: "none", typ: "JWT" })}.${encoded({ email: "fix
   "https://api.openai.com/auth": { chatgpt_plan_type: "pro", chatgpt_account_id: account, chatgpt_user_id: "fixture-native-user" },
 })}.c2ln`;
 
-export async function startFixtureCodexOAuthWire(root: string, codexHome: string) {
+export async function startFixtureCodexOAuthWire(root: string, codexHome: string,
+  turns?: ReadonlyArray<{ prompt: string; answer: string }>) {
   const ca = join(root, "codex-oauth-ca.pem");
   const caKey = join(root, "codex-oauth-ca.key");
   const key = join(root, "codex-oauth-wire.key");
@@ -68,9 +69,15 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
       assert(auth === `Bearer ${refreshedAccess}`);
       assert.equal(request.headers["content-encoding"], "zstd");
       const body = JSON.parse(zstdDecompressSync(raw, { maxOutputLength: 1024 * 1024 }).toString());
-      assert(JSON.stringify(body.input).includes("Confirm the synthetic native Codex route."));
+      const userInput = turns && Array.isArray(body.input) ? body.input.findLast(item => item?.role === "user") : body.input;
+      const turn = (turns ?? [{ prompt: "Confirm the synthetic native Codex route.", answer: "The synthetic native Codex route is ready." }])
+        .find(entry => JSON.stringify(userInput)?.includes(entry.prompt));
+      assert(turn, "Unexpected prompt for the synthetic native Codex route");
       counts.responses++;
-      return reply.writeHead(200, { "content-type": "text/event-stream" }).end(responseStream("The synthetic native Codex route is ready.", body.model));
+      const response = responseStream(turn.answer, body.model);
+      return reply.writeHead(200, { "content-type": "text/event-stream" }).end(turns
+        ? response.replaceAll("msg_fixture", `msg_fixture_${counts.responses}`).replaceAll("resp_fixture", `resp_fixture_${counts.responses}`)
+        : response);
     })().catch(() => reply.destroy());
   });
   await once(server.listen(0, "127.0.0.1"), "listening");

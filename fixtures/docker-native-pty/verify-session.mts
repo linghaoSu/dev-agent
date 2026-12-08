@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,10 +13,17 @@ import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { workspaceContainerPathForTask } from "../../apps/server/src/workspace-container-path.ts";
+import type { InteractiveSessionOptions } from "../../packages/runner/src/agent-runner.ts";
+import { startDockerCodexOAuthEgress } from "../../packages/runner/src/docker-codex-oauth-egress.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceSessionManager } from "../../tests/helpers/enforce-session.ts";
+import { startFixtureCodexOAuthWire } from "../docker-issue-plan/codex-oauth-wire.mts";
+import { openSelectedCodexItems } from "./selected-codex-items.mts";
+
+const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const runnerImage = process.env.INTEGRATED_RUNNER_IMAGE;
@@ -238,6 +246,103 @@ try {
   await until("missing executable session and container cleanup", async () =>
     (await store.getSession(missingTask.id))?.status === "CLOSED" && !hasContainer(missingTask.id) ? true : undefined);
   console.log("Signed-in Docker WebTTY reported the missing Claude executable and cleaned the container");
+
+  const turns = [
+    { prompt: "Confirm synthetic selected item alpha", answer: "Synthetic selected item alpha is ready." },
+    { prompt: "Confirm synthetic private second item beta", answer: "Synthetic second item beta is ready." },
+  ];
+  const workspace = await mkdtemp(join(root, "selected-workspace-"));
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", workspace], { stdio: "ignore", timeout: 5_000 });
+  const control = await mkdtemp(join(root, "selected-peer-"));
+  const codexHome = join(root, "credentials", enforceCredentialId("codex"));
+  await mkdir(codexHome, { recursive: true, mode: 0o700 });
+  const codexTask = await store.createTask({ trigger: "SESSION_OPEN", agent: "codex", payload: {}, workspacePath: workspace,
+    project: { id: 123, pathWithNamespace: "synthetic/project" },
+    mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main", title: "Synthetic selected Codex item" } });
+  tasks.push(codexTask.id);
+  const containerWorkspace = workspaceContainerPathForTask(codexTask);
+  await writeFile(join(codexHome, "config.toml"), `model = "gpt-5"\n[projects.${JSON.stringify(containerWorkspace)}]\ntrust_level = "trusted"\n`, { mode: 0o600 });
+  const wire = await startFixtureCodexOAuthWire(root, codexHome, turns);
+  let relay: Awaited<ReturnType<typeof startDockerCodexOAuthEgress>> | undefined;
+  let peer: Awaited<ReturnType<typeof openSelectedCodexItems>> | undefined;
+  try {
+    config.codexExecutable = "/fixture-selected-codex";
+    await sessions.open(codexTask);
+    const opening = await store.getSession(codexTask.id);
+    assert(opening && opening.status === "OPEN");
+    relay = await startDockerCodexOAuthEgress({ root, connect: wire.connect, async stillCurrent() {
+      const session = await store.getSession(codexTask.id);
+      return session?.id === opening.id && session.status === "OPEN" && session.gitlabUserId === 1;
+    } });
+    const directStart = runner.startInteractive.bind(runner);
+    const socketPath = relay.socketPath;
+    Object.assign(runner, { startInteractive(options: InteractiveSessionOptions) {
+      assert(options.taskId === codexTask.id && options.agent === "codex" && options.nativeTerminal && options.dockerNetwork === "none");
+      return directStart({ ...options, env: { ...options.env, CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
+        volumeMounts: [...(options.volumeMounts ?? []),
+          { source: control, destination: "/run/ci-agent-selected-item-fixture" },
+          { source: socketPath, destination: "/run/ci-agent-codex-oauth.sock", readOnly: true },
+          { source: wire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true }] });
+    } });
+    const terminal = attach(address, codexTask.id, owner);
+    const screen = new Terminal({ cols: 120, rows: 40, scrollback: 0, allowProposedApi: true });
+    const write = (data: string) => terminal.ws.send(JSON.stringify({ type: "input", data }));
+    terminal.ws.on("message", raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.type === "data") screen.write(frame.data);
+    });
+    screen.onData(data => { if (terminal.ws.readyState === WebSocket.OPEN) write(data); });
+    void terminal.closed.then(() => screen.dispose());
+    const visible = () => Array.from({ length: screen.rows }, (_, row) => screen.buffer.active.getLine(row)?.translateToString(true)).join("\n");
+    await until("signed-in native Codex WebTTY readiness", () => terminal.control("ready"));
+    const initialContainer = containerId(codexTask.id);
+    assert.equal(execFileSync("docker", ["exec", initialContainer, "/usr/local/bin/codex", "--version"],
+      { encoding: "utf8", timeout: 5_000 }).trim(), "codex-cli 0.174.0");
+    await until("stock Codex exact private peer readiness", () => stat(join(control, "native-ready")).then(() => true, () => undefined));
+    peer = await openSelectedCodexItems(initialContainer, control, containerWorkspace);
+    await writeFile(join(control, "observer-ready"), "", { flag: "wx", mode: 0o644 });
+    const nativeReady = await until("original stock TUI began a thread or asked about workspace trust", () =>
+      peer?.threadId() ? "thread" : visible().includes("Trust this folder?") ? "trust" : undefined);
+    if (nativeReady === "trust") {
+      write("1");
+      write("\r");
+    }
+    const originalThread = await until("original stock TUI thread notification", peer.threadId);
+    await peer.subscribe(originalThread);
+    await until("stock Codex WebTTY composer", () => visible().includes("Ask Codex to do anything") || undefined);
+    for (const [index, turn] of turns.entries()) {
+      write(turn.prompt);
+      // The pinned TUI holds an immediately following Enter during its paste window.
+      await delay(125);
+      write("\r");
+      await until("stock Codex turn completed in the original WebTTY", () => peer?.completedTurn(index));
+    }
+    const selected = peer.completedTurn(0);
+    assert(selected && peer.completedTurn(1) !== selected);
+    const projection = await peer.readSelected(selected);
+    assert.equal(projection?.text, turns[0]!.prompt);
+    assert.equal(projection?.answer, turns[0]!.answer);
+    assert.equal(wire.counts.responses, 2);
+    assert.equal(containerId(codexTask.id), initialContainer);
+    assert.equal((await store.getSession(codexTask.id))?.id, opening.id);
+    const otherUser = attach(address, codexTask.id, other);
+    assert.equal((await otherUser.closed)[0], 4403);
+    peer.close();
+    await sessions.close(codexTask.id);
+    await terminal.closed;
+    assert.equal(hasContainer(initialContainer), false);
+    console.log("Signed-in stock Docker WebTTY completed two native OAuth turns and read only the selected text items by exact IDs");
+  } finally {
+    peer?.close();
+    try {
+      await sessions.close(codexTask.id);
+    } finally {
+      await relay?.close();
+      await wire.close();
+      // Stock Codex writes private rollout files as the Runner UID in this disposable fixture home.
+      execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), codexHome], { stdio: "ignore", timeout: 5_000 });
+    }
+  }
 } catch (error) {
   console.error("Docker WebTTY fixture failed", error);
   throw error;

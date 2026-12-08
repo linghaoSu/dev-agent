@@ -39,7 +39,10 @@ jobs:
           FROM ${BASE}
           COPY --chmod=0755 docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
           COPY docker/docker-session-pty.py /opt/ci-agent/docker-session-pty.py
+          COPY docker/codex-responses-loopback.mjs /opt/ci-agent/codex-responses-loopback.mjs
           COPY --chmod=0755 fixtures/docker-native-pty/native-process.py /fixture-native
+          COPY fixtures/docker-native-pty/selected-codex-terminal.mjs /fixture-selected-codex.mjs
+          RUN printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/node /opt/ci-agent/codex-responses-loopback.mjs --oauth-connect /usr/local/bin/node /fixture-selected-codex.mjs' > /fixture-selected-codex && chmod 0755 /fixture-selected-codex
           LABEL io.dev-agent.terminal-pty="1"
           DOCKERFILE
           export INTEGRATED_RUNNER_IMAGE=$(docker image inspect --format '{{.Id}}' native-pty-integrated:fixture)
