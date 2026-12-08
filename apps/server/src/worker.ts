@@ -149,7 +149,9 @@ import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReport
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "./http/route-access.ts";
-import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./review-question/public-task.ts";
+import { AX_LIVE_QUESTION_DISPATCH_KEY, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand, readAxLiveQuestionRequest } from "./review-question/public-task.ts";
+import type { InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
+import { checkpointAxLiveQuestion } from "./runtime/ax/session/live-question.ts";
 import type { AxPublishedReviewEvidence } from "./runtime/ax/review/ax-mr-ask-published-review.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
@@ -313,6 +315,7 @@ type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
 };
 
 export interface WorkerPreparationDependencies {
+  liveQuestionChannel?: InteractiveSessionRuntime["liveQuestionChannel"];
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
   retainedDockerReceipts?: RetainedReviewExecutionRecovery;
@@ -384,6 +387,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  liveQuestionChannel?: WorkerPreparationDependencies["liveQuestionChannel"];
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
   /** Pair the receipt observer's runner with the recovery operations. */
@@ -482,6 +486,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  liveQuestionChannel,
   ownDockerDisposableCredential,
   privateQuestions,
   retainedDockerReceipts,
@@ -532,6 +537,7 @@ export function createWorkerForQueue({
     moduleLifecycleHooks,
     taskHandlers,
   });
+  if (liveQuestionChannel) preparation.liveQuestionChannel = liveQuestionChannel;
   if (receipts) preparation.retainedDockerReceipts = receipts;
   preparation.ownDockerDisposableCredential = ownDockerDisposableCredential;
   return new Worker(store, config, receipts?.runner ?? runner, reporter, preparation);
@@ -930,7 +936,8 @@ export class Worker {
     // A saved AX route names a remote sandbox only an AX Worker may touch; a
     // Docker Worker never runs it, and an AX Worker never adopts a RUNNING task
     // that has no route (it would change the backend under a live claim).
-    const savedAxRoute = task.runnerExecution?.backend === "ax" ||
+    const liveQuestion = axPublicMrQuestionFromTask(task)?.liveSelection;
+    const savedAxRoute = (liveQuestion && savedRunnerRoute(task) === "ax") || task.runnerExecution?.backend === "ax" ||
       (task.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend === "ax";
     // 2.9 R2b: with docker as the main backend and RUNNER_AX_PROJECTS set, each task is routed when it is claimed
     // (runner-route.ts). Without the list, or on an AX main backend, nothing below changes.
@@ -2989,6 +2996,14 @@ export class Worker {
     }, task);
     const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner, admitted.ax);
     try {
+      if (admitted.ax && axPublicMrQuestionFromTask(runningTask)?.liveSelection) {
+        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
+          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
+        if (!await this.runAxLiveQuestion(runningTask, runOwner, admitted.ax, runnerAbortController.signal)) {
+          state.axRecovery = { shutdown: false, message: "Approved AX question is waiting for the Session owner" };
+        }
+        return;
+      }
       if (runningTask.privateReviewQuestion) {
         state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
           runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
@@ -3024,6 +3039,48 @@ export class Worker {
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
     }
+  }
+
+  private async runAxLiveQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime, signal: AbortSignal): Promise<boolean> {
+    const pin = axPublicMrQuestionFromTask(task);
+    const request = task.command?.kind === "ask" && readAxLiveQuestionRequest(task.command.message);
+    if (!pin?.liveSelection || !request || !task.mergeRequest || !task.generation || !task.headSha) {
+      throw new AxDeterministicRefusalError("AX /ask 缺少已批准的终端轮次");
+    }
+    const stillAuthorized = () => this.axAskScopeCurrent(task, runOwner);
+    if (!await stillAuthorized()) throw new AxDeterministicRefusalError("AX /ask 的评论或访问授权已变更");
+    const dispatch = (task.payload as Record<string, unknown>)[AX_LIVE_QUESTION_DISPATCH_KEY];
+    if (dispatch !== "answered") {
+      if (dispatch !== undefined) throw new AxDeterministicRefusalError("原 AX /ask 的答复未确认，请重新批准一次提问");
+      const session = await this.store.getSession(pin.reviewTaskId);
+      if (session?.id !== pin.liveSelection.sessionId || session.gitlabUserId !== pin.gitlabUserId ||
+          session.status !== "OPEN" || Date.parse(session.expiresAt) <= Date.now()) {
+        throw new AxDeterministicRefusalError("已批准的 AX 终端会话已结束");
+      }
+      const scope = { ...pin.liveSelection, taskId: pin.reviewTaskId, gitlabUserId: pin.gitlabUserId, credentialId: pin.credentialId,
+        projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid, generation: task.generation, headSha: task.headSha };
+      const channel = await this.preparation.liveQuestionChannel?.(scope, signal);
+      if (!channel) return false;
+      const publicEvidence = await this.prepareAxAskPublishedReview(task, signal, pin.reviewTaskId);
+      if (!publicEvidence || !await stillAuthorized() || !await this.store.setTaskPayloadKeyIfStatus({
+        id: task.id, status: "RUNNING", runOwner, key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: publicEvidence.fingerprint,
+      })) throw new AxDeterministicRefusalError("AX /ask 的原始评审或任务授权已变更");
+      const claim = { db: ax.db, taskId: task.id, runOwner, scope, sessionRunOwner: channel.runOwner };
+      if (!await checkpointAxLiveQuestion(claim)) throw new AxDeterministicRefusalError("AX /ask 已进入另一次恢复");
+      const answer = await channel.answer(request.question, { stillAuthorized, signal }).catch(() => {
+        throw new AxDeterministicRefusalError("原 AX /ask 的答复未确认，请重新批准一次提问");
+      });
+      const text = this.persistRedactorFor([]).redact(answer).trim();
+      if (!text || text.length > 24_000 || !await stillAuthorized() || !await checkpointAxLiveQuestion(claim, text)) {
+        throw new AxDeterministicRefusalError("AX /ask 的原始会话或任务授权已变更");
+      }
+    }
+    const finalized = await this.finalizeMergeRequestTask(task, { status: "COMPLETED", completedAt: new Date().toISOString() }, runOwner);
+    const reportable = finalized.shouldReport && await this.store.getTask(task.id);
+    if (reportable && await this.shouldReportSuccess(reportable)) {
+      await this.reportSuccessWithRetry(reportable, await this.agentReportLogs(reportable), new Date());
+    }
+    return true;
   }
 
   private async closeRetainedCredential(state: TaskRunState): Promise<void> {

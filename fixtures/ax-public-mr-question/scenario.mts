@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { writeSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +11,9 @@ import Fastify from "fastify";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { axPublicMrQuestionFromTask } from "../../apps/server/src/review-question/public-task.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
+import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import type { InteractiveSessionRuntime } from "../../apps/server/src/ports/interactive-session-runtime.ts";
+import { SessionManager } from "../../apps/server/src/session.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
@@ -33,7 +37,11 @@ assert(image && /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{6
 assert(address && /^127[.]0[.]0[.]1:[0-9]+$/.test(address) && caFile && tokenFile && authority);
 
 const noFindings = process.argv.includes("--no-findings");
-const project = { id: noFindings ? 322 : 321, pathWithNamespace: "synthetic/project" };
+const liveBridge = process.argv.includes("--live-turn-bridge");
+const reportRecovery = !noFindings && !liveBridge;
+const turnId = randomUUID();
+const bridgeQuestion = "what did the selected turn confirm?";
+const project = { id: liveBridge ? 323 : noFindings ? 322 : 321, pathWithNamespace: "synthetic/project" };
 const mergeRequest = { iid: 23, sourceBranch: "change", targetBranch: "main" };
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 const mr = { id: 223, iid: mergeRequest.iid, project_id: project.id, state: "opened", sha: headSha, source_branch: "change",
@@ -42,7 +50,8 @@ const owner = { id: 42, username: "fixture-owner", accessToken: "synthetic-oauth
   accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 const otherReviewer = { id: 43, username: "fixture-other-reviewer", email: "reviewer@example.com" };
 const path = `/api/v4/projects/${project.id}/merge_requests/${mr.iid}`;
-const asked = { id: 291, body: noFindings ? "/ask what does the diff-only-marker change?" : "/ask what did the review find?", author: { id: owner.id, username: owner.username },
+const asked = { id: 291, body: liveBridge ? `/ask approved-terminal-turn=${turnId}\n${bridgeQuestion}`
+  : noFindings ? "/ask what does the diff-only-marker change?" : "/ask what did the review find?", author: { id: owner.id, username: owner.username },
   created_at: new Date().toISOString(), system: false, internal: false, confidential: false };
 const followup = { ...asked, id: 292, body: "/ask followup-reference-question" };
 const expectedFollowup = "Previous reference: first-public-answer-731.";
@@ -110,7 +119,7 @@ gitlab.put(path + "/notes/:id", async (request, reply) => {
   const note = notes.find(note => String(note.id) === update.id);
   if (!note) return reply.code(404).send();
   const body = (request.body as { body: string }).body;
-  if (!noFindings && deniedAnswerUpdates === 0 && body.includes(expectedAnswer)) {
+  if (reportRecovery && deniedAnswerUpdates === 0 && body.includes(expectedAnswer)) {
     deniedAnswerUpdates += 1;
     return reply.code(503).send();
   }
@@ -194,12 +203,44 @@ await store.updateTask(other.id, { ...publication, publishedReviewDiscussions: o
 assert.notEqual(other.id, source.id);
 const { view } = await store.createReviewView({ ...scope, baseSha, startSha, reviewTaskId: other.id, status: "GENERATING" });
 await store.updateReviewView(view.id, { status: "READY", findingDiscussions: otherDiscussions });
+let bridgeEnabled = false;
+let bridgeCalls = 0;
+let sessions: SessionManager | undefined;
+if (liveBridge) {
+  await store.updateTask(source.id, { payload: { ...(source.payload as Record<string, unknown>), runnerRoute: "ax" } });
+  const session = await store.createSession(source.id, "codex", undefined, new Date(Date.now() + 240_000).toISOString());
+  await store.bindSessionUser(source.id, owner.id, owner.username);
+  const identity = { taskId: source.id, sessionId: session.id, gitlabUserId: owner.id };
+  const prepared = { backend: "ax", revision: 0, phase: "prepared", offsets: { stdout: 0, stderr: 0 },
+    execution: { task: { name: axSessionSandboxName(session.id, owner.id), atespace: config.ax!.atespace },
+      executionId: axSessionExecutionId(session.id, owner.id, "agent"), requestHash: "a".repeat(64),
+      requestPath: "/workspace/private/input/request.json", directory: "/workspace/private/execution" } } as const;
+  const runtime = await claimAxSessionRuntime(db, { ...identity, prepared });
+  assert(runtime);
+  const claim = { ...identity, runOwner: runtime.runOwner };
+  await checkpointAxSessionRuntime(db, { ...claim, checkpoint: { ...prepared, phase: "starting", revision: 1 } });
+  await checkpointAxSessionRuntime(db, { ...claim, checkpoint: { ...prepared, phase: "running", revision: 2, processId: "synthetic-live-bridge" } });
+  const controlled: InteractiveSessionRuntime = {
+    async start() { throw new Error("The bridge must not start a Session"); },
+    async liveQuestionChannel(selected) {
+      if (!bridgeEnabled || selected.taskId !== source.id || selected.sessionId !== session.id || selected.gitlabUserId !== owner.id ||
+          selected.credentialId !== credential || selected.turnId !== turnId || selected.headSha !== headSha) return;
+      return { runOwner: runtime.runOwner, async answer(question, options) {
+        assert.equal(question, bridgeQuestion);
+        assert(await options.stillAuthorized());
+        bridgeCalls += 1;
+        return expectedAnswer;
+      } };
+    },
+  };
+  sessions = new SessionManager(store, config, runner, undefined, undefined, undefined, undefined, controlled);
+}
 const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
 const worker = await createEnforceWorker(store, config, runner, reporter, { ax: backend.worker, gitlabClient: client,
-  enqueueTask, enqueueReportRetry,
+  enqueueTask, enqueueReportRetry, liveQuestionChannel: sessions?.liveQuestionChannel.bind(sessions),
   userAuth: { authenticateUserId: userAuth.authenticateUserId, hasWriteScope: () => false },
 });
-const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, statusReporter: reporter, userAuth });
+const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, statusReporter: reporter, userAuth, sessions });
 let deliveredTaskId: string | undefined;
 let deliveredTaskCount = 0;
 let firstDelivery: Promise<void> | undefined;
@@ -285,6 +326,15 @@ try {
     merge_request: { ...mr, last_commit: { id: headSha } },
     object_attributes: { id: note.id, note: note.body, action: "create", noteable_type: "MergeRequest" },
   } });
+  if (liveBridge) {
+    assert.deepEqual((await submit()).json(), { status: "ask_skipped", reason: "ax_session_active" });
+    assert.equal(bridgeCalls, 0);
+    assert.equal(deliveredTaskCount, 0);
+    bridgeEnabled = true;
+    const changed = { ...asked, body: `/ask approved-terminal-turn=${randomUUID()}\n${bridgeQuestion}` };
+    assert.deepEqual((await submit(changed)).json(), { status: "ask_skipped", reason: "public_note_unverified" });
+    assert.equal(deliveredTaskCount, 0);
+  }
   const response = await submit();
   assert.equal(response.statusCode, 200);
   const result = response.json<{ status: string; taskId: string }>();
@@ -316,6 +366,19 @@ try {
       throw new Error("AX first question did not complete");
     }
     if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
+      if (liveBridge) {
+        assert.equal(axPublicMrQuestionFromTask(task)?.liveSelection?.turnId, turnId);
+        assert.equal(task.runnerExecution, undefined);
+        assert.equal((await submit()).json<{ taskId: string }>().taskId, result.taskId);
+        assert.equal(await db.task.count({ where: { dedupeKey: task.dedupeKey } }), 1);
+        assert.equal(await db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
+        assert.equal(bridgeCalls, 1);
+        assert.equal(deniedAnswerUpdates, 0);
+        assert.deepEqual(answerWrites, [Number(task.statusNoteId)]);
+        assert(!(await store.getLogs(task.id)).some(log => log.message.includes("private-only-marker")));
+        console.log("ax-public-mr-ask approved_live_worker=verified owner_gate=verified answer_writes=1");
+        break;
+      }
       step = "verify-result";
       assert.equal(axPublicMrQuestionFromTask(task)?.reviewTaskId, source.id);
       assert.equal(await store.getLatestReviewView(project.id, mr.iid, 1).then(record => record?.reviewTaskId), other.id);
@@ -333,7 +396,7 @@ try {
       assert.deepEqual(answerWrites, [statusNoteId]);
       assert.equal(queuedNoteCreates, 1);
       assert.equal(queuedNoteReadbacks, loseQueuedNoteResponse ? 1 : 0);
-      if (!noFindings) {
+      if (reportRecovery) {
         assert(replacementWorker && pendingWriteback);
         assert.deepEqual(pendingWriteback, { runnerExecution: checkpoint, statusNoteId: task.statusNoteId });
         assert.equal(deniedAnswerUpdates, 1);

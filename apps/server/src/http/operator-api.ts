@@ -1,5 +1,5 @@
 import { buildPlanArchiveUrl, isPlanAnnotationPending } from "./plan-archive.ts";
-import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY } from "../review-question/public-task.ts";
+import { AX_LIVE_QUESTION_DISPATCH_KEY, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY } from "../review-question/public-task.ts";
 import { taskAuthSource } from "../auth-sources.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { AppConfig } from "../config.ts";
@@ -31,9 +31,20 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
   // travels on the task's own payload, so no overview read is needed either.
   const authSource = taskAuthSource(task, options);
   let payload = task.payload;
-  if (payload && typeof payload === "object" && Object.hasOwn(payload, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY)) {
-    payload = { ...payload };
-    delete (payload as Record<string, unknown>)[AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY];
+  if (payload && typeof payload === "object") {
+    const data = payload as Record<string, unknown>;
+    const pin = data.axPublicMrQuestion as Record<string, unknown> | undefined;
+    if (Object.hasOwn(data, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY) || Object.hasOwn(data, AX_LIVE_QUESTION_DISPATCH_KEY) || pin?.liveSelection) {
+      const visible = { ...data };
+      delete visible[AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY];
+      delete visible[AX_LIVE_QUESTION_DISPATCH_KEY];
+      if (pin?.liveSelection) {
+        const publicPin = { ...pin };
+        delete publicPin.liveSelection;
+        visible.axPublicMrQuestion = publicPin;
+      }
+      payload = visible;
+    }
   }
   const decorated: Task = {
     ...task,

@@ -413,6 +413,7 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
   gitlab: modulePorts.gitlab,
 });
 const worker = createWorkerForQueue({
+  liveQuestionChannel: sessions.liveQuestionChannel.bind(sessions),
   ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
   retainedDockerReceipts,

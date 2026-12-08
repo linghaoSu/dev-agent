@@ -3,7 +3,7 @@ import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../review-question/published-review.ts";
-import { axPublicMrQuestionDedupeSuffix, isReportedAxPublicAnswer, type AxPublicMrQuestion } from "../review-question/public-task.ts";
+import { axPublicMrQuestionDedupeSuffix, isReportedAxPublicAnswer, readAxLiveQuestionRequest, type AxPublicMrQuestion } from "../review-question/public-task.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
@@ -21,6 +21,7 @@ function missingGitLabEvidence(error: unknown): undefined {
 
 export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps,
   "config" | "store" | "gitlabClient" | "userAuth" | "gitlabUserClientFactory" | "launchGate" | "queue" | "statusReporter"> & {
+  sessions?: Pick<GitLabWebhookRouteDeps["sessions"], "liveQuestionChannel">;
   payload: GitLabWebhookPayload;
   command: Extract<SlashCommand, { kind: "ask" }>;
   webhookAuthenticated: boolean;
@@ -82,15 +83,19 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     return refuse("question_too_long", `AX /ask 最多支持 ${REVIEW_QUESTION_MAX_LENGTH} 个字符，请缩短问题后重新发送。`);
   }
   const generation = lifecycle.generation;
-  const [tasks, view] = await Promise.all([
+  const [tasks, view, active] = await Promise.all([
     store.listTaskGroupTasks(`mr:${projectId}:${mergeRequestIid}`),
     store.getLatestReviewView(projectId, mergeRequestIid, generation),
+    store.listOpenMergeRequestSessions(projectId, mergeRequestIid),
   ]);
   const scope = { projectId, iid: mergeRequestIid, generation, headSha };
+  const owned = active.find(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && savedRunnerRoute(task) === "ax");
+  const request = readAxLiveQuestionRequest(command.message);
   let botIdentity: ReturnType<NonNullable<typeof gitlabClient.getCurrentUser>> | undefined;
   let review: { taskId: string; credentialId: string } | undefined;
   for (const task of tasks) {
     if (task.triggerActor?.gitlabUserId !== userId || !isReportedCodexReview(task, scope)) continue;
+    if (request && owned && owned.task.id !== task.id) continue;
     const discussions = task.publishedReviewDiscussions ??
       (view?.headSha === headSha && view.reviewTaskId === task.id ? view.findingDiscussions : undefined);
     const provider = providerResolvedFromTask(task);
@@ -115,12 +120,15 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   if (!review) {
     return refuse("published_review_required", "请先用本人绑定的 Codex OAuth 在当前提交完成一次公开评审。AX /ask 读取已公开的意见和当前差异。");
   }
-  const active = await store.listOpenMergeRequestSessions(projectId, mergeRequestIid);
-  if (active.some(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && savedRunnerRoute(task) === "ax")) {
+  const selection = request && owned?.task.id === review.taskId ? { sessionId: owned.session.id, turnId: request.turnId } : undefined;
+  const channel = selection && await input.sessions?.liveQuestionChannel({ ...selection, taskId: review.taskId, gitlabUserId: userId,
+    credentialId: review.credentialId, projectId, mergeRequestIid, generation, headSha });
+  if ((owned || command.message.startsWith("approved-terminal-turn=")) && !channel) {
     return refuse("ax_session_active", "请先在控制台关闭当前 AX 终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
   }
-  const pin: AxPublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId };
-  const previous = tasks.find(task => isReportedAxPublicAnswer(task, scope, pin));
+  const pin: AxPublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId,
+    ...(selection ? { liveSelection: selection } : {}) };
+  const previous = selection ? undefined : tasks.find(task => isReportedAxPublicAnswer(task, scope, pin));
   if (previous) pin.previousAnswerTaskId = previous.id;
   const triggerActor = actorIdentityFromOAuth(user, input.config.gitlabUrl);
   const explicit = { credentialId: review.credentialId };
