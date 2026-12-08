@@ -70,6 +70,8 @@ The legacy-token setting applies to the entire deployment. Before changing it, c
 2. Allow existing Copilot tasks and sessions to finish. Set `PROVIDER_PROXY_LEGACY_TOKEN=off` in the server deployment and restart the server processes together. New requests then require a task or session token. Keep the existing token file for rollback.
 3. Repeat the task and terminal checks on the updated deployment. If a runner loses Copilot access, check its effective binding and mapping. To restore compatibility while correcting a binding, restore the preceding server setting and restart the server processes.
 
+In a cutover rehearsal, send the same synthetic legacy request before and after the restart. Expect HTTP 200 before the change and 401 afterward, with no additional legacy upstream call. Check the bound account's model catalog and, for projects using profile embeddings, confirm the selected embedding model and a scoped embedding response.
+
 ### Custom Provider
 
 A custom provider also belongs to no agent up front. The console only offers protocol/runner combinations that can launch: OpenAI Responses → Codex; OpenAI Chat Completions → Codex / opencode; Anthropic Messages → Claude Code / opencode. The API key is encrypted and cannot be read back. Localhost and link-local endpoints are rejected.

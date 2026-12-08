@@ -85,6 +85,8 @@ Claude Code 通过绑定的 Copilot 凭证使用 MAI Code 2 等模型时，服�
 2. 等现有 Copilot 任务和会话结束后，在服务端部署中设置 `PROVIDER_PROXY_LEGACY_TOKEN=off`，并在同一窗口重启服务端进程。此后，新请求需要任务或会话的专用令牌。保留旧令牌文件以便回滚。
 3. 在更新后的部署中复验任务和终端。如果某个 Runner 无法使用 Copilot，检查它实际生效的绑定和模型映射。需要在纠正绑定期间恢复兼容时，恢复先前的服务端设置并重启服务端进程。
 
+在切换演练中，重启前后发送同一条使用合成旧令牌的请求。预期重启前返回 HTTP 200，重启后返回 401，且旧令牌不再触发上游调用。检查已绑定账号的模型目录。使用画像 embedding 的项目还应确认所选 embedding 模型和绑定凭证的 embedding 响应。
+
 ### 自定义 Provider
 
 自定义 Provider 同样不预先属于某个 agent。控制台会按协议只展示可用组合：OpenAI Responses → Codex；OpenAI Chat Completions → Codex / opencode；Anthropic Messages → Claude Code / opencode。API Key 加密保存且不可回读。端点不允许指向本机或链路本地地址；公司内网地址（如 10.x、172.16–31.x、192.168.x）可以用。

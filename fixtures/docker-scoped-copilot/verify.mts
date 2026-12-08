@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import { isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import { createCopilotCredentialDelivery } from "../../apps/server/src/credentia
 import { createCopilotRouteProbe } from "../../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
+import { modelCredentialPort } from "../../apps/server/src/model-credentials.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
 import { copilotModelsForAgent, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
@@ -56,6 +57,13 @@ const credentials = join(root, "credentials");
 await mkdir(authDir, { mode: 0o700 });
 await mkdir(credentials, { mode: 0o700 });
 const legacyToken = "synthetic-legacy-proxy-token";
+const legacyAccount = "synthetic-legacy-github-identity";
+const legacyCredentialFile = join(authDir, "github-copilot.json");
+const legacyCredential = JSON.stringify({ githubToken: legacyAccount, connectedAt: "2026-01-01T00:00:00.000Z" });
+const legacyRequest = {
+  method: "POST", headers: { authorization: `Bearer ${legacyToken}`, "content-type": "application/json" },
+  body: JSON.stringify({ model: "legacy-cutover-probe", max_tokens: 1, messages: [{ role: "user", content: "synthetic legacy probe" }] }),
+};
 const webhookSecret = "synthetic-gitlab-webhook-secret";
 await writeFile(join(authDir, "proxy-token"), legacyToken, { mode: 0o600 });
 const encryptionKey = Buffer.alloc(32, 59);
@@ -162,20 +170,43 @@ const config = loadConfig({ PUBLIC_BASE_URL: `http://${appHost}`, GITLAB_URL: `h
 
 const modelCalls: string[] = [];
 let exchanges = 0;
+let legacyExchanges = 0;
+let legacyForwards = 0;
+let embeddingCalls = 0;
+const embeddingModel = "fixture-scoped-embedding";
+const embeddingInput = ["synthetic profile sample"];
 const modelFetch: typeof fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   const authorization = new Headers(init?.headers).get("authorization");
   if (url.href === "https://api.github.com/copilot_internal/v2/token") {
+    if (!stockCli && authorization === `token ${legacyAccount}`) {
+      legacyExchanges++;
+      return Response.json({ token: "synthetic-legacy-upstream-bearer", expires_at: Math.floor(Date.now() / 1000) + 1800 });
+    }
     assert.equal(authorization === "token synthetic-scoped-github-identity", true, "Only the scoped GitHub identity may be exchanged");
     exchanges++;
     return Response.json({ token: "synthetic-scoped-upstream-bearer", expires_at: Math.floor(Date.now() / 1000) + 1800 });
   }
   assert.equal(url.origin, COPILOT_API_BASE);
+  if (!stockCli && authorization === "Bearer synthetic-legacy-upstream-bearer") {
+    assert.equal(url.pathname, "/v1/messages");
+    assert.equal(init?.method, legacyRequest.method);
+    assert.equal(await new Response(init?.body).text(), legacyRequest.body);
+    legacyForwards++;
+    return Response.json({ marker: "legacy deployment request" });
+  }
   assert.equal(authorization === "Bearer synthetic-scoped-upstream-bearer", true, "Copilot must receive the exchanged bearer");
   if (url.pathname === "/models") {
-    return Response.json({ data: stockCodex
+    const chatModels = stockCodex
       ? [{ id: codexModel, supported_endpoints: ["/responses"] }, { id: "gpt-4.1", supported_endpoints: ["/chat/completions"] }]
-      : copilotModelsForAgent("claude").map(id => ({ id })) });
+      : copilotModelsForAgent("claude").map(id => ({ id }));
+    return Response.json({ data: stockCli ? chatModels : [...chatModels, { id: embeddingModel, capabilities: { type: "embeddings" } }] });
+  }
+  if (!stockCli && url.pathname === "/embeddings") {
+    assert.equal(init?.method, "POST");
+    assert.deepEqual(await new Response(init.body).json(), { model: embeddingModel, input: embeddingInput });
+    embeddingCalls++;
+    return Response.json({ model: embeddingModel, data: [{ index: 0, embedding: [0.5, -0.25] }], usage: { prompt_tokens: 3 } });
   }
   if (stockCodex) {
     assert.equal(url.pathname, "/responses");
@@ -262,9 +293,9 @@ const reporter = stockReview ? new GitLabReporter(gitlabClient, config.publicBas
 const contextProvider = stockReview ? new GitLabContextProvider(gitlabClient) : undefined;
 const worker = createWorkerForQueue({ config, store, queue, runner, workspaceProvider, gitlabClient, credentialDelivery,
   reporter, contextProvider, ...gates });
-const app = await createServerApp({ config, store, queue, runner, gitlabClient, sessions, copilotAuth, credentialDelivery,
-  statusReporter: reporter, launchGate: createTaskLaunchGate(gateDeps), modelUpstream: { fetch: modelFetch, redactionSecrets: [] } });
-app.log.level = "silent";
+const serverDeps = { store, queue, runner, gitlabClient, sessions, credentialDelivery, statusReporter: reporter,
+  launchGate: createTaskLaunchGate(gateDeps), modelUpstream: { fetch: modelFetch, redactionSecrets: [] } };
+let runningApp: Awaited<ReturnType<typeof createServerApp>> | undefined;
 const sessionTaskIds: string[] = [];
 const dockerContainerIds = new Set<string>();
 const sockets = new Set<WebSocket>();
@@ -305,15 +336,36 @@ async function openPreexistingUnboundSession() {
 async function verify() {
   const scoped = await store.createCredential({ method: "copilot", label: "fixture-copilot", ownerGitlabUserId: actor.gitlabUserId,
     ownerUsername: actor.username, encryptedMaterial: Buffer.from(encrypt("synthetic-scoped-github-identity", encryptionKey)) });
-  await store.createCredentialBinding({ credentialId: scoped.id, targetKind: "project", targetRef: String(boundProject.id),
-    boundByUserId: actor.gitlabUserId, ...(stockCodex ? { runnerAgent: "codex", modelMapping: { model: codexModel } } : {}) });
+  const binding = await store.createCredentialBinding({ credentialId: scoped.id, targetKind: "project", targetRef: String(boundProject.id),
+    boundByUserId: actor.gitlabUserId, ...(stockCodex ? { runnerAgent: "codex", modelMapping: { model: codexModel } } : {}),
+    ...(!stockCli ? { runnerAgent: "claude" } : {}) });
+  if (!stockCli) {
+    await writeFile(legacyCredentialFile, legacyCredential, { mode: 0o600 });
+    const previous = await createServerApp({ ...serverDeps, config: { ...config, providerProxyLegacyToken: true } });
+    try {
+      const address = await previous.listen({ host: appHost, port: 0 });
+      const response = await networkFetch(`${address}/proxy/copilot/v1/messages`, { ...legacyRequest, signal: AbortSignal.timeout(15_000) });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { marker: "legacy deployment request" });
+      assert.equal(legacyExchanges, 1);
+      assert.equal(legacyForwards, 1);
+    } finally {
+      await previous.close();
+    }
+  }
+  const app = await createServerApp({ ...serverDeps, config, copilotAuth });
+  runningApp = app;
+  app.log.level = "silent";
   const address = await app.listen({ host: appHost, port: 0 });
   config.publicBaseUrl = address;
   const get = (path: string, init?: RequestInit) => networkFetch(`${address}${path}`, { ...init, signal: AbortSignal.timeout(15_000) });
   assert.equal(config.providerProxyLegacyToken, false);
   assert.equal(config.providerProxyToken, undefined);
   const proxyPath = stockCodex ? "/proxy/copilot/responses" : "/proxy/copilot/v1/messages";
-  assert.equal((await get(proxyPath, { method: "POST", headers: { authorization: `Bearer ${legacyToken}` } })).status, 401);
+  const staticRequest = stockCli ? { method: "POST", headers: { authorization: `Bearer ${legacyToken}` } } : legacyRequest;
+  const rejectedStatic = await get(proxyPath, staticRequest);
+  assert.equal(rejectedStatic.status, 401);
+  assert.deepEqual(await rejectedStatic.json(), { error: "Invalid provider proxy token" });
   assert.equal(exchanges, 0);
   assert.deepEqual(modelCalls, []);
 
@@ -325,6 +377,22 @@ async function verify() {
     { redirect: "manual", headers: { cookie: cookie(login, "ci_agent_oauth_state") } });
   assert.equal(callback.status, 302);
   const headers = { cookie: cookie(callback, "ci_agent_gitlab_session"), origin: address };
+  if (!stockCli) {
+    const catalog = await get(`/api/projects/${boundProject.id}/credential-bindings/${binding.id}/models`, { headers });
+    assert.equal(catalog.status, 200);
+    const { models } = await catalog.json() as { models: Array<{ id: string }> };
+    assert.deepEqual(new Set(models.map(({ id }) => id)), new Set(copilotModelsForAgent("claude")));
+    const options = await get(`/api/projects/${boundProject.id}/profile/embedding-options`, { headers });
+    assert.equal(options.status, 200);
+    const profile = await options.json() as { credentialId?: string; models: Array<{ id: string }> };
+    assert.equal(profile.credentialId, scoped.id);
+    assert.deepEqual(profile.models, [{ id: embeddingModel }]);
+    const port = modelCredentialPort({ store, copilot: copilotAuth, encryptionKey });
+    const { credential } = await port.resolveEmbeddingCredential(boundProject.id);
+    assert(credential?.kind === "copilot" && credential.credentialId === scoped.id);
+    assert.deepEqual(await port.embed(credential, embeddingModel, embeddingInput), { vectors: [[0.5, -0.25]], promptTokens: 3 });
+    assert.equal(embeddingCalls, 1);
+  }
 
   let nextNoteId = 1;
   async function sessionCommand(project: typeof boundProject, note: "/session open --agent claude" | "/session close") {
@@ -474,6 +542,13 @@ async function verify() {
   assert.deepEqual(modelCalls, callsBeforeDenial);
   assert.equal(exchanges, exchangesBeforeDenial);
   assert(exchanges > 0);
+  if (!stockCli) {
+    assert.equal(await readFile(join(authDir, "proxy-token"), "utf8"), legacyToken);
+    assert.equal(await readFile(legacyCredentialFile, "utf8"), legacyCredential);
+    assert.equal(legacyExchanges, 1);
+    assert.equal(legacyForwards, 1);
+    console.log("The same persisted legacy request changed from 200 to 401 after restart; scoped catalog and profile embedding remained available.");
+  }
   console.log("Legacy proxy token rejected. The bound ordinary Docker task and signed-in Docker terminal used scoped Copilot.");
   console.log("Closing the terminal revoked its scoped token. Both unbound launches were refused before execution.");
 }
@@ -489,7 +564,7 @@ try {
   const lifecycle = await store.getMergeRequestLifecycle(boundProject.id, mergeRequest.iid).catch(() => undefined);
   if (lifecycle?.containerId) dockerContainerIds.add(lifecycle.containerId);
   await Promise.allSettled([...dockerContainerIds].map(id => runner.stopPersistentContainer(id)));
-  await app.close();
+  await runningApp?.close();
   await db.$disconnect();
   gitlab.closeAllConnections();
   gitlab.close();
