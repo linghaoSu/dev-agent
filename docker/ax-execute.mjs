@@ -84,6 +84,28 @@ async function execute(requestPath, executionDirectory, expectedHash) {
   }
   const inputDirectory = path.dirname(path.resolve(requestPath));
   const directory = executionDirectory ?? inputDirectory;
+  const isolatedAppServer = request.command[0] === "node" &&
+    request.command[1] === "/opt/ci-agent/ax-codex-session-server.mjs" && request.command[2] === "--isolated-server";
+  if (isolatedAppServer && (!expectedHash || request.command.length !== 4 ||
+      !/^session-app-server-[a-f0-9]{64}$/.test(request.executionId) ||
+      directory !== `/workspace/.ci-agent/executions/${request.executionId}` ||
+      !/^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(request.cwd) ||
+      [".", ".."].includes(path.basename(request.cwd)) ||
+      request.env?.HOME !== path.join(directory, "private") || request.env?.CI_AGENT_RUNNER_AGENT !== "codex" ||
+      request.stdinMode !== undefined || request.stdinFile !== undefined || request.playwright !== undefined)) {
+    throw new Error("Invalid AX isolated Codex app-server request");
+  }
+  const { pairedSessionDeadline } = request;
+  if (pairedSessionDeadline !== undefined) {
+    const workspaceTerminal = /^session-agent-[a-f0-9]{64}$/.test(request.executionId) &&
+      directory === `/workspace/.ci-agent/executions/${request.executionId}` &&
+      request.env?.CI_AGENT_RUNNER_AGENT === "codex" && request.stdinMode === "interactive" && !request.playwright;
+    const remaining = pairedSessionDeadline - Date.now();
+    if (!expectedHash || (!isolatedAppServer && !workspaceTerminal) ||
+        !Number.isSafeInteger(pairedSessionDeadline) || remaining <= 0 || remaining > 0x7fffffff) {
+      throw new Error("Invalid AX paired Session deadline");
+    }
+  }
   // Hold the upstream URL only in this process: its input file is removed as
   // soon as it is read (or rejected), before any execution effect, so neither
   // the command nor a later process with the same UID can find it on disk.
@@ -182,7 +204,9 @@ async function execute(requestPath, executionDirectory, expectedHash) {
     childEnv.NO_PROXY = childEnv.no_proxy = request.env?.NO_PROXY ?? `localhost,127.0.0.1,${request.env?.GITLAB_HOST ?? ""}`;
   }
   const child = spawn(request.command[0], request.command.slice(1), {
-    cwd: request.cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe", ...(request.playwright ? ["pipe"] : [])],
+    // The checkout exists only in the remote executor. Preserve request.cwd
+    // for the history manifest without creating or mounting a checkout here.
+    cwd: isolatedAppServer ? "/workspace" : request.cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe", ...(request.playwright ? ["pipe"] : [])],
   });
   const closedMessage = "playwright-closed";
   let browserClose = "";
@@ -196,6 +220,11 @@ async function execute(requestPath, executionDirectory, expectedHash) {
   const onInt = () => terminate("SIGINT");
   process.on("SIGTERM", onTerm);
   process.on("SIGINT", onInt);
+  const sessionExpiry = pairedSessionDeadline === undefined ? undefined : setTimeout(() => {
+    // Keep the wrapper alive to flush logs and seal the exact exit and history.
+    if (!interrupted && child.exitCode === null && child.signalCode === null) onTerm();
+  }, Math.max(0, pairedSessionDeadline - Date.now()));
+  sessionExpiry?.unref();
   const marker = path.join(directory, "stop-request");
   let stopDeadline;
   const checkStopRequest = () => {
@@ -252,6 +281,7 @@ async function execute(requestPath, executionDirectory, expectedHash) {
     }
     process.removeListener("SIGTERM", onTerm);
     process.removeListener("SIGINT", onInt);
+    clearTimeout(sessionExpiry);
     if (acceptsStopRequest) unwatchFile(marker, checkStopRequest);
     clearTimeout(stopDeadline);
     await proxy?.close();

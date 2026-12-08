@@ -13,8 +13,7 @@ import { axSandboxTaskGeneration, axSessionExecutionId, axSessionSandboxName, cl
 import type { TaskQueueStore } from "../../../store.ts";
 import type { AxStagedSourceHistory } from "./types.ts";
 import { verifyPairedAxSessionImage } from "./paired-image.ts";
-
-const ownedGitWorkspaceUrl = "http://127.0.0.1:42021";
+import { AX_OWNED_GIT_URL } from "./owned-git.ts";
 
 export type AxSessionWorkspacePhase = "native_ensure" | "native_ready" | "guest_init" |
   "workspace_upload" | "workspace_run" | "workspace_receipt" | "workspace_git";
@@ -128,7 +127,7 @@ export async function prepareAxSessionWorkspace(input: {
         if (!input.startBorrowedWorkspaceGit || !input.client.resumePinnedTask || !input.client.verifyRunningPinnedActor) {
           throw new Error("AX Session borrowed Workspace is unavailable");
         }
-        upload = plan({ ...input.config, gitlabUrl: ownedGitWorkspaceUrl, gitlabToken: "", gitlabUsername: "oauth2" });
+        upload = plan({ ...input.config, gitlabUrl: AX_OWNED_GIT_URL, gitlabToken: "", gitlabUsername: "oauth2" });
       }
       // This is the last boundary where a configuration change cannot replace
       // an already dispatched Workspace. Seal the actual launch before CreateTask.
