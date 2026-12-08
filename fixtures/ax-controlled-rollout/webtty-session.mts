@@ -616,13 +616,14 @@ export async function verifyHostedWebtty(input: {
       const runtime = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: row.id } });
       const observed = readAxSessionCheckpoint(runtime.checkpointJson);
       assert(observed.processId && observed.terminalPty, "Native AX process has no pinned PTY binding");
-      const credential = observed.credentialGuest?.appServer;
-      assert(credential?.phase === "running" && credential.processId, "Signed-in AX WebTTY did not launch a separate credential Guest");
-      assert.notDeepEqual(credential.execution.task, observed.execution.task);
-      credentialOwners.set(row.id, credential);
-      return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty, credential };
+      return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty,
+        credential: observed.credentialGuest?.appServer };
     }
-    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number) {
+    type NativeCheckpoint = Awaited<ReturnType<typeof checkpoint>>;
+    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number):
+      Promise<NativeCheckpoint & { credential: NonNullable<NativeCheckpoint["credential"]> }>;
+    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number, scope: "scoped"): Promise<NativeCheckpoint>;
+    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number, scope: "paired" | "scoped" = "paired") {
       const ready = await until("native terminal readiness", () => {
         const code = connection.closeCode();
         if (code !== undefined) throw new Error(`WebTTY closed before native readiness (${code})`);
@@ -636,6 +637,14 @@ export async function verifyHostedWebtty(input: {
       const result = await checkpoint();
       assert.equal(result.pty.resize?.phase, "confirmed");
       assert.deepEqual([result.pty.resize?.cols, result.pty.resize?.rows], [cols, rows]);
+      const { credential } = result;
+      if (scope === "scoped") {
+        assert.equal(credential, undefined, "Scoped Copilot Session should use its established native process");
+      } else {
+        assert(credential?.phase === "running" && credential.processId, "Paired AX WebTTY did not launch a separate credential Guest");
+        assert.notDeepEqual(credential.execution.task, result.execution.task);
+        credentialOwners.set(row.id, credential);
+      }
       return result;
     }
 
@@ -1067,7 +1076,7 @@ export async function verifyHostedWebtty(input: {
     };
     const oldAccess = attach(owner);
     let originalProcess;
-    try { originalProcess = await resize(oldAccess, 112, 37); }
+    try { originalProcess = await resize(oldAccess, 112, 37, "scoped"); }
     finally { backend.worker.guest.startProcess = startProcess; }
     assert(nativeDeadline && Math.abs(nativeDeadline - row.expiresAt.getTime()) < 10_000,
       "The scoped native Guest did not receive the displayed Session deadline");
@@ -1111,7 +1120,7 @@ export async function verifyHostedWebtty(input: {
     oldAccess.close();
     await until("pre-refresh terminal socket disconnected", oldAccess.closeCode);
     const refreshedAccess = attach(owner);
-    const refreshedProcess = await resize(refreshedAccess, 100, 33);
+    const refreshedProcess = await resize(refreshedAccess, 100, 33, "scoped");
     assert.equal(refreshedProcess.processId, originalProcess.processId);
     assert.deepEqual(refreshedProcess.execution, originalProcess.execution);
     terminalInput = { processId: refreshedProcess.processId, task: refreshedProcess.execution.task };
