@@ -63,7 +63,7 @@ export function createDockerLiveQuestionWorker(input: {
     });
     signal.throwIfAborted();
     if (access === "unavailable") throw new GitLabRequestError(503, "Docker reply authorization is temporarily unavailable");
-    return access >= DEVELOPER_ACCESS && attribution?.credentialId === pin.credentialId && attribution.method === "oauth" &&
+    return access >= DEVELOPER_ACCESS && attribution?.credentialId === pin.credentialId &&
       mr?.state === "opened" && mr.iid === task.mergeRequest.iid && String(mr.project_id) === String(task.project.id) &&
       (mr.sha ?? mr.diff_refs?.head_sha) === task.headSha && (mr.diff_refs?.head_sha === undefined || mr.diff_refs.head_sha === task.headSha) &&
       String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId && note.system === false &&
