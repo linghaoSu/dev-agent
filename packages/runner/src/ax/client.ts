@@ -149,6 +149,21 @@ export class AxClient {
 
   /** Read the current Actor diagnostic through AX Control's existing identity. This is not a stop receipt. */
   async observeTaskBackend(expected: Pick<AxTask, "metadata" | "status">, signal?: AbortSignal): Promise<AxBackendObservation | undefined> {
+    return this.readTaskBackendObservation(expected, signal);
+  }
+
+  /** Verify a newly bound running Actor and its current Worker through AX Control. */
+  async verifyRunningPinnedActor(expected: Pick<AxTask, "metadata" | "status">, signal?: AbortSignal): Promise<boolean> {
+    const uid = expected.status?.pinnedActorUid;
+    if (!isNonZeroAxUuid(uid) || !taskReady(expected)) return false;
+    const observed = await this.readTaskBackendObservation(expected, signal, uid);
+    return observed?.actorIdentity === "pinned" && observed.actorUid === uid && observed.actorState === "ACTOR_STATE_RUNNING" &&
+      observed.assignment === "assigned";
+  }
+
+  private async readTaskBackendObservation(expected: Pick<AxTask, "metadata" | "status">, signal?: AbortSignal,
+    runningActorUid?: string): Promise<AxBackendObservation | undefined> {
+    const phase = runningActorUid ? "Running" : "Suspended";
     const { name, atespace } = expected.metadata;
     const ref = { name, atespace };
     validateAxTaskRef(ref);
@@ -160,6 +175,7 @@ export class AxClient {
     metadata.set("x-ci-ax-backend-observation", nonce);
     metadata.set("x-ci-ax-backend-task-id", taskId);
     metadata.set("x-ci-ax-backend-task-created", `${created.seconds}:${created.nanos}`);
+    if (runningActorUid) metadata.set("x-ci-ax-backend-actor-uid", runningActorUid);
     let task: AxTask;
     try {
       task = await unaryRpc<AxTask>(this.client, this.service.GetTask!, ref, { timeoutMs: this.timeoutMs, signal, metadata });
@@ -169,7 +185,8 @@ export class AxClient {
     }
     if (task.metadata.name !== name || task.metadata.atespace !== atespace ||
         !isDeepStrictEqual(task.metadata.creationTimestamp, created) || task.status?.id !== taskId ||
-        task.status.pinnedActorUid !== expected.status?.pinnedActorUid || task.status.phase !== "Suspended" || task.status.actor !== name) return;
+        task.status.pinnedActorUid !== expected.status?.pinnedActorUid || task.status.phase !== phase || task.status.actor !== name ||
+        (phase === "Running" && !taskReady(task))) return;
     const observed = task.status.conditions?.filter(condition => condition.type === "BackendActorObservation");
     const condition = observed?.[0];
     const prefix = `${nonce}\n`;
@@ -250,8 +267,7 @@ export class AxClient {
     while (true) {
       signal.throwIfAborted();
       const task = await this.unary<AxTask>("GetTask", ref, signal);
-      if (task.status?.phase === "Running" &&
-          task.status.conditions?.some((condition) => condition.type === "Ready" && condition.status === "True")) {
+      if (taskReady(task)) {
         return task;
       }
       if (["Failed", "Terminating", "Suspended"].includes(task.status?.phase ?? "")) {
@@ -337,6 +353,11 @@ export class AxClient {
   private unary<T>(method: string, request: unknown, signal?: AbortSignal): Promise<T> {
     return unaryRpc(this.client, this.service[method]!, request, { timeoutMs: this.timeoutMs, signal });
   }
+}
+
+function taskReady(task: Pick<AxTask, "status">): boolean {
+  return task.status?.phase === "Running" &&
+    (task.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "True") ?? false);
 }
 
 export function isNonZeroAxUuid(value: unknown): value is string {
