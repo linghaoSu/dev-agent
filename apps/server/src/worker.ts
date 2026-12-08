@@ -3162,9 +3162,7 @@ export class Worker {
       throw new Error("Private question relay was unavailable before dispatch");
     }
 
-    const { ensureTaskAxSandbox } = await import("./runtime/ax/task/sandbox.ts");
-    const taskRef = await ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
-      atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
+    const taskRef = await ax.ensureTaskSandbox({ taskId: task.id, runOwner, signal });
     const { createAxMrAskWorkspace } = await import("./runtime/ax/review/ax-mr-ask-readonly.ts");
     let workspacePath = task.workspacePath;
     if (!workspacePath) {
@@ -5661,8 +5659,7 @@ export class Worker {
     }
     const taskRef = controlledSandbox
       ? await ax.controlled!.ensure({ taskId: task.id, runOwner, signal })
-      : await (await import("./runtime/ax/task/sandbox.ts")).ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
-          atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
+      : await ax.ensureTaskSandbox({ taskId: task.id, runOwner, signal });
     task = (await this.store.getTask(task.id))!;
     if (publicQuestion) {
       const { createAxMrAskWorkspace } = await import("./runtime/ax/review/ax-mr-ask-readonly.ts");
@@ -6681,15 +6678,14 @@ export class Worker {
    *    on this path; the controlled agent refuses these tasks too, 2.3-2).
    * 2. The merge request head, the handler's snapshotShas and the "commits" source (2.3-3) built and checked from them.
    * 3. The server's read path: the host snapshot, not recorded as the task's workspace (`record: false`).
-   * 4. Its own plain sandbox (ensureTaskAxSandbox, as prepareAxTask's non-controlled branch).
+   * 4. Its own task sandbox through the same runtime as ordinary AX preparation.
    * 5. The agent's workspace in the sandbox: that commits source at the task's head, the same commits the host snapshot
    *    reads; its receipt records the sandbox path as the task's workspace.
    * 6. The agent input writer (2.3-5b), keyed by that preparation's execution id and this claim's runOwner.
    * The host snapshot is released here on failure and otherwise in the run's teardown, as on Docker.
    *
-   * Steps 1–3 run before ensureTaskAxSandbox, the first AX record (runnerSandbox). failRun retains a task that has an AX
-   * sandbox but no execution yet for recovery and retries it every 30 seconds without limit, so a refusal after that
-   * point would never end; before it, the task fails like the E4 refusal (prepareRun's first line).
+   * Steps 1–3 validate the request before the runtime records a sandbox for a fresh task. Once the sandbox is saved,
+   * ordinary recovery can retain the task even before its first Guest execution.
    *
    * Claimed again (2.3-6b-5, docs/design/review-view-ax-continuation.md §2.2): an execution the earlier claim left
    * unfinished is followed to its exit first (it may hold a credential, and a new execution cannot start beside it).
@@ -6722,8 +6718,7 @@ export class Worker {
     const source = axCommitsWorkspaceSource(task, requiredShas);
     const host = await this.prepareSnapshotTask(task, runOwner, { requiredShas: async () => requiredShas, record: false });
     try {
-      const taskRef = await (await import("./runtime/ax/task/sandbox.ts")).ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
-        atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
+      const taskRef = await ax.ensureTaskSandbox({ taskId: task.id, runOwner, signal });
       const context = { store: this.store, guest: ax.guest, taskRef, config: ax.workspaceConfig, taskId: task.id, runOwner, db: ax.db,
         timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), signal };
       const claimed = (await this.store.getTask(task.id))!;

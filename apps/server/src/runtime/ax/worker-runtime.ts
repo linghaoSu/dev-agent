@@ -43,6 +43,12 @@ interface AxWorkspacePreparationContext {
   signal?: AbortSignal;
 }
 
+interface AxTaskSandboxInput {
+  taskId: string;
+  runOwner: string;
+  signal?: AbortSignal;
+}
+
 /** AX implementation of the Worker lifecycle ports, including its Guest and sandbox bindings. */
 export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup &
   TaskExecutionObservation & TaskExecutionStart<AxTaskExecutionStartInput> &
@@ -55,6 +61,8 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   image: string;
   workerOptIn?: string;
   resources?: AxTask["spec"]["resources"];
+  /** Provision or resume the saved task-owned sandbox before using its Guest. */
+  ensureTaskSandbox(input: AxTaskSandboxInput): Promise<AxTaskRef>;
   prepareTaskFiles: TaskExecutionFilePreparation["prepareTaskFiles"];
   prepareProjectInputs?(input: {
     task: Task;
@@ -75,6 +83,16 @@ type AxWorkerCapacityWait =
   | { kind: "claim-lost" };
 
 const CAPACITY_RETRY_INITIAL_MS = 15_000;
+
+export async function ensureAxWorkerSandbox(
+  runtime: Pick<WorkerAxRuntime, "client" | "atespace" | "image" | "workerOptIn" | "resources" | "timeoutMs">,
+  store: Pick<TaskQueueStore, "getTask" | "updateTaskIfStatusAndRunOwner">,
+  input: AxTaskSandboxInput,
+): Promise<AxTaskRef> {
+  const { ensureTaskAxSandbox } = await import("./task/sandbox.ts");
+  const { client, atespace, image, workerOptIn, resources, timeoutMs } = runtime;
+  return ensureTaskAxSandbox({ ...input, store, client, atespace, image, workerOptIn, resources, timeoutMs });
+}
 
 /** Persist a confirmed admission wait under the current process claim. */
 export async function deferAxWorkerCapacityWait(
