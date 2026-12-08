@@ -589,7 +589,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           try {
             return commandReply.send(await queueAxPublicMrQuestion({
               payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
-              launchGate, queue, statusReporter,
+              launchGate, queue, statusReporter, sessions,
             }));
           } finally {
             release?.();
