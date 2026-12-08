@@ -33,6 +33,7 @@ import { InteractiveLoginManager } from "./interactive-login.ts";
 import { WebhookInboxReplayer } from "./webhook-inbox.ts";
 import type { CopilotAuthManager } from "./provider-auth.ts";
 import { providerConfigInput, providerResolvedFromTask } from "./provider-config.ts";
+import { createCodexTaskSubagentReader } from "./agents/codex/subagent-history.ts";
 import { systemRowPreferred } from "./run-preference.ts";
 import { registerGitCredentialRoute } from "./http/git-credential.ts";
 import type { ActorTokenFeed } from "./git-credential-grant.ts";
@@ -458,12 +459,12 @@ export async function createServerApp({
   registerTaskDetailRoutes(fastify, {
     config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl,
     playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
-    async resolveCodexHistoryDir(task) {
+    readSubagentThreads: createCodexTaskSubagentReader(async task => {
       const route = providerResolvedFromTask(task);
       return route?.gateway === "codex-apikey" && route.credentialId
         ? codexGatewayHistory?.homeForTask(route.credentialId, task.id).catch(() => undefined)
         : codexHistoryDirForTask(config, task);
-    },
+    }),
   });
   if (hasPlaywrightPreview) {
     registerPlaywrightPreviewRoutes(fastify, { config, store, framesForTask });
