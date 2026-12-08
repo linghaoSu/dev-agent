@@ -227,12 +227,25 @@ index bbb7ac4..afe9b45 100644
  	"google.golang.org/grpc/status"
  	"google.golang.org/protobuf/proto"
  	"google.golang.org/protobuf/types/known/timestamppb"
-@@ -127,9 +129,49 @@ func (s *Server) GetTask(ctx context.Context, req *v1alpha1.GetTaskRequest) (*v1
+@@ -127,9 +129,62 @@ func (s *Server) GetTask(ctx context.Context, req *v1alpha1.GetTaskRequest) (*v1
  		}
  		return nil, status.Errorf(codes.Internal, "getting task: %v", err)
  	}
 +	requested := metadata.ValueFromIncomingContext(ctx, "x-ci-ax-backend-observation")
-+	if len(requested) != 1 || task.GetStatus().GetPhase() != "Suspended" {
++	if len(requested) != 1 {
++		return task, nil
++	}
++	actorUID := metadata.ValueFromIncomingContext(ctx, "x-ci-ax-backend-actor-uid")
++	switch task.GetStatus().GetPhase() {
++	case "Running":
++		if len(actorUID) != 1 || actorUID[0] == "" || actorUID[0] != task.GetStatus().GetPinnedActorUid() {
++			return task, nil
++		}
++	case "Suspended":
++		if len(actorUID) != 0 {
++			return task, nil
++		}
++	default:
 +		return task, nil
 +	}
 +	expectedID := metadata.ValueFromIncomingContext(ctx, "x-ci-ax-backend-task-id")
