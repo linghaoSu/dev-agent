@@ -611,16 +611,16 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         const route = decideRunnerRoute({ trigger: "SESSION_ASK", project, payload: {} },
           launchRouteConfig(config), { forTrigger: () => undefined }).route;
         const noteId = gitLabWebhookNoteId(payload);
-        if (mergeRequest && noteId !== undefined && payload.object_attributes?.system !== true) {
+        if (mergeRequest && noteId !== undefined) {
           const prior = await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId));
           // A verified replay follows its original Docker task even if dispatch now selects AX.
-          if ((prior || route === "docker") && (webhookAuthenticated ||
-              await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId))) {
-            if (prior) {
-              return commandReply.send(await replayDockerAsk(prior, route === "docker"));
-            }
-            verifiedDockerAskNoteId = noteId;
+          const verified = payload.object_attributes?.system !== true && (prior || route === "docker") && (webhookAuthenticated ||
+            await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId));
+          if (prior) {
+            return commandReply.send(verified ? await replayDockerAsk(prior, route === "docker") :
+              { status: "ask_skipped", reason: "ask_note_unverified" });
           }
+          if (verified) verifiedDockerAskNoteId = noteId;
         }
         if (route === "ax") {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedAxMrSession();

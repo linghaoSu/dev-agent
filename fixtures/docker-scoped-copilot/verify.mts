@@ -88,6 +88,8 @@ const reviewNotes: GitLabMergeRequestNote[] = [];
 const reviewDiscussions: GitLabMergeRequestDiscussion[] = [];
 const submittedNotes: GitLabMergeRequestNote[] = [];
 let unavailableSourceNoteId: number | undefined;
+let unavailableSourceNoteReads = 0;
+let canonicalSourceNoteReads = 0;
 
 async function readReviewWrite(request: IncomingMessage): Promise<Pick<GitLabMergeRequestNote, "body" | "position">> {
   let text = "";
@@ -131,7 +133,11 @@ const gitlab = createServer(async (request, response) => {
     if (path === `${mrPath}/discussions`) return json(reviewDiscussions);
     const submitted = submittedNotes.find(note => path === `${mrPath}/notes/${note.id}`);
     if (submitted && request.headers["private-token"] === "synthetic-gitlab-bot") {
-      if (submitted.id === unavailableSourceNoteId) return response.writeHead(503).end();
+      canonicalSourceNoteReads++;
+      if (submitted.id === unavailableSourceNoteId) {
+        unavailableSourceNoteReads++;
+        return response.writeHead(503).end();
+      }
       return json(submitted);
     }
   }
@@ -444,10 +450,10 @@ async function verify() {
     return created.id;
   }
 
-  async function noteCommand(project: typeof boundProject, note: string, id = nextNoteId++, unsigned = false) {
+  async function noteCommand(project: typeof boundProject, note: string, id = nextNoteId++, unsigned = false, system = false) {
     const payload = JSON.stringify({ object_kind: "note", event_type: "note", user: { id: actor.gitlabUserId, username: actor.username },
       project: { id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch },
-      object_attributes: { id, note, noteable_type: "MergeRequest", action: "create" },
+      object_attributes: { id, note, noteable_type: "MergeRequest", action: "create", system },
       merge_request: { iid: mergeRequest.iid, title: mergeRequest.title, state: "opened", last_commit: { id: fixtureGit.head },
         source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch },
     });
@@ -569,6 +575,7 @@ async function verify() {
   assert.equal(sessionToken.credentialId, scoped.id);
   assert.equal(sessionToken.revokedAt, null);
   const askNote = `/ask ${askQuestion}`;
+  const unverifiedAsk = { status: "ask_skipped", reason: "ask_note_unverified" };
   let waitingAsk: { taskId: string; containerName: string; noteId: number } | undefined;
   if (exerciseMergeRequestAsk) {
     unsignedApp = await createServerApp({ ...serverDeps, copilotAuth, config: unsignedConfig });
@@ -591,9 +598,8 @@ async function verify() {
     assert.equal(duplicate.taskId, taskId);
     assert.equal(Number(asked.deduped === true) + Number(duplicate.deduped === true), 1);
     const forged = await noteCommand(boundProject, "/ask --agent codex different synthetic question", noteId, true);
-    assert.equal(forged.reason, "active_session_agent_mismatch");
-    assert.equal(forged.taskId, sessionTaskId);
-    assert.equal(forged.deduped, undefined);
+    assert.deepEqual(forged, unverifiedAsk);
+    assert.deepEqual(await noteCommand(boundProject, askNote, noteId, true, true), unverifiedAsk);
     const waitingTask = await until("ordinary /ask deferred on the live MR workspace", async () => {
       const task = await store.getTask(taskId);
       const log = (await store.getLogs(taskId)).find(entry => entry.stream === "system" && entry.message.startsWith("Workspace is busy"));
@@ -693,21 +699,22 @@ async function verify() {
     console.log("Ordinary Docker MR /ask reported one answer on the reviewed head after close, and the fixture removed the retained container");
     console.log("Signed concurrent delivery and signed or canonical unsigned replay reused one task, and a distinct canonical note reported its own answer");
 
-    const pendingNoteId = await createAskNote(askNote);
+    const pendingNote = `/ask --agent claude ${askQuestion}`;
+    const pendingNoteId = await createAskNote(pendingNote);
     const intercepted: string[] = [];
     heldEnqueues = intercepted;
     try {
-      const pending = await noteCommand(boundProject, askNote, pendingNoteId, true);
+      const pending = await noteCommand(boundProject, pendingNote, pendingNoteId);
       assert(pending.status === "queued" && pending.taskId);
       const pendingTask = await store.getTask(pending.taskId);
       assert(pendingTask?.status === "PENDING" && pendingTask.generation !== undefined);
       const replay = { status: "queued", taskId: pendingTask.id, deduped: true };
       assert.deepEqual(intercepted, [pendingTask.id]);
-      assert.deepEqual(await noteCommand(boundProject, askNote, pendingNoteId, true), replay);
+      assert.deepEqual(await noteCommand(boundProject, pendingNote, pendingNoteId), replay);
       assert.deepEqual(intercepted, [pendingTask.id, pendingTask.id], "The current route and generation may recover missed queue delivery");
 
       unsignedConfig.axProjects = [String(boundProject.id)];
-      assert.deepEqual(await noteCommand(boundProject, askNote, pendingNoteId, true), replay);
+      assert.deepEqual(await noteCommand(boundProject, pendingNote, pendingNoteId, true), replay);
       unsignedConfig.axProjects = [];
       const currentLifecycle = await store.getMergeRequestLifecycle(boundProject.id, mergeRequest.iid);
       assert(currentLifecycle && currentLifecycle.generation === pendingTask.generation);
@@ -715,20 +722,47 @@ async function verify() {
         status: "OPEN", generation: pendingTask.generation + 1,
         containerId: currentLifecycle.containerId, workspacePath: currentLifecycle.workspacePath });
       assert.equal(lifecycle.generation, pendingTask.generation + 1);
-      assert.deepEqual(await noteCommand(boundProject, askNote, pendingNoteId, true), replay);
+      assert.deepEqual(await noteCommand(boundProject, pendingNote, pendingNoteId), replay);
       assert.deepEqual(intercepted, [pendingTask.id, pendingTask.id], "Changing route or generation must not re-enqueue the original pending task");
       assert.equal((await store.getTask(pendingTask.id))?.status, "PENDING");
 
-      const closedLifecycle = await store.closeMergeRequestLifecycle(boundProject.id, mergeRequest.iid);
-      assert.equal(closedLifecycle?.status, "CLOSED");
       unavailableSourceNoteId = waitingAsk.noteId;
-      const unavailableReplay = await noteCommand(boundProject, askNote, waitingAsk.noteId, true);
-      assert.equal(unavailableReplay.reason, "merge_request_lifecycle_closed");
-      assert.equal(unavailableReplay.taskId, undefined);
-      assert.equal(unavailableReplay.deduped, undefined);
+      assert.deepEqual(await noteCommand(boundProject, askNote, waitingAsk.noteId, true), unverifiedAsk);
+      assert(unavailableSourceNoteReads > 0, "The canonical note read must reach the synthetic GitLab outage");
+      unavailableSourceNoteId = undefined;
+      const completedReplay = { status: "completed", taskId, deduped: true };
+      assert.deepEqual(await noteCommand(boundProject, askNote, waitingAsk.noteId, true), completedReplay);
+
+      let verificationLimited = false;
+      for (let attempt = 0; attempt < 9; attempt++) {
+        const previouslyRead = canonicalSourceNoteReads;
+        const retry = await noteCommand(boundProject, askNote, waitingAsk.noteId, true);
+        if (retry.status === "ask_skipped") {
+          assert.deepEqual(retry, unverifiedAsk);
+          assert.equal(canonicalSourceNoteReads, previouslyRead);
+          verificationLimited = true;
+          break;
+        }
+        assert.deepEqual(retry, completedReplay);
+      }
+      assert(verificationLimited, "Exhausting the verification budget must skip replay without reading GitLab");
+      const askCount = () => db.task.count({ where: { trigger: "SESSION_ASK", projectId: boundProject.id, mergeRequestIid: mergeRequest.iid } });
+      assert.equal(await askCount(), 3);
+      assert.deepEqual(intercepted, [pendingTask.id, pendingTask.id]);
       assert.equal((await store.getTask(taskId))?.reportStatus, "REPORTED");
       assert.equal(reviewNotes.filter(note => note.body?.includes(askAnswer)).length, 2);
-      console.log("Pending replay recovered only its current route and generation, and an unavailable canonical lookup could not claim an existing task");
+
+      const fresh = await noteCommand(boundProject, askNote, await createAskNote(askNote), true);
+      assert(fresh.status === "queued" && fresh.taskId);
+      assert.equal(fresh.deduped, undefined);
+      assert.equal(await askCount(), 4);
+      assert.deepEqual(intercepted, [pendingTask.id, pendingTask.id, fresh.taskId]);
+      const closedLifecycle = await store.closeMergeRequestLifecycle(boundProject.id, mergeRequest.iid);
+      assert.equal(closedLifecycle?.status, "CLOSED");
+      const closedFresh = await noteCommand(boundProject, askNote, await createAskNote(askNote), true);
+      assert.equal(closedFresh.reason, "merge_request_lifecycle_closed");
+      assert.equal(await askCount(), 4);
+      console.log("Pending replay recovered only its current route and generation. Forged, unavailable, and rate-limited existing notes stayed out of the queue; restored verification reused the original answer and fresh-note gates still applied.");
     } finally {
       heldEnqueues = undefined;
       unavailableSourceNoteId = undefined;
