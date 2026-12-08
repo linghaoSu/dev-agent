@@ -1141,12 +1141,14 @@ integration("AX Session durable ownership", () => {
     h.writes.set("/opt/ci-agent/ax-codex-session-server.mjs", helper);
     h.writes.set("/opt/ci-agent/ax-codex-session-relay.mjs", helper);
     let native: Awaited<ReturnType<AxClient["ensureTask"]>> | undefined;
-    let provisionalHash: string | undefined;
+    let provisional: AxSessionCheckpoint | undefined;
     h.client.ensureTask.mockImplementation(async spec => {
       const saved = await h.saved();
       expect(saved.sourceReadPending).toBeUndefined();
       expect(saved.borrowedWorkspace).toEqual({ template });
-      expect(saved.execution.requestHash).not.toBe(provisionalHash);
+      expect(saved.execution).toMatchObject({ directory: provisional!.execution.directory, executionId: provisional!.execution.executionId });
+      expect(saved.execution.requestHash).not.toBe(provisional!.execution.requestHash);
+      expect(saved.execution.requestPath).not.toBe(provisional!.execution.requestPath);
       expect(spec.spec).toMatchObject({ pinnedActorTemplateName: template.name, pinnedActorTemplateUid: template.uid });
       expect(spec.spec.workerOptIn).toBeUndefined();
       return native = { ...spec, metadata: { ...spec.metadata, creationTimestamp: { seconds: "1", nanos: 0 } },
@@ -1165,7 +1167,14 @@ integration("AX Session durable ownership", () => {
     });
     await expect(prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumePinnedTask,
       verifyRunningPinnedActor: async () => true },
-      beforeEnsure: async () => { provisionalHash = (await h.saved()).execution.requestHash; return undefined; },
+      beforeEnsure: async (runOwner) => {
+        provisional = await h.saved();
+        await expect(checkpointAxSessionRuntime(first, { ...h.f.identity, runOwner, checkpoint: {
+          ...provisional, revision: provisional.revision + 1, sourceReadPending: undefined, borrowedWorkspace: { template },
+          execution: { ...provisional.execution, requestPath: `${provisional.execution.directory}/inputs/../request.json` },
+        } })).rejects.toThrow("requires a private request upload path");
+        return undefined;
+      },
       selectBorrowedWorkspace: () => template, startBorrowedWorkspaceGit,
     })).resolves.toMatchObject({ borrowedWorkspace: { template, actorUid } });
     expect(h.client.resumeTask).not.toHaveBeenCalled();

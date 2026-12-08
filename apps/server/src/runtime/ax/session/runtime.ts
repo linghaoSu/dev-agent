@@ -307,8 +307,14 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
       !input.checkpoint.sourceReadPending && isPreparedAxSessionWorkspace({ ...previous, sourceReadPending: undefined }, input) &&
       isPreparedAxSessionWorkspace(input.checkpoint, input) && !previous.sandboxTaskGeneration &&
       !input.checkpoint.sandboxTaskGeneration && !input.checkpoint.borrowedWorkspace?.actorUid;
+    const { requestHash, requestPath } = input.checkpoint.execution;
+    const uploadRoot = `${previous.execution.directory}/inputs/`;
+    if (pendingWorkspaceSeal && (!requestPath.startsWith(uploadRoot) ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/request\.json$/.test(requestPath.slice(uploadRoot.length)))) {
+      throw new Error("AX Session borrowed Workspace requires a private request upload path");
+    }
     const precedingExecution = pendingWorkspaceSeal
-      ? { ...previous.execution, requestHash: input.checkpoint.execution.requestHash } : previous.execution;
+      ? { ...previous.execution, requestHash, requestPath } : previous.execution;
     assertRunnerExecutionCheckpoint({ ...previous, execution: precedingExecution }, input.checkpoint);
     const borrowed = input.checkpoint.borrowedWorkspace;
     if (!isDeepStrictEqual(previous.borrowedWorkspace, borrowed)) {
