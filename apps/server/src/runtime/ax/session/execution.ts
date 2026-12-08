@@ -13,9 +13,10 @@ import { createAxSessionTerminal, type PreparationDiagnostic } from "./terminal.
 export async function startOrRecoverAxSession(input: {
   db: PrismaClient; guest: AxGuestClient; taskId: string; sessionId: string; gitlabUserId: number;
   prepared?: RunnerExecutionCheckpoint; timeoutMs: number; followTimeoutMs: number;
+  inputDeadline?: number;
   /** Live workspace owner handoff; recovery omits this and reclaims saved state. */
   runOwner?: string;
-  cleanup: () => Promise<void>;
+  cleanup: () => Promise<AxSessionCheckpoint | void>;
   output?: AxSessionOutput;
   persistOutput?: boolean;
   terminalResize?: {
@@ -54,7 +55,8 @@ export async function startOrRecoverAxSession(input: {
   };
   const assertOwner = () => renewAxSessionRuntime(input.db, identity);
   const assertOpenOwner = async () => {
-    if (!await assertOwner() || detached || closing || observation.signal.aborted) throw new Error("AX Session input requires its open current owner");
+    if (!await assertOwner() || detached || closing || observation.signal.aborted ||
+        (input.inputDeadline !== undefined && Date.now() >= input.inputDeadline)) throw new Error("AX Session input requires its open current owner");
   };
   const stopHeartbeat = () => {
     if (heartbeat) clearInterval(heartbeat);
@@ -217,8 +219,8 @@ export async function startOrRecoverAxSession(input: {
       },
       cleanup: async () => {
         await assertOwner();
-        await input.cleanup();
-        await completeAxSessionCleanup(input.db, { ...identity, checkpoint: state });
+        const retired = await input.cleanup();
+        await completeAxSessionCleanup(input.db, { ...identity, checkpoint: retired ?? state });
       },
     });
     processHandle = process;
