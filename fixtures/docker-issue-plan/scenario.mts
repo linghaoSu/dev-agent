@@ -38,15 +38,18 @@ import { AX_WORKSPACE_EXECUTION_PREFIX, readAxPreparedWorkspace } from "../../ap
 import { axIssueWorkspaceWriterKey, findAxWorkspaceWriterRow } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
+import { dockerApprovedIssuePlanPath } from "../../apps/server/src/runtime/docker/task-runtime.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
 import { encrypt } from "../../apps/server/src/token-cipher.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
+import { readApprovedIssuePlanMarkdown } from "../../apps/server/src/worker-support/issue-plan-text-source.ts";
 import { extractLatestIssuePlanWorkspaceChanges } from "../../apps/server/src/workspace-changes.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { startDockerCodexOAuthEgress } from "../../packages/runner/src/docker-codex-oauth-egress.ts";
 import { isAxReadFileNotFoundError, readAxExecutionReceipt } from "../../packages/runner/src/ax/execution.ts";
 import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
 import type { Task, TaskStatus } from "../../packages/shared/src/types.ts";
@@ -56,6 +59,7 @@ import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 import { IMPLEMENTATION_FILE_NAME, ISSUE_PLAN_WORKSPACE_OBSERVATION } from "../../tests/e2e/fixtures/fake-agent/scenarios.mjs";
 import { startIssueGitLab } from "./gitlab.mts";
+import { startFixtureCodexOAuthWire } from "./codex-oauth-wire.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
@@ -77,9 +81,11 @@ if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const dockerPreview = playwright && !useAx;
 const codexRelay = process.argv.includes("--codex-relay");
 const copilotRelay = process.argv.includes("--copilot-relay");
+const nativeOAuth = process.argv.includes("--native-oauth-connect");
 const modelRelay = codexRelay || copilotRelay;
 assert(!modelRelay || dockerPreview);
 assert(!(codexRelay && copilotRelay));
+assert(!nativeOAuth || (dockerPreview && cancelPlaywright && !modelRelay));
 const fixtureApiKey = randomUUID();
 const fixtureAnswer = "The synthetic Codex gateway connection is ready.";
 const copilotModel = "gpt-5.4";
@@ -105,6 +111,7 @@ await mkdir(repoRoot);
 if (playwright) await mkdir(browserRoot);
 const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
+const oauthWire = nativeOAuth ? await startFixtureCodexOAuthWire(root, codexAuth) : undefined;
 if (controlledRebase) await writeCredentialMaterial(codexAuth, "codex", "apiKey", "fixture-native-api-key");
 else if (codexRelay) await writeCredentialMaterial(codexAuth, "codex", "apiKey", fixtureApiKey);
 else if (axCredentialExclusion) await writeFile(join(codexAuth, "auth.json"), JSON.stringify({ tokens: {
@@ -223,6 +230,38 @@ if (controlledRebase || codexRelay) {
 }
 const queue = createTaskQueue(undefined);
 const runner = !mixedAxBrowser && ax ? ax.backend.runner : new DockerAgentRunner();
+const oauthSockets = new Map<string, string>();
+if (oauthWire) {
+  const execute = runner.executePrompt.bind(runner);
+  runner.executePrompt = async (options, events) => {
+    if (!options.playwrightBrowser) return execute(options, events);
+    const task = await store.getTask(options.taskId);
+    assert(task?.runOwner && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && options.dockerNetwork === "none");
+    const expected = providerResolvedFromTask(task);
+    assert(expected?.actual === "default" && expected.nativeMethod === "oauth" && expected.credentialId === enforceCredentialId("codex"));
+    const relay = await startDockerCodexOAuthEgress({ root, signal: options.abortSignal, connect: oauthWire.connect,
+      async stillCurrent() {
+        const current = await store.getTask(task.id);
+        return current?.status === "RUNNING" && current.runOwner === task.runOwner &&
+          (current.generation ?? 1) === (task.generation ?? 1) && Date.parse(current.runClaimUntil ?? "") > Date.now();
+      },
+    });
+    oauthSockets.set(task.id, relay.socketPath);
+    const plan = join(root, `.oauth-approved-${task.id}.md`);
+    try {
+      await writeFile(plan, await readApprovedIssuePlanMarkdown(store, task), { mode: 0o600, flag: "wx" });
+      return await execute({ ...options, codexOAuthProxySocket: relay.socketPath,
+        env: { ...options.env, CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
+        volumeMounts: [...(options.volumeMounts ?? []),
+          { source: oauthWire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true },
+          { source: plan, destination: dockerApprovedIssuePlanPath, readOnly: true }],
+      }, events);
+    } finally {
+      await relay.close();
+      await rm(plan, { force: true });
+    }
+  };
+}
 const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email: "fixture@example.com",
   scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 const ownerCookie = "ci_agent_session=synthetic-ax-task-owner";
@@ -814,6 +853,14 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert(!agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" ||
           mount.Destination === "/run/ci-agent-playwright-egress.sock"));
         assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && !mount.RW));
+        if (oauthWire) {
+          assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-oauth.sock" && !mount.RW));
+          assert(agent.Mounts.some(mount => mount.Destination === dockerApprovedIssuePlanPath && !mount.RW));
+          assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-oauth.sock" || mount.Destination === dockerApprovedIssuePlanPath));
+          assert(oauthWire.counts.accountChecks > 0);
+          assert.equal(oauthWire.counts.refreshes, 1);
+          assert.equal(oauthWire.counts.responses, 1);
+        }
         if (modelRelay) {
           assert(acceptedModelRequests > 0);
           assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" && !mount.RW));
@@ -965,12 +1012,13 @@ async function logBrowserOutcome(task: Task, previewSeen: boolean): Promise<void
     runnerExit !== undefined ? "agent_exit" :
     reason.includes("approved plan artifact") ? "approval" :
     reason.includes("GitLab API") ? "gitlab" : "unclassified";
-  const browserStep = logs.map(log => /Task browser fixture failed step=(proxy|open|fill|read|preview)\b/.exec(log.message)?.[1]).find(Boolean);
+  const browserStep = logs.map(log => /Task browser fixture failed step=(proxy|open|fill|read|preview|native-oauth)\b/.exec(log.message)?.[1]).find(Boolean);
   console.error("playwright-preview outcome " + JSON.stringify({
     backend: ax ? "ax" : "docker", status: task.status, workerPhase: task.workerPhase,
     previewSeen, failedPhase, runnerExit, browserStep, browserRequests, refusedBrowserRequests,
     lastBrowserRefusal,
     ...(copilotRelay ? { provider: providerResolvedFromTask(task)?.actual, modelRequests, acceptedModelRequests } : {}),
+    ...(oauthWire ? { nativeOAuth: oauthWire.counts } : {}),
     pageOperationConfirmed: hasLog("Task browser fixture confirmed the page operation before preview"),
     browserWorkflowFinished: hasLog("Task browser fixture used the scoped proxy"),
     plannedFirstFailure: hasLog("issue retry fixture stopped before writeback"),
@@ -1401,7 +1449,15 @@ async function verifyIssuePlan() {
       console.log("AX Issue Worker retired the cancelled publisher and retained protected playback");
     } else {
       step = "approve-before-live-cancellation";
-      await command("/plan approve", 103, "CANCELLED");
+      const cancelled = await command("/plan approve", 103, "CANCELLED");
+      if (oauthWire) {
+        const socket = oauthSockets.get(cancelled.id);
+        assert(socket);
+        await assert.rejects(access(socket), { code: "ENOENT" });
+        await assert.rejects(access(join(root, `.oauth-approved-${cancelled.id}.md`)), { code: "ENOENT" });
+        await oauthWire.assertRefreshed();
+        console.log("Ordinary isolated Docker Issue received stock native OAuth Responses and retired its TLS tunnel after cancellation");
+      }
       console.log("Docker Issue Worker removed the cancelled browser and retained protected playback");
     }
   } else {
@@ -1615,7 +1671,7 @@ try {
   }, 15_000);
   try {
     const alwaysClose = [() => releaseDockerHolder?.(), () => worker.shutdown(5_000), () => recoveryWorker?.shutdown(5_000), () => queue.close(), () => app.close(),
-      () => git.close(), () => ax?.close(), () => dockerDatabase?.$disconnect(), () => {
+      () => git.close(), () => ax?.close(), () => dockerDatabase?.$disconnect(), () => oauthWire?.close(), () => {
         if (!browserProxy) return;
         browserProxy.closeAllConnections();
         return new Promise<void>(resolve => browserProxy.close(() => resolve()));

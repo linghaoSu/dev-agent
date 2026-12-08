@@ -3,12 +3,13 @@ import { once } from "node:events";
 import { createConnection, createServer } from "node:net";
 import { constants } from "node:os";
 
-const [executable, ...args] = process.argv.slice(2);
+const oauthConnect = process.argv[2] === "--oauth-connect";
+const [executable, ...args] = process.argv.slice(oauthConnect ? 3 : 2);
 const provider = args.findLast((arg, index) => args[index - 1] === "-c" && arg.startsWith("model_provider="));
 const baseUrlKey = provider === "model_provider=ci_agent_copilot" ? "model_providers.ci_agent_copilot.base_url" : "openai_base_url";
 const endpoint = args.findLastIndex((arg, index) => args[index - 1] === "-c" && arg.startsWith(`${baseUrlKey}=`));
-if (!executable || endpoint < 0) throw new Error("Missing Codex gateway command");
-const socketPath = "/run/ci-agent-codex-responses.sock";
+if (!executable || (!oauthConnect && endpoint < 0)) throw new Error("Missing Codex gateway command");
+const socketPath = oauthConnect ? "/run/ci-agent-codex-oauth.sock" : "/run/ci-agent-codex-responses.sock";
 const clients = new Set();
 const server = createServer(client => {
   clients.add(client);
@@ -29,9 +30,16 @@ process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
 try {
   await once(server.listen(0, "127.0.0.1"), "listening");
-  args[endpoint] = `${baseUrlKey}=http://127.0.0.1:${server.address().port}/v1`;
+  const loopback = `http://127.0.0.1:${server.address().port}`;
+  const env = { ...process.env };
+  if (oauthConnect) {
+    for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) env[key] = loopback;
+    env.NO_PROXY = env.no_proxy = "127.0.0.1,localhost";
+  } else {
+    args[endpoint] = `${baseUrlKey}=${loopback}/v1`;
+  }
   if (!receivedSignal) {
-    child = spawn(executable, args, { stdio: "inherit" });
+    child = spawn(executable, args, { env, stdio: "inherit" });
     const [code, signal] = await once(child, "exit");
     process.exitCode = code ?? 128 + constants.signals[signal];
   }

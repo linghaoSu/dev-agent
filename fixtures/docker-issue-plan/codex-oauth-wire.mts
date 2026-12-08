@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:https";
+import { createConnection } from "node:net";
+import { join } from "node:path";
+import type { TLSSocket } from "node:tls";
+import { zstdDecompressSync } from "node:zlib";
+import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
+
+const account = "fixture-native-codex-account";
+const originalAccess = "synthetic-initial-native-codex-token";
+const refreshedAccess = "synthetic-refreshed-native-codex-token";
+const originalRefresh = "synthetic-initial-codex-refresh";
+const refreshedRefresh = "synthetic-refreshed-codex-refresh";
+const encoded = (part: object) => Buffer.from(JSON.stringify(part)).toString("base64url");
+const idToken = `${encoded({ alg: "none", typ: "JWT" })}.${encoded({ email: "fixture@example.invalid",
+  "https://api.openai.com/auth": { chatgpt_plan_type: "pro", chatgpt_account_id: account, chatgpt_user_id: "fixture-native-user" },
+})}.c2ln`;
+
+export async function startFixtureCodexOAuthWire(root: string, codexHome: string) {
+  const ca = join(root, "codex-oauth-ca.pem");
+  const caKey = join(root, "codex-oauth-ca.key");
+  const key = join(root, "codex-oauth-wire.key");
+  const cert = join(root, "codex-oauth-wire.pem");
+  const csr = join(root, "codex-oauth-wire.csr");
+  const extensions = join(root, "codex-oauth-wire.ext");
+  const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: "ignore", timeout: 15_000 });
+  await writeFile(extensions, "subjectAltName=DNS:chatgpt.com,DNS:auth.openai.com\nextendedKeyUsage=serverAuth\n");
+  openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Synthetic Codex OAuth CA", "-keyout", caKey, "-out", ca);
+  openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=chatgpt.com", "-keyout", key, "-out", csr);
+  openssl("x509", "-req", "-days", "1", "-in", csr, "-CA", ca, "-CAkey", caKey, "-CAcreateserial",
+    "-extfile", extensions, "-out", cert);
+  const authFile = join(codexHome, "auth.json");
+  await writeFile(authFile, JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, last_refresh: new Date().toISOString(),
+    tokens: { id_token: idToken, access_token: originalAccess, refresh_token: originalRefresh, account_id: account },
+  }), { mode: 0o600 });
+
+  const counts = { accountChecks: 0, refreshes: 0, responses: 0 };
+  const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (request, reply) => {
+    const json = (value: unknown) => reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+    void (async () => {
+      const host = request.headers.host?.split(":")[0];
+      assert(host && (request.socket as TLSSocket).servername === host);
+      const pathname = new URL(request.url ?? "/", `https://${host}`).pathname;
+      const auth = request.headers.authorization;
+      if (host === "chatgpt.com" && request.method === "GET" && pathname === "/backend-api/wham/accounts/check") {
+        assert(auth === `Bearer ${originalAccess}` || auth === `Bearer ${refreshedAccess}`);
+        counts.accountChecks++;
+        return json({ accounts: [{ id: account, workspace_backend_origin: "https://chatgpt.com", account_routing_override: "NO_CONSTRAINT" }] });
+      }
+      if (host === "chatgpt.com" && request.method === "GET" && pathname === "/backend-api/wham/config/bundle") return json({});
+      if (host === "chatgpt.com" && request.method === "GET" && pathname === "/backend-api/codex/responses") return reply.writeHead(426).end();
+      if (request.method !== "POST") return reply.writeHead(404).end();
+      const chunks = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const raw = Buffer.concat(chunks);
+      if (host === "auth.openai.com" && pathname === "/oauth/token") {
+        const grant = JSON.parse(raw.toString());
+        assert(grant.grant_type === "refresh_token" && grant.refresh_token === originalRefresh);
+        counts.refreshes++;
+        return json({ id_token: idToken, access_token: refreshedAccess, refresh_token: refreshedRefresh });
+      }
+      if (host !== "chatgpt.com" || pathname !== "/backend-api/codex/responses") return reply.writeHead(404).end();
+      assert.equal(request.headers["chatgpt-account-id"], account);
+      if (auth === `Bearer ${originalAccess}`) return reply.writeHead(401).end();
+      assert(auth === `Bearer ${refreshedAccess}`);
+      assert.equal(request.headers["content-encoding"], "zstd");
+      const body = JSON.parse(zstdDecompressSync(raw, { maxOutputLength: 1024 * 1024 }).toString());
+      assert(JSON.stringify(body.input).includes("Confirm the synthetic native Codex route."));
+      counts.responses++;
+      return reply.writeHead(200, { "content-type": "text/event-stream" }).end(responseStream("The synthetic native Codex route is ready.", body.model));
+    })().catch(() => reply.destroy());
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  return {
+    ca, counts,
+    async connect(_origin: "chatgpt.com" | "auth.openai.com", signal: AbortSignal) {
+      const socket = createConnection({ port: address.port, host: "127.0.0.1" });
+      try {
+        await once(socket, "connect", { signal });
+        return socket;
+      } catch (error) {
+        socket.destroy();
+        throw error;
+      }
+    },
+    async assertRefreshed() {
+      const { tokens } = JSON.parse(await readFile(authFile, "utf8"));
+      assert(tokens?.access_token === refreshedAccess && tokens.refresh_token === refreshedRefresh);
+    },
+    async close() {
+      const stopped = new Promise<void>(resolve => server.close(() => resolve()));
+      server.closeAllConnections();
+      await stopped;
+    },
+  };
+}
