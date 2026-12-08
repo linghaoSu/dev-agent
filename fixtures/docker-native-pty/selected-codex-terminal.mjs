@@ -16,6 +16,7 @@ const launch = (args, options) => {
 };
 
 // The test's fixed peer starts before the signed-in terminal submits either turn.
+await writeFile(`${control}/wrapper-js-started`, "", { flag: "wx", mode: 0o644 });
 await mkdir(nativeDirectory, { mode: 0o700 });
 const server = launch(["-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"',
   "app-server", "--listen", socket], { stdio: "ignore" });

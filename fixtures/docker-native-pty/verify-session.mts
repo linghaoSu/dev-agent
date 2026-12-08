@@ -278,6 +278,7 @@ try {
     const socketPath = relay.socketPath;
     Object.assign(runner, { startInteractive(options: InteractiveSessionOptions) {
       assert(options.taskId === codexTask.id && options.agent === "codex" && options.nativeTerminal && options.dockerNetwork === "none");
+      assert.equal(options.command?.[0], "/fixture-selected-codex");
       return directStart({ ...options, env: { ...options.env, CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
         volumeMounts: [...(options.volumeMounts ?? []),
           { source: control, destination: "/run/ci-agent-selected-item-fixture" },
@@ -303,6 +304,22 @@ try {
         throw new Error("Stock Codex did not open its private socket in the disposable Docker container");
       }
       return stat(join(control, "native-ready")).then(() => true, () => undefined);
+    }).catch(error => {
+      const result = spawnSync("docker", ["exec", initialContainer, "/usr/local/bin/node", "-e", [
+        "const fs = require('node:fs');",
+        "const dir = '/run/ci-agent-selected-item-fixture';",
+        "const args = fs.readdirSync('/proc').filter(v => /^\\d+$/.test(v) && Number(v) !== process.pid).flatMap(pid => {",
+        "  try { return [fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\\0')]; } catch { return []; }",
+        "});",
+        "console.log(JSON.stringify({ shell: fs.existsSync(dir + '/wrapper-invoked'), js: fs.existsSync(dir + '/wrapper-js-started'),",
+        "  privateSocket: fs.existsSync('/tmp/ci-agent-selected-item-native/native.sock'),",
+        "  gitlabPreflight: args.some(argv => argv[0]?.split('/').at(-1) === 'glab'),",
+        "  wrapper: args.some(argv => argv.includes('/fixture-selected-codex.mjs')),",
+        "  appServer: args.some(argv => argv[0]?.includes('codex') && argv.includes('app-server')) }));",
+      ].join("\n")], { encoding: "utf8", timeout: 5_000 });
+      const facts = result.status === 0 ? JSON.parse(result.stdout) : { exactContainerAvailable: false };
+      console.log("Stock Docker selected-item startup", JSON.stringify(facts));
+      throw error;
     });
     peer = await openSelectedCodexItems(initialContainer, control, containerWorkspace);
     await writeFile(join(control, "observer-ready"), "", { flag: "wx", mode: 0o644 });
