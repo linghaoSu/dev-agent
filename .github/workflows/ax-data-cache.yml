@@ -422,7 +422,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
           git -C substrate init --quiet
           if [[ "${{ matrix.scenario }}" == webtty || "${{ matrix.scenario }}" == provider-writer-stop ]]; then
-            for patch in 0001-terminate-never-started-actor 0004-strict-backend-stop 0009-pin-actor-template-uid; do
+            patches=(0001-terminate-never-started-actor 0004-strict-backend-stop)
+            if [[ "${{ matrix.scenario }}" == webtty ]]; then patches+=(0008-volume-mount-read-only); fi
+            patches+=(0009-pin-actor-template-uid)
+            if [[ "${{ matrix.scenario }}" == webtty ]]; then
+              patches+=(0013-strict-stop-worker-capability 0014-require-strict-stop-worker-placement)
+            fi
+            for patch in "${patches[@]}"; do
               file="$GITHUB_WORKSPACE/scripts/substrate-patches/$patch.patch"
               git -C substrate apply --check "$file"
               git -C substrate apply "$file"

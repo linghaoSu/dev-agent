@@ -40,7 +40,7 @@ export async function verifyAxRunningCredentialGuest(client: Pick<AxClient, "get
 /** A fresh Credential Guest borrows the same approved source as the Workspace. */
 export async function prepareAxCredentialGuest(input: {
   db: PrismaClient; claim: Claim; guest: AxGuestClient; signal: AbortSignal; timeoutMs: number;
-  client: Pick<AxClient, "getTask" | "ensureTask" | "resumePinnedTask" | "waitForReady" | "verifyRunningPinnedActor">;
+  client: Pick<AxClient, "getTask" | "ensureTask" | "resumeBorrowedSessionTask" | "waitForReady" | "verifyRunningPinnedActor">;
 }) {
   const { db, claim, client, signal } = input;
   const owned = ownerCheck(db, claim, signal);
@@ -76,8 +76,12 @@ export async function prepareAxCredentialGuest(input: {
     if (!pair.actorUid || !pair.generation) throw new Error("AX credential Guest binding is missing");
     const native = await client.getTask(pair.task, signal);
     assertAxBorrowedTask(native, { ...pair, actorUid: pair.actorUid, generation: pair.generation });
-    if (native.status?.phase === "Suspended") await client.resumePinnedTask(native, pair.actorUid, { timeoutMs: input.timeoutMs, signal });
-    await client.waitForReady(pair.task, { timeoutMs: input.timeoutMs, signal });
+    const options = { timeoutMs: input.timeoutMs, signal };
+    if (native.status?.phase === "Suspended" || native.status?.requireStrictStopWorker !== true) {
+      await client.resumeBorrowedSessionTask(native, pair.actorUid, options);
+    }
+    const ready = await client.waitForReady(pair.task, options);
+    if (ready.status?.requireStrictStopWorker !== true) throw new Error("AX credential Guest lacks strict Worker placement");
     await verifyAxRunningCredentialGuest(client, pair, signal);
     if (!await verifyPairedAxSessionImage({ guest: input.guest, task: pair.task, image: pair.image, signal })) {
       throw new Error("AX credential Guest has no pinned paired image");

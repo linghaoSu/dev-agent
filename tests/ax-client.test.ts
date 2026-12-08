@@ -165,6 +165,16 @@ describe("AX control protocol over real gRPC", () => {
     expect(resumed).toHaveBeenCalledOnce();
   });
 
+  it("does not resume a paired Session through the legacy Control RPC", async () => {
+    const requested = pinnedTask();
+    created.mockImplementation((saved: AxTask) => {
+      saved.status = { actor: saved.metadata.name, pinnedActorUid: actorUid, phase: "Suspended" };
+    });
+    await client.ensureTask(requested);
+    await expect(client.resumeBorrowedSessionTask(requested, actorUid)).rejects.toMatchObject({ code: grpc.status.UNIMPLEMENTED });
+    expect(resumed).not.toHaveBeenCalled();
+  });
+
   it("rejects a pinned task from a control plane that echoes the spec without acknowledging the Actor", async () => {
     await expect(client.ensureTask(pinnedTask())).rejects.toThrow("pinned Actor is not acknowledged");
     expect(created).toHaveBeenCalledOnce();

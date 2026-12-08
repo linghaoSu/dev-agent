@@ -1162,17 +1162,17 @@ integration("AX Session durable ownership", () => {
         status: { id: "original-task", pinnedActorUid: actorUid, phase: "Suspended" } };
     });
     h.client.waitForReady.mockImplementation(async () => native!);
-    const resumePinnedTask = vi.fn(async (ref: NonNullable<typeof native>) => {
+    const resumeBorrowedSessionTask = vi.fn(async (ref: NonNullable<typeof native>) => {
       expect((await h.saved()).borrowedWorkspace).toEqual({ template, createIntent: true, actorUid });
       expect((await h.saved()).sandboxTaskGeneration?.id).toBe("original-task");
-      return native = { ...ref, status: { ...ref.status, phase: "Running" } };
+      return native = { ...ref, status: { ...ref.status, phase: "Running", requireStrictStopWorker: true } };
     });
     const startBorrowedWorkspaceGit = vi.fn(async () => {
       const saved = await h.saved();
       expect(saved.borrowedWorkspace).toEqual({ template, createIntent: true, actorUid });
       expect(h.writes.has(saved.execution.requestPath)).toBe(false);
     });
-    const workspace = await prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumePinnedTask,
+    const workspace = await prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumeBorrowedSessionTask,
       verifyRunningPinnedActor: async () => true },
       beforeEnsure: async (runOwner) => {
         provisional = await h.saved();
@@ -1211,16 +1211,16 @@ integration("AX Session durable ownership", () => {
       getTask: vi.fn(async () => credentialNative),
       waitForReady: vi.fn(async () => credentialNative!),
       verifyRunningPinnedActor: vi.fn(async () => credentialNative?.status?.phase === "Running"),
-      resumePinnedTask: vi.fn<AxClient["resumePinnedTask"]>().mockImplementation(async ref => {
+      resumeBorrowedSessionTask: vi.fn<AxClient["resumeBorrowedSessionTask"]>().mockImplementation(async ref => {
         expect((await h.saved()).credentialGuest).toMatchObject({ phase: "bound", actorUid: credentialActorUid, generation: { id: "credential-task" } });
-        return credentialNative = { ...ref, status: { ...ref.status, phase: "Running" } };
+        return credentialNative = { ...ref, status: { ...ref.status, phase: "Running", requireStrictStopWorker: true } };
       }),
     };
     const context = { client: credentialClient, signal: new AbortController().signal, timeoutMs: 10_000 };
     await expect(prepareAxCredentialGuest({ ...context, db: first, claim: initial, guest: h.input.guest }))
       .rejects.toThrow("lost credential Guest creation response");
     expect((await h.saved()).credentialGuest).toMatchObject({ phase: "creating" });
-    expect(credentialClient.resumePinnedTask).not.toHaveBeenCalled();
+    expect(credentialClient.resumeBorrowedSessionTask).not.toHaveBeenCalled();
     await first.axSessionRuntime.update({ where: { sessionId: initial.sessionId }, data: { runClaimUntil: new Date(0) } });
     const replacement = await claimAxSessionRuntime(second, h.f.identity);
     expect(replacement?.runOwner).not.toBe(initial.runOwner);
@@ -1228,7 +1228,7 @@ integration("AX Session durable ownership", () => {
     const options = { ...context, db: second, claim };
     const credential = await prepareAxCredentialGuest({ ...options, guest: h.input.guest });
     expect(credentialClient.ensureTask).toHaveBeenCalledTimes(2);
-    expect(credentialClient.resumePinnedTask).toHaveBeenCalledOnce();
+    expect(credentialClient.resumeBorrowedSessionTask).toHaveBeenCalledOnce();
     const attemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "app-server");
     const agentAttemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "agent");
     const reservation = await acquireAxCredentialReservation(first, { ...claim, attemptId,

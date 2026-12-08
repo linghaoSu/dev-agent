@@ -88,6 +88,7 @@ export interface AxTask {
     /** Server-owned acknowledgment after validating the actual template selector. */
     workerOptIn?: string;
     pinnedActorUid?: string;
+    requireStrictStopWorker?: boolean;
   };
 }
 
@@ -371,11 +372,26 @@ export class AxClient {
 
   /** Resume an explicit-template task only after confirming its saved Actor. */
   async resumePinnedTask(task: AxTask, actorUid: string, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<AxTask> {
+    return this.resumePinnedActor(task, actorUid, () => this.resumeTask(task.metadata, options), options?.signal);
+  }
+
+  async resumeBorrowedSessionTask(task: AxTask, actorUid: string, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<AxTask> {
+    return this.resumePinnedActor(task, actorUid, async () => {
+      const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX resume timeoutMs must be a positive integer");
+      const resumed = await unaryRpc<AxTask>(this.client, this.service.ResumeBorrowedSessionTask!,
+        { atespace: task.metadata.atespace, name: task.metadata.name, expectedActorUid: actorUid }, { timeoutMs, signal: options?.signal });
+      if (!resumed.status?.requireStrictStopWorker) throw new Error("AX Control did not confirm strict Worker placement");
+      return resumed;
+    }, options?.signal);
+  }
+
+  private async resumePinnedActor(task: AxTask, actorUid: string, resume: () => Promise<AxTask>, signal?: AbortSignal): Promise<AxTask> {
     if (!task.spec.pinnedActorTemplateUid || !isNonZeroAxUuid(actorUid)) throw new Error("AX pinned task requires its admitted Actor identity");
-    const current = await this.getTask(task.metadata, options?.signal);
+    const current = await this.getTask(task.metadata, signal);
     if (!current) throw new Error("AX pinned task is no longer available");
     if (assertSameTask(current, task).status?.pinnedActorUid !== actorUid) throw new Error("AX pinned Actor changed before resume");
-    const resumed = await this.resumeTask(task.metadata, options);
+    const resumed = await resume();
     if (assertSameTask(resumed, task).status?.pinnedActorUid !== actorUid) throw new Error("AX pinned Actor changed during resume");
     return resumed;
   }

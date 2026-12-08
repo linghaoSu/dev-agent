@@ -41,7 +41,7 @@ export async function settleAxPairedSession(input: {
       // Resume only its already pinned Actor so Control can issue the exact stop receipt.
       if (native.status?.phase === "Suspended") {
         await assertOwned();
-        await client.resumePinnedTask(native, role.actorUid, { timeoutMs: input.timeoutMs });
+        await client.resumeBorrowedSessionTask(native, role.actorUid, { timeoutMs: input.timeoutMs });
         await client.waitForReady(role.task, { timeoutMs: input.timeoutMs });
       }
     }

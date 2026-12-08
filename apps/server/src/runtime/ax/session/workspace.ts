@@ -48,7 +48,7 @@ export async function prepareAxSessionWorkspace(input: {
   db: PrismaClient;
   store: Pick<TaskQueueStore, "getTask">;
   client: Pick<AxClient, "getTask" | "ensureTask" | "resumeTask" | "waitForReady">
-    & Partial<Pick<AxClient, "resumePinnedTask" | "verifyRunningPinnedActor">>;
+    & Partial<Pick<AxClient, "resumeBorrowedSessionTask" | "verifyRunningPinnedActor">>;
   guest: AxGuestClient;
   taskId: string;
   sessionId: string;
@@ -124,7 +124,7 @@ export async function prepareAxSessionWorkspace(input: {
       await assertOwner();
       const borrowed = input.selectBorrowedWorkspace?.();
       if (borrowed) {
-        if (!input.startBorrowedWorkspaceGit || !input.client.resumePinnedTask || !input.client.verifyRunningPinnedActor) {
+        if (!input.startBorrowedWorkspaceGit || !input.client.resumeBorrowedSessionTask || !input.client.verifyRunningPinnedActor) {
           throw new Error("AX Session borrowed Workspace is unavailable");
         }
         upload = plan({ ...input.config, gitlabUrl: AX_OWNED_GIT_URL, gitlabToken: "", gitlabUsername: "oauth2" });
@@ -163,7 +163,7 @@ export async function prepareAxSessionWorkspace(input: {
     if (borrowed) {
       const generation = axSandboxTaskGeneration(native), actorUid = native.status?.pinnedActorUid;
       if (!generation || !isNonZeroAxUuid(actorUid) || !input.startBorrowedWorkspaceGit ||
-          !input.client.resumePinnedTask || !input.client.verifyRunningPinnedActor) {
+          !input.client.resumeBorrowedSessionTask || !input.client.verifyRunningPinnedActor) {
         throw new Error("AX borrowed Workspace launch has no exact Actor binding");
       }
       state = readAxSessionCheckpoint((await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: {
@@ -171,13 +171,17 @@ export async function prepareAxSessionWorkspace(input: {
       } })).checkpointJson);
     }
     const ready = await measure("native_ready", async () => {
-      if (native.status?.phase === "Suspended") {
-        const options = { timeoutMs: input.timeoutMs, signal };
-        if (state.borrowedWorkspace?.actorUid) await input.client.resumePinnedTask!(native, state.borrowedWorkspace.actorUid, options);
-        else await input.client.resumeTask(ref, options);
+      const options = { timeoutMs: input.timeoutMs, signal };
+      if (state.borrowedWorkspace?.actorUid) {
+        if (native.status?.phase === "Suspended" || native.status?.requireStrictStopWorker !== true) {
+          await input.client.resumeBorrowedSessionTask!(native, state.borrowedWorkspace.actorUid, options);
+        }
+      } else if (native.status?.phase === "Suspended") {
+        await input.client.resumeTask(ref, options);
       }
-      const ready = await input.client.waitForReady(ref, { timeoutMs: input.timeoutMs, signal });
+      const ready = await input.client.waitForReady(ref, options);
       assertAxSessionSandbox(ready, state, input);
+      if (borrowed && ready.status?.requireStrictStopWorker !== true) throw new Error("AX borrowed Workspace lacks strict Worker placement");
       return ready;
     });
     await assertOwner();
