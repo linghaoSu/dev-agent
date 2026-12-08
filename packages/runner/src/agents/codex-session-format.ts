@@ -20,7 +20,7 @@ export function parseCodexSessionRollout(content: Buffer): Array<Record<string, 
 }
 
 /** Identify the main conversation in a rollout already associated with a source execution. */
-export function classifyCodexSessionRollout(content: Buffer, expected: { workspace: string; sessionId: string }):
+export function classifyCodexSessionRollout(content: Buffer, expected: { workspace: string; sessionId: string; nativeAppServerSession?: boolean }):
   | { kind: "invalid" | "secondary" }
   | { kind: "main"; records: NonNullable<ReturnType<typeof parseCodexSessionRollout>>; timestamp: number } {
   const records = parseCodexSessionRollout(content);
@@ -29,7 +29,8 @@ export function classifyCodexSessionRollout(content: Buffer, expected: { workspa
       meta.payload?.id !== expected.sessionId || typeof expected.sessionId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(expected.sessionId)) return { kind: "invalid" };
   // Subagent conversations can share the workspace of the main conversation.
-  if (!["exec", "cli"].includes(meta.payload.source)) return { kind: "secondary" };
+  if (!["exec", "cli"].includes(meta.payload.source) &&
+      !(expected.nativeAppServerSession && meta.payload.source === "vscode")) return { kind: "secondary" };
   const timestamp = Date.parse(meta.timestamp);
   return Number.isFinite(timestamp) ? { kind: "main", records, timestamp } : { kind: "invalid" };
 }
