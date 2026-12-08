@@ -25,6 +25,7 @@ import { credentialsApp } from "./helpers/credentials-api.ts";
 import { InteractiveLoginManager, type InteractiveLoginDeps } from "../apps/server/src/interactive-login.ts";
 import type { AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { AxOpencodeLogin } from "../apps/server/src/runtime/ax/native-credentials.ts";
+import { createDockerSessionCredentialOwner } from "../apps/server/src/runtime/docker/credential-reservation.ts";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
@@ -214,6 +215,28 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     expect(legacy?.backend).toBe("ax");
     expect(await listAxTerminalCleanupTaskIds(first)).toContain(other.task.id);
     expect(await second.axCredentialReservation.findUnique({ where: { key: occupant.key } })).toEqual(occupant);
+  });
+
+  it("binds a Docker native credential only while the signed-in owner matches the Session opening", async () => {
+    const { store, task } = await claimed("docker-session-opening");
+    const session = await store.createSession(task.id, "codex", "opening", new Date(Date.now() + 60_000).toISOString());
+    await store.bindSessionUser(task.id, 7, "alice");
+    const claim = { taskId: task.id, sessionId: session.id, sessionCreatedAt: session.createdAt,
+      credentialId: "shared", attemptId: "docker-session-attempt", engineId: "fixture-engine", gitlabUserId: 7 };
+    const reserve = createDockerSessionCredentialOwner(first);
+    const identity = { containerId: "a".repeat(64), imageId: `sha256:${"b".repeat(64)}` };
+    await expect(reserve({ ...claim, gitlabUserId: 8 })).rejects.toThrow("session has closed");
+    const owner = await reserve(claim);
+    // Change the persisted attribution between reservation and bind using a second database client.
+    await second.agentSession.update({ where: { id: session.id }, data: { gitlabUserId: 8 } });
+    await expect(owner.bind(identity)).resolves.toBe(false);
+    await expect(owner.releaseUnbound()).resolves.toBe(true);
+    const current = await createDockerSessionCredentialOwner(second)({ ...claim, gitlabUserId: 8 });
+    await expect(current.bind(identity)).resolves.toBe(true);
+    const remove = vi.fn(async () => true);
+    await expect(current.retire(identity, remove)).resolves.toBe(true);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(claim.engineId, identity.containerId);
   });
 
   it("excludes MR writers across independent clients and releases only the exact confirmed attempt under a live claim", async () => {

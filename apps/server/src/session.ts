@@ -2008,7 +2008,7 @@ export class SessionManager {
         env: launchEnv,
         secretEnv: { GITLAB_TOKEN },
         abortSignal: signal,
-        ...this.dockerSessionCredential(task.id, session, credential.injection),
+        ...this.dockerSessionCredential(task.id, session, credential.injection, user.id),
         executables: runnerExecutables(this.config),
         volumeMounts: [
           ...runnerVolumeMounts(this.config, {
@@ -2052,7 +2052,7 @@ export class SessionManager {
     }
   }
 
-  private dockerSessionCredential(taskId: string, session: SessionOpening, injection?: CredentialInjection):
+  private dockerSessionCredential(taskId: string, session: SessionOpening, injection?: CredentialInjection, gitlabUserId?: number):
     Pick<InteractiveSessionOptions, "reserveDisposableCredential"> {
     const own = this.ownDockerSessionCredential;
     if (!own || injection?.agent !== "codex" || injection.method !== "oauth" || !injection.hostDir) return {};
@@ -2060,6 +2060,7 @@ export class SessionManager {
       reserveDisposableCredential: (attemptId, engineId) => own({
         taskId, attemptId, engineId, credentialId: injection.credentialId,
         sessionId: session.id, sessionCreatedAt: session.createdAt,
+        gitlabUserId,
       }),
     };
   }
