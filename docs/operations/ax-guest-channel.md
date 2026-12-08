@@ -10,6 +10,24 @@ Start with one authorized test project. Use its task history to verify each hop 
 4. An authorized user can attach a native session, reconnect and close it.
 5. After completion the task and session records show whether resources were released or held for reconciliation.
 
+## Check a WorkerPool before paired Session rollout
+
+Download `ateom-gvisor.oci.json` from the `ax-reference-component-contract`
+artifact of the approved published [Substrate component run](https://github.com/linghaoSu/dev-agent/actions/workflows/ax-reference-component-set.yml).
+Use your existing Kubernetes context and nominate a single pool.
+
+```shell
+bash scripts/verify-substrate-reference-runtime.sh \
+  --worker-pool approved-context worker-namespace nominated-pool \
+  ./ateom-gvisor.oci.json
+```
+
+The command reports aggregate counts and succeeds when the gVisor WorkerPool
+declares the pinned manifest and every expected Pod is Ready with that image.
+The runtime image ID may be the manifest digest or the OCI config digest.
+The command uses Kubernetes reads. For an existing route with multiple eligible
+pools, check each pool before the ordinary Session smoke.
+
 ## Prepare the dedicated project ingress
 
 Use the verified router image digest, the deployment JSON of the platform's Envoy
