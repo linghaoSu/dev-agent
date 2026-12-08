@@ -85,7 +85,6 @@ export function createDockerLiveQuestionWorker(input: {
         if (!await retire(prior)) return "wait";
         throw new Error("The original Docker reply attempt did not record an answer");
       }
-      if (!await authorized(task, signal)) throw missing();
       const [original, session] = await Promise.all([store.getTask(pin.sourceTaskId), store.getSession(pin.sourceTaskId)]);
       if (!original || !session || session.id !== pin.sessionId || session.gitlabUserId !== pin.gitlabUserId || session.status !== "OPEN") throw missing();
       const source = { task: original, session };
@@ -93,7 +92,7 @@ export function createDockerLiveQuestionWorker(input: {
       if (!approval || approval.noteId !== pin.noteId || approval.noteDigest !== pin.noteDigest || approval.digest !== pin.digest ||
           approval.credentialId !== pin.credentialId || approval.projectId !== task.project.id || approval.mergeRequestIid !== task.mergeRequest?.iid ||
           approval.generation !== task.generation || approval.headSha !== task.headSha) throw missing();
-      const context = await sessions.readDockerLiveQuestionTurn(source, pin.approvalId);
+      const context = await sessions.readDockerLiveQuestionTurn(source, pin.approvalId, () => authorized(task, signal));
       if (context.state === "elsewhere") return "wait";
       if (context.state !== "ready" || !permitsDefaultLocalDockerEndpoint() ||
           await localPrivateDockerEngineId() !== context.binding.engineId || !await context.borrowOAuth()) throw missing();
