@@ -1,0 +1,195 @@
+diff --git a/cmd/atelet/main.go b/cmd/atelet/main.go
+index 1ac5cac..41a853b 100644
+--- a/cmd/atelet/main.go
++++ b/cmd/atelet/main.go
+@@ -385,6 +385,7 @@ func main() {
+ 		grpc.UnaryInterceptor(ateinterceptors.InternalServerUnaryInterceptor),
+ 	)
+ 	ateletpb.RegisterAteomHerderServer(svr, wmService)
++	backendstop.RegisterAteletCapability(svr, wmService.ateomDialer.DialAteomPod)
+ 	reflection.Register(svr)
+ 	slog.InfoContext(ctx, "WorkersManagerService listening", slog.Any("address", lis.Addr()))
+ 
+diff --git a/cmd/ateom-gvisor/main.go b/cmd/ateom-gvisor/main.go
+index 130d0cc..aa5f5aa 100644
+--- a/cmd/ateom-gvisor/main.go
++++ b/cmd/ateom-gvisor/main.go
+@@ -224,6 +224,7 @@ func do(ctx context.Context) error {
+ 		grpc.UnaryInterceptor(ateinterceptors.InternalServerUnaryInterceptor),
+ 	)
+ 	ateompb.RegisterAteomServer(svr, ateomService)
++	backendstop.RegisterGVisorCapability(svr, *podUID)
+ 	reflection.Register(svr)
+ 	readiness := &serverboot.Readiness{}
+ 
+diff --git a/internal/backendstop/capability.go b/internal/backendstop/capability.go
+new file mode 100644
+index 0000000..3e8a507
+--- /dev/null
++++ b/internal/backendstop/capability.go
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package backendstop
++
++import (
++	"context"
++	"strings"
++
++	"github.com/google/uuid"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	healthpb "google.golang.org/grpc/health/grpc_health_v1"
++	"google.golang.org/grpc/status"
++)
++
++// A serving result is for one named Pod and version of the strict stop contract.
++// The standard health RPC is read-only even when this service is absent.
++const strictStopCapabilityPrefix = "ate.dev/strict-stop/v1/"
++
++type capabilityHealth struct {
++	healthpb.UnimplementedHealthServer
++	checkPod func(context.Context, string) error
++}
++
++func (s capabilityHealth) Check(ctx context.Context, request *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
++	podUID, matches := strings.CutPrefix(request.GetService(), strictStopCapabilityPrefix)
++	if !matches {
++		return nil, status.Error(codes.NotFound, "unknown runtime capability")
++	}
++	parsed, err := uuid.Parse(podUID)
++	if err != nil || parsed == uuid.Nil || parsed.String() != podUID {
++		return nil, status.Error(codes.InvalidArgument, "invalid worker pod UID")
++	}
++	if err := s.checkPod(ctx, podUID); err != nil {
++		return nil, err
++	}
++	return &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}, nil
++}
++
++// RegisterGVisorCapability is called by the runtime that implements strict termination.
++func RegisterGVisorCapability(server grpc.ServiceRegistrar, ownPodUID string) {
++	healthpb.RegisterHealthServer(server, capabilityHealth{checkPod: func(_ context.Context, podUID string) error {
++		if podUID != ownPodUID {
++			return status.Error(codes.NotFound, "strict stop capability is for a different worker pod")
++		}
++		return nil
++	}})
++}
++
++// RegisterAteletCapability forwards over the same exact-Pod socket as lifecycle operations.
++func RegisterAteletCapability(server grpc.ServiceRegistrar, dial func(context.Context, string) (*grpc.ClientConn, error)) {
++	healthpb.RegisterHealthServer(server, capabilityHealth{checkPod: func(ctx context.Context, podUID string) error {
++		worker, err := dial(ctx, podUID)
++		if err != nil {
++			return err
++		}
++		return CheckWorkerCapability(ctx, worker, podUID)
++	}})
++}
++
++// CheckWorkerCapability accepts only positive readiness for the exact requested Pod.
++func CheckWorkerCapability(ctx context.Context, conn grpc.ClientConnInterface, podUID string) error {
++	result, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{
++		Service: strictStopCapabilityPrefix + podUID,
++	})
++	if err != nil {
++		return err
++	}
++	if result.GetStatus() != healthpb.HealthCheckResponse_SERVING {
++		return status.Error(codes.FailedPrecondition, "strict stop capability is not serving")
++	}
++	return nil
++}
+diff --git a/internal/backendstop/capability_test.go b/internal/backendstop/capability_test.go
+new file mode 100644
+index 0000000..c335081
+--- /dev/null
++++ b/internal/backendstop/capability_test.go
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package backendstop
++
++import (
++	"context"
++	"net"
++	"testing"
++	"time"
++
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/grpc/health"
++	healthpb "google.golang.org/grpc/health/grpc_health_v1"
++	"google.golang.org/grpc/status"
++	"google.golang.org/grpc/test/bufconn"
++)
++
++func TestStrictStopCapabilityExactPod(t *testing.T) {
++	const modernPod = "533df538-62c7-4237-82bb-02a7160239e7"
++	const legacyPod = "fcc566a1-4486-4ffc-bd67-ab44b34f726b"
++	const wrongPod = "cd1cd925-55ab-4345-aad0-ba5e6a43c8e4"
++	const stoppedPod = "18e73aa7-73b4-41e4-ab99-de210471ea41"
++	modern := capabilityConnection(t, func(server *grpc.Server) { RegisterGVisorCapability(server, modernPod) })
++	legacy := capabilityConnection(t, func(_ *grpc.Server) {})
++	stopped := capabilityConnection(t, func(server *grpc.Server) {
++		h := health.NewServer()
++		h.SetServingStatus(strictStopCapabilityPrefix+stoppedPod, healthpb.HealthCheckResponse_NOT_SERVING)
++		healthpb.RegisterHealthServer(server, h)
++	})
++	atelet := capabilityConnection(t, func(server *grpc.Server) {
++		RegisterAteletCapability(server, func(_ context.Context, podUID string) (*grpc.ClientConn, error) {
++			switch podUID {
++			case modernPod, wrongPod:
++				return modern, nil
++			case legacyPod:
++				return legacy, nil
++			case stoppedPod:
++				return stopped, nil
++			default:
++				t.Errorf("unexpected worker dial")
++				return nil, status.Error(codes.Internal, "unexpected worker dial")
++			}
++		})
++	})
++	for _, tc := range []struct {
++		name string
++		conn *grpc.ClientConn
++		pod  string
++		want codes.Code
++	}{
++		{"exact supported worker", atelet, modernPod, codes.OK},
++		{"legacy worker", atelet, legacyPod, codes.Unimplemented},
++		{"wrong worker incarnation", atelet, wrongPod, codes.NotFound},
++		{"negative status", atelet, stoppedPod, codes.FailedPrecondition},
++		{"invalid pod is rejected before dialing", atelet, "../different", codes.InvalidArgument},
++		{"legacy atelet", legacy, modernPod, codes.Unimplemented},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
++			defer cancel()
++			if err := CheckWorkerCapability(ctx, tc.conn, tc.pod); status.Code(err) != tc.want {
++				t.Fatalf("capability check error = %v, want %s", err, tc.want)
++			}
++		})
++	}
++}
++
++func capabilityConnection(t *testing.T, register func(*grpc.Server)) *grpc.ClientConn {
++	t.Helper()
++	listener := bufconn.Listen(1024 * 1024)
++	server := grpc.NewServer()
++	register(server)
++	go server.Serve(listener)
++	t.Cleanup(server.Stop)
++	t.Cleanup(func() { _ = listener.Close() })
++	conn, err := grpc.NewClient("passthrough:///capability",
++		grpc.WithTransportCredentials(insecure.NewCredentials()),
++		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = conn.Close() })
++	return conn
++}
