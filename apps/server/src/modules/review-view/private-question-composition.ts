@@ -14,17 +14,19 @@ import type { TaskStore } from "../../store.ts";
 import { axPrivateQuestionResponsesPath, registerAxPrivateQuestionResponses } from "./http/ax-question-responses.ts";
 import { postgresReviewViewQuestions } from "./ask-store-postgres.ts";
 import { createDockerPrivateQuestionExecution } from "./docker-question-execution.ts";
+import { createDockerPrivateQuestionOAuth } from "./docker-question-oauth.ts";
 import { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
 import { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
 import { createPrivateQuestionEvidenceReader } from "./question-evidence.ts";
 import { postgresAxPrivateQuestionGrants, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
 
 export async function composePrivateReviewQuestions(input: {
-  db: Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">;
+  db: PrismaClient;
   axAvailable: boolean;
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId">;
   gitlab: Pick<GitLabAccessPort, "asUser" | "projectAccess">;
-  docker?: { store: TaskStore; config: AppConfig; credentialGitLab: CredentialResolverGitLab; modelUpstream: ModelUpstream };
+  docker?: { store: TaskStore; config: AppConfig; credentialGitLab: CredentialResolverGitLab; modelUpstream: ModelUpstream;
+    connectOAuth?: Parameters<typeof createDockerPrivateQuestionOAuth>[0]["connect"] };
 }) {
   const questions = postgresReviewViewQuestions(input.db);
   if (!input.userAuth.enabled) return { questions };
@@ -64,13 +66,19 @@ export async function composePrivateReviewQuestions(input: {
         && await realpath(socketRoot).catch(() => undefined) === socketRoot) {
       const info = await lstat(socketRoot).catch(() => undefined);
       if (info?.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700) {
+        const allowNativeOAuth = !docker.config.taskControl && !docker.config.serverEgressProxy &&
+          !docker.config.codexExecutableHost &&
+          await inspectPrivateDockerQuestionImage(imageId, true) === imageId;
         const grants = createDockerQuestionResponsesGrants({ ...access, getTask: id => docker.store.getTask(id),
           grants: postgresDockerPrivateQuestionGrants(input.db) });
         dispatchDocker = createDockerPrivateQuestionExecution({ ...access, ...docker, questions: privateTasks, grants, imageId, socketRoot,
           authorize: createDockerPrivateQuestionProvider({ ...access, ...docker, admissions: privateTasks }),
+          ...(allowNativeOAuth ? { nativeOAuth: createDockerPrivateQuestionOAuth({
+            ...access, ...docker, db: input.db, connect: docker.connectOAuth,
+          }) } : {}),
           receipts: postgresDockerPrivateQuestionReceipts(input.db) });
         dockerAdmission = {
-          ...apiKey, create: privateTasks.createDocker,
+          ...apiKey, allowNativeOAuth, create: privateTasks.createDocker,
           available: async () => await inspectPrivateDockerQuestionImage(imageId) === imageId,
         };
       }

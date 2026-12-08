@@ -30,7 +30,7 @@ export async function verifyStatelessQuestions(input: {
   database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>;
 }) {
   const { database, grants } = input;
-  const directory = await mkdtemp(path.join(tmpdir(), "private-stateless-fixture-"));
+  const directory = await mkdtemp(path.join(tmpdir(), "dpq-"));
   let posts = 0;
   let expectedPrompt = "";
   let returnTool = false;
@@ -228,6 +228,7 @@ export async function verifyStatelessQuestions(input: {
           const pin = await database.privateTasks.readPendingDockerAdmission(taskId);
           assert(pin);
           expectedPrompt = await input.promptFor(taskId, text, pin.selection);
+          return expectedPrompt;
         },
       });
     });

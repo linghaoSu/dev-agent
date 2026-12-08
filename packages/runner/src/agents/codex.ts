@@ -23,10 +23,12 @@ export function codexModelFailureHint(line: string): string | undefined {
   return undefined;
 }
 
+export const CODEX_EVIDENCE_MODEL = "gpt-6.2-sol";
+
 /** A noninteractive evidence-only question, fed on stdin with no file or shell tool. */
 export function buildCodexEvidenceCommand(input: { executable?: string; workspace: string; config?: string[] }): string[] {
   const config = input.config ?? [];
-  const model = "gpt-6.2-sol";
+  const model = CODEX_EVIDENCE_MODEL;
   if (config.some(value => /^\s*model\s*=/.test(value) &&
       value !== `model="${model}"` && value !== `model=${model}`)) {
     throw new Error("AX evidence-only questions require the verified Codex model");

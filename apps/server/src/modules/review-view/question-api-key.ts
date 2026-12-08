@@ -24,7 +24,8 @@ export function createPrivateQuestionApiKeyAccess(deps: PrivateQuestionApiKeyDep
     return user && Date.parse(user.accessTokenExpiresAt) > Date.now() ? user : undefined;
   };
 
-  async function authorize(binding: { gitlabUserId: number; projectId: number; credentialId: string }, signal?: AbortSignal) {
+  async function ownerCredential(binding: { gitlabUserId: number; projectId: number; credentialId: string },
+    signal?: AbortSignal, method: "apikey" | "oauth" = "apikey") {
     const { gitlabUserId, projectId, credentialId } = binding;
     signal?.throwIfAborted();
     const user = await authenticate(gitlabUserId);
@@ -36,11 +37,17 @@ export function createPrivateQuestionApiKeyAccess(deps: PrivateQuestionApiKeyDep
       explicitCredentialId: credentialId, agentAuthManagerUsers: deps.config.agentAuthManagerUsers,
       store: deps.store, gitlab: deps.credentialGitLab, requireLiveAccess: true,
     });
-    if (!resolved.ok || resolved.method !== "apikey" || resolved.ownerGitlabUserId !== gitlabUserId ||
+    if (!resolved.ok || resolved.method !== method || resolved.ownerGitlabUserId !== gitlabUserId ||
         resolved.credentialId !== credentialId) return;
     const credential = await deps.store.getCredential(credentialId);
     if (!credential || credential.ownerGitlabUserId !== gitlabUserId || credential.agent !== "codex" ||
-        credential.method !== "apikey" || credential.disabledReason) return;
+        credential.method !== method || credential.disabledReason) return;
+    return credential;
+  }
+
+  async function authorize(binding: Parameters<typeof ownerCredential>[0], signal?: AbortSignal) {
+    const credential = await ownerCredential(binding, signal);
+    if (!credential) return;
     try {
       const key = await readNativeCodexApiKey(credentialServerDir(deps.config, credential.storageDir ?? credential.id));
       if (key && /^[!-~]{1,4096}$/.test(key)) return `Bearer ${key}`;
@@ -49,5 +56,5 @@ export function createPrivateQuestionApiKeyAccess(deps: PrivateQuestionApiKeyDep
     }
   }
 
-  return { authenticate, authorize };
+  return { authenticate, authorize, ownerCredential };
 }
