@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Task } from "@ci-agent/shared";
+import { finalAssistantMessage, parseAgentTranscript, type Task } from "@ci-agent/shared";
 import Fastify from "fastify";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
@@ -59,6 +59,7 @@ let otherDiscussionReads = 0;
 const loseQueuedNoteResponse = process.env.AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE === "true";
 let queuedNoteCreates = 0;
 let queuedNoteReadbacks = 0;
+let deniedAnswerUpdates = 0;
 const gitlab = Fastify();
 gitlab.addHook("onResponse", async (request, reply) => {
   if (noteWrites.length >= 16) return;
@@ -108,7 +109,12 @@ gitlab.put(path + "/notes/:id", async (request, reply) => {
   const update = request.params as { id: string };
   const note = notes.find(note => String(note.id) === update.id);
   if (!note) return reply.code(404).send();
-  note.body = (request.body as { body: string }).body;
+  const body = (request.body as { body: string }).body;
+  if (!noFindings && deniedAnswerUpdates === 0 && body.includes(expectedAnswer)) {
+    deniedAnswerUpdates += 1;
+    return reply.code(503).send();
+  }
+  note.body = body;
   if (note.body.includes(expectedAnswer) || note.body.includes(expectedFollowup)) answerWrites.push(note.id);
   return note;
 });
@@ -125,8 +131,9 @@ const config = loadConfig({ ...process.env, RUNNER_BACKEND: "ax", RUNNER_AX_PROJ
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: join(root, "credentials"), CREDENTIALS_ROOT_HOST: join(root, "credentials"),
   CODEX_EXECUTABLE: "/opt/fixture/public-ask-codex", CODEGRAPH_INIT_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "",
 });
-assert(config.databaseUrl);
-const db = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
+const databaseUrl = config.databaseUrl;
+assert(databaseUrl);
+const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
 const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
 enableAxStatusNoteDrain(store);
 const userAuth = new GitLabUserAuth(config, store);
@@ -195,11 +202,38 @@ const worker = await createEnforceWorker(store, config, runner, reporter, { ax: 
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, statusReporter: reporter, userAuth });
 let deliveredTaskId: string | undefined;
 let deliveredTaskCount = 0;
+let firstDelivery: Promise<void> | undefined;
+let recoveryDatabase: PrismaClient | undefined;
+let replacementWorker: typeof worker | undefined;
+let pendingWriteback: Pick<Task, "runnerExecution" | "statusNoteId"> | undefined;
 queue.start({ processTask: id => {
   deliveredTaskId = id;
   deliveredTaskCount += 1;
-  return worker.processTask(id);
-}, processReportRetry: (id, now) => worker.processReportRetry(id, now) });
+  const delivery = (replacementWorker ?? worker).processTask(id);
+  firstDelivery ??= delivery;
+  return delivery;
+}, async processReportRetry(id, now) {
+  if (id === deliveredTaskId && deniedAnswerUpdates && !replacementWorker) {
+    await firstDelivery;
+    await worker.shutdown(5_000);
+    recoveryDatabase = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const recoveryStore = new PrismaTaskStore(recoveryDatabase as unknown as PrismaTaskStoreClient);
+    const recovered = await recoveryStore.getTask(id);
+    assert(recovered?.status === "COMPLETED" && recovered.reportStatus === "RETRY_SCHEDULED" &&
+      recovered.statusNoteId && recovered.runnerExecution?.phase === "exited");
+    const logs = await recoveryStore.getLogs(id);
+    assert.equal(finalAssistantMessage(parseAgentTranscript(logs))?.trim(), expectedAnswer);
+    assert(!logs.some(log => log.message.includes("private-only-marker")));
+    assert.equal(answerWrites.length, 0);
+    pendingWriteback = { runnerExecution: recovered.runnerExecution, statusNoteId: recovered.statusNoteId };
+    const recoveryClient = new GitLabClient({ baseUrl: origin, token: config.gitlabToken });
+    replacementWorker = await createEnforceWorker(recoveryStore, config, runner, new GitLabReporter(recoveryClient, config.publicBaseUrl), {
+      ax: backend.worker, gitlabClient: recoveryClient, enqueueTask, enqueueReportRetry,
+      userAuth: { authenticateUserId: userAuth.authenticateUserId, hasWriteScope: () => false },
+    });
+  }
+  await (replacementWorker ?? worker).processReportRetry(id, now);
+} });
 let step = "webhook";
 let failure = "assertion";
 let lastProgress = "";
@@ -299,6 +333,13 @@ try {
       assert.deepEqual(answerWrites, [statusNoteId]);
       assert.equal(queuedNoteCreates, 1);
       assert.equal(queuedNoteReadbacks, loseQueuedNoteResponse ? 1 : 0);
+      if (!noFindings) {
+        assert(replacementWorker && pendingWriteback);
+        assert.deepEqual(pendingWriteback, { runnerExecution: checkpoint, statusNoteId: task.statusNoteId });
+        assert.equal(deniedAnswerUpdates, 1);
+        assert.equal(noteWrites.filter(entry => entry.method === "PUT" && entry.status === 503).length, 1);
+        console.log("ax-public-mr-ask replacement_worker=verified existing_answer=verified answer_writes=1");
+      }
       if (!loseQueuedNoteResponse) {
         assert.deepEqual(noteWrites.filter(entry => entry.method === "POST"), [{ method: "POST", status: 201 }]);
       }
@@ -394,8 +435,10 @@ try {
   }, 15_000);
   try {
     const alwaysClose = [
-      () => worker.shutdown(5_000), () => queue.close(), () => app.close(), () => drainAxStatusNoteWork(store),
+      () => worker.shutdown(5_000), async () => { await replacementWorker?.shutdown(5_000); },
+      () => queue.close(), () => app.close(), () => drainAxStatusNoteWork(store),
       async () => { substrate.close(); }, () => backend.close(), () => db.$disconnect(),
+      async () => { await recoveryDatabase?.$disconnect(); },
       () => gitlab.close(), () => rm(root, { recursive: true, force: true }),
     ];
     for (const close of alwaysClose) {

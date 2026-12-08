@@ -684,6 +684,7 @@ jobs:
                 pnpm exec tsx fixtures/ax-public-mr-question/private-selection.mts --api-key
               ' | tee "$receipt/public-mr-question.log"
               grep -qx 'ax-public-mr-ask queued_note_readback=verified answer_writes=1' "$receipt/public-mr-question.log"
+              grep -qx 'ax-public-mr-ask replacement_worker=verified existing_answer=verified answer_writes=1' "$receipt/public-mr-question.log"
               grep -qx 'ax-public-mr-ask prior_public_answer=verified follow_up_replay=once credential_released=verified' "$receipt/public-mr-question.log"
               grep -q '^ax-public-mr-ask route=ax .*mode=findings .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
               grep -q '^ax-public-mr-ask route=ax .*mode=zero-findings .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
