@@ -125,6 +125,8 @@ export interface CreateTaskInput {
   triggerActor?: ActorIdentity;
   approvalActor?: ActorIdentity;
   dedupeSuffix?: string;
+  /** A GitLab note verified by the ordinary Docker /ask webhook. */
+  verifiedDockerAskNoteId?: number;
   /** Reuse a retained task with the same key even after it reaches a terminal state. */
   dedupeAcrossStatuses?: boolean;
   headSha?: string;
@@ -6527,6 +6529,9 @@ function applyReviewViewPatch(view: ReviewViewRecord, patch: ReviewViewPatch, no
 }
 
 export function makeTaskDedupeKey(input: CreateTaskInput): string {
+  if (input.trigger === "SESSION_ASK" && input.command?.kind === "ask" && input.mergeRequest && input.verifiedDockerAskNoteId) {
+    return dockerAskNoteDedupeKey(input.project.id, input.mergeRequest.iid, input.verifiedDockerAskNoteId);
+  }
   // project-profile-design §2.2.2: one harvest per project and day (the suffix
   // carries the date), whichever agent or model the project's override names.
   if (input.trigger === "PROFILE_HARVEST" && input.dedupeSuffix) {
@@ -6559,6 +6564,10 @@ export function makeTaskDedupeKey(input: CreateTaskInput): string {
     ...(input.generation && input.generation > 1 ? [`g${input.generation}`] : []),
     ...(input.dedupeSuffix ? [input.dedupeSuffix] : []),
   ].join(":");
+}
+
+export function dockerAskNoteDedupeKey(projectId: number, mergeRequestIid: number, noteId: number): string {
+  return `${projectId}:mr:${mergeRequestIid}:docker-ask-note:${noteId}`;
 }
 
 export function verifiedGitLabReviewNoteId(input: CreateTaskInput): number | undefined {

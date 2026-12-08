@@ -14,6 +14,8 @@
 
 Event predicates and payload normalization live in `packages/gitlab/src/webhook.ts`. The event type, actor, project settings, current head, and lifecycle affect the dispatch decision. Write commands also check the caller's project access. A response can acknowledge an event without creating a task, for example when the event is a duplicate or lacks an eligible trigger.
 
+An ordinary Docker `/ask` uses the project, merge request, and GitLab note ID to identify the original task across redeliveries. That ID is accepted only from an authenticated webhook or a matching GitLab note read. If an unsigned delivery cannot be verified, it follows the ordinary command admission path without reserving or recovering a task by note ID. Existing tasks created before note-based deduplication keep their original keys.
+
 ## Troubleshooting
 
 Check that GitLab delivered the expected event and that the response shows the intended dispatch. If no task was created, check bot identity, authorization, trigger settings, lifecycle and head. If a task exists, use its task ID to find the worker and report logs. Include a minimal synthetic payload with regressions involving event fields.

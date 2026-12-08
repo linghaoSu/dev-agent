@@ -4,7 +4,7 @@ import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 // replays parked deliveries through the same dispatcher. Moved out of
 // createServerApp (app.ts) (consolidation-plan-2026-11 §5 1.1).
 import { getNoteBody, gitLabWebhookNoteId, headShaFromMergeRequestPayload, issueAutomationIntentFromPayload, issueFromPayload, mergeRequestFromPayload, projectFromPayload, shouldCreateIssuePlanTask, shouldConsiderMergeRequestAutoFixTask, shouldConsiderMergeRequestPipelineFailedTask, shouldConsiderMergeRequestReviewFollowupTask, shouldProcessSlashCommand, shouldStopMergeRequestLifecycle, shouldCloseMergeRequestLifecycle, botReviewAssignmentTransition, isMergedMergeRequestEvent, validateActionableWebhookPayload, GitLabRequestError } from "@ci-agent/gitlab";
-import { GITLAB_REVIEW_NOTE_RERUN_REASON, parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand } from "@ci-agent/shared";
+import { GITLAB_REVIEW_NOTE_RERUN_REASON, parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand, type Task } from "@ci-agent/shared";
 import { ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../config.ts";
 import { SessionCredentialDeniedError } from "../session.ts";
 import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, messageFromError, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
@@ -18,7 +18,7 @@ import { resolveGitLabActor } from "../actor-identity.ts";
 import { tryAcquireWorkspaceLease } from "../workspace-lease.ts";
 import { isTransactionConflictError } from "../transaction-retry.ts";
 import { DEFAULT_WEBHOOK_INBOX_CONFIG, parkWebhook, staleMergeRequestHead, WebhookInboxReplayer } from "../webhook-inbox.ts";
-import type { CreateTaskInput, MergeRequestLifecycle } from "../store.ts";
+import { dockerAskNoteDedupeKey, type CreateTaskInput, type MergeRequestLifecycle } from "../store.ts";
 import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } from "../status-note.ts";
 import type { FastifyInstance } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
@@ -164,6 +164,30 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
   };
   const tryAdmitUnsignedAxMrSession = createUnsignedAxMrSessionAdmission();
   const tryAdmitUnsignedReviewNote = createUnsignedAxMrSessionAdmission();
+  const tryAdmitUnsignedDockerAskNote = createUnsignedAxMrSessionAdmission();
+  const verifyUnsignedDockerAskNote = async (payload: GitLabWebhookPayload, projectId: number, mergeRequestIid: number, noteId: number) => {
+    const release = tryAdmitUnsignedDockerAskNote();
+    if (!release) return false;
+    try {
+      const proof = await verifyUnsignedSessionNote({
+        payload: { ...payload, object_attributes: { ...payload.object_attributes, id: noteId } },
+        projectId, mergeRequestIid, gitlabClient, webhookDecisionConfig,
+      });
+      return proof !== undefined && proof.note.author?.username === payload.user?.username;
+    } finally {
+      release();
+    }
+  };
+  const replayDockerAsk = async (task: Task, routesToDocker: boolean) => {
+    if (routesToDocker && task.status === "PENDING" && task.mergeRequest) {
+      const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+      if (!lifecycle || (lifecycle.status === "OPEN" && lifecycle.generation === (task.generation ?? 1))) {
+        await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter, { updateExistingQueuedNote: false });
+      }
+    }
+    return { status: task.status === "PENDING" || task.status === "RUNNING" ? "queued" : task.status.toLowerCase(),
+      taskId: task.id, deduped: true };
+  };
   const verifyUnsignedReviewNote = async (payload: GitLabWebhookPayload, projectId: number, mergeRequestIid: number,
     lifecycle: MergeRequestLifecycle | undefined): Promise<{ head?: string } | undefined> => {
     const head = lifecycle?.lastReviewedSha;
@@ -580,9 +604,24 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
 
       let askAgent: AgentName | undefined;
       let askAgentFromSession = false;
+      let verifiedDockerAskNoteId: number | undefined;
       if (command.kind === "ask") {
-        const route = decideRunnerRoute({ trigger: "SESSION_ASK", project: projectFromPayload(payload), payload: {} },
+        const project = projectFromPayload(payload);
+        const mergeRequest = helpMergeRequestFromPayload(payload);
+        const route = decideRunnerRoute({ trigger: "SESSION_ASK", project, payload: {} },
           launchRouteConfig(config), { forTrigger: () => undefined }).route;
+        const noteId = gitLabWebhookNoteId(payload);
+        if (mergeRequest && noteId !== undefined && payload.object_attributes?.system !== true) {
+          const prior = await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId));
+          // A verified replay follows its original Docker task even if dispatch now selects AX.
+          if ((prior || route === "docker") && (webhookAuthenticated ||
+              await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId))) {
+            if (prior) {
+              return commandReply.send(await replayDockerAsk(prior, route === "docker"));
+            }
+            verifiedDockerAskNoteId = noteId;
+          }
+        }
         if (route === "ax") {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedAxMrSession();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
@@ -690,6 +729,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         workspacePath: sessionOpenContext?.ok ? sessionOpenContext.workspacePath : undefined,
         ...(unsignedReviewHead ? { headSha: unsignedReviewHead } : {}),
         ...(verifiedReviewNote ? { rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON } : {}),
+        ...(verifiedDockerAskNoteId !== undefined ? { verifiedDockerAskNoteId, dedupeAcrossStatuses: true } : {}),
       };
       const priorReview = unsignedReviewNote && !unsignedReviewHead
         ? await store.findGitLabReviewNoteTask({ ...taskInput, rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON }) : undefined;
@@ -816,6 +856,9 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         }
       }
 
+      if (verifiedDockerAskNoteId !== undefined && !createResult.created) {
+        return commandReply.send(await replayDockerAsk(task, true));
+      }
       if ((verifiedReviewNote || priorReview) && !createResult.created) {
         if (verifiedReviewNote && task.status === "PENDING") await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter,
           { updateExistingQueuedNote: false });
