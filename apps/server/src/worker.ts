@@ -914,9 +914,14 @@ export class Worker {
       return undefined;
     }
     const dockerQuestion = readDockerLiveQuestionPin(task);
-    if (dockerQuestion && (this.preparation.ax || !this.preparation.dockerLiveQuestion)) {
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
-      return undefined;
+    if (dockerQuestion) {
+      const runtime = this.preparation.dockerLiveQuestion;
+      if (this.preparation.ax || !runtime) {
+        if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
+        return undefined;
+      }
+      // Only the original Session process can read an undispatched approved turn. Leave it due for that process.
+      if (await runtime.shouldDeferToOwner(task, dockerQuestion)) return undefined;
     }
     const privateQuestion = task.privateReviewQuestion === true;
     if (privateQuestion && savedRunnerRoute(task) === "docker") {
