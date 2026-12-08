@@ -61,7 +61,7 @@ export async function checkpointDockerLiveQuestion(db: PrismaClient, input: { ta
         JOIN "AxCredentialReservation" r ON r."taskId" = s."taskId"
         JOIN "AgentCredential" c ON c.id = ${pin.credentialId}
         WHERE s.id = ${sessionId} AND s."taskId" = ${pin.sourceTaskId} AND s."createdAt" = ${new Date(sessionCreatedAt)}
-          AND s."gitlabUserId" = ${pin.gitlabUserId} AND s.status = 'OPEN' AND s."expiresAt" > clock_timestamp()
+          AND s."gitlabUserId" = ${pin.gitlabUserId} AND s.status = 'OPEN' AND s."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND r.key = ${nativeCredentialKey("codex", pin.credentialId)} AND r.backend = 'docker' AND r."attemptId" = ${attemptId}
           AND r."executionJson" = ${sourceExecution}::jsonb AND c."ownerGitlabUserId" = ${pin.gitlabUserId}
           AND c.agent = 'codex' AND c.method = 'oauth' AND c."disabledReason" IS NULL
@@ -71,7 +71,7 @@ export async function checkpointDockerLiveQuestion(db: PrismaClient, input: { ta
       UPDATE "Task" t SET "payloadJson" = jsonb_set(t."payloadJson", ARRAY[${DOCKER_LIVE_QUESTION_EXECUTION_KEY}::text], ${JSON.stringify(next)}::jsonb)
       FROM "MergeRequestLifecycle" m, source
       WHERE t.id = ${task.id} AND t.trigger = 'SESSION_ASK' AND t.agent = 'codex' AND t.status = 'RUNNING'
-        AND t."runOwner" = ${runOwner} AND t."runClaimUntil" > clock_timestamp()
+        AND t."runOwner" = ${runOwner} AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         AND t."projectId" = m."projectId" AND t."mergeRequestIid" = m."mergeRequestIid"
         AND t.generation = m.generation AND t."headSha" = m."headSha" AND m.status = 'OPEN'
         AND t."payloadJson"->(${DOCKER_LIVE_QUESTION_KEY}::text) = ${JSON.stringify(pin)}::jsonb

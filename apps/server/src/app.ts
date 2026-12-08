@@ -95,6 +95,7 @@ export interface ServerAppDependencies {
   store: TaskStore;
   queue: TaskQueueAdapter;
   runner: AgentRunner;
+  dockerLiveQuestionWorker?: boolean;
   /** AX assembly only. Omitted by Docker; native writers then keep their existing path. */
   axCredentialDb?: PrismaClient;
   /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
@@ -252,6 +253,7 @@ export async function createServerApp({
   store,
   queue,
   runner,
+  dockerLiveQuestionWorker,
   axCredentialDb,
   dockerCredentialProbeOwner,
   axBrowserSessions,
@@ -400,7 +402,7 @@ export async function createServerApp({
   const lifecycleHooks = moduleLifecycleHooks({ store, config, tasks: () => modulePorts.tasks });
   registerGitLabWebhookRoute(fastify, {
     config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate,
-    userAuth, gitlabUserClientFactory,
+    userAuth, gitlabUserClientFactory, dockerLiveQuestionWorker,
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed: lifecycleClosedDispatcher(lifecycleHooks),
     onHeadMoved: headMovedDispatcher(lifecycleHooks), onMerged: mergedDispatcher(lifecycleHooks),
   });

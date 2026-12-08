@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,13 +12,17 @@ import WebSocket from "ws";
 
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { dockerLiveTurnDigest, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../apps/server/src/review-question/public-task.ts";
+import { buildDockerLiveQuestionPrompt, createDockerLiveQuestionWorker } from "../../apps/server/src/runtime/docker/live-question-worker.ts";
+import { readDockerLiveQuestionExecution } from "../../apps/server/src/runtime/docker/live-question-task.ts";
 import { createDockerSessionCredentialOwner } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { dockerAskNoteDedupeKey, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { workspaceContainerPathForTask } from "../../apps/server/src/workspace-container-path.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { InteractiveProcessHandle, InteractiveSessionOptions } from "../../packages/runner/src/agent-runner.ts";
@@ -42,6 +46,10 @@ await mkdir(join(root, "credentials", enforceCredentialId("claude")), { recursiv
 const origin = "http://console.fixture.invalid";
 const durableHead = "a".repeat(40);
 const canonicalNotes = new Map<number, { body: string; by: "owner" | "other" }>();
+const replyNotes = new Map<number, string>();
+const liveAnswerLine = "The approved earlier Docker turn was completed.";
+let liveAnswerWrites = 0;
+let nextReplyNote = 801;
 const versionCreated = new Date(Date.now() - 60_000).toISOString();
 let unavailableNote: number | undefined;
 const gitlab = createServer(async (request, reply) => {
@@ -83,10 +91,36 @@ const gitlab = createServer(async (request, reply) => {
     ]));
     return;
   }
+  if ((path === `${durableMr}/notes` && request.method === "POST") ||
+      (path?.startsWith(`${durableMr}/notes/`) && request.method === "PUT")) {
+    let requestBody = "";
+    for await (const chunk of request) requestBody += chunk;
+    const body = JSON.parse(requestBody).body;
+    const id = request.method === "POST" ? nextReplyNote++ : Number(path.slice(`${durableMr}/notes/`.length));
+    if (request.method === "PUT") assert(replyNotes.has(id));
+    assert.equal(typeof body, "string");
+    replyNotes.set(id, body);
+    if (request.method === "PUT" && body.includes(liveAnswerLine) && ++liveAnswerWrites === 1) {
+      request.socket.destroy();
+      return;
+    }
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id, body }));
+    return;
+  }
+  if (path === `${durableMr}/notes`) {
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(
+      [...replyNotes].map(([id, body]) => ({ id, body, author: { username: "ci-agent" } }))));
+    return;
+  }
   if (path?.startsWith(`${durableMr}/notes/`)) {
     const id = Number(path.slice(`${durableMr}/notes/`.length));
     if (id === unavailableNote) { reply.writeHead(503).end(); return; }
     const note = canonicalNotes.get(id);
+    const replyBody = replyNotes.get(id);
+    if (replyBody !== undefined) {
+      reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id, body: replyBody, author: { username: "ci-agent" } }));
+      return;
+    }
     if (!note) { reply.writeHead(404).end(); return; }
     reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id, body: note.body, system: false, internal: false,
       author: { id: note.by === "owner" ? 1 : 2, username: note.by }, created_at: new Date().toISOString() }));
@@ -231,8 +265,9 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     sessions: durableSessions, userAuth: new GitLabUserAuth(durableConfig, durableStore), gitlabClient: bot, queue }, { seedCredentials: false });
   durableApp.log.level = "silent";
   const headSha = durableHead;
+  const lastReviewedSha = "c".repeat(40);
   await durableStore.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 3, generation: 1,
-    containerId: "synthetic-durable-owner", workspacePath, headSha, status: "OPEN" });
+    containerId: "synthetic-durable-owner", workspacePath, headSha, lastReviewedSha, status: "OPEN" });
   const task = await durableStore.createTask({ trigger: "SESSION_OPEN", agent: "codex", workspacePath, generation: 1,
     payload: { [DOCKER_SESSION_OPEN_HEAD_KEY]: headSha },
     triggerActor: { gitlabUserId: 1, username: "owner" }, project: { id: 123, pathWithNamespace: "synthetic/project" },
@@ -243,7 +278,29 @@ async function verifyDurableOwnerTurn(): Promise<void> {
   await writeFile(join(codexHome, "config.toml"),
     `model = "gpt-5"\n[projects.${JSON.stringify(workspaceContainerPathForTask(task))}]\ntrust_level = "trusted"\n`);
   const input = { prompt: "Select the completed Docker owner turn 选取轮次", answer: "The selected Docker owner turn is complete. 轮次已完成" };
-  const wire = await startFixtureCodexOAuthWire(directory, codexHome, [input]);
+  const otherTurn = { prompt: "Keep this later Docker terminal turn private", answer: "The later private Docker terminal turn is complete." };
+  const question = "Which response was approved?";
+  const publicAnswer = `${liveAnswerLine}\n/close`;
+  let releaseAnswer!: () => void;
+  const holdAnswer = new Promise<void>(resolve => { releaseAnswer = resolve; });
+  const wire = await startFixtureCodexOAuthWire(directory, codexHome, [input, otherTurn], {
+    prompt: buildDockerLiveQuestionPrompt(question, { text: input.prompt, answer: input.answer }), answer: publicAnswer,
+    sourceAlreadyCurrent: true, beforeReply: () => holdAnswer,
+  });
+  const imageDirectory = await mkdtemp(join(directory, "image-"));
+  await copyFile(wire.ca, join(imageDirectory, "ca.pem"));
+  await writeFile(join(imageDirectory, "fixture-proxy.mjs"),
+    'process.env.CODEX_CA_CERTIFICATE = "/opt/ci-agent/fixture-oauth-ca.pem";\n' +
+    'await import("./fixture-original-oauth.mjs");\n');
+  const fixtureTag = `native-live-reply:${randomUUID()}`;
+  const image = execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", "native-pty-integrated:fixture"], { encoding: "utf8" }).trim();
+  assert.equal(image, runnerImage);
+  execFileSync("docker", ["build", "--network", "none", "-t", fixtureTag, "-f", "-", imageDirectory], { stdio: ["pipe", "ignore", "inherit"],
+    input: ["FROM native-pty-integrated:fixture", "COPY ca.pem /opt/ci-agent/fixture-oauth-ca.pem",
+      "RUN mv /opt/ci-agent/codex-responses-loopback.mjs /opt/ci-agent/fixture-original-oauth.mjs",
+      "COPY fixture-proxy.mjs /opt/ci-agent/codex-responses-loopback.mjs", ""].join("\n"), timeout: 20_000 });
+  const replyImage = execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", fixtureTag], { encoding: "utf8" }).trim();
+  durableConfig.runnerImage = replyImage;
   let relay: Awaited<ReturnType<typeof startDockerCodexOAuthEgress>> | undefined;
   const screen = new Terminal({ cols: 120, rows: 40, scrollback: 0, allowProposedApi: true });
   try {
@@ -308,7 +365,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     assert.equal(reservation.taskId, task.id);
     assert.equal(identity.sessionId, opening.id);
     assert.equal(identity.sessionCreatedAt, opening.createdAt);
-    assert.equal(identity.imageId, runnerImage);
+    assert.equal(identity.imageId, replyImage);
     assert.equal(containerId(identity.containerId), identity.containerId);
     await until("stock Docker Codex composer", () => visible().includes("Ask Codex to do anything") || undefined);
     send({ type: "input", data: input.prompt });
@@ -357,7 +414,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     assert.equal(detail.statusCode, 200);
     assert(!detail.body.includes(approvalId) && !detail.body.includes(String(record.digest)));
 
-    const noteBody = `/ask approved-terminal-turn=${approvalId}\nWhich response was approved?`;
+    const noteBody = `/ask approved-terminal-turn=${approvalId}\n${question}`;
     const deliver = async (id: number, body: string, by: "owner" | "other" = "owner", server = durableApp, secret?: string) => {
       const result = await server.inject({ method: "POST", url: "/gitlab/webhook",
         ...(secret ? { headers: { "x-gitlab-token": secret } } : {}), payload: {
@@ -417,7 +474,78 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     }
     for (const note of [701, 702, 703]) assert.equal(await durableStore.findTaskByDedupeKey(dockerAskNoteDedupeKey(123, 3, note)), undefined);
     assert.deepEqual(await savedApproval(), bound);
+
+    send({ type: "input", data: otherTurn.prompt });
+    await until("stock terminal rendered the later unapproved draft", () => visible().includes(otherTurn.prompt) || undefined);
+    await delay(125);
+    send({ type: "input", data: "\r" });
+    await until("stock terminal rendered its later unapproved answer", () => visible().includes(otherTurn.answer) || undefined);
+    const authFile = join(codexHome, "auth.json");
+    const originalAuth = await readFile(authFile);
+    const activeQueue = createTaskQueue(undefined);
+    const activeUserAuth = new GitLabUserAuth(durableConfig, durableStore);
+    const reporter = new GitLabReporter(bot, durableConfig.publicBaseUrl);
+    const workerDependencies = { store: durableStore, config: durableConfig, runner: durableRunner, reporter,
+      queue: activeQueue, credentialScopeGate: gate.credentialScopeGate, resolveCredentialAttribution: gate.resolveCredentialAttribution };
+    const readDependencies = { db, store: durableStore, config: durableConfig, userAuth: activeUserAuth,
+      resolveCredentialAttribution: gate.resolveCredentialAttribution, connect: wire.connect };
+    const ownerWorker = createWorkerForQueue({ ...workerDependencies,
+      dockerLiveQuestion: createDockerLiveQuestionWorker({ ...readDependencies, sessions: durableSessions }) });
+    const otherSessions = new SessionManager(durableStore, durableConfig, durableRunner);
+    const otherWorker = createWorkerForQueue({ ...workerDependencies,
+      dockerLiveQuestion: createDockerLiveQuestionWorker({ ...readDependencies, sessions: otherSessions }) });
+    const activeApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,
+      sessions: durableSessions, userAuth: activeUserAuth, gitlabClient: bot, statusReporter: reporter,
+      queue: activeQueue, dockerLiveQuestionWorker: true }, { seedCredentials: false });
+    activeApp.log.level = "silent";
+    try {
+      const first = await deliver(702, noteBody, "owner", activeApp);
+      assert.equal(first.status, "queued");
+      assert.equal(typeof first.taskId, "string");
+      await otherWorker.processTask(first.taskId);
+      const deferred = await durableStore.getTask(first.taskId);
+      assert(deferred?.status === "PENDING" && deferred.processAfter && !deferred.workspacePath);
+      assert.equal(readDockerLiveQuestionExecution(deferred), undefined);
+      assert.equal(wire.counts.borrowedReplies, 0);
+      activeQueue.start({ processTask: id => ownerWorker.processTask(id), processReportRetry: (id, now) => ownerWorker.processReportRetry(id, now) });
+      await until("the owning Worker sent the one exact no-tool model input", () => wire.counts.borrowedReplies === 1 || undefined);
+      const running = await durableStore.getTask(first.taskId);
+      assert(running?.status === "RUNNING" && !running.workspacePath);
+      const attempt = readDockerLiveQuestionExecution(running);
+      assert(attempt?.phase === "bound" && attempt.containerId);
+      const [companion] = JSON.parse(execFileSync("docker", ["inspect", attempt.containerId], { encoding: "utf8", timeout: 5_000 }));
+      assert.equal(companion.Config.User, "65534:65534");
+      assert(companion.HostConfig.ReadonlyRootfs && companion.HostConfig.NetworkMode === "none");
+      assert.deepEqual(companion.Mounts.filter((mount: { Type: string }) => mount.Type !== "tmpfs")
+        .map((mount: { Destination: string; RW: boolean }) => [mount.Destination, mount.RW]), [["/run/ci-agent-codex-oauth.sock", false]]);
+      terminal.ws.send(JSON.stringify({ type: "resize", sequence: 2, cols: 114, rows: 34 }));
+      assert.deepEqual(await until("the original Docker terminal resized during its independent reply", () => terminal.takeControl("resized")),
+        { type: "resized", sequence: 2, cols: 114, rows: 34 });
+      releaseAnswer();
+      const reported = await until("the ordinary GitLab Reporter wrote the approved answer", async () => {
+        const row = await durableStore.getTask(first.taskId);
+        return row?.status === "COMPLETED" && row.reportStatus === "REPORTED" ? row : undefined;
+      });
+      assert.equal(readDockerLiveQuestionExecution(reported)?.phase, "answered");
+      const replay = await deliver(702, noteBody, "owner", activeApp);
+      assert.deepEqual(replay, { status: "completed", taskId: first.taskId, deduped: true });
+      assert.equal(wire.counts.borrowedReplies, 1);
+      assert.equal(wire.counts.borrowedRefusals, 0);
+      assert.equal(wire.counts.refreshes, 0);
+      assert.deepEqual(await readFile(authFile), originalAuth);
+      assert.equal(liveAnswerWrites, 1);
+      const answers = [...replyNotes.values()].filter(note => note.includes(liveAnswerLine));
+      assert.deepEqual(answers, [`${liveAnswerLine}\n&#47;close`]);
+      assert.equal(hasContainer(attempt.containerId), false);
+      assert.equal(containerId(identity.containerId), identity.containerId);
+      assert.equal((await durableStore.getMergeRequestLifecycle(123, 3))?.lastReviewedSha, lastReviewedSha);
+    } finally {
+      releaseAnswer();
+      await activeQueue.close();
+      await activeApp.close();
+    }
     canonicalNotes.clear();
+    replyNotes.clear();
     send({ type: "input", data: "/new" });
     await until("stock Docker rendered its new-thread command", () => visible().includes("/new") || undefined);
     await delay(125);
@@ -432,9 +560,10 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     await terminal.closed;
     assert.equal(hasContainer(identity.containerId), false);
     assert.equal(await db.axCredentialReservation.findUnique({ where: { key } }), null);
-    console.log("Normal signed-in Docker WebTTY bound one verified canonical note to the exact owner preview and retired the reservation without enqueue");
+    console.log("Normal Docker live /ask deferred off-owner, used only the approved turn in one workspace-free stock reply, and reported once");
   } finally {
     screen.dispose();
+    releaseAnswer();
     try { await durableSessions.close(task.id); }
     finally {
       await relay?.close();

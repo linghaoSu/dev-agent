@@ -45,6 +45,7 @@ import { providerResolvedFromTask } from "./provider-config.ts";
 import { localizedCategory, localizedSeverity, normalizeReviewTaxonomy } from "./review-taxonomy.ts";
 import { COMMENT_LIST_ALIASES, validateReviewPayload } from "./review-schema.ts";
 import { triggerTraits } from "./trigger-traits.ts";
+import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { citedSeqs, taskProfilePayload } from "./review-citations.ts";
 import {
   extractLatestIssuePlanWorkspaceChanges,
@@ -55,7 +56,7 @@ import {
 const MAX_NOTE_LENGTH = 60_000;
 
 /** GitLab executes quick actions on note creation and update, before Markdown rendering. */
-function renderAxAskAnswer(answer: string): string {
+function renderPublicAskAnswer(answer: string): string {
   return answer.replaceAll("\r", "").replace(/^([^\S\n]*)\//gm, "$1&#47;").slice(0, MAX_NOTE_LENGTH);
 }
 const REPORT_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
@@ -185,7 +186,7 @@ export class GitLabReporter {
       taskUrl: this.taskUrl(task.id),
     });
     const recoverable = task.mergeRequest && !task.statusNoteId && !sourceDiscussionId(task.payload) &&
-      isAxMergeRequestAsk(task) && axPublicMrQuestionFromTask(task);
+      (readDockerLiveQuestionPin(task) || (isAxMergeRequestAsk(task) && axPublicMrQuestionFromTask(task)));
     try {
       const noteId = await this.writeTaskNote(task, body);
       return noteId ?? (recoverable ? await this.findCreatedQuestionNote(task, body) : undefined);
@@ -273,13 +274,15 @@ export class GitLabReporter {
       ? task.status
       : "COMPLETED";
     const logs = normalizeLogs(output);
-    if (isAxMergeRequestAsk(task)) {
+    const dockerQuestion = readDockerLiveQuestionPin(task);
+    if (isAxMergeRequestAsk(task) || dockerQuestion) {
+      const backend = dockerQuestion ? "Docker" : "AX";
       const answer = finalAssistantMessage(parseAgentTranscript(logs))?.trim();
-      if (!answer) throw new Error("AX question completed without a final answer");
-      const publicQuestion = axPublicMrQuestionFromTask(task);
-      const written = await this.writeTaskNote(task, renderAxAskAnswer(answer), publicQuestion
+      if (!answer) throw new Error(`${backend} question completed without a final answer`);
+      const publicQuestion = dockerQuestion || axPublicMrQuestionFromTask(task);
+      const written = await this.writeTaskNote(task, renderPublicAskAnswer(answer), publicQuestion
         ? { createIfMissing: false, confirmLostUpdateAck: true } : undefined);
-      if (publicQuestion && !written) throw new Error("AX question status note was not confirmed");
+      if (publicQuestion && !written) throw new Error(`${backend} question status note was not confirmed`);
       return undefined;
     }
     const taskUrl = this.taskUrl(task.id);
@@ -385,7 +388,7 @@ export class GitLabReporter {
    * can run before any GitLab write.
    */
   private willWriteReviewDiscussions(task: Task): boolean {
-    if (!task.mergeRequest || !this.client.createMergeRequestDiscussion || isAxMergeRequestAsk(task)) {
+    if (!task.mergeRequest || !this.client.createMergeRequestDiscussion || isAxMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
       return false;
     }
     if (task.trigger === "MR_REVIEW_FOLLOWUP") {
@@ -412,7 +415,7 @@ export class GitLabReporter {
         lines: [errorMessage],
         taskUrl,
       }),
-      { createIfMissing: !axPublicMrQuestionFromTask(task) },
+      { createIfMissing: !axPublicMrQuestionFromTask(task) && !readDockerLiveQuestionPin(task) },
     );
     await this.writeReviewFollowupReply(task, linesToLogs([errorMessage]), taskUrl, "failure", errorMessage);
   }

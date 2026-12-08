@@ -12,7 +12,7 @@ import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomatio
 import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
 import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
 import { queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
-import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../review-question/public-task.ts";
+import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../review-question/public-task.ts";
 import { agentFromCommand, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { resolveGitLabActor } from "../actor-identity.ts";
@@ -29,6 +29,7 @@ import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-
 import { commentMatchesCurrentDiff, createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
 import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
 import { bindCanonicalDockerLiveQuestion } from "./docker-live-question-note.ts";
+import { readDockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
 import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
 
@@ -61,6 +62,7 @@ export interface GitLabWebhookRouteDeps {
   statusReporter: ServerAppDependencies["statusReporter"];
   skillResolver: ServerAppDependencies["skillResolver"];
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
+  dockerLiveQuestionWorker?: boolean;
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
   userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"]
@@ -87,7 +89,7 @@ export interface GitLabWebhookRouteDeps {
 }
 
 export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
-  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory,
+  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, dockerLiveQuestionWorker, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory,
   revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed, onHeadMoved, onMerged,
 }: GitLabWebhookRouteDeps): void {
   /**
@@ -612,17 +614,20 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         const mergeRequest = helpMergeRequestFromPayload(payload);
         const route = decideRunnerRoute({ trigger: "SESSION_ASK", project, payload: {} },
           launchRouteConfig(config), { forTrigger: () => undefined }).route;
-        if (route === "docker" && mergeRequest && command.message.startsWith("approved-terminal-turn=")) {
+        const noteId = gitLabWebhookNoteId(payload);
+        const prior = mergeRequest && noteId !== undefined
+          ? await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId)) : undefined;
+        if (mergeRequest && ((route === "docker" && command.message.startsWith("approved-terminal-turn=")) ||
+            (prior && readDockerLiveQuestionPin(prior)))) {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedDockerAskNote();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
             return commandReply.send(await bindCanonicalDockerLiveQuestion({ project, mergeRequest, command, payload,
-              webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory, launchGate }));
+              webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory, launchGate,
+              queue, statusReporter, workerAvailable: Boolean(dockerLiveQuestionWorker && route === "docker") }));
           } finally { release?.(); }
         }
-        const noteId = gitLabWebhookNoteId(payload);
         if (mergeRequest && noteId !== undefined) {
-          const prior = await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId));
           // A verified replay follows its original Docker task even if dispatch now selects AX.
           const verified = payload.object_attributes?.system !== true && (prior || route === "docker") && (webhookAuthenticated ||
             await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId));
@@ -721,6 +726,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const taskPayload: Record<string, unknown> = { ...(payload as unknown as Record<string, unknown>),
         ...buildProviderRequest(explicit), ...preflight.payload };
       delete taskPayload[DOCKER_LIVE_TURN_APPROVAL_KEY];
+      delete taskPayload[DOCKER_LIVE_QUESTION_KEY];
+      delete taskPayload[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
       delete taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY];
       if (sessionOpenContext?.ok && lifecycle?.headSha) taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY] = lifecycle.headSha;
       const taskInput: CreateTaskInput = {

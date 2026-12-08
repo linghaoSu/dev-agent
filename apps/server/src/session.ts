@@ -270,7 +270,7 @@ export class SessionManager {
    */
   private readonly axSessionTaskIds = new Set<string>();
 
-  async readDockerLiveQuestionTurn(source: import("./store.ts").OpenMergeRequestSession, approvalId: string) {
+  async readDockerLiveQuestionTurn(source: import("./store.ts").OpenMergeRequestSession, approvalId: string, authorized: () => Promise<boolean>) {
     const approval = rootedDockerTurn(source, approvalId);
     const { task, session } = source;
     if (!approval || session.status !== "OPEN" || Date.parse(session.expiresAt) <= Date.now()) return { state: "invalid" } as const;
@@ -282,7 +282,7 @@ export class SessionManager {
         saved?.status === "OPEN" && sameSessionOpening(saved, session) && saved.gitlabUserId === approval.gitlabUserId &&
         Date.parse(saved.expiresAt) > Date.now();
     };
-    if (!process.readOwnedDockerCodexTurn || !await current()) return { state: "invalid" } as const;
+    if (!process.readOwnedDockerCodexTurn || !await current() || !await authorized()) return { state: "invalid" } as const;
     const turn = await process.readOwnedDockerCodexTurn(approval.turnId);
     if (!turn?.borrowOAuth || turn.binding.engineId !== approval.engineId || turn.binding.attemptId !== approval.attemptId ||
         turn.binding.imageId !== approval.imageId || turn.binding.containerId !== approval.containerId || !await current() || !turn.isCurrent()) {

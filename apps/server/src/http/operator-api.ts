@@ -1,5 +1,5 @@
 import { buildPlanArchiveUrl, isPlanAnnotationPending } from "./plan-archive.ts";
-import { AX_LIVE_QUESTION_DISPATCH_KEY, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY } from "../review-question/public-task.ts";
+import { AX_LIVE_QUESTION_DISPATCH_KEY, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY } from "../review-question/public-task.ts";
 import { taskAuthSource } from "../auth-sources.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { AppConfig } from "../config.ts";
@@ -35,11 +35,14 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
     const data = payload as Record<string, unknown>;
     const pin = data.axPublicMrQuestion as Record<string, unknown> | undefined;
     if (Object.hasOwn(data, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY) || Object.hasOwn(data, AX_LIVE_QUESTION_DISPATCH_KEY) ||
-        Object.hasOwn(data, DOCKER_LIVE_TURN_APPROVAL_KEY) || pin?.liveSelection) {
+        Object.hasOwn(data, DOCKER_LIVE_TURN_APPROVAL_KEY) || Object.hasOwn(data, DOCKER_LIVE_QUESTION_KEY) ||
+        Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || pin?.liveSelection) {
       const visible = { ...data };
       delete visible[AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY];
       delete visible[AX_LIVE_QUESTION_DISPATCH_KEY];
       delete visible[DOCKER_LIVE_TURN_APPROVAL_KEY];
+      delete visible[DOCKER_LIVE_QUESTION_KEY];
+      delete visible[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
       if (pin?.liveSelection) {
         const publicPin = { ...pin };
         delete publicPin.liveSelection;

@@ -1,6 +1,7 @@
 import { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { GitLabClient } from "@ci-agent/gitlab";
 import { createServerApp } from "./app.ts";
+import { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
 import { createCredentialResolverCache, resolveCredential } from "./credential-resolver.ts";
 import { createTaskLaunchGate } from "./task-launch-request.ts";
 import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-support.ts";
@@ -412,7 +413,11 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
   userAuth,
   gitlab: modulePorts.gitlab,
 });
+const dockerLiveQuestion = config.runnerBackend === "docker" && !config.taskControl && !config.serverEgressProxy && reporter && userAuth.enabled
+  ? createDockerLiveQuestionWorker({ db: prisma, store, config, sessions, userAuth,
+    resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
 const worker = createWorkerForQueue({
+  dockerLiveQuestion,
   liveQuestionChannel: sessions.liveQuestionChannel.bind(sessions),
   ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
@@ -464,6 +469,7 @@ const axPlaywrightPreview = loadedAxBackend
     store, loadedAxBackend.worker.client, loadedAxBackend.worker.guest)
   : undefined;
 const app = await createServerApp({
+  dockerLiveQuestionWorker: Boolean(dockerLiveQuestion),
   axPlaywrightPreview,
   ...(privateReviewQuestions.privateTasks ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,

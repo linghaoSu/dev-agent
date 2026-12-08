@@ -5,6 +5,7 @@ import type { AppConfig } from "../apps/server/src/config.ts";
 import { mergeRunnerContextReusePayload, runnerContextReuseEnabled } from "../apps/server/src/context-reuse.ts";
 import { decideRunnerRoute } from "../apps/server/src/runner-route.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
+import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
@@ -943,6 +944,36 @@ describe("operator review rerun API", () => {
     expect(queue.enqueue).not.toHaveBeenCalled();
 
     await app.close();
+  });
+
+  it("directs a bound Docker question rerun back to a new MR /ask", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(), store, queue, runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    try {
+      const approvalId = "10000000-0000-4000-8000-000000000001";
+      const source = await store.createTask(createReviewInput({
+        trigger: "SESSION_ASK",
+        command: { kind: "ask", message: `approved-terminal-turn=${approvalId}\nExplain the change` },
+        triggerActor: { gitlabUserId: 42, username: "fixture" },
+        payload: { runnerRoute: "docker", [DOCKER_LIVE_QUESTION_KEY]: {
+          sourceTaskId: "original-review", sessionId: "owner-session", approvalId, digest: "a".repeat(64),
+          gitlabUserId: 42, noteId: 21, noteDigest: "b".repeat(64), credentialId: "fixture-credential",
+        } },
+      }));
+      await store.updateTask(source.id, { status: "COMPLETED", reportStatus: "REPORTED" });
+
+      const response = await app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun` });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({ error: "请在当前 MR 重新发送 /ask" });
+      expect(queue.enqueue).not.toHaveBeenCalled();
+      expect((await store.listTasks()).map(task => task.id)).toEqual([source.id]);
+    } finally {
+      await app.close();
+    }
   });
 
   it("does not start a second rerun while the merge request already has active review work", async () => {
