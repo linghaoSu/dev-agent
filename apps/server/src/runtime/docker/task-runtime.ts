@@ -1,11 +1,14 @@
+import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
 import path from "node:path";
 import type { Task } from "@ci-agent/shared";
 import { TaskExecutionUnconfirmedError, type AgentRunner, type AuthCheckOptions, type ExecutePromptOptions,
   type PersistentContainerOptions, type RunnerEvents } from "@ci-agent/runner";
 import type { RetainedContainerExecution } from "@ci-agent/runner/src/agent-runner.ts";
+import { startDockerCodexOAuthEgress } from "@ci-agent/runner/src/docker-codex-oauth-egress.ts";
 import type { AppConfig } from "../../config.ts";
-import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
+import { canTunnelNativeDockerCodexOAuth, dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
 import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts";
 import type { TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { RetainedReviewExecutionRecovery, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
@@ -24,6 +27,13 @@ import { messageFromError } from "../../worker-support/misc.ts";
 export const dockerApprovedIssuePlanPath = "/run/ci-agent-approved-issue-plan.md";
 
 type ScopedCopilotResponses = { path: CopilotResponsesPath; token: string };
+
+export function isolatedCodexOAuthIssue(
+  config: Pick<AppConfig, "serverEgressProxy">, task: Task, options: Pick<ExecutePromptOptions, "dockerNetwork" | "playwrightBrowser">,
+): boolean {
+  return task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && !task.containerId && Boolean(options.playwrightBrowser) &&
+    options.dockerNetwork === "none" && canTunnelNativeDockerCodexOAuth(config, task);
+}
 
 export function isolatedCodexIssueBinding(
   task: Task, options: Pick<ExecutePromptOptions, "dockerNetwork" | "playwrightBrowser" | "env">, copilot?: ScopedCopilotResponses,
@@ -69,7 +79,7 @@ export function createDockerTaskRuntime(
   runner: Pick<AgentRunner, "executePrompt" | "executePromptInContainer" | "ensurePersistentContainer" |
     "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer" |
     "cancelTask" | "checkAuth" | "imageId" | "imageLabels">,
-  config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port">,
+  config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port" | "serverEgressProxy">,
   store: Pick<TaskStore, "getIssuePlanArtifact" | "getTask" | "addLog">,
   receipts?: RetainedReviewExecutionRecovery,
   workspaceProvider?: () => (Pick<WorkspaceProvider, "prepareIssue" | "prepareMergeRequest"> &
@@ -168,15 +178,29 @@ export function createDockerTaskRuntime(
       const launchOptions = reserveCredential ? { ...options, reserveDisposableCredential: reserveCredential } : options;
       const generation = task.generation ?? 1;
       const binding = isolatedCodexIssueBinding(task, options, copilotResponses);
-      const relay = binding ? await startCodexResponsesRelay({
-        root: config.workspaceRoot, port: config.port, ...binding, signal: options.abortSignal,
+      const nativeOAuth = isolatedCodexOAuthIssue(config, task, options);
+      const ownership = { root: config.workspaceRoot, signal: options.abortSignal,
         async stillCurrent() {
           if (options.abortSignal?.aborted) return false;
           const current = await store.getTask(task.id);
           return current?.status === "RUNNING" && current.runOwner === runOwner &&
             (current.generation ?? 1) === generation && Date.parse(current.runClaimUntil ?? "") > Date.now();
         },
-      }) : undefined;
+      };
+      const relay = binding ? await startCodexResponsesRelay({ ...ownership, port: config.port, ...binding }) :
+        nativeOAuth ? await startDockerCodexOAuthEgress({
+          ...ownership,
+          async connect(origin, signal) {
+            const socket = createConnection({ host: origin, port: 443 });
+            try {
+              await once(socket, "connect", { signal });
+              return socket;
+            } catch (error) {
+              socket.destroy();
+              throw error;
+            }
+          },
+        }) : undefined;
       try {
         let isolatedOptions = launchOptions;
         if (relay) {
@@ -184,7 +208,7 @@ export function createDockerTaskRuntime(
           const source = path.join(path.dirname(relay.socketPath), "approved-issue-plan.md");
           await writeFile(source, markdown, { mode: 0o600, flag: "wx" });
           isolatedOptions = {
-            ...launchOptions, codexResponsesSocket: relay.socketPath,
+            ...launchOptions, ...(nativeOAuth ? { codexOAuthProxySocket: relay.socketPath } : { codexResponsesSocket: relay.socketPath }),
             volumeMounts: [...(launchOptions.volumeMounts ?? []), { source, destination: dockerApprovedIssuePlanPath, readOnly: true }],
           };
         }

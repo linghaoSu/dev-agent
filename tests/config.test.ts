@@ -7,6 +7,7 @@ import { axControlClientOptions, axGuestAuthWarning, axGuestClientOptions } from
 import { DEFAULT_CREDENTIALS_ROOT } from "../apps/server/src/credential-dirs.ts";
 import { patternRedactionEnabled } from "../apps/server/src/credential-redaction.ts";
 import { usesDockerPlaywright } from "../apps/server/src/docker-playwright-preview.ts";
+import { isolatedCodexOAuthIssue } from "../apps/server/src/runtime/docker/task-runtime.ts";
 import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
 import { makeWebTask } from "./helpers/web-task.ts";
 
@@ -496,6 +497,20 @@ describe("server config", () => {
       expect(usesDockerPlaywright(dockerProject, {
         ...copilotTask, payload: payloadWithRunnerRoute({ providerResolved: { actual: "copilot" } }, "docker"),
       })).toBe(false);
+      const nativeTask = {
+        ...gatewayTask,
+        payload: payloadWithRunnerRoute({ providerResolved: { actual: "default", nativeMethod: "oauth", credentialId: "fixture" } }, "docker"),
+      };
+      const modelProxy = loadConfig({ ...env, RUNNER_AX_PROJECTS: "456", SERVER_EGRESS_PROXY: "socks5://proxy.example:1080" });
+      expect(usesDockerPlaywright(dockerProject, nativeTask)).toBe(true);
+      expect(usesDockerPlaywright(config, nativeTask)).toBe(false);
+      expect(usesDockerPlaywright(modelProxy, nativeTask)).toBe(false);
+      expect(usesDockerPlaywright(modelProxy, copilotTask)).toBe(true);
+      const networkNoneBrowser = { dockerNetwork: "none", playwrightBrowser: {
+        origins: ["https://preview.example"], proxyUrl: "http://proxy.example", chromiumSandbox: true,
+      } };
+      expect(isolatedCodexOAuthIssue(modelProxy, nativeTask, networkNoneBrowser)).toBe(false);
+      expect(isolatedCodexOAuthIssue(dockerProject, nativeTask, networkNoneBrowser)).toBe(true);
     });
 
     it("leaves the config exactly as before when unset or empty: no axProjects key, no ax, AX variables unread", () => {

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import path from "node:path";
 import type { Duplex } from "node:stream";
+import { readTlsClientHello } from "./tls-client-hello.ts";
 
 type OAuthOrigin = "chatgpt.com" | "auth.openai.com";
 const authorities = new Map<string, OAuthOrigin>([["chatgpt.com:443", "chatgpt.com"], ["auth.openai.com:443", "auth.openai.com"]]);
@@ -37,8 +38,16 @@ export async function startDockerCodexOAuthEgress(input: {
     const origin = authorities.get(request.url ?? "");
     if (!origin) { reject(client, "403 Forbidden"); return; }
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000), ...(input.signal ? [input.signal] : [])]);
+    let accepted = false;
     void (async () => {
       if (signal.aborted || !await input.stillCurrent() || signal.aborted) { reject(client, "401 Unauthorized"); return; }
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      accepted = true;
+      const hello = await readTlsClientHello(client, initialBytes, origin, signal);
+      if (signal.aborted || client.destroyed || !await input.stillCurrent() || signal.aborted) {
+        client.destroy();
+        return;
+      }
       const upstream = await input.connect(origin, signal);
       remember(upstream);
       client.once("close", () => upstream.destroy());
@@ -47,10 +56,12 @@ export async function startDockerCodexOAuthEgress(input: {
         upstream.destroy();
         return;
       }
-      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (initialBytes.length) upstream.write(initialBytes);
+      for (const buffer of hello) upstream.write(buffer);
       client.pipe(upstream).pipe(client);
-    })().catch(() => reject(client, "502 Bad Gateway"));
+    })().catch(() => {
+      if (accepted) client.destroy();
+      else reject(client, "502 Bad Gateway");
+    });
   });
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {

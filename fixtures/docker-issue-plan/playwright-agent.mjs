@@ -62,14 +62,15 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     const copilotSetting = process.argv.find(arg => arg.startsWith(copilotKey));
     const base = gateway?.slice("openai_base_url=".length) ?? copilotSetting?.slice(copilotKey.length);
     const loopback = base && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(base);
-    const oauthConnect = await lstat("/run/ci-agent-codex-oauth.sock").then(stat => stat.isSocket(), () => false);
+    const oauthConnect = process.env.CODEX_CA_CERTIFICATE === "/run/ci-agent-codex-fixture-ca.pem";
+    if (oauthConnect) assert((await lstat("/run/ci-agent-codex-oauth.sock")).isSocket());
     if (loopback || oauthConnect) {
       browserStep = "approved-plan";
       const chunks = [];
       for await (const chunk of process.stdin) chunks.push(chunk);
       prompt = Buffer.concat(chunks).toString("utf8");
       const approvedPlanPath = "/run/ci-agent-approved-issue-plan.md";
-      if (loopback) assert(prompt.includes(`Source: ${approvedPlanPath}`));
+      assert(prompt.includes(`Source: ${approvedPlanPath}`));
       const expectedHash = /^- Plan hash: ([a-f0-9]{64})$/m.exec(prompt)?.[1];
       assert(expectedHash);
       const approvedPlan = await readFile(approvedPlanPath, "utf8");
