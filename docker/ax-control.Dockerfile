@@ -19,6 +19,7 @@ COPY scripts/ax-patches/0009-observe-task-backend.patch /build/task-backend-obse
 COPY scripts/ax-patches/0010-observe-generated-workspace-template.patch /build/workspace-template-observation.patch
 COPY scripts/ax-patches/0011-observe-pinned-stop-coordinates.patch /build/pinned-stop-coordinates.patch
 COPY scripts/ax-patches/0012-retire-stopped-borrowed-template-task.patch /build/borrowed-template-retirement.patch
+COPY scripts/ax-patches/0013-record-original-task-actor.patch /build/original-task-actor.patch
 COPY scripts/substrate-patches/0001-terminate-never-started-actor.patch /build/substrate-cleanup.patch
 COPY scripts/substrate-patches/0004-strict-backend-stop.patch /build/substrate-strict.patch
 COPY scripts/substrate-patches/0007-data-tag-borrow-fence.patch /build/substrate-borrow-fence.patch
@@ -65,6 +66,8 @@ RUN go mod init ci-agent.local/ax-control \
     && git -C /build/ax-source apply /build/workspace-template-observation.patch \
     && git -C /build/ax-source apply /build/pinned-stop-coordinates.patch \
     && git -C /build/ax-source apply /build/borrowed-template-retirement.patch \
+    && git -C /build/ax-source apply --check /build/original-task-actor.patch \
+    && git -C /build/ax-source apply /build/original-task-actor.patch \
     && go mod edit -replace=github.com/google/ax=./ax-source \
     && go mod edit -replace=github.com/agent-substrate/substrate=./substrate-source \
     && go mod download github.com/google/uuid \
