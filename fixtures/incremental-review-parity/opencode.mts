@@ -81,6 +81,16 @@ export async function startStockOpenCodeUpstream(host: string, head: string) {
   server.listen(port, host);
   await once(server, "listening");
   return {
+    failureReceipt(task: Task, logs: AgentLog[]) {
+      const output = logs.map(log => log.message.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+      const probe = /^opencode (auth check|preflight) failed with exit code (\d+)$/.exec(task.errorMessage ?? "");
+      const count = /(?:^|\D)(\d+) credentials?\b/m.exec(output);
+      return { checkoutRequests, verifiedReviews, failure, probeStage: probe?.[1], probeExit: probe?.[2],
+        credentials: count ? Number(count[1]) : undefined, nativeAuthStoreListed: output.includes("opencode/auth.json"),
+        missingExecutable: /not found|ENOENT/i.test(output), missingCredentials: output.includes("no credentials saved in auth.json"),
+        nativeGitFailure: /dubious ownership|not a git repository|git auth preflight/i.test(output),
+      };
+    },
     assertReview(task: Task, logs: AgentLog[], note: string) {
       assert.equal(failure, undefined);
       assert.deepEqual({ checkoutRequests, verifiedReviews }, { checkoutRequests: 1, verifiedReviews: 1 });

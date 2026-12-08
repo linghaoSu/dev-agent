@@ -59,7 +59,6 @@ try {
     REDIS_URL: redisUrl, WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials,
     CREDENTIALS_ROOT_HOST: credentials,
     CODEX_EXECUTABLE: codegraph ? "/opt/incremental-fixture/codegraph-codex.mjs" : "/opt/incremental-fixture/codex.mjs",
-    OPENCODE_EXECUTABLE: opencode ? "/opt/fixture/opencode/node_modules/.bin/opencode" : undefined,
     RUNNER_BACKEND: "docker", RUNNER_IMAGE: image, DEFAULT_AGENT: opencode ? "opencode" : "codex", RUNNER_DOCKER_NETWORK: network,
     CODEGRAPH_INIT_ENABLED: codegraph ? "1" : "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "1",
     REVIEW_VIEW_HOVER_ROOT: join(root, "review-view"), REVIEW_VIEW_HOVER_ENABLED: "1", REVIEW_VIEW_CODE_INDEX_ENABLED: "1",

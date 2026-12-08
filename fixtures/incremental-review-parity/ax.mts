@@ -62,7 +62,6 @@ try {
     GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
     REDIS_URL: "", RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", RUNNER_IMAGE: image,
     DEFAULT_AGENT: opencode ? "opencode" : "codex", TASK_CONTROL_ENABLED: "false",
-    OPENCODE_EXECUTABLE: opencode ? "/opt/fixture/opencode/node_modules/.bin/opencode" : undefined,
     CODEX_EXECUTABLE: codegraph ? "/opt/fixture/codegraph-codex.mjs" :
       cancelLostStart ? "/opt/fixture/incremental-cancel-codex" : "/opt/fixture/incremental-codex",
     WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials,

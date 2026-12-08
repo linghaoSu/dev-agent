@@ -200,6 +200,9 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     for (;;) {
       signal.throwIfAborted();
       const task = await store.getTask(taskId);
+      if (input.opencode && task && (task.status === "BLOCKED_AUTH" || task.status === "FAILED" || task.reportStatus === "FAILED_FINAL")) {
+        console.log("Stock OpenCode fixture failure " + JSON.stringify(input.opencode.failureReceipt(task, await store.getLogs(taskId))));
+      }
       if (input.codegraph && task?.status === "FAILED") {
         const lines = (await store.getLogs(taskId)).filter(log => log.stream === "stderr" || log.stream === "system")
           .flatMap(log => log.message.split("\n"))
