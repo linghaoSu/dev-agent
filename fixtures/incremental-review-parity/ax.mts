@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type { Task } from "@ci-agent/shared";
@@ -14,8 +14,11 @@ import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../.
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
+import { readAxPrivateSourceFile } from "../../apps/server/src/runtime/ax/credentials/ax-credential-files.ts";
+import { parseSocksProxy } from "../../docker/ax-socks-proxy.mjs";
 import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
+import { prepareStockCursorReview } from "./cursor.mts";
 import { driveIncrementalReview } from "./drive.mts";
 import { startIncrementalGitLab } from "./gitlab.mts";
 import { stageStockOpenCodeAuth, startStockOpenCodeUpstream } from "./opencode.mts";
@@ -25,7 +28,8 @@ assert.equal(process.env.GITHUB_ACTIONS, "true");
 const cancelLostStart = process.argv[2] === "cancel-lost-start";
 const codegraph = process.argv[2] === "codegraph";
 const opencode = process.argv[2] === "opencode";
-const scenario = cancelLostStart || codegraph || opencode ? "indexed" : process.argv[2];
+const cursor = process.argv[2] === "cursor";
+const scenario = cancelLostStart || codegraph || opencode || cursor ? "indexed" : process.argv[2];
 assert(scenario === "indexed" || scenario === "missing-head");
 const { RUNNER_TEMP: runnerTemp, AX_ISSUE_PLAN_HOST: host, DATABASE_URL: databaseUrl, AX_RUNNER_IMAGE: image,
   AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile, AX_SUBSTRATE_TOKEN_FILE: tokenFile,
@@ -47,21 +51,32 @@ try {
   await mkdir(source);
   await mkdir(codexAuth, { recursive: true, mode: 0o700 });
   await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
+  const projectId = cursor ? 709 : opencode ? 707 : codegraph ? 706 : cancelLostStart ? 705 : scenario === "indexed" ? 703 : 704;
+  const iid = cursor ? 7 : opencode ? 5 : codegraph ? 4 : 3;
+  if (cursor) {
+    const file = process.env.AX_SOCKS_PROXY_FILE;
+    assert(file && !process.env.AX_HTTP_PROXY, "AX Cursor requires the operator's approved SOCKS relay");
+    const proxy = await readAxPrivateSourceFile(dirname(file), basename(file), 4096);
+    assert(proxy && parseSocksProxy(proxy.toString("utf8").trim()).hostname === host,
+      "The approved relay must use the existing Kind gateway address");
+  }
+  const cursorReview = cursor ? await prepareStockCursorReview({
+    image, source, credentials, store, projectId, model: process.argv[3], credentialFile: process.argv[4],
+  }) : undefined;
   const history = await seedIncrementalReviewHistory(source, { unindexedCaller: scenario === "missing-head" });
   if (opencode) {
     await stageStockOpenCodeAuth(credentials);
     upstream = await startStockOpenCodeUpstream(host, history.h1);
   }
-  const projectId = opencode ? 707 : codegraph ? 706 : cancelLostStart ? 705 : scenario === "indexed" ? 703 : 704;
-  const iid = opencode ? 5 : codegraph ? 4 : 3;
-  gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid, host, captureFindings: opencode });
+  gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid, host,
+    captureFindings: opencode || cursor, reviewFocus: cursorReview?.reviewFocus });
   const config = loadConfig({
     ...process.env,
     GITLAB_URL: gitlab.origin, GITLAB_FE_PR_TOKEN: gitlab.botToken, GITLAB_FE_PR_TOKEN_NAME: gitlab.reviewer.username,
     GITLAB_WEBHOOK_SECRET: "synthetic-incremental-webhook", PUBLIC_BASE_URL: "https://dev-agent.example",
     GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
     REDIS_URL: "", RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", RUNNER_IMAGE: image,
-    DEFAULT_AGENT: opencode ? "opencode" : "codex", TASK_CONTROL_ENABLED: "false",
+    DEFAULT_AGENT: cursor ? "cursor" : opencode ? "opencode" : "codex", TASK_CONTROL_ENABLED: "false",
     CODEX_EXECUTABLE: codegraph ? "/opt/fixture/codegraph-codex.mjs" :
       cancelLostStart ? "/opt/fixture/incremental-cancel-codex" : "/opt/fixture/incremental-codex",
     WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials,
@@ -121,7 +136,7 @@ try {
     assert(execution && execution.exitCode === 0);
     assert.deepEqual(execution.execution.task, ref);
     if (recoveredExecution) assert.deepEqual(execution.execution, recoveredExecution);
-    if (!codegraph && !opencode) {
+    if (!codegraph && !opencode && !cursor) {
       const chunks: Buffer[] = [];
       for await (const chunk of ax.guest.readFile(ref, "/workspace/incremental-review-receipts", signal)) chunks.push(chunk);
       assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), { head: task.headSha, ...expected });
@@ -137,6 +152,7 @@ try {
     config, store, gitlabFixture: gitlab, history, scenario, signal, cancelLostStart,
     ...(codegraph ? { codegraph: true as const } : {}),
     ...(upstream ? { opencode: upstream } : {}),
+    ...(cursorReview ? { assertStockCursorReview: cursorReview.assertStockCursorReview } : {}),
     runtime: { kind: "ax", runner: backend.runner, ax },
     suspendCompletedReview,
     assertFirstRun: (task, recoveredExecution) => observe(task, { updated: false, from: null, directCaller: false }, recoveredExecution),
@@ -151,7 +167,7 @@ try {
       // The cancellation rehearsal follows in the same disposable pool.
       const ref = taskAxSandboxRef(reviewed);
       const cleanup = AbortSignal.timeout(30_000);
-      if (opencode) {
+      if (opencode || cursor) {
         assert(await retireTaskAxSandbox(ax.db, ax.client, reviewed.id, await databaseClock(ax.db)));
         assert.equal(await ax.client.getTask(ref), undefined);
       } else {
@@ -159,7 +175,8 @@ try {
       }
       while (await substrate.getActor(ref, cleanup)) await delay(250, undefined, { signal: cleanup });
     }
-    console.log(opencode ? "Ordinary AX OpenCode review verified the pinned checkout, inline GitLab writeback and Actor retirement"
+    console.log(cursor ? "Ordinary AX Cursor review verified the pinned checkout, inline GitLab writeback and Actor retirement"
+      : opencode ? "Ordinary AX OpenCode review verified the pinned checkout, inline GitLab writeback and Actor retirement"
       : codegraph ? "Ordinary AX review verified the indexed caller, GitLab writeback and Actor retirement"
       : `AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);
   }

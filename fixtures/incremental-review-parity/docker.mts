@@ -1,22 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { Task } from "@ci-agent/shared";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig, reviewViewHoverConfig } from "../../apps/server/src/config.ts";
 import { dockerContainerRunner } from "../../apps/server/src/container-exec/docker.ts";
-import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
-import { providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { HOVER_FALLBACK_TYPESCRIPT_DIR } from "../../apps/server/src/runner-image-paths.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
-import { finalAssistantMessage, parseAgentTranscript } from "../../packages/shared/src/agent-transcript.ts";
-import { parseReviewMessage } from "../../packages/shared/src/review-payload.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
+import { prepareStockCursorReview } from "./cursor.mts";
 import { driveIncrementalReview } from "./drive.mts";
 import { startIncrementalGitLab } from "./gitlab.mts";
 import { stageStockOpenCodeAuth, startStockOpenCodeUpstream } from "./opencode.mts";
@@ -50,37 +46,9 @@ try {
   const credentials = join(root, "credentials");
   await mkdir(source);
   await mkdir(join(credentials, enforceCredentialId("codex"), "sessions"), { recursive: true, mode: 0o700 });
-  let assertStockCursorReview: Parameters<typeof driveIncrementalReview>[0]["assertStockCursorReview"];
-  const cursorEvidence = "review-evidence.txt";
-  if (cursor) {
-    const [model, credentialFile] = process.argv.slice(3);
-    assert(model && credentialFile, "Cursor requires an approved model and an existing private API-key file");
-    assert(docker("run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "agent", image, "--version")
-      .includes("2026.09.18-9a7762b"), "The fixture must use the pinned stock Cursor CLI");
-    const challenge = randomUUID();
-    await writeFile(join(source, cursorEvidence), challenge + "\n");
-    const id = "operator-review-cursor";
-    await writeCredentialMaterial(join(credentials, id), "cursor", "apiKey", (await readFile(credentialFile, "utf8")).trim());
-    await store.createCredential({ id, agent: "cursor", method: "apikey", storageDir: id,
-      label: "Operator fixture Cursor binding", ownerGitlabUserId: 1, ownerUsername: "fixture" });
-    await store.createCredentialBinding({ credentialId: id, runnerAgent: "cursor", targetKind: "project",
-      targetRef: String(projectId), boundByUserId: 1 });
-    await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(projectId) }, { perAgent: { cursor: { model } } });
-    assertStockCursorReview = (task, logs) => {
-      const provider = providerResolvedFromTask(task);
-      assert(task.agent === "cursor" && provider?.nativeMethod === "apiKey" && provider.credentialId === id && provider.model === model);
-      const transcript = parseAgentTranscript(logs);
-      assert(transcript.some(item => item.kind === "tool" && item.status === "succeeded" && item.output.includes(challenge)),
-        "The successful Cursor tool output must contain the checkout-only value");
-      const reply = finalAssistantMessage(transcript);
-      const comments = reply ? parseReviewMessage(reply)?.payload.comments : undefined;
-      const finding = comments?.[0];
-      assert(!task.reviewParseFailure && task.reviewExtractionFunnel?.parsedBlocks);
-      assert(comments?.length === 1 && finding?.path === "src/calculate.ts" && finding.line === 2 && finding.body.includes(challenge),
-        "The structured Cursor review must report one commit-pinned finding with the checkout-only value");
-      return finding;
-    };
-  }
+  const cursorReview = cursor ? await prepareStockCursorReview({
+    image, source, credentials, store, projectId, model: process.argv[3], credentialFile: process.argv[4],
+  }) : undefined;
   const history = await seedIncrementalReviewHistory(source);
   const host = cursor ? docker("network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}") :
     opencode ? process.env.OPENCODE_REVIEW_HOST : undefined;
@@ -89,11 +57,8 @@ try {
     await stageStockOpenCodeAuth(credentials);
     upstream = await startStockOpenCodeUpstream(host, history.h1);
   }
-  const reviewFocus = cursor ? "The calculation must preserve its input. " +
-    `Read ${cursorEvidence} from the checked-out repository. Report exactly one inline issue on src/calculate.ts line 2 ` +
-    `explaining why multiplying the input breaks that contract. Include the exact contents of ${cursorEvidence} in the finding body.` : undefined;
   gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid, host,
-    captureFindings: opencode || cursor, reviewFocus });
+    captureFindings: opencode || cursor, reviewFocus: cursorReview?.reviewFocus });
   const network = opencode || cursor ? "bridge" : "none";
   const config = loadConfig({
     GITLAB_URL: gitlab.origin, GITLAB_FE_PR_TOKEN: gitlab.botToken, GITLAB_FE_PR_TOKEN_NAME: gitlab.reviewer.username,
@@ -115,7 +80,7 @@ try {
     runtime: { kind: "docker", runner },
     ...(codegraph ? { codegraph: true as const } : {}),
     ...(upstream ? { opencode: upstream } : {}),
-    ...(assertStockCursorReview ? { assertStockCursorReview } : {}),
+    ...(cursorReview ? { assertStockCursorReview: cursorReview.assertStockCursorReview } : {}),
     ...(codegraph || opencode || cursor ? {
       async assertFirstRun(task: Task) {
         assert(task.containerId && task.headSha === history.h1);
