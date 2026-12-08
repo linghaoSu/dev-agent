@@ -27,6 +27,7 @@ async function approveOriginalTask(input: FixtureApp & { hostGitLab: string; tas
   assert(worker.controlled);
   const app = await createServerApp({ ...dependencies, config, userAuth: new GitLabUserAuth(config, dependencies.store),
     cliControl: { store: worker.controlled.store, available: createAxTaskControlAvailability(worker.guest, config.axProjects) } });
+  let phase = "synthetic GitLab sign-in";
   try {
     const start = await app.inject("/api/auth/gitlab/start");
     assert.equal(start.statusCode, 302);
@@ -42,6 +43,7 @@ async function approveOriginalTask(input: FixtureApp & { hostGitLab: string; tas
     assert.equal(signedIn.statusCode, 302);
     const user = { origin, cookie: cookie(signedIn.headers["set-cookie"], "ci_agent_gitlab_session") };
 
+    phase = "pending pairing and owner approval";
     const base = "/api/cli/control-pairings";
     const created = await app.inject({ method: "POST", url: base, payload: { taskId } });
     assert.equal(created.statusCode, 200, "The CLI could not create a pairing for the Worker task");
@@ -61,6 +63,7 @@ async function approveOriginalTask(input: FixtureApp & { hostGitLab: string; tas
     assert(csrfToken, "Owner approval page did not supply CSRF protection");
     const accepted = await app.inject({ method: "POST", url: `${path}/approve`, headers: user, payload: { csrfToken } });
     assert.equal(accepted.statusCode, 200, "The signed-in owner could not approve control");
+    phase = "approved control grant";
     const granted = await poll();
     assert.equal(granted.statusCode, 200, "The original CLI could not consume the approved pairing");
     const { status, scope, controlGrant } = granted.json<{ status: string; scope: string; controlGrant: string }>();
@@ -76,6 +79,10 @@ async function approveOriginalTask(input: FixtureApp & { hostGitLab: string; tas
     assert.equal(claimed.control.mode, "AUTO");
     assert.equal(claimed.control.connection.authorized, true);
     assert.equal(claimed.control.capabilities.takeover, true);
+  } catch (error) {
+    const status = error instanceof assert.AssertionError && typeof error.actual === "number" ? error.actual : undefined;
+    console.error(`Controlled CLI approval did not complete ${phase}${status === undefined ? "" : ` (observed ${status})`}`);
+    throw error;
   } finally {
     await app.close();
   }
@@ -85,23 +92,28 @@ export function verifyControlledCliRecovery(input: FixtureApp & { hostGitLab: st
   const { taskId, store } = input;
   const { controlled, guest } = worker;
   assert(controlled);
-  const register = controlled.store.registerInitialTurn.bind(controlled.store);
+  const ingest = controlled.store.ingestBridgeBatch.bind(controlled.store);
   const write = guest.writeProcessInput.bind(guest);
   const follow = guest.followProcess.bind(guest);
   let original: { processId: string; executionId: string; route: { name: string; atespace: string } } | undefined;
+  let approved = false;
   let shutdown: { helperId: string; opId: string } | undefined;
   let lostReply = false;
   let observedUnknown = false;
   let shutdownRequests = 0;
 
-  controlled.store.registerInitialTurn = async request => {
-    const state = await register(request);
-    if (request.taskId !== taskId) return state;
+  controlled.store.ingestBridgeBatch = async request => {
+    const state = await ingest(request);
+    if (request.taskId !== taskId || !state.native || approved) return state;
+    // The planned initial turn has no exposed control capability. The native
+    // ACK enables it before the Worker can claim completion.
+    assert.equal(state.initial?.phase, "ACKNOWLEDGED");
     const checkpoint = (await store.getTask(taskId))?.runnerExecution;
-    assert(state.native && checkpoint?.backend === "ax" && checkpoint.phase === "running" && checkpoint.processId === state.native.processId);
+    assert(checkpoint?.backend === "ax" && checkpoint.phase === "running" && checkpoint.processId === state.native.processId);
     assert.deepEqual(checkpoint.execution.task, state.launch.route);
     original = { processId: state.native.processId, executionId: checkpoint.execution.executionId, route: checkpoint.execution.task };
     await approveOriginalTask(input, worker);
+    approved = true;
     return state;
   };
   guest.writeProcessInput = async (...args: Parameters<typeof write>) => {
@@ -136,11 +148,13 @@ export function verifyControlledCliRecovery(input: FixtureApp & { hostGitLab: st
   };
 
   return (terminal: Task) => {
-    controlled.store.registerInitialTurn = register;
+    controlled.store.ingestBridgeBatch = ingest;
     guest.writeProcessInput = write;
     guest.followProcess = follow;
     const stop = (terminal.payload as { runnerControlledStop?: TaskControlledStopAttestation })?.runnerControlledStop;
-    assert(original && shutdown && lostReply && observedUnknown, "The original Worker must recover a real lost shutdown reply");
+    assert(original && approved, "The original Worker did not grant control to its signed-in owner");
+    assert(shutdown && lostReply, "The fixture did not drop a real shutdown helper reply");
+    assert(observedUnknown, "The Worker did not retain UNKNOWN before reading the real stop receipt");
     assert(stop, "The Worker did not persist its original controlled stop");
     assert.equal(shutdownRequests, 1, "Recovery must never dispatch a second shutdown");
     assert.equal(stop.record.processId, original.processId);
