@@ -86,7 +86,8 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     ...(runtime.kind === "ax" ? { ax: runtime.ax } : {}),
   });
   const worker = await createWorker();
-  const recovery = runtime.kind === "ax" && input.scenario === "indexed" && !input.codegraph && !input.opencode
+  const stockReview = input.assertStockCursorReview ?? input.opencode?.assertReview;
+  const recovery = runtime.kind === "ax" && input.scenario === "indexed" && !input.codegraph && !stockReview
     ? { guest: runtime.ax.guest, worker: await createWorker() }
     : undefined;
   const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
@@ -106,13 +107,13 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   let handedOff = false;
   let firstReviewStarts = 0;
   let recoveryDeliveries = 0;
-  const trackedGuest = runtime.kind === "ax" && (recovery || input.opencode) ? runtime.ax.guest : undefined;
+  const trackedGuest = runtime.kind === "ax" && (recovery || stockReview) ? runtime.ax.guest : undefined;
   const startProcess = trackedGuest?.startProcess.bind(trackedGuest);
   if (trackedGuest && startProcess) trackedGuest.startProcess = async (ref, request, abortSignal) => {
     if (firstReviewId && request.command[1] === "/opt/ci-agent/ax-execute.mjs") {
       const task = await store.getTask(firstReviewId);
       const checkpoint = task?.runnerExecution;
-      if (input.opencode && checkpoint?.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX) &&
+      if (stockReview && checkpoint?.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX) &&
           request.command[3] === checkpoint.execution.directory) {
         assert.equal(task?.trigger, "SLASH_REVIEW");
         assert(!task?.workspacePath);
@@ -242,20 +243,12 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert(firstContext && "mergeRequest" in firstContext);
     assert.equal(firstContext.mergeRequest.headSha, input.history.h1);
     const note = await gitlabFixture.assertReportedTask(previousReview);
-    if (input.assertStockCursorReview) {
-      const finding = input.assertStockCursorReview(previousReview, await store.getLogs(taskId));
+    if (stockReview) {
+      const finding = stockReview(previousReview, await store.getLogs(taskId), note);
       await gitlabFixture.assertReportedFinding(previousReview, finding);
       assert.equal(gitlabFixture.countCompletedReports(taskId), 1);
-      console.log("Stock Cursor read the pinned fixture file and reported one structured inline finding");
-      await input.assertFirstRun?.(previousReview);
-      await closeReview(previousReview);
-      return previousReview;
-    }
-    if (input.opencode) {
-      const finding = input.opencode.assertReview(previousReview, await store.getLogs(taskId), note);
-      await gitlabFixture.assertReportedFinding(previousReview, finding);
-      assert.equal(gitlabFixture.countCompletedReports(taskId), 1);
-      console.log(`Stock OpenCode ${stockOpenCodeVersion} on ${runtime.kind} published the structured inline review of ${previousReview.headSha}`);
+      console.log(input.assertStockCursorReview ? "Stock Cursor read the pinned fixture file and reported one structured inline finding"
+        : `Stock OpenCode ${stockOpenCodeVersion} on ${runtime.kind} published the structured inline review of ${previousReview.headSha}`);
       if (runtime.kind === "ax") {
         assert(originalPreparation && firstReviewId === taskId && previousReview.workspacePath);
         assert.deepEqual(originalPreparation.task, taskAxSandboxRef(previousReview));

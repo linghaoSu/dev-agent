@@ -83,8 +83,29 @@ signed `/review` webhook sends the report to an isolated GitLab fixture.
 Success verifies the pinned CLI, a model tool that reads a value from the exact
 checkout, one structured inline finding delivered by Reporter at the fixed head,
 and removal of the original container on MR close. The isolated runner removes
-its temporary workspace and credential copy on exit. AX authenticated execution
-has its own acceptance.
+its temporary workspace and credential copy on exit.
+
+For AX, reuse the disposable Kind setup in the AX lifecycle job, including the
+loopback Guest Router and PostgreSQL, and the normal Kind teardown. Supply
+`AX_ROLLOUT_NATIVE_BASE` as the digest of an authorized full add-on built from
+the published AX Runner base and available in the job's registry. Use an
+existing approved SOCKS relay at the Kind gateway already admitted by the
+fixture. Use a relay restricted to the Cursor vendor endpoints for the
+approved account, with vendor TLS preserved through CONNECT. Keep the relay
+URL in a private file outside the checkout.
+
+```bash
+FIXTURE_AX_INCREMENTAL_REVIEW=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
+  env -u AX_HTTP_PROXY AX_SOCKS_PROXY_FILE="$CURSOR_REVIEW_PROXY_FILE" \
+  pnpm exec tsx fixtures/incremental-review-parity/ax.mts cursor \
+    "$CURSOR_REVIEW_MODEL" "$CURSOR_REVIEW_KEY_FILE"
+```
+
+The AX command uses the same synthetic repository and report assertions. It
+also checks the original sealed Guest preparation, the selected Actor image,
+credential reservation release, and retirement of the Actor and Task. The
+command is available for a disposable runner that already has the approved
+relay and binding. The default hosted matrix keeps its synthetic upstreams.
 
 In Dev Agent, maintainers can manually run **Operator Claude add-on** from
 `main` with the full release tag. It publishes both variants to the separate
