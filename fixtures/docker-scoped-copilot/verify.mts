@@ -655,9 +655,11 @@ async function verify() {
     });
     assert.equal(result.headSha, fixtureGit.head);
     assert.equal(providerResolvedFromTask(result)?.credentialId, scoped.id);
-    const taskTokens = await db.proxyTaskToken.findMany({ where: { taskId }, select: { revokedAt: true } });
-    assert.equal(taskTokens.length, 1);
-    assert(taskTokens[0]?.revokedAt);
+    await until("the reported Docker question's scoped token was revoked", async () => {
+      const taskTokens = await db.proxyTaskToken.findMany({ where: { taskId }, select: { revokedAt: true } });
+      assert.equal(taskTokens.length, 1);
+      return taskTokens[0]?.revokedAt ?? undefined;
+    });
     assert.equal(reviewNotes.filter(note => note.body?.includes(askAnswer)).length, 1);
     assert.equal(modelCalls.filter(call => call === "ask").length, 1);
     assert.notEqual(config.defaultAgent, result.agent, "Closing the Session must change the agent that a fresh default delivery would choose");
