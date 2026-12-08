@@ -21,6 +21,7 @@ import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceSessionManager } from "../../tests/helpers/enforce-session.ts";
 import { startFixtureCodexOAuthWire } from "../docker-issue-plan/codex-oauth-wire.mts";
+import { verifyBorrowedStockReply } from "./borrowed-codex-reply.mts";
 import { openSelectedCodexItems } from "./selected-codex-items.mts";
 
 const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
@@ -264,7 +265,12 @@ try {
   tasks.push(codexTask.id);
   const containerWorkspace = workspaceContainerPathForTask(codexTask);
   await writeFile(join(codexHome, "config.toml"), `model = "gpt-5"\n[projects.${JSON.stringify(containerWorkspace)}]\ntrust_level = "trusted"\n`, { mode: 0o600 });
-  const wire = await startFixtureCodexOAuthWire(root, codexHome, turns);
+  const question = "What did the approved turn confirm?";
+  const borrowedReply = {
+    prompt: JSON.stringify({ question, approvedTurn: { text: turns[1]!.prompt, answer: turns[1]!.answer } }),
+    answer: "The isolated reply confirmed the approved alpha turn.",
+  };
+  const wire = await startFixtureCodexOAuthWire(root, codexHome, turns, borrowedReply);
   let relay: Awaited<ReturnType<typeof startDockerCodexOAuthEgress>> | undefined;
   let peer: Awaited<ReturnType<typeof openSelectedCodexItems>> | undefined;
   try {
@@ -272,10 +278,12 @@ try {
     await sessions.open(codexTask);
     const opening = await store.getSession(codexTask.id);
     assert(opening && opening.status === "OPEN");
-    relay = await startDockerCodexOAuthEgress({ root, connect: wire.connect, async stillCurrent() {
+    const stillCurrent = async () => {
       const session = await store.getSession(codexTask.id);
-      return session?.id === opening.id && session.status === "OPEN" && session.gitlabUserId === 1;
-    } });
+      return session?.id === opening.id && session.createdAt === opening.createdAt && session.status === "OPEN" &&
+        session.gitlabUserId === 1 && Date.parse(session.expiresAt) > Date.now();
+    };
+    relay = await startDockerCodexOAuthEgress({ root, connect: wire.connect, stillCurrent });
     const directStart = runner.startInteractive.bind(runner);
     const socketPath = relay.socketPath;
     let processExit: { code: number | null | undefined } | undefined;
@@ -391,6 +399,18 @@ try {
     assert.equal(wire.counts.titleResponses, 1);
     assert.equal(containerId(codexTask.id), initialContainer);
     assert.equal((await store.getSession(codexTask.id))?.id, opening.id);
+    const refreshes = wire.counts.refreshes;
+    assert.equal(refreshes, 1);
+    await verifyBorrowedStockReply({ imageId: runnerImage, authFile: join(codexHome, "auth.json"), ca: wire.ca, root,
+      prompt: JSON.stringify({ question, approvedTurn: projection }), answer: borrowedReply.answer,
+      stillCurrent, connect: wire.connect });
+    assert.equal(wire.counts.borrowedReplies, 1);
+    assert.equal(wire.counts.refreshes, refreshes);
+    assert.equal(containerId(codexTask.id), initialContainer);
+    terminal.ws.send(JSON.stringify({ type: "resize", sequence: 1, cols: 112, rows: 34 }));
+    assert.deepEqual(await until("the same native terminal resized after the isolated reply", () => terminal.control("resized")),
+      { type: "resized", sequence: 1, cols: 112, rows: 34 });
+    console.log("The workspace-free stock Docker reply used the same native OAuth account once, denied refresh, and left the original terminal active");
     const otherUser = attach(address, codexTask.id, other);
     assert.equal((await otherUser.closed)[0], 4403);
     peer.close();

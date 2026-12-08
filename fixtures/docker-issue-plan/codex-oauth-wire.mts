@@ -23,7 +23,7 @@ const threadTitleSchema = { type: "object", properties: { title: { type: "string
   required: ["title"], additionalProperties: false };
 
 export async function startFixtureCodexOAuthWire(root: string, codexHome: string,
-  turns?: ReadonlyArray<{ prompt: string; answer: string }>) {
+  turns?: ReadonlyArray<{ prompt: string; answer: string }>, borrowedReply?: { prompt: string; answer: string }) {
   const ca = join(root, "codex-oauth-ca.pem");
   const caKey = join(root, "codex-oauth-ca.key");
   const key = join(root, "codex-oauth-wire.key");
@@ -41,7 +41,7 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
     tokens: { id_token: idToken, access_token: originalAccess, refresh_token: originalRefresh, account_id: account },
   }), { mode: 0o600 });
 
-  const counts = { dials: 0, accountChecks: 0, refreshes: 0, responses: 0, titleResponses: 0 };
+  const counts = { dials: 0, accountChecks: 0, refreshes: 0, responses: 0, titleResponses: 0, borrowedReplies: 0 };
   const turnResponses = (turns ?? []).map(() => 0);
   const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (request, reply) => {
     const json = (value: unknown) => reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
@@ -80,7 +80,14 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
         const input = userInput.content.filter((part: { type: string }) => part?.type === "input_text")
           .map((part: { text: string }) => part.text).join("\n");
         const format = body.text?.format;
-        if (format?.type === "json_schema" && format.name === "codex_output_schema" &&
+        if (borrowedReply && input === borrowedReply.prompt) {
+          assert.equal(format, undefined);
+          assert.equal(body.input.filter((item: { role?: string }) => item?.role === "user").length, 1);
+          assert(body.previous_response_id == null && body.conversation == null);
+          assert.deepEqual(body.tools ?? [], []);
+          counts.borrowedReplies++;
+          answer = borrowedReply.answer;
+        } else if (format?.type === "json_schema" && format.name === "codex_output_schema" &&
             isDeepStrictEqual(format.schema, threadTitleSchema)) {
           // The stock TUI titles the thread after the first user message on a separate temporary thread.
           assert(input.endsWith(`\n\nUser prompt:\n${turns[0]?.prompt}`));
@@ -100,7 +107,7 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
         counts.responses++;
       }
       const response = responseStream(answer, body.model);
-      const sequence = counts.responses + counts.titleResponses;
+      const sequence = counts.responses + counts.titleResponses + counts.borrowedReplies;
       return reply.writeHead(200, { "content-type": "text/event-stream" }).end(turns
         ? response.replaceAll("msg_fixture", `msg_fixture_${sequence}`).replaceAll("resp_fixture", `resp_fixture_${sequence}`)
         : response);
