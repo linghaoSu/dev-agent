@@ -9,7 +9,7 @@ import type { Task } from "@ci-agent/shared";
 import type { CredentialDelivery } from "../../credential-delivery.ts";
 import { PrismaTaskStore, TERMINAL_TASK_STATUSES } from "../../prisma-store.ts";
 import type { TaskStore } from "../../store.ts";
-import { discardAxIssueWorkspace, observeAxIssuePlanWorkspace, observeAxWorkerExecutionFailure,
+import { discardAxIssueWorkspace, ensureAxWorkerSandbox, observeAxIssuePlanWorkspace, observeAxWorkerExecutionFailure,
   prepareAxWorkerWorkspace, type WorkerAxRuntime } from "./worker-runtime.ts";
 import { suspendIdleAxTaskSandboxes, sweepAxSandboxRetirement } from "./task/retention.ts";
 import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./native-credentials.ts";
@@ -164,6 +164,7 @@ export async function createAxBackend(
     const worker: WorkerAxRuntime = {
       db, client, guest, atespace: config.ax.atespace, image: config.ax.image,
       workerOptIn: config.ax.workerOptIn,
+      ensureTaskSandbox: (input) => ensureAxWorkerSandbox(worker, store, input),
       startTask: (input) => startAxWorkerTask(store, config, worker, input),
       prepareIssueWorkspace: (input) => prepareAxWorkerWorkspace(worker, store, input),
       prepareMergeRequestWorkspace: (input) => prepareAxWorkerWorkspace(worker, store, input),

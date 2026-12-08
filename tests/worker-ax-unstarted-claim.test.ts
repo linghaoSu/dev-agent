@@ -9,7 +9,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import type { CredentialScopeGateOutcome } from "../apps/server/src/credential-gate.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
 import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
-import { observeAxWorkerExecutionFailure, prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
+import { ensureAxWorkerSandbox, observeAxWorkerExecutionFailure, prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -78,6 +78,7 @@ async function setup(backend: "ax" | "docker") {
   const attribution = { credentialId: "cred-native", ownerUsername: "owner", label: "fixture", source: "project" as const, method: "oauth" as const };
   const ax = backend === "ax" ? axRuntime(config) : undefined;
   if (ax) {
+    ax.ensureTaskSandbox = (input) => ensureAxWorkerSandbox(ax, store, input);
     ax.prepareMergeRequestWorkspace = (input) => prepareAxWorkerWorkspace(ax, store, input);
     ax.observeExecutionFailure = (input) => observeAxWorkerExecutionFailure(ax, input);
   }
