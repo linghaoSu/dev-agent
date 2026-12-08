@@ -1285,10 +1285,10 @@ integration("AX Session durable ownership", () => {
     const generation = { id: "prepared-workspace", created: { seconds: "1", nanos: 0 } };
     const plan = planAxExecution(task, { executionId: axSessionExecutionId(f.identity.sessionId, f.identity.gitlabUserId, "workspace"),
       workspace: "/workspace", cwd: "/workspace", command: ["prepare"] });
-    const initial = { ...f.prepared, sandboxImage: image, sourceReadPending: true as const, execution: plan.execution };
-    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared: initial }))!;
+    const initial = { ...f.prepared, sandboxImage: image, execution: plan.execution };
+    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared: { ...initial, sourceReadPending: true } }))!;
     const claim = { ...f.identity, runOwner: row.runOwner };
-    const pinned = { ...initial, sourceReadPending: undefined, revision: 1, borrowedWorkspace: { template } };
+    const pinned = { ...initial, revision: 1, borrowedWorkspace: { template } };
     await checkpointAxSessionRuntime(first, { ...claim, checkpoint: pinned });
     const creating = { ...pinned, revision: 2, borrowedWorkspace: { template, createIntent: true as const } };
     await checkpointAxSessionRuntime(first, { ...claim, checkpoint: creating });
