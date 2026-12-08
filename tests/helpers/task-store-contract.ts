@@ -16,6 +16,7 @@ import { axPublicMrQuestionDedupeSuffix } from "../../apps/server/src/review-que
 import { mergeProviderResolvedPayload, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { REDACT_STORED_TEXT_LOG_PAGE } from "../../apps/server/src/prisma-store.ts";
 import {
+  GITLAB_REVIEW_NOTE_RERUN_REASON,
   TASK_QUEUE_FILTERS,
   compareTaskGroups,
   createTaskRedactor,
@@ -132,6 +133,34 @@ export function defineTaskStoreContract({
         await startedAt(createReviewInput({ headSha: "sha-other", dedupeSuffix: "other", mergeRequest: { iid: 99, sourceBranch: "other", targetBranch: "main" } }), 9_000);
 
         expect((await store.getLatestStartedMergeRequestTask(123, 45))?.id).toBe(fix.id);
+      });
+    });
+
+    it("deduplicates direct and joined GitLab review notes through log compaction", async () => {
+      await withStore(createStore, async store => {
+        const note = (id: number, patch: Partial<CreateTaskInput> = {}) => createReviewInput({
+          trigger: "SLASH_REVIEW", command: { kind: "review", scope: "diff" },
+          payload: { object_kind: "note", object_attributes: { id, note: "/review" } },
+          rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON, headSha: undefined, ...patch,
+        });
+        const prior = await store.createTask(note(70, { rerunReason: undefined }));
+        await store.updateTask(prior.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+        expect(await store.tryCreateTask(note(70, { agent: "claude" }))).toMatchObject({ created: false, task: { id: prior.id } });
+
+        const [first, duplicate] = await Promise.all([store.tryCreateTask(note(71)), store.tryCreateTask(note(71))]);
+        expect([first, duplicate].filter(result => result.created)).toHaveLength(1);
+        expect(duplicate.task.id).toBe(first.task.id);
+        const joined = await Promise.all([store.tryCreateTask(note(72)), store.tryCreateTask(note(72))]);
+        for (const reservation of joined) expect(reservation).toMatchObject({ created: false, task: { id: first.task.id } });
+        expect((await store.getLogs(first.task.id)).filter(log => log.stream === "gitlab")).toHaveLength(1);
+        await store.updateTask(first.task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+        await store.addLog(first.task.id, "stdout", "Completed review");
+        const epoch = new Date(0).toISOString();
+        await store.applyRetention({ terminalTaskCompletedBefore: epoch, closedLifecycleClosedBefore: epoch,
+          closedSessionExpiredBefore: epoch, promptTextCreatedBefore: epoch, maxLogsPerTask: 1 });
+        expect(await store.tryCreateTask(note(71))).toMatchObject({ created: false, task: { id: first.task.id } });
+        expect(await store.tryCreateTask(note(72, { generation: 2 }))).toMatchObject({ created: false, task: { id: first.task.id } });
+        expect(await store.tryCreateTask(note(73))).toMatchObject({ created: true, task: { status: "PENDING" } });
       });
     });
 

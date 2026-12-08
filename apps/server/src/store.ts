@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
@@ -60,6 +61,7 @@ import {
   type TaskGroupSummary,
   type TaskQueueFilter,
   DEFAULT_REVIEW_AUTO_RESOLVE_SYSTEM_MODE,
+  GITLAB_REVIEW_NOTE_RERUN_REASON,
   DEFAULT_REVIEW_VIEW_SYSTEM_MODE,
   DEFAULT_REVIEW_VIEW_TIMING,
   REVIEW_VIEW_SCOPE_MODES,
@@ -2792,6 +2794,7 @@ export class InMemoryStore implements TaskStore {
 
   private tryCreateTaskUnlocked(input: CreateTaskInput): CreateTaskResult {
     const dedupeKey = makeTaskDedupeKey(input);
+    const reviewNoteId = verifiedGitLabReviewNoteId(input);
     if (input.terminalStatus) {
       const priorRecord = Array.from(this.tasks.values()).find((task) => task.dedupeKey === dedupeKey);
       if (priorRecord) {
@@ -2808,6 +2811,14 @@ export class InMemoryStore implements TaskStore {
       this.tasks.set(record.id, record);
       return { task: record, created: true };
     }
+    if (reviewNoteId !== undefined) {
+      const replay = Array.from(this.tasks.values()).find((task) =>
+        task.trigger === "SLASH_REVIEW" && task.command?.kind === "review" && task.project.id === input.project.id &&
+        task.mergeRequest?.iid === input.mergeRequest?.iid &&
+        (((!task.rerunReason || task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON) && gitLabWebhookNoteId(task.payload) === reviewNoteId) ||
+          this.logs.get(task.id)?.some(log => log.stream === "gitlab" && log.message === gitLabJoinedReviewNoteMessage(reviewNoteId))));
+      if (replay) return { task: replay, created: false };
+    }
     if (isAxPublicMrQuestionNoteInput(input) || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
       const replay = Array.from(this.tasks.values()).find((task) => task.dedupeKey === dedupeKey);
       if (replay) {
@@ -2820,6 +2831,7 @@ export class InMemoryStore implements TaskStore {
         (task.status === "PENDING" || task.status === "RUNNING"),
     );
     if (existing) {
+      if (reviewNoteId !== undefined) this.appendLog(existing, "gitlab", gitLabJoinedReviewNoteMessage(reviewNoteId));
       return { task: existing, created: false };
     }
     if (isExclusiveMergeRequestWriteInput(input)) {
@@ -5392,12 +5404,11 @@ export class InMemoryStore implements TaskStore {
     }
 
     for (const [taskId, list] of Array.from(this.logs.entries())) {
-      if (list.length <= input.maxLogsPerTask) {
-        continue;
-      }
-      const retained = list.slice(-input.maxLogsPerTask);
-      logsDeleted += list.length - retained.length;
-      this.logs.set(taskId, retained);
+      const compactable = list.filter(log => log.stream !== "gitlab" || !log.message.startsWith(GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX));
+      if (compactable.length <= input.maxLogsPerTask) continue;
+      const expired = new Set(compactable.slice(0, compactable.length - input.maxLogsPerTask));
+      logsDeleted += expired.size;
+      this.logs.set(taskId, list.filter(log => !expired.has(log)));
     }
 
     const closedLifecycleCutoff = new Date(input.closedLifecycleClosedBefore).getTime();
@@ -6529,6 +6540,18 @@ export function makeTaskDedupeKey(input: CreateTaskInput): string {
     ...(input.generation && input.generation > 1 ? [`g${input.generation}`] : []),
     ...(input.dedupeSuffix ? [input.dedupeSuffix] : []),
   ].join(":");
+}
+
+export function verifiedGitLabReviewNoteId(input: CreateTaskInput): number | undefined {
+  if (input.trigger === "SLASH_REVIEW" && input.command?.kind === "review" && input.mergeRequest &&
+      input.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON) return gitLabWebhookNoteId(input.payload);
+}
+
+/** Coalesced notes inherit the active task's lifetime, including after log compaction. */
+export const GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX = "Joined GitLab review note #";
+
+export function gitLabJoinedReviewNoteMessage(noteId: number): string {
+  return `${GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX}${noteId}`;
 }
 
 function dedupeHeadKey(input: CreateTaskInput): string {

@@ -301,6 +301,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       const manual = response.json() as { status?: string; taskId?: string };
       assert(manual.status === "queued" && manual.taskId && manual.taskId !== previousReview.id && manual.taskId !== reviewed.id);
       console.log(`Authorized GitLab review note queued for the exact already reviewed ${runtime.kind} head`);
+      let completedReview: Task;
       for (;;) {
         signal.throwIfAborted();
         const task = await store.getTask(manual.taskId);
@@ -314,13 +315,15 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
           if (runtime.kind === "ax") assert(task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
           else assert.equal(task.containerId, reviewed.containerId);
           await gitlabFixture.assertReportedTask(task);
+          completedReview = task;
           break;
         }
         await delay(250, undefined, { signal });
       }
       const replay = await submitWebhook(note);
       assert.equal(replay.statusCode, 200);
-      assert.equal((replay.json() as { taskId?: string }).taskId, manual.taskId);
+      assert.deepEqual(replay.json(), { status: "completed", taskId: manual.taskId, deduped: true });
+      await gitlabFixture.assertReportedTask(completedReview);
       const automatic = await submitWebhook(await gitlabFixture.sameHeadReviewerAssignment());
       assert.equal(automatic.statusCode, 200);
       const autoResult = automatic.json() as { status?: string; reason?: string };

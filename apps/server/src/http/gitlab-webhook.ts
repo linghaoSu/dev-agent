@@ -3,8 +3,8 @@ import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 // it to the review / auto-fix / plan / slash-command handlers; the webhook inbox
 // replays parked deliveries through the same dispatcher. Moved out of
 // createServerApp (app.ts) (consolidation-plan-2026-11 §5 1.1).
-import { getNoteBody, issueAutomationIntentFromPayload, issueFromPayload, mergeRequestFromPayload, projectFromPayload, shouldCreateIssuePlanTask, shouldConsiderMergeRequestAutoFixTask, shouldConsiderMergeRequestPipelineFailedTask, shouldConsiderMergeRequestReviewFollowupTask, shouldProcessSlashCommand, shouldStopMergeRequestLifecycle, shouldCloseMergeRequestLifecycle, botReviewAssignmentTransition, isMergedMergeRequestEvent, validateActionableWebhookPayload, GitLabRequestError } from "@ci-agent/gitlab";
-import { parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand } from "@ci-agent/shared";
+import { getNoteBody, gitLabWebhookNoteId, issueAutomationIntentFromPayload, issueFromPayload, mergeRequestFromPayload, projectFromPayload, shouldCreateIssuePlanTask, shouldConsiderMergeRequestAutoFixTask, shouldConsiderMergeRequestPipelineFailedTask, shouldConsiderMergeRequestReviewFollowupTask, shouldProcessSlashCommand, shouldStopMergeRequestLifecycle, shouldCloseMergeRequestLifecycle, botReviewAssignmentTransition, isMergedMergeRequestEvent, validateActionableWebhookPayload, GitLabRequestError } from "@ci-agent/gitlab";
+import { GITLAB_REVIEW_NOTE_RERUN_REASON, parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand } from "@ci-agent/shared";
 import { ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../config.ts";
 import { SessionCredentialDeniedError } from "../session.ts";
 import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, messageFromError, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
@@ -632,6 +632,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // enforce); the created task must run the same agent its pre-resolution
       // snapshot names.
       const launchAgent = preflight.payload.providerPreResolved?.agent ?? agent;
+      const verifiedReviewNote = command.kind === "review" && webhookAuthenticated &&
+        payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
       const createResult = await store.tryCreateTask({
         trigger,
         project,
@@ -651,6 +653,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           : undefined,
         containerId: sessionOpenContext?.ok ? sessionOpenContext.containerId : undefined,
         workspacePath: sessionOpenContext?.ok ? sessionOpenContext.workspacePath : undefined,
+        ...(verifiedReviewNote ? { rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON } : {}),
       });
       const task = createResult.task;
       if (command.kind === "session" && command.action === "open") {
@@ -774,6 +777,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         }
       }
 
+      if (verifiedReviewNote && !createResult.created) {
+        if (task.status === "PENDING") await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter,
+          { updateExistingQueuedNote: false });
+        return commandReply.send({ status: task.status === "PENDING" || task.status === "RUNNING" ? "queued" : task.status.toLowerCase(),
+          taskId: task.id, deduped: true });
+      }
       await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter);
       return commandReply.send({ status: "queued", taskId: task.id });
     }
