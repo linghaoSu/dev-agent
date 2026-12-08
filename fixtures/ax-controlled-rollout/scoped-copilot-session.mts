@@ -6,6 +6,7 @@ import { BlockList } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { status as grpcStatus } from "@grpc/grpc-js";
 import WebSocket from "ws";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
@@ -51,6 +52,9 @@ assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
 const runnerImage = process.env.AX_RUNNER_IMAGE;
 assert(runnerImage && /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/.test(runnerImage));
 const stockReview = process.argv.includes("--stock-review");
+const writerStop = process.argv.includes("--provider-writer-stop");
+assert(!(stockReview && writerStop));
+const heldReview = Promise.withResolvers<void>();
 if (stockReview) {
   const version = execFileSync("docker", ["run", "--rm", "--pull=never", "--network=none",
     "--entrypoint", "/usr/local/bin/claude", runnerImage, "--version"], { encoding: "utf8", timeout: 15_000 }).trim();
@@ -117,6 +121,7 @@ const modelFetch: typeof fetch = async (input, init) => {
   assert(copilotModelsForAgent("claude").includes(message.model));
   const interactive = message.messages[0].content === prompt;
   modelCalls.push(interactive ? "session" : "worker");
+  if (writerStop && modelCalls.length === 1 && !interactive) await heldReview.promise;
   const text = interactive ? terminalAnswer : JSON.stringify({ changeSummary: workerAnswer, comments: stockReview ? [finding] : [] });
   const reply = { id: "msg_synthetic_ax", type: "message", model: message.model, role: "assistant",
     content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 4, output_tokens: 4 } };
@@ -141,6 +146,7 @@ globalThis.fetch = async (input, init) => {
     if (init?.method === "POST" && url.pathname === `${mrPath}/notes`) {
       assert(headers.get("private-token") === botToken);
       const note = JSON.parse(String(init.body)) as { body: string };
+      if (writerStop && note.body.includes("`CANCELLED`")) return Response.json({ id: 1001, body: note.body }, { status: 201 });
       const taskLink = /^- 完整任务记录: (\S+)$/m.exec(note.body);
       assert(taskLink && note.body.includes(workerAnswer) && note.body.includes("CI Agent 任务已完成"),
         "Expected the completed review note to include the scoped model result");
@@ -269,6 +275,77 @@ async function verify() {
   const id = (await submitted.json() as { taskId: string }).taskId;
   assert(id);
   taskId = id;
+  if (writerStop) {
+    const running = await observe("the signed ordinary review's running AX process", async () => {
+      const current = await store.getTask(id);
+      return modelCalls.length === 1 && current?.status === "RUNNING" && current.runnerExecution?.phase === "running" &&
+        current.runnerExecution.processId ? current : undefined;
+    });
+    const { execution, processId } = running.runnerExecution!;
+    const incarnation = taskAxSandboxIncarnation(running);
+    assert(incarnation && processId);
+    const writerKey = axMergeRequestWriterKey(1, 1);
+    const originalWriter = await db.axCredentialReservation.findUniqueOrThrow({ where: { key: writerKey } });
+    assert.equal(originalWriter.taskId, id);
+    assert.equal(originalWriter.attemptId, execution.executionId);
+    assert.equal((await backend.worker.guest.getProcess(execution.task, processId)).state, "PROCESS_STATE_RUNNING");
+
+    const read = backend.worker.guest.readFile.bind(backend.worker.guest);
+    let missingReads = 0;
+    backend.worker.guest.readFile = async function* (ref, path, ...rest) {
+      if (ref.name === execution.task.name && ref.atespace === execution.task.atespace && path === `${execution.directory}/result.json`) {
+        missingReads++;
+        throw Object.assign(new Error("Synthetic loss of this exact sealed result"), { code: grpcStatus.NOT_FOUND });
+      }
+      yield* read(ref, path, ...rest);
+    };
+    const stop = backend.worker.client.stopOrdinaryTaskBackend.bind(backend.worker.client);
+    let dispatches = 0;
+    backend.worker.client.stopOrdinaryTaskBackend = async (ref, birth, operationId, signal) => {
+      assert.deepEqual(ref, execution.task);
+      assert.deepEqual(birth, incarnation);
+      dispatches++;
+      await stop(ref, birth, operationId, signal);
+      throw new Error("Synthetic app ACK loss after the real Control stop");
+    };
+
+    const cancelled = await call(`/api/tasks/${id}/cancel`, { method: "POST", headers: workerHeaders, body: "{}" });
+    assert.equal(cancelled.status, 200);
+    assert.equal((await cancelled.json() as { cancelled: boolean }).cancelled, true);
+    await observe("the cancelled ordinary AX Worker and cleanup to settle", () => finished.has(id) || undefined, 120_000);
+    assert(missingReads > 0);
+    assert.equal(dispatches, 1);
+    assert.equal((await db.axCredentialReservation.findUnique({ where: { key: writerKey } }))?.token, originalWriter.token);
+    const stopped = await backend.worker.client.getTask(execution.task);
+    assert.deepEqual(readAxTaskIncarnation(stopped), incarnation);
+    assert(stopped?.status?.strictStop?.completed && stopped.status.strictStop.identity);
+    heldReview.resolve();
+
+    const reconciled = await worker.reconcileAxTerminalCredentials();
+    assert.equal(reconciled.released, 1, JSON.stringify(reconciled.errors));
+    assert.equal(dispatches, 1, "A new terminal owner must only read the stored Control receipt");
+    assert.equal(await db.axCredentialReservation.findUnique({ where: { key: writerKey } }), null);
+    const settled = await store.getTask(id);
+    assert(settled);
+    assert.equal(settled.status, "CANCELLED");
+    assert.equal(settled.runnerExecution?.phase, "unconfirmed");
+    assert.deepEqual((settled.payload as { axProviderWriterStop?: { receipt?: unknown } }).axProviderWriterStop?.receipt, stopped.status.strictStop);
+    await backend.worker.client.retireStoppedTask(execution.task, stopped.status.strictStop.identity);
+
+    const again = await call(`/api/tasks/${source.id}/rerun`, { method: "POST", headers: workerHeaders, body: "{}" });
+    assert.equal(again.status, 200);
+    const successor = (await again.json() as { taskId: string }).taskId;
+    assert(successor && successor !== id);
+    taskId = successor;
+    await observe("the successor's ordinary AX review to settle", () => finished.has(successor) || undefined, 120_000);
+    const finishedTask = await store.getTask(successor);
+    assert.equal(finishedTask?.status, "COMPLETED");
+    assert.equal(finishedTask?.reportStatus, "REPORTED");
+    assert.deepEqual(reportedTaskLinks, [taskConsoleUrl(address, successor)]);
+    assert.equal(await db.axCredentialReservation.findUnique({ where: { key: writerKey } }), null);
+    console.log("Ordinary AX provider review recovered a real Control stop after ACK loss, released only the original writer, and reported its successor");
+    return;
+  }
   await observe("the ordinary AX Worker review to settle", () => finished.has(id) || undefined, 120_000);
   const completed = await store.getTask(id);
   assert(completed);
@@ -409,6 +486,7 @@ async function verify() {
 try {
   await verify();
 } finally {
+  heldReview.resolve();
   captureSessionId = undefined;
   captured = undefined;
   socket?.terminate();

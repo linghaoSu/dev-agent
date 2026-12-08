@@ -33,6 +33,8 @@ service AX {
   rpc DeleteTask(DeleteTaskRequest) returns (DeleteTaskResponse);
   // Additive strict-stop extension; legacy servers reject the method before deletion.
   rpc StopTaskBackend(DeleteTaskRequest) returns (DeleteTaskResponse);
+  // Uses the original Actor recorded at the exact ordinary Task incarnation.
+  rpc StopOrdinaryTaskBackend(StopOrdinaryTaskBackendRequest) returns (DeleteTaskResponse);
   rpc RetireStoppedTask(DeleteTaskRequest) returns (DeleteTaskResponse);
   rpc SuspendTask(SuspendTaskRequest) returns (Task);
   rpc ResumeTask(ResumeTaskRequest) returns (Task);
@@ -131,6 +133,13 @@ message BackendStopIdentity {
 message BackendStopReceipt {
   BackendStopIdentity identity = 1;
   bool completed = 2;
+  BackendStopTemplate template_ref = 3;
+}
+
+message BackendStopTemplate {
+  string atespace = 1;
+  string name = 2;
+  string uid = 3;
 }
 
 message PendingApproval {
@@ -267,6 +276,14 @@ message DeleteTaskRequest {
 }
 
 message DeleteTaskResponse { BackendStopReceipt strict_stop = 1; }
+
+message StopOrdinaryTaskBackendRequest {
+  string atespace = 1;
+  string name = 2;
+  string task_id = 3;
+  google.protobuf.Timestamp task_created_at = 4;
+  string operation_id = 5;
+}
 
 message SuspendTaskRequest {
   string atespace = 1;
