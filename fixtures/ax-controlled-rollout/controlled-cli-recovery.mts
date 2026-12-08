@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
+import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { createAxTaskControlAvailability } from "../../apps/server/src/runtime/ax/task/task-control-availability.ts";
 import type { WorkerAxRuntime } from "../../apps/server/src/runtime/ax/worker-runtime.ts";
 import type { ControlledRuntimeRecord } from "../../apps/server/src/task-control-runtime.ts";
 import type { TaskControlledStopAttestation } from "../../apps/server/src/task-controlled-retention.ts";
+import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
+import type { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { Task } from "../../packages/shared/src/index.ts";
 
 const origin = "http://127.0.0.1:8787";
-type FixtureApp = Pick<Parameters<typeof createServerApp>[0], "config" | "store" | "queue" | "runner" | "gitlabClient">;
+type FixtureApp = Pick<Parameters<typeof createServerApp>[0], "config" | "store" | "queue" | "runner"> & { gitlabClient: GitLabClient };
 
 function cookie(header: string | string[] | undefined, name: string) {
   const values = typeof header === "string" ? [header] : header ?? [];
@@ -24,12 +27,18 @@ async function approveOriginalTask(input: FixtureApp & { hostGitLab: string; tas
   const config = { ...dependencies.config, publicBaseUrl: origin, gitlabUrl: hostGitLab,
     gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
     providerProxyLegacyToken: false, providerProxyToken: undefined };
-  assert(worker.controlled);
-  const app = await createServerApp({ ...dependencies, config, userAuth: new GitLabUserAuth(config, dependencies.store),
-    cliControl: { store: worker.controlled.store, available: createAxTaskControlAvailability(worker.guest, config.axProjects) } });
-  let phase = "synthetic GitLab sign-in";
+  let phase = "application assembly";
+  let app: Awaited<ReturnType<typeof createServerApp>> | undefined;
   try {
-    const start = await app.inject("/api/auth/gitlab/start");
+    assert(worker.controlled);
+    const launchGate = createTaskLaunchGate({ config, store: dependencies.store, gitlab: dependencies.gitlabClient,
+      cache: createCredentialResolverCache() });
+    const server = await createServerApp({ ...dependencies, config, launchGate,
+      userAuth: new GitLabUserAuth(config, dependencies.store),
+      cliControl: { store: worker.controlled.store, available: createAxTaskControlAvailability(worker.guest, config.axProjects) } });
+    app = server;
+    phase = "synthetic GitLab sign-in";
+    const start = await server.inject("/api/auth/gitlab/start");
     assert.equal(start.statusCode, 302);
     const authorize = new URL(String(start.headers.location));
     assert.equal(authorize.origin, hostGitLab);
@@ -38,30 +47,30 @@ async function approveOriginalTask(input: FixtureApp & { hostGitLab: string; tas
     assert.equal(authorized.status, 302);
     const callback = new URL(authorized.headers.get("location")!);
     assert.equal(callback.origin, origin);
-    const signedIn = await app.inject({ url: `${callback.pathname}${callback.search}`,
+    const signedIn = await server.inject({ url: `${callback.pathname}${callback.search}`,
       headers: { cookie: cookie(start.headers["set-cookie"], "ci_agent_oauth_state") } });
     assert.equal(signedIn.statusCode, 302);
     const user = { origin, cookie: cookie(signedIn.headers["set-cookie"], "ci_agent_gitlab_session") };
 
     phase = "pending pairing and owner approval";
     const base = "/api/cli/control-pairings";
-    const created = await app.inject({ method: "POST", url: base, payload: { taskId } });
+    const created = await server.inject({ method: "POST", url: base, payload: { taskId } });
     assert.equal(created.statusCode, 200, "The CLI could not create a pairing for the Worker task");
     const { pairingId, pollSecret, verificationUri, userCode } = created.json<{
       pairingId: string; pollSecret: string; verificationUri: string; userCode: string;
     }>();
     const path = `${base}/${pairingId}`;
     assert.equal(verificationUri, `${origin}${path}`);
-    const poll = () => app.inject({ method: "POST", url: `${path}/poll`, headers: { authorization: `Bearer ${pollSecret}` } });
+    const poll = () => server.inject({ method: "POST", url: `${path}/poll`, headers: { authorization: `Bearer ${pollSecret}` } });
     const pending = await poll();
     assert.equal(pending.statusCode, 200, "The original CLI could not poll its pending pairing");
     assert.equal(pending.json().status, "pending");
-    const page = await app.inject({ url: path, headers: user });
+    const page = await server.inject({ url: path, headers: user });
     assert.equal(page.statusCode, 200, "The signed-in owner could not open the control approval page");
     assert(page.body.includes(`<strong>${userCode}</strong>`), "Owner approval page did not show the CLI pairing code");
     const csrfToken = /"csrfToken":"([a-zA-Z0-9_-]+)"/.exec(page.body)?.[1];
     assert(csrfToken, "Owner approval page did not supply CSRF protection");
-    const accepted = await app.inject({ method: "POST", url: `${path}/approve`, headers: user, payload: { csrfToken } });
+    const accepted = await server.inject({ method: "POST", url: `${path}/approve`, headers: user, payload: { csrfToken } });
     assert.equal(accepted.statusCode, 200, "The signed-in owner could not approve control");
     phase = "approved control grant";
     const granted = await poll();
@@ -70,7 +79,7 @@ async function approveOriginalTask(input: FixtureApp & { hostGitLab: string; tas
     assert.equal(status, "approved");
     assert.equal(scope, "task:control");
     assert(controlGrant);
-    const controlled = await app.inject({ url: `/api/tasks/${taskId}/control`, headers: {
+    const controlled = await server.inject({ url: `/api/tasks/${taskId}/control`, headers: {
       authorization: `Bearer ${controlGrant}`, "x-ci-agent-connection-id": "hosted-fixture",
     } });
     assert.equal(controlled.statusCode, 200, "The control grant could not read the original Worker session");
@@ -84,7 +93,7 @@ async function approveOriginalTask(input: FixtureApp & { hostGitLab: string; tas
     console.error(`Controlled CLI approval did not complete ${phase}${status === undefined ? "" : ` (observed ${status})`}`);
     throw error;
   } finally {
-    await app.close();
+    await app?.close();
   }
 }
 
