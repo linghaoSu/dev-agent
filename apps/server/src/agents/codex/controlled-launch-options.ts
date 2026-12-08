@@ -1,9 +1,10 @@
 import type { BatchExecutionOptions } from "@ci-agent/runner/src/agent-runner.ts";
+import { codexCommandOverrides } from "@ci-agent/runner/src/agents/codex.ts";
 import { requestedBatchResumeId } from "@ci-agent/runner/src/commands.ts";
 import type { TaskControlLaunch } from "../../task-control.ts";
 
 type ControlledCodexOptions = Pick<BatchExecutionOptions,
-  "codexConfigOverrides" | "continuation" | "executables" | "extraArgs"> & { codexResumeSessionId?: string };
+  "commandConfig" | "continuation" | "executables" | "extraArgs"> & { codexResumeSessionId?: string };
 
 type ControlledCodexLaunch = { reasoningEffort: "low" | "medium" | "high" | "xhigh" | undefined };
 
@@ -13,7 +14,7 @@ export function resolveControlledCodexLaunch(
 ): ControlledCodexLaunch | undefined {
   // The controlled runtime already binds its model and executable. Accept
   // the matching model override and at most one supported effort override.
-  const [effortOverride, conflictingOverride] = (options.codexConfigOverrides ?? [])
+  const [effortOverride, conflictingOverride] = (codexCommandOverrides(options) ?? [])
     .filter(value => value !== `model=${runtime.model}`);
   const reasoningEffort = /^model_reasoning_effort=(low|medium|high|xhigh)$/.exec(effortOverride ?? "")?.[1] as
     ControlledCodexLaunch["reasoningEffort"];

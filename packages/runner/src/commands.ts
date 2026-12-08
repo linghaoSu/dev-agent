@@ -14,6 +14,8 @@ export interface AgentModelPreference {
   effort?: string;
 }
 
+export type AgentCommandConfig = { agent: "codex"; overrides: string[] };
+
 /** Project the selected preference into the concrete agent's launch arguments. */
 export function modelInjection(agent: AgentName, choice: AgentModelPreference | undefined): {
   args: string[];
@@ -43,6 +45,7 @@ export interface RunnerCommandOptions {
   continuation?: BatchExecutionContinuation;
   /** @deprecated Use the batch continuation intent. A resume command still takes precedence. */
   codexForkSessionId?: string;
+  commandConfig?: AgentCommandConfig;
   /**
    * `-c key=value` config overrides appended to Codex invocations for
    * per-launch provider routing without

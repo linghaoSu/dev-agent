@@ -99,13 +99,16 @@ describe("runner commands", () => {
     it("puts codex -c overrides before the subcommand in all five branches", () => {
       const codexConfigOverrides = ["model=o3", "model_reasoning_effort=high"];
       const branches = [
-        buildRunnerCommand({ agent: "codex", mode: "nonInteractive", workspace: "/work", codexConfigOverrides }),
-        buildRunnerCommand({ agent: "codex", mode: "nonInteractive", workspace: "/work", codexConfigOverrides, codexResumeSessionId: "s1" }),
-        buildRunnerCommand({ agent: "codex", mode: "interactive", workspace: "/work", codexConfigOverrides }),
-        buildRunnerCommand({ agent: "codex", mode: "nonInteractive", workspace: "/work", codexConfigOverrides, supportsYolo: false }),
-        buildRunnerCommand({ agent: "codex", mode: "interactive", workspace: "/work", codexConfigOverrides, supportsYolo: false }),
-      ];
-      for (const command of branches) {
+        { mode: "nonInteractive" },
+        { mode: "nonInteractive", codexResumeSessionId: "s1" },
+        { mode: "interactive" },
+        { mode: "nonInteractive", supportsYolo: false },
+        { mode: "interactive", supportsYolo: false },
+      ] as const;
+      for (const branch of branches) {
+        const launch = { agent: "codex" as const, workspace: "/work", ...branch };
+        const command = buildRunnerCommand({ ...launch, commandConfig: { agent: "codex", overrides: codexConfigOverrides } });
+        expect(command).toEqual(buildRunnerCommand({ ...launch, codexConfigOverrides }));
         const flat = command.join(" ");
         expect(flat).toContain("-c model=o3 -c model_reasoning_effort=high");
         const subcommand = command.findIndex((token) => token === "exec" || token === "resume");

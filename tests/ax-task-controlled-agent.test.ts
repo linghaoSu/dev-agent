@@ -340,7 +340,7 @@ describe("AX original controlled agent reservation adapter", () => {
 
   it("keeps the native task's reasoning preference without opening arbitrary config arguments", async () => {
     await installPrepare(); const f = fixture();
-    f.options.codexConfigOverrides = [`model=${f.runtime.model}`, "model_reasoning_effort=high"];
+    f.options.commandConfig = { agent: "codex", overrides: [`model=${f.runtime.model}`, "model_reasoning_effort=high"] };
     expect(await runTaskAxControlledAgent(f)).toBe(0);
     expect(h.prepare.mock.calls[0][0]).toMatchObject({ sandbox: "danger-full-access", reasoningEffort: "high" });
   });
@@ -353,7 +353,7 @@ describe("AX original controlled agent reservation adapter", () => {
         "unknown config": ["model_provider=openai"],
         "duplicate effort": ["model_reasoning_effort=high", "model_reasoning_effort=low"],
       } as const;
-      f.options.codexConfigOverrides = [...invalid[scenario]];
+      f.options.commandConfig = { agent: "codex", overrides: [...invalid[scenario]] };
       await expect(runTaskAxControlledAgent(f)).rejects.toThrow("additional native arguments");
       expect(h.rows.size).toBe(0);
       expect(h.prepare).not.toHaveBeenCalled();

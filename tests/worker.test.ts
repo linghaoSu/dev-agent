@@ -2136,7 +2136,7 @@ describe("Worker", () => {
       expect(runner.executePrompt).toHaveBeenCalledOnce();
       const call = (runner.executePrompt as ReturnType<typeof vi.fn>).mock.calls[0]![0];
       if (agent === "codex") {
-        expect(call.codexConfigOverrides).toEqual(expect.arrayContaining(["model=bound-model", "model_reasoning_effort=high"]));
+        expect(call.commandConfig).toEqual({ agent: "codex", overrides: expect.arrayContaining(["model=bound-model", "model_reasoning_effort=high"]) });
       } else {
         expect(call.env.ANTHROPIC_MODEL).toBe("bound-model");
         expect(call.extraArgs).toEqual(expect.arrayContaining(["--effort", "high"]));
@@ -2181,7 +2181,7 @@ describe("Worker", () => {
       expect(legacyCatalog).not.toHaveBeenCalled();
       if (catalogState === "available" || catalogState === "unavailable") {
         expect(runner.executePrompt).toHaveBeenCalledTimes(1);
-        expect((runner.executePrompt as ReturnType<typeof vi.fn>).mock.calls[0]![0].codexConfigOverrides).toContain("model=personal-model");
+        expect((runner.executePrompt as ReturnType<typeof vi.fn>).mock.calls[0]![0].commandConfig?.overrides).toContain("model=personal-model");
       } else {
         expect(runner.executePrompt).not.toHaveBeenCalled();
         expect((await store.getTask(task.id))?.errorMessage).toContain(catalogState === "empty"

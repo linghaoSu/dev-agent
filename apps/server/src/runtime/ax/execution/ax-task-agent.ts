@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import path from "node:path";
-import { codexEvidenceAnswer } from "@ci-agent/runner/src/agents/codex.ts";
+import { codexCommandOverrides, codexEvidenceAnswer } from "@ci-agent/runner/src/agents/codex.ts";
 import type { AxClient, AxTask, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { isAxGuestActorCrashReport, type AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, prepareAxExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
@@ -284,6 +284,7 @@ export async function runTaskAxNativeAgent(input: {
       assertAxResumeExecution(input.resumeExecution, execution);
       const credentials = await prepareAxCredentialFiles({ config: input.config, agent: task.agent, injection,
         executionRoot: AX_WORKSPACE_ROOT, executionId, actualProvider: "default" });
+      const codexConfigOverrides = codexCommandOverrides(input.options);
       if (input.evidenceOnly) {
         if (task.agent !== "codex" || task.trigger !== "SESSION_ASK" || method !== "oauth" ||
             requestedBatchResumeId(input.options) || requestedBatchForkId(input.options) || input.privateFiles?.length ||
@@ -292,7 +293,7 @@ export async function runTaskAxNativeAgent(input: {
         }
         execution = await prepareAxCodexEvidenceExecution(input.guest, input.taskRef, {
           executionId, executionRoot: AX_WORKSPACE_ROOT, workspace: task.workspacePath!, prompt: input.options.prompt,
-          executable: input.options.executables?.codex, modelConfig: input.options.codexConfigOverrides,
+          executable: input.options.executables?.codex, modelConfig: codexConfigOverrides,
           codexAuth: credentials.privateFiles[0], proxyEnv: axProxyEnv(input.config, true), socksProxyUrl: credentials.socksProxyUrl,
         }, signal);
       } else execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
@@ -300,7 +301,7 @@ export async function runTaskAxNativeAgent(input: {
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
         executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
-        codexConfigOverrides: input.options.codexConfigOverrides, extraArgs: input.options.extraArgs,
+        codexConfigOverrides, extraArgs: input.options.extraArgs,
         env: { ...input.options.env, ...credentials.env }, privateFiles: [...credentials.privateFiles, ...input.privateFiles ?? []],
         ...(input.options.playwrightBrowser ? { playwrightBrowser: { ...input.options.playwrightBrowser, taskId: task.id } } : {}),
         // The configured upstream SOCKS proxy (AX_SOCKS_PROXY_FILE) as its own hash-bound input: docker/ax-execute.mjs
@@ -450,8 +451,8 @@ export async function runTaskAxProviderAgent(input: {
   }
   const withheld = [...input.withheldSecrets, ...input.config.providerProxyToken ? [input.config.providerProxyToken] : []];
   const privateFiles = input.privateFiles ?? [];
-  assertLaunchWithholdsSecrets({ env: input.options.env, codexConfigOverrides: input.options.codexConfigOverrides,
-    extraArgs: input.options.extraArgs, privateFiles }, withheld);
+  const codexConfigOverrides = codexCommandOverrides(input.options);
+  assertLaunchWithholdsSecrets({ env: input.options.env, codexConfigOverrides, extraArgs: input.options.extraArgs, privateFiles }, withheld);
   const writerClaim = axAgentStageWriterClaim(task, { taskId: task.id, runOwner: input.runOwner, attemptId: executionId });
   const writerRow = writerClaim ? await acquireAxWorkspaceWriter(input.db, writerClaim) : undefined;
   if (writerClaim && !writerRow) throw new AxAgentExecutionPendingError(new AxMrWriterBusyError());
@@ -503,7 +504,7 @@ export async function runTaskAxProviderAgent(input: {
         const bound = token ? await createProxyTaskTokenService(input.store).resolve(token) : undefined;
         if (credential?.agent !== "codex" || credential.method !== "apikey" || credential.disabledReason !== undefined ||
             bound?.credentialId !== resolved.credentialId || bound.taskId !== task.id || bound.sessionId !== undefined ||
-            !matchesCodexApiKeyGatewayOverrides(input.options.codexConfigOverrides ?? [], input.config.publicBaseUrl, resolved.credentialId) ||
+            !matchesCodexApiKeyGatewayOverrides(codexConfigOverrides ?? [], input.config.publicBaseUrl, resolved.credentialId) ||
             input.options.volumeMounts?.length || privateFiles.some((file) => file.path.split("/").at(-1) === "auth.json")) {
           throw new Error("AX Codex API-key gateway launch does not match its credential and scoped token");
         }
@@ -514,7 +515,7 @@ export async function runTaskAxProviderAgent(input: {
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
         executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
-        codexConfigOverrides: input.options.codexConfigOverrides, extraArgs: input.options.extraArgs,
+        codexConfigOverrides, extraArgs: input.options.extraArgs,
         env: { ...input.options.env }, privateFiles,
       }, signal);
     } catch (error) {
