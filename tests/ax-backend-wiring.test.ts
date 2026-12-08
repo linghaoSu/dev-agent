@@ -218,8 +218,13 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
     const file = await parse("index.ts");
     for (const [callee, event] of [["process.on", "SIGTERM"], ["process.on", "SIGINT"], ["app.addHook", "preClose"], ["app.addHook", "onClose"]] as const) {
       const calls = callsMatching(file, (call) => calleeText(call) === callee && firstStringArgument(call) === event);
-      expect(calls, `${callee}(${event})`).toHaveLength(1);
-      expect(isInsideAxBranch(calls[0]!), `${callee}(${event}) inside if (loadedAxBackend)`).toBe(true);
+      const dockerReplyClose = event === "onClose" ? calls.filter(call =>
+        call.arguments[1]?.getText().includes("stopDockerLiveQuestionRecovery?.()")) : [];
+      expect(dockerReplyClose).toHaveLength(event === "onClose" ? 1 : 0);
+      for (const call of dockerReplyClose) expect(isInsideAxBranch(call)).toBe(false);
+      const axCalls = calls.filter(call => !dockerReplyClose.includes(call));
+      expect(axCalls, `${callee}(${event})`).toHaveLength(1);
+      expect(isInsideAxBranch(axCalls[0]!), `${callee}(${event}) inside if (loadedAxBackend)`).toBe(true);
     }
   });
 
