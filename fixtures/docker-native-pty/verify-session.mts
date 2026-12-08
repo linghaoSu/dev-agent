@@ -387,7 +387,8 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
       });
       const probe = once(process, "message", { signal: AbortSignal.timeout(30_000) });
       process.send({ taskId: task.id, sessionId: opening.id, containerId: identity.containerId });
-      assert.deepEqual(await probe, ["check-terminal"]);
+      const [command] = await probe;
+      assert.equal(command, "check-terminal");
       send({ type: "resize", sequence: 1, cols: 114, rows: 34 });
       assert.deepEqual(await until("the same native terminal resized after startup on another process", () => terminal.takeControl("resized")),
         { type: "resized", sequence: 1, cols: 114, rows: 34 });
@@ -648,7 +649,8 @@ async function verifyDockerOwnerRestartIsolation(): Promise<void> {
     assert.equal((await db.axCredentialReservation.findUnique({ where: { key } }))?.token, reservation.token);
     const acknowledged = once(ownerProcess, "message", { signal: AbortSignal.timeout(30_000) });
     ownerProcess.send("check-terminal");
-    assert.deepEqual(await acknowledged, ["original-terminal-alive"]);
+    const [response] = await acknowledged;
+    assert.equal(response, "original-terminal-alive");
     const exited = once(ownerProcess, "exit");
     assert(ownerProcess.kill("SIGKILL"));
     assert.deepEqual(await exited, [null, "SIGKILL"]);
