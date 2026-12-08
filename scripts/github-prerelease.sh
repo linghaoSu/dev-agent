@@ -21,14 +21,16 @@ download_manifest() {
   gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$id" > "$2"
 }
 
+tag_target() {
+  git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}" |
+    awk -v ref="refs/tags/$RELEASE_TAG" '$2 == ref {tag=$1} $2 == ref "^{}" {peeled=$1}
+      END {print peeled ? peeled : tag}'
+}
+
 check_tag() {
-  local existing target
-  existing=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
-  if [[ -n "$existing" ]]; then
-    target=$(awk -v ref="refs/tags/$RELEASE_TAG" '$2 == ref {tag=$1} $2 == ref "^{}" {peeled=$1}
-      END {print peeled ? peeled : tag}' <<< "$existing")
-    [[ "$target" == "$sha" ]]
-  fi
+  local target
+  target=$(tag_target)
+  [[ -z "$target" || "$target" == "$sha" ]]
 }
 
 if [[ "$event" == push ]]; then
@@ -56,7 +58,27 @@ case "$action" in
     count=$(jq length <<< "$releases")
     published=false
     if [[ "$count" == 0 ]]; then
-      check_tag
+      target=$(tag_target)
+      [[ -z "$target" || "$target" == "$sha" ]]
+      if [[ "$event" == push && -z "$target" ]]; then
+        git fetch --quiet --no-tags --depth=1 origin refs/heads/main
+        main_sha=$(git rev-parse FETCH_HEAD)
+        [[ "$main_sha" =~ ^[a-f0-9]{40}$ ]]
+        if [[ "$main_sha" != "$sha" ]]; then
+          # A new tag created by GITHUB_TOKEN cannot add or modify workflow
+          # files relative to the default branch. Compare the actual trees in
+          # that direction. GitHub supplies ancestry for the shallow checkout.
+          workflows=$(git diff --name-only --no-renames --diff-filter=AM "$main_sha" "$sha" -- .github/workflows/)
+          if [[ -n "$workflows" ]]; then
+            relation=$(gh api "repos/$repo/compare/$sha...$main_sha" --jq .status)
+            if [[ "$relation" == ahead ]]; then
+              printf 'Dev prerelease %s is superseded by %s with different workflow files.\n' "$sha" "$main_sha"
+              printf 'superseded=true\n' >> "${GITHUB_OUTPUT:?}"
+              exit 0
+            fi
+          fi
+        fi
+      fi
       release=$(jq -n --arg tag "$RELEASE_TAG" --arg sha "$sha" \
         --arg name "$name" --arg body "$body" \
         '{tag_name:$tag,target_commitish:$sha,name:$name,body:$body,draft:true,prerelease:true,make_latest:"false"}' |

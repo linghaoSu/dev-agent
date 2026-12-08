@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -127,6 +127,7 @@ describe("nightly prerelease", () => {
     expect(release.jobs["prerelease-state"].if).toContain("github.ref == 'refs/heads/main'");
     expect(release.jobs["prerelease-state"].if).toContain("inputs.publish-nightly == true");
     expect(release.jobs["prerelease-state"].needs).toEqual(["change-scope", "validate", "cli", "postgres"]);
+    expect(release.jobs["prerelease-state"].outputs.superseded).toBe("${{ steps.prerelease.outputs.superseded }}");
     expect(release.jobs["prerelease-ax-runner"].needs).toContain("images");
     expect(release.jobs["publish-prerelease"].needs).toEqual(["prerelease-state", "images", "prerelease-ax-runner"]);
     expect(release.jobs["publish-prerelease"].if).toContain("needs.prerelease-state.outputs.published");
@@ -146,6 +147,106 @@ describe("nightly prerelease", () => {
     // The source gate for the opposite release mode is skipped by design.
     const images = release.jobs.images.if.replace(/\s+/g, " ");
     expect(images).toContain("(github.event_name == 'release' && needs.release-state.result == 'success' && needs.release-state.outputs.published == 'false') || (needs.prerelease-state.result == 'success' && needs.prerelease-state.outputs.published == 'false')");
+  });
+
+  it("skips a new Dev draft only when its ancestor target differs in workflow files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "superseded-dev-release-"));
+    const upstream = join(dir, "upstream");
+    const checkout = join(dir, "checkout");
+    const output = join(dir, "output");
+    const trace = join(dir, "trace");
+    const draft = join(dir, "draft.json");
+    const workflow = join(upstream, ".github", "workflows", "ci.yml");
+    const script = fileURLToPath(new URL("../scripts/github-prerelease.sh", import.meta.url));
+    const git = (cwd: string, ...args: string[]) => {
+      const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const commit = (message: string) => {
+      git(upstream, "add", ".");
+      git(upstream, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", message);
+      return git(upstream, "rev-parse", "HEAD");
+    };
+    const env = { ...process.env, PATH: [dir, process.env.PATH].join(":"),
+      GITHUB_REPOSITORY: "sample/dev-agent", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main",
+      GITHUB_OUTPUT: output, DRAFT: draft, TRACE: trace,
+    };
+    const run = (sha: string, overrides = {}) => {
+      git(checkout, "checkout", "--quiet", "--detach", sha);
+      writeFileSync(output, "");
+      writeFileSync(trace, "");
+      return spawnSync("bash", [script, "state"], { cwd: checkout, encoding: "utf8",
+        env: { ...env, GITHUB_SHA: sha, ...overrides },
+      });
+    };
+    const tag = (sha: string) => `v0.0.0-dev.${sha}`;
+    const ready = (sha: string) => `tag=${tag(sha)}\nid=7\npublished=false\n`;
+    try {
+      git(dir, "init", "--quiet", "--initial-branch=main", upstream);
+      mkdirSync(join(upstream, ".github", "workflows"), { recursive: true });
+      writeFileSync(workflow, "name: Earlier workflow\n");
+      const superseded = commit("Earlier workflow");
+      git(dir, "clone", "--quiet", pathToFileURL(upstream).href, checkout);
+      writeFileSync(workflow, "name: Updated workflow\n");
+      const sameWorkflow = commit("Update the workflow");
+      writeFileSync(join(upstream, "product"), "Current product\n");
+      const current = commit("Advance main without changing workflows");
+      writeFileSync(join(dir, "gh"), `#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+  "api --paginate repos/$GITHUB_REPOSITORY/releases")
+    if [[ -f "$DRAFT" ]]; then jq -s . "$DRAFT"; else echo '[]'; fi ;;
+  "api repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...${current} --jq .status")
+    echo compare >> "$TRACE"
+    echo "\${COMPARE_STATUS:-ahead}" ;;
+  "api --method POST repos/$GITHUB_REPOSITORY/releases --input -")
+    echo create >> "$TRACE"
+    if [[ "\${REJECT_POST:-}" == true ]]; then
+      echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+      exit 1
+    fi
+    jq -ce --arg sha "$GITHUB_SHA" '
+      select(.target_commitish == $sha and .tag_name == ("v0.0.0-dev." + $sha)
+        and .draft == true and .prerelease == true) | .id=7
+    ' ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+
+      expect(run(superseded).status).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe("superseded=true\n");
+      expect(readFileSync(trace, "utf8")).toBe("compare\n");
+
+      git(checkout, "fetch", "--quiet", "--depth=3", "origin", "refs/heads/main");
+      for (const sha of [current, sameWorkflow]) {
+        expect(run(sha).status).toBe(0);
+        expect(readFileSync(output, "utf8")).toBe(ready(sha));
+        expect(readFileSync(trace, "utf8")).toBe("create\n");
+      }
+
+      for (const [sha, traceExpected] of [[current, "create\n"], [superseded, "compare\ncreate\n"]]) {
+        const rejected = run(sha, { COMPARE_STATUS: "diverged", REJECT_POST: "true" });
+        expect(rejected.status).not.toBe(0);
+        expect(rejected.stderr).toContain("HTTP 403");
+        expect(readFileSync(output, "utf8")).toBe("");
+        expect(readFileSync(trace, "utf8")).toBe(traceExpected);
+      }
+
+      writeFileSync(draft, JSON.stringify({ id: 7, tag_name: tag(superseded), target_commitish: superseded, draft: true, prerelease: true }));
+      expect(run(superseded).status).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe(ready(superseded));
+      expect(readFileSync(trace, "utf8")).toBe("");
+      rmSync(draft);
+
+      git(upstream, "tag", tag(superseded), superseded);
+      expect(run(superseded).status).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe(ready(superseded));
+      expect(readFileSync(trace, "utf8")).toBe("create\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("keeps one Shanghai-date draft across attempts and never publishes incomplete images", () => {
@@ -176,6 +277,7 @@ ${script}
       symlinkSync(fileURLToPath(new URL("../scripts", import.meta.url)), join(dir, "scripts"));
       files("git", `case "$1" in
   rev-parse) printf '%s\\n' "$GITHUB_SHA" ;;
+  fetch) ;;
   ls-remote) if [[ "\${EXISTING_TAG:-}" ]]; then printf '%s\\trefs/tags/%s\\n' "$EXISTING_TAG" "$RELEASE_TAG"; fi ;;
   *) exit 2 ;;
 esac`);

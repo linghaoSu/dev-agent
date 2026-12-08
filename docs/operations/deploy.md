@@ -47,6 +47,8 @@ The `docker-capture` service uses the server image and keeps eligible Docker rev
 
 A product change merged into `main` publishes a `v0.0.0-dev.<full commit SHA>` prerelease after CI and image verification. Deploy a test instance using that exact tag and the immutable digests in its `deployment-manifest.json`. The manifest includes the AX Runner built from the same core Runner. Documentation-only changes follow the documentation workflow.
 
+If a newer commit changes workflow files before an older run reserves its Dev release, CI can mark the older run as superseded. The newer run publishes its own commit-specific release.
+
 ### Daily test images
 
 GitHub Actions schedules a build from `main` at 02:17 Asia/Shanghai every day.
