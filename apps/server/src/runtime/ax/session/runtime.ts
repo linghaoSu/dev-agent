@@ -298,7 +298,9 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
         (previous.sandboxTaskGeneration || !input.checkpoint.sandboxTaskGeneration || !isPreparedAxSessionWorkspace(previous, input) ||
           !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, sandboxTaskGeneration: undefined,
             borrowedWorkspace: previous.borrowedWorkspace },
-            { ...previous, sandboxTaskGeneration: undefined }))) throw new Error("AX Session sandbox Task generation cannot be replaced");
+            { ...previous, sandboxTaskGeneration: undefined, borrowedWorkspace: previous.borrowedWorkspace }))) {
+      throw new Error("AX Session sandbox Task generation cannot be replaced");
+    }
     assertSessionRoute(input, previous);
     assertSessionRoute(input, input.checkpoint);
     if (previous.execution.task.atespace !== input.checkpoint.execution.task.atespace) throw new Error("AX Session cannot move to another atespace");

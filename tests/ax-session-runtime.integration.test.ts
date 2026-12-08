@@ -1109,11 +1109,15 @@ integration("AX Session durable ownership", () => {
 
   it("journals before native provisioning and prepares a completed Task's workspace without mutating it", async () => {
     const h = await workspaceHarness();
+    const provision = h.client.ensureTask.getMockImplementation()!;
+    const creationTimestamp = { seconds: "1", nanos: 0 };
+    h.client.ensureTask.mockImplementation(spec => provision({ ...spec, metadata: { ...spec.metadata, creationTimestamp },
+      status: { id: "legacy-workspace", phase: "Running" } }));
     const result = await prepareAxSessionWorkspace(h.input);
     expect(result.workspacePath).toBe("/workspace/.ci-agent-runtime/repositories/session-probe");
     expect(h.startProcess).toHaveBeenCalledTimes(1);
     expect(h.initializeWorkspace).toHaveBeenCalledTimes(1);
-    expect((await h.saved()).phase).toBe("exited");
+    expect(await h.saved()).toMatchObject({ phase: "exited", sandboxTaskGeneration: { id: "legacy-workspace", created: creationTimestamp } });
     expect(await h.f.store.getTask(h.f.task.id)).toEqual(h.before);
     const logs = await first.agentLog.findMany({ where: { taskId: h.f.task.id } });
     expect(logs).toHaveLength(1);
