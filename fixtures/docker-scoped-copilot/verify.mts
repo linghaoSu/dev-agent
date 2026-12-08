@@ -709,8 +709,11 @@ async function verify() {
       unsignedConfig.axProjects = [String(boundProject.id)];
       assert.deepEqual(await noteCommand(boundProject, askNote, pendingNoteId, true), replay);
       unsignedConfig.axProjects = [];
+      const currentLifecycle = await store.getMergeRequestLifecycle(boundProject.id, mergeRequest.iid);
+      assert(currentLifecycle && currentLifecycle.generation === pendingTask.generation);
       const lifecycle = await store.upsertMergeRequestLifecycle({ projectId: boundProject.id, mergeRequestIid: mergeRequest.iid,
-        status: "OPEN", generation: pendingTask.generation + 1 });
+        status: "OPEN", generation: pendingTask.generation + 1,
+        containerId: currentLifecycle.containerId, workspacePath: currentLifecycle.workspacePath });
       assert.equal(lifecycle.generation, pendingTask.generation + 1);
       assert.deepEqual(await noteCommand(boundProject, askNote, pendingNoteId, true), replay);
       assert.deepEqual(intercepted, [pendingTask.id, pendingTask.id], "Changing route or generation must not re-enqueue the original pending task");
