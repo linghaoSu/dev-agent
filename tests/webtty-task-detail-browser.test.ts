@@ -372,9 +372,47 @@ const checkLayout = String.raw`
       <WebTerminal taskId="fixture" backend="docker" oauth onResizeConfirmed={() => { dockerResizeConfirmed = true; }} />
     </div>);
     await waitFor(() => dockerResizeConfirmed, "confirm native Docker size synchronization");
+    const dockerButton = label => [...fixture.querySelectorAll(".terminal-toolbar button")].find(button => button.textContent === label);
+    const selectTurn = "选取轮次用于 MR /ask";
+    const copyQuestion = "复制 MR 评论";
+    const preview = () => fixture.querySelector(".terminal-turn-preview");
+    const legacyDockerHidesTurnSelection = !dockerButton(selectTurn);
+    dockerResizeConfirmed = false;
+    dockerButton("重新连接").click();
+    await waitFor(() => dockerResizeConfirmed && dockerButton(selectTurn), "offer selection on a confirmation-capable Docker terminal");
+    dockerButton(selectTurn).click();
+    await waitFor(() => preview(), "show the selected Docker input and answer");
+    const dockerPreviewVisible = [...preview().querySelectorAll("pre")].map(part => part.textContent).join("\n") ===
+      "fixture input <em>literal</em>\nfixture answer" && !preview().querySelector("em");
+    const copied = [];
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { copied.push(text); } } });
+    const question = fixture.querySelector('[aria-label="MR /ask 问题"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(question, "fixture follow-up question");
+    question.dispatchEvent(new Event("input", { bubbles: true }));
+    const confirmTurn = "确认公开使用轮次";
+    await waitFor(() => dockerButton(confirmTurn) && !dockerButton(confirmTurn).disabled, "accept the typed Docker question");
+    let consentPrompt;
+    let consent = false;
+    window.confirm = message => { consentPrompt = message; return consent; };
+    dockerButton(confirmTurn).click();
+    consent = true;
+    dockerButton(confirmTurn).click();
+    await waitFor(() => fixture.querySelector(".xterm-rows")?.textContent.includes("fixture confirmation requested"),
+      "send the selected native turn after consent");
+    const dockerWaitedForApproval = Boolean(consentPrompt?.includes("发布到 MR")) && !dockerButton(copyQuestion) && copied.length === 0;
+    const acknowledgement = await fetch("/confirm-docker-turn", { method: "POST" });
+    if (!acknowledgement.ok) throw new Error("The WebTTY fixture had no Docker confirmation to acknowledge");
+    await waitFor(() => dockerButton(copyQuestion), "offer copying after the Docker approval receipt");
+    dockerButton(copyQuestion).click();
+    await waitFor(() => copied.length === 1, "copy the approved comment");
+    dockerResizeConfirmed = false;
+    dockerButton("重新连接").click();
+    await waitFor(() => dockerResizeConfirmed && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
+    const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn);
     await fetch("/result", { method: "POST", body: JSON.stringify({
       observed, detailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed,
+      legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
     }) });
@@ -404,12 +442,21 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       <script type="module" src="/fixture.js"></script>`;
     let report!: (value: unknown) => void;
     const result = new Promise(resolve => { report = resolve; });
+    const nativeTurn = "11000000-0000-4000-8000-000000000001";
+    const approvedTurn = "22000000-0000-4000-8000-000000000002";
     let replaySocket: { send(data: string): void } | undefined;
+    let dockerConfirmation: { send(data: string): void } | undefined;
     const server = createServer((req, res) => {
       switch (req.url) {
         case "/console.css": res.writeHead(200, { "Content-Type": "text/css" }).end(consoleCss); break;
         case "/xterm.css": res.writeHead(200, { "Content-Type": "text/css" }).end(xtermCss); break;
         case "/fixture.js": res.writeHead(200, { "Content-Type": "text/javascript" }).end(script); break;
+        case "/confirm-docker-turn": {
+          if (!dockerConfirmation) { res.writeHead(409).end(); break; }
+          dockerConfirmation.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: approvedTurn }));
+          res.writeHead(204).end();
+          break;
+        }
         case "/release-replay":
         case "/release-prompt":
         case "/finish-turn":
@@ -461,6 +508,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     });
     const sockets = new WebSocketServer({ server, path: "/api/tasks/fixture/session" });
     const packets: unknown[] = [];
+    const dockerTurnPackets: unknown[] = [];
     const resizeRequests: boolean[] = [];
     const acknowledgedConnections = new Set<number>();
     const nativeGeometry: Array<{ cols: number; rows: number }> = [];
@@ -473,7 +521,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       const connection = ++connectionCount;
       resizeRequests.push(Boolean(request.url?.includes("terminalResize=1")));
       if (connection === 2) { socket.close(1011, "Session attach failed"); return; }
-      const resize = connection === 4 || connection === 5 || connection === 8;
+      const resize = connection === 4 || connection === 5 || connection >= 8;
       socket.on("message", data => {
         const packet = JSON.parse(data.toString());
         if (resize && packet.type === "resize") {
@@ -485,9 +533,21 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
             nativeGeometry.push({ cols, rows });
             socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1H${prompt} ` }));
           }
+        } else if (connection === 9 && packet.type === "select-completed-turn") {
+          dockerTurnPackets.push(packet);
+          socket.send(JSON.stringify({ type: "completed-turn", turnId: nativeTurn,
+            preview: { text: "fixture input <em>literal</em>", answer: "fixture answer" } }));
+        } else if (connection === 9 && packet.type === "confirm-completed-turn") {
+          dockerTurnPackets.push(packet);
+          dockerConfirmation = socket;
+          socket.send(JSON.stringify({ type: "data", data: "\r\nfixture confirmation requested" }));
         } else packets.push(packet);
       });
-      socket.send(JSON.stringify({ type: "ready", resize: resize && Boolean(request.url?.includes("terminalResize=1")) }));
+      socket.send(JSON.stringify({
+        type: "ready", resize: resize && Boolean(request.url?.includes("terminalResize=1")),
+        ...(connection >= 8 ? { selectCompletedTurn: true } : {}),
+        ...(connection >= 9 ? { confirmCompletedTurn: true } : {}),
+      }));
       if (connection === 3 && !request.url?.includes("terminalResize")) { replaySocket = socket; return; }
       const past = Array.from({ length: 60 }, (_, index) => `previous ${index}\r\n`).join("");
       socket.send(JSON.stringify({ type: "data", data: past + "\x1b[40;100Hfixture prompt> " }));
@@ -514,11 +574,14 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         detailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
         anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true,
+        legacyDockerHidesTurnSelection: true, dockerPreviewVisible: true, dockerWaitedForApproval: true,
+        dockerReconnectedWithoutSelection: true, copied: [`/ask approved-terminal-turn=${approvedTurn}\nfixture follow-up question`],
         reconnectToolbarVisible: true, fixedToolbarVisible: true, readyBeforeReplay: true,
         replayedCursorVisibleWithoutInput: true, answerAndCaretVisible: true, manualPositionPreserved: true, returnedToLiveFollow: true, preservesLaterInput: true, completionPreservesDraft: true, pastePreservesMovedDraft: true, prioritizesOffscreenCaret: true, followsAfterSubmission: true, replayHistoryPreserved: true,
       });
-      expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true]);
-      expect([...acknowledgedConnections]).toEqual([4, 5, 8]);
+      expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true, true, true]);
+      expect([...acknowledgedConnections]).toEqual([4, 5, 8, 9, 10]);
+      expect(dockerTurnPackets).toEqual([{ type: "select-completed-turn" }, { type: "confirm-completed-turn", turnId: nativeTurn }]);
       expect(nativeGeometry.length).toBeGreaterThan(1);
       expect(nativeGeometry.at(-1)?.cols).toBe(nativeGeometry[0]?.cols);
       expect(nativeGeometry.at(-1)!.rows).toBeLessThan(nativeGeometry[0]!.rows);

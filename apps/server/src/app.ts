@@ -481,7 +481,7 @@ export async function createServerApp({
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
   });
 
-  registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser });
+  registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser, dockerLiveQuestionWorker });
 
   registerArtifactRoutes(fastify, {
     artifacts,

@@ -209,13 +209,13 @@ async function until<T>(description: string, read: () => T | undefined | Promise
   throw new Error(`Did not observe ${description}`);
 }
 
-function attach(address: string, taskId: string, cookieValue: string) {
-  const ws = new WebSocket(`${address}/api/tasks/${taskId}/session?terminalResize=1`, "ci-agent-terminal.v2", {
+function attach(address: string, taskId: string, cookieValue: string, resize = true) {
+  const ws = new WebSocket(`${address}/api/tasks/${taskId}/session${resize ? "?terminalResize=1" : ""}`, "ci-agent-terminal.v2", {
     headers: { origin, cookie: cookieValue },
   });
   sockets.push(ws);
   let output = "";
-  const controls: Array<{ type: string; resize?: boolean; cols?: number; rows?: number; selectCompletedTurn?: boolean; turnId?: string | null;
+  const controls: Array<{ type: string; resize?: boolean; cols?: number; rows?: number; selectCompletedTurn?: boolean; confirmCompletedTurn?: boolean; turnId?: string | null;
     preview?: { text: string; answer: string }; approvalId?: string | null }> = [];
   const closed = once(ws, "close");
   ws.on("message", data => {
@@ -357,6 +357,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     };
     const ready = await until("normal owned Docker terminal readiness", () => terminal.control("ready"));
     assert.equal(ready.selectCompletedTurn, undefined, "Docker does not offer the public reply action until its Worker is wired");
+    assert.equal(ready.confirmCompletedTurn, undefined);
     assert.deepEqual(await select(), { type: "completed-turn", turnId: null });
     assert.equal((await attach(address, task.id, other).closed)[0], 4403);
     const key = nativeCredentialKey("codex", credentialId);
@@ -508,6 +509,24 @@ async function verifyDurableOwnerTurn(): Promise<void> {
       processTask: id => otherWorker.processTask(id) });
     let stopOwnerRecovery: (() => Promise<void>) | undefined;
     try {
+      const ownerApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,
+        sessions: durableSessions, userAuth: activeUserAuth, gitlabClient: bot,
+        queue: activeQueue, dockerLiveQuestionWorker: true }, { seedCredentials: false });
+      ownerApp.log.level = "silent";
+      try {
+        const ownerAddress = (await ownerApp.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+        const capable = attach(ownerAddress, task.id, owner, false);
+        try {
+          const ready = await until("Docker owner sees confirmation after the public Worker is wired", () => capable.control("ready"));
+          assert.equal(ready.selectCompletedTurn, true);
+          assert.equal(ready.confirmCompletedTurn, true);
+        } finally {
+          capable.ws.close();
+          await capable.closed;
+        }
+      } finally {
+        await ownerApp.close();
+      }
       const first = await deliver(702, noteBody, "owner", activeApp);
       assert.equal(first.status, "queued");
       assert.equal(typeof first.taskId, "string");

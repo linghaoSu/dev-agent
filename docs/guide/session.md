@@ -73,6 +73,8 @@ While task detail follows the cursor in a fixed-size terminal, it keeps more rec
 
 The task detail terminal requests size synchronization for signed-in Docker sessions. Images that include the Runner PTY helper confirm the new size before input resumes. Older images keep a fixed-size terminal, and the standalone terminal link also uses a fixed size.
 
+When your signed-in Docker Codex terminal offers **选取轮次用于 MR /ask**, finish the turn and select it before starting another one. Review the input and answer shown in the preview, type your question, and choose **确认公开使用轮次** to approve using that turn in an MR reply. When **复制 MR 评论** appears, copy the command and paste it into a comment on the same MR. Keep the session open while the bot prepares its reply. If you reconnect before copying, select and confirm the turn again.
+
 ## Console sessions on AX deployments
 
 Available when GitLab OAuth is enabled and the deployment sets `RUNNER_BACKEND=ax` or an AX rollout list (`RUNNER_AX_PROJECTS`); on any other deployment both endpoints below always return 503 with reason `oauth_ax_required`. Under the rollout only a task that ran on AX can get such a session; a task that ran on Docker returns 409 `task_not_resumable`.

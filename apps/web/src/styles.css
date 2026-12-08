@@ -3523,6 +3523,23 @@ a.actor-badge:hover .actor-name {
   background: var(--accent-strong);
 }
 
+.terminal-turn-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 12px;
+  padding: 10px 16px;
+  color: #d8dee8;
+  border-top: 1px solid var(--tty-line);
+}
+
+.terminal-turn-preview pre {
+  max-height: 9rem;
+  margin: 4px 0 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .terminal-frame {
   min-height: 260px;
   min-width: 0;
