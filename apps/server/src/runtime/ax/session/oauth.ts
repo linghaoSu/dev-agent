@@ -19,6 +19,7 @@ import type { AuthenticatedGitLabUser } from "../../../http/gitlab-user-auth.ts"
 import type { InteractiveSessionLaunch, InteractiveSessionRuntime } from "../../../ports/interactive-session-runtime.ts";
 import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "../../../actor-identity.ts";
 import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./workspace.ts";
+import { retireAxBorrowedSessionGuest } from "./borrowed-retirement.ts";
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup, axSessionGitFingerprints, recordAxSessionGitFingerprint,
   completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime.ts";
@@ -413,7 +414,6 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         if (!row) continue;
         const claim = { ...identity, runOwner: row.runOwner };
         checkpoint = readAxSessionCheckpoint(row.checkpointJson);
-        if (checkpoint.borrowedWorkspace) throw new Error("AX Session borrowed Workspace requires strict retirement");
         const renewals = new Set<Promise<boolean>>();
         const heartbeat = setInterval(() => {
           const renewal = renewAxSessionRuntime(db, claim).catch(() => false);
@@ -424,6 +424,11 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         try {
           const task = await store.getTask(identity.taskId);
           if (!task || task.agent !== saved.session.agent) throw new Error("AX Session business task or agent identity changed");
+          if (checkpoint.borrowedWorkspace) {
+            await this.cleanupBorrowedWorkspacePreparation(claim);
+            cleaned++;
+            continue;
+          }
           const observeStrictStop = closed && checkpoint.execution.executionId === agentId && checkpoint.phase !== "prepared";
           // Guest routing attempts to resume the Actor even for resize, result and request reads.
           // Observe the exact agent sandbox before any of those recovery paths can run.
@@ -653,10 +658,47 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     await saveAxHistoryArchive(db, { binding, history, runOwner: claim.runOwner, key });
   }
 
+  private async cleanupBorrowedWorkspacePreparation(claim: Parameters<typeof ownedClosedAxSessionRuntime>[1]) {
+    const { db, client, delivery } = this.deps;
+    let checkpoint = readAxSessionCheckpoint((await ownedClosedAxSessionRuntime(db, claim)).checkpointJson);
+    const borrowed = checkpoint.borrowedWorkspace;
+    if (!borrowed || checkpoint.execution.executionId !== axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "workspace") ||
+        !["prepared", "exited"].includes(checkpoint.phase)) {
+      throw new Error("AX Session borrowed Workspace requires confirmed paired execution cleanup");
+    }
+    if (await db.axCredentialReservation.count({ where: { backend: "ax", taskId: claim.taskId,
+        attemptId: { in: [checkpoint.execution.executionId, axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent")] } } })) {
+      throw new Error("AX Session borrowed Workspace still holds a reservation");
+    }
+    const assertOwned = async () => {
+      const current = readAxSessionCheckpoint((await ownedClosedAxSessionRuntime(db, claim)).checkpointJson);
+      if (!isDeepStrictEqual(current, checkpoint)) throw new Error("AX Session borrowed Workspace checkpoint changed");
+    };
+    const save = async (next: NonNullable<AxSessionCheckpoint["borrowedWorkspace"]>) => {
+      await assertOwned();
+      checkpoint = readAxSessionCheckpoint((await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+        ...checkpoint, borrowedWorkspace: next, revision: checkpoint.revision + 1,
+      } })).checkpointJson);
+    };
+    const task = checkpoint.execution.task;
+    if (borrowed.actorUid && checkpoint.sandboxTaskGeneration) {
+      await retireAxBorrowedSessionGuest({ task, template: borrowed.template, actorUid: borrowed.actorUid,
+        generation: checkpoint.sandboxTaskGeneration, retirement: borrowed.retirement, client, assertOwned,
+        save: retirement => save({ ...borrowed, retirement }),
+      });
+    } else if (!borrowed.neverCreated) {
+      if (borrowed.createIntent || await client.getTask(task)) throw new Error("AX Session borrowed Workspace creation is unconfirmed");
+      await save({ ...borrowed, neverCreated: true });
+    }
+    await delivery.revoke({ taskId: claim.taskId, sessionId: claim.sessionId });
+    if (checkpoint.phase === "prepared") await completeAxUnstartedSessionCleanup(db, { ...claim, checkpoint });
+    else await completeAxSessionCleanup(db, { ...claim, checkpoint });
+  }
+
   private async cleanupPreparedWorkspace(claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string }) {
     const { db, client } = this.deps;
     let checkpoint = readAxSessionCheckpoint((await ownedClosedAxSessionRuntime(db, claim)).checkpointJson);
-    if (checkpoint.borrowedWorkspace) throw new Error("AX Session borrowed Workspace requires strict retirement");
+    if (checkpoint.borrowedWorkspace) return this.cleanupBorrowedWorkspacePreparation(claim);
     if (!isPreparedAxSessionWorkspace(checkpoint, claim)) throw new Error("AX Session workspace launch is unconfirmed");
     const ref = checkpoint.execution.task;
     const reservations = await db.axCredentialReservation.count({ where: {

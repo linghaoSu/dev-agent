@@ -4,6 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
 import { validateAxWorkerOptIn, isNonZeroAxUuid, validateAxTaskRef, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { assertRunnerExecutionCheckpoint, sessionExpiryAudit, type CheckpointRunnerExecutionInput } from "../../../store.ts";
+import type { AxBorrowedRetirement } from "./borrowed-retirement.ts";
 import type { AxSessionNativeObservation } from "./types.ts";
 import { MAX_AX_SESSION_GIT_FINGERPRINTS, readAxGitFingerprints, type AxGitFingerprint } from "./git-redaction.ts";
 import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "./terminal-state.ts";
@@ -52,7 +53,8 @@ export type AxSessionCheckpoint = RunnerExecutionCheckpoint & {
   /** The AX Control generation returned when this Session first started its Workspace. */
   sandboxTaskGeneration?: AxSandboxTaskGeneration;
   /** Approved source template and the exact native Actor acknowledged for this Session Workspace. */
-  borrowedWorkspace?: { template: AxTaskRef & { uid: string }; actorUid?: string };
+  borrowedWorkspace?: { template: AxTaskRef & { uid: string }; createIntent?: true; actorUid?: string;
+    neverCreated?: true; retirement?: AxBorrowedRetirement };
   /** Immutable native birth, plus a one-shot resize intent. Unknown work fences input. */
   terminalPty?: AxSessionTerminalState;
   cleanupRecovery?: AxSessionCleanupRecovery;
@@ -308,7 +310,8 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
       previous.sourceReadPending && !previous.sourceCleanupHash &&
       !input.checkpoint.sourceReadPending && isPreparedAxSessionWorkspace({ ...previous, sourceReadPending: undefined }, input) &&
       isPreparedAxSessionWorkspace(input.checkpoint, input) && !previous.sandboxTaskGeneration &&
-      !input.checkpoint.sandboxTaskGeneration && !input.checkpoint.borrowedWorkspace?.actorUid;
+      !input.checkpoint.sandboxTaskGeneration &&
+      isDeepStrictEqual(input.checkpoint.borrowedWorkspace, { template: input.checkpoint.borrowedWorkspace.template });
     const { requestHash, requestPath } = input.checkpoint.execution;
     const uploadRoot = `${previous.execution.directory}/inputs/`;
     if (pendingWorkspaceSeal && (!requestPath.startsWith(uploadRoot) ||
@@ -318,12 +321,9 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
     const precedingExecution = pendingWorkspaceSeal
       ? { ...previous.execution, requestHash, requestPath } : previous.execution;
     assertRunnerExecutionCheckpoint({ ...previous, execution: precedingExecution }, input.checkpoint);
-    const borrowed = input.checkpoint.borrowedWorkspace;
-    if (!isDeepStrictEqual(previous.borrowedWorkspace, borrowed)) {
-      const bindsActor = previous.borrowedWorkspace && !previous.borrowedWorkspace.actorUid && borrowed?.actorUid &&
-        isDeepStrictEqual(previous.borrowedWorkspace.template, borrowed.template) && isPreparedAxSessionWorkspace(previous, input) &&
-        !previous.sandboxTaskGeneration && input.checkpoint.sandboxTaskGeneration;
-      if (!pendingWorkspaceSeal && !bindsActor) throw new Error("AX Session borrowed Workspace binding cannot be replaced");
+    if (!pendingWorkspaceSeal && !isDeepStrictEqual(previous.borrowedWorkspace, input.checkpoint.borrowedWorkspace)) {
+      const open = session.status === "OPEN" && session.expiresAt > await databaseNow(tx);
+      assertBorrowedWorkspaceTransition(previous, input.checkpoint, open && isPreparedAxSessionWorkspace(previous, input), open);
     }
     if (previous.workspaceDeleteIntent && !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision }, previous)) {
       throw new Error("AX Session workspace deletion intent cannot be replaced");
@@ -494,9 +494,12 @@ async function finishSessionCleanup(db: PrismaClient, input: SessionClaim & { ch
     const safePrepared = unstarted && saved.phase === "prepared" &&
       ((saved.sourceReadPending && !saved.sourceCleanupHash) ||
         saved.execution.executionId === axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent") ||
-        (session.status === "CLOSED" && saved.workspaceDeleteIntent && isPreparedAxSessionWorkspace(saved, input))) &&
+        (session.status === "CLOSED" && (saved.workspaceDeleteIntent || borrowedWorkspaceRetired(saved)) &&
+          isPreparedAxSessionWorkspace(saved, input))) &&
       (session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx));
-    if (saved.borrowedWorkspace) throw new Error("AX Session borrowed Workspace requires strict retirement");
+    if (saved.borrowedWorkspace && !borrowedWorkspaceRetired(saved)) {
+      throw new Error("AX Session borrowed Workspace requires strict retirement");
+    }
     if (!(safePrepared || (!unstarted && axSessionStoppedForCleanup(saved))) || !isDeepStrictEqual(saved, input.checkpoint)) {
       throw new Error("AX Session cleanup requires its exact confirmed exit checkpoint");
     }
@@ -511,6 +514,33 @@ async function finishSessionCleanup(db: PrismaClient, input: SessionClaim & { ch
     } });
     await tx.axSessionRuntime.delete({ where: { sessionId: input.sessionId } });
   });
+}
+
+function assertBorrowedWorkspaceTransition(previous: AxSessionCheckpoint, next: AxSessionCheckpoint, canProvision: boolean, open: boolean) {
+  const before = previous.borrowedWorkspace;
+  const after = next.borrowedWorkspace;
+  if (before && after && isDeepStrictEqual(before.template, after.template)) {
+    if (canProvision && isDeepStrictEqual(before, { template: before.template }) &&
+        isDeepStrictEqual(after, { ...before, createIntent: true })) return;
+    if (canProvision && isDeepStrictEqual(before, { template: before.template, createIntent: true }) && after.actorUid &&
+        Boolean(next.sandboxTaskGeneration) && isDeepStrictEqual(after, { ...before, actorUid: after.actorUid })) return;
+    if (!open && (previous.phase === "prepared" || previous.phase === "exited") &&
+        isDeepStrictEqual({ ...previous, borrowedWorkspace: after, revision: next.revision }, next)) {
+      if (isDeepStrictEqual(before, { template: before.template }) && isDeepStrictEqual(after, { ...before, neverCreated: true })) return;
+      if (before.actorUid && after.retirement && isDeepStrictEqual(after, { ...before, retirement: after.retirement })) {
+        const phase = before.retirement?.phase;
+        if (!phase && after.retirement.phase === "dispatched") return;
+        if (isDeepStrictEqual(before.retirement?.identity, after.retirement.identity) &&
+            ((phase === "dispatched" && after.retirement.phase === "stopped") ||
+             (phase === "stopped" && after.retirement.phase === "retired"))) return;
+      }
+    }
+  }
+  throw new Error("AX Session borrowed Workspace binding or stop receipt cannot be replaced");
+}
+
+function borrowedWorkspaceRetired(checkpoint: AxSessionCheckpoint): boolean {
+  return checkpoint.borrowedWorkspace?.neverCreated === true || checkpoint.borrowedWorkspace?.retirement?.phase === "retired";
 }
 
 export function confirmedAxSessionTerminalSize(checkpoint: AxSessionCheckpoint): { cols: number; rows: number } | undefined {
@@ -537,8 +567,17 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
     validateAxTaskRef(borrowed.template);
     if (checkpoint.sourceReadPending || borrowed.template.atespace !== checkpoint.execution.task.atespace ||
         !isNonZeroAxUuid(borrowed.template.uid) || (borrowed.actorUid !== undefined && !isNonZeroAxUuid(borrowed.actorUid)) ||
-        Boolean(borrowed.actorUid) !== Boolean(checkpoint.sandboxTaskGeneration)) {
+        Boolean(borrowed.actorUid) !== Boolean(checkpoint.sandboxTaskGeneration) || (borrowed.actorUid && !borrowed.createIntent) ||
+        (borrowed.createIntent !== undefined && borrowed.createIntent !== true) ||
+        (borrowed.neverCreated !== undefined && (borrowed.neverCreated !== true || borrowed.createIntent)) ||
+        checkpoint.workspaceDeleteIntent) {
       throw new Error("Invalid AX Session borrowed Workspace binding");
+    }
+    const retirement = borrowed.retirement;
+    if (retirement && (!["dispatched", "stopped", "retired"].includes(retirement.phase) || !borrowed.actorUid ||
+        retirement.identity?.actorUid !== borrowed.actorUid || retirement.identity?.actorTemplateUid !== borrowed.template.uid ||
+        ![retirement.identity.operationId, retirement.identity.workerUid, retirement.identity.workerPodUid].every(isNonZeroAxUuid))) {
+      throw new Error("Invalid AX Session borrowed Workspace stop receipt");
     }
   }
   const staged = checkpoint.stagedSourceHistory;
