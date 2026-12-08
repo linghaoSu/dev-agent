@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { lstat } from "node:fs/promises";
 import { createTaskRedactor } from "@ci-agent/shared";
+import type { DockerCodexAccessSnapshot } from "./agent-runner.ts";
 import { codexEvidenceAnswer } from "./agents/codex.ts";
 import { buildCodexEvidenceCommand } from "./commands.ts";
 
@@ -42,12 +43,18 @@ type EvidenceDockerRuntime = {
   /** Trusted image ID from the server composition. */
   image: string;
   dockerHost?: "unix:///var/run/docker.sock";
-  authorizeResponses(identity: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal):
-    Promise<DockerPrivateResponsesGrant | null>;
 } & (
-  | { network: string; responsesBaseUrl: string; stateless?: never }
-  | { stateless: { socketPath: string; model: string } }
+  | { nativeOAuth: {
+      socketPath: string;
+      authorize(identity: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal):
+        Promise<(DockerCodexAccessSnapshot & { revoke(): Promise<void> }) | null>;
+    }; stateless?: never; authorizeResponses?: never }
+  | ({ nativeOAuth?: never; authorizeResponses(identity: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal):
+        Promise<DockerPrivateResponsesGrant | null> } & (
+      { network: string; responsesBaseUrl: string; stateless?: never } | { stateless: { socketPath: string; model: string } }))
 );
+
+type ExecutionGrant = { prefix?: string; secrets: readonly string[]; revoke(): Promise<void> };
 
 interface DockerPrivateResponsesGrant {
   /** Short-lived relay bearer, never an upstream or normal task credential. */
@@ -170,7 +177,19 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   signal?.throwIfAborted();
   let transportArgs: string[];
   let executionArgs: string[];
-  if (runtime.stateless) {
+  if (runtime.nativeOAuth) {
+    const { socketPath } = runtime.nativeOAuth;
+    if (!runtime.dockerHost || !/^\/[A-Za-z0-9_./-]+$/.test(socketPath) || !await lstat(socketPath).then(info => info.isSocket(), () => false)) {
+      throw new Error("Invalid native Docker evidence socket");
+    }
+    transportArgs = ["--network", "none", "--mount", `type=bind,source=${socketPath},target=/run/ci-agent-codex-oauth.sock,readonly`];
+    const [cli, ...args] = buildCodexEvidenceCommand({ executable: "/usr/local/bin/codex", workspace });
+    executionArgs = ["/bin/sh", "-c", ["set -eu", 'umask 077; mkdir -p "$CODEX_HOME" /tmp/evidence',
+      'IFS= read -r auth', 'printf "%s\\n" "$auth" > "$CODEX_HOME/auth.json"', "unset auth", 'exec "$@"'].join("\n"),
+      "native-evidence", "/usr/local/bin/node", "/opt/ci-agent/codex-responses-loopback.mjs", "--oauth-connect", cli!,
+      "-c", "cli_auth_credentials_store=file", "-c", "tools.update_plan.enabled=false", "-c", "features.code_mode=false",
+      "-c", "include_environment_context=false", ...args];
+  } else if (runtime.stateless) {
     const { socketPath, model } = runtime.stateless;
     if (!/^\/[A-Za-z0-9_./-]+$/.test(socketPath) || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model) ||
         !await lstat(socketPath).then(info => info.isSocket(), () => false)) {
@@ -207,12 +226,12 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   let containerId: string | undefined;
   let claimedIdentity: DockerPrivateEvidenceIdentity | undefined;
   let answer: string | undefined;
-  const authorization: { grant?: DockerPrivateResponsesGrant } = {};
+  const authorization: { grant?: ExecutionGrant } = {};
   let grantUnconfirmed = false;
   try {
     const id = await runDocker([
       "create", "--name", name, "--interactive", "--pull", "never", ...transportArgs,
-      ...(runtime.stateless && runtime.dockerHost ? ["--label", `${privateAttemptLabel}=${input.attemptId}`] : []),
+      ...((runtime.nativeOAuth || runtime.stateless) && runtime.dockerHost ? ["--label", `${privateAttemptLabel}=${input.attemptId}`] : []),
       "--user", "65534:65534", "--read-only", "--cap-drop", "ALL",
       "--security-opt", "no-new-privileges", "--log-driver", "none",
       "--pids-limit", "128", "--memory", "768m", "--cpus", "1",
@@ -239,7 +258,16 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     claimedIdentity = identity;
     grantUnconfirmed = true;
     await withControlDeadline(signal, async bounded => {
-      const issued = await runtime.authorizeResponses(identity, bounded);
+      let issued: ExecutionGrant | undefined;
+      if (runtime.nativeOAuth) {
+        const snapshot = await runtime.nativeOAuth.authorize(identity, bounded);
+        if (snapshot) issued = { prefix: snapshot.authJson && !/[\r\n]/.test(snapshot.authJson) && Buffer.byteLength(snapshot.authJson) <= 64 * 1024
+          ? snapshot.authJson : undefined, secrets: snapshot.secrets, revoke: () => snapshot.revoke() };
+      } else {
+        const relay = await runtime.authorizeResponses(identity, bounded);
+        if (relay) issued = { prefix: /^[!-~]{1,4096}$/.test(relay.bearer) ? relay.bearer : undefined,
+          secrets: [relay.bearer], revoke: () => relay.revoke() };
+      }
       if (bounded.aborted) {
         // The relay may finish issuing after cancellation. Never pass its bearer
         // to Docker, even if revocation itself cannot be confirmed.
@@ -253,17 +281,17 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     grantUnconfirmed = false;
     signal?.throwIfAborted();
     const grant = authorization.grant;
-    if (!grant || !/^[!-~]{1,4096}$/.test(grant.bearer)) {
+    if (!grant?.prefix) {
       throw new Error("Private Docker evidence authorization was refused");
     }
     const stdout = await runDocker(["start", "--attach", "--interactive", id], {
-      stage: "evidence execution", signal, timeout: input.timeoutMs, stdin: `${grant.bearer}\n${input.prompt}`,
+      stage: "evidence execution", signal, timeout: input.timeoutMs, stdin: `${grant.prefix}\n${input.prompt}`,
     });
     const status = await runDocker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
       { stage: "exit inspection", signal });
     if (status !== `${id} exited 0`) throw new Error("Private Docker evidence lacks a successful exit");
     const output = runtime.stateless ? stdout : codexEvidenceAnswer(stdout);
-    const safe = output && createTaskRedactor({ secrets: [grant.bearer] }).redact(output).trim();
+    const safe = output && createTaskRedactor({ secrets: grant.secrets }).redact(output).trim();
     if (!safe || safe.length > 24_000) throw new Error("Private Docker evidence has no bounded answer");
     answer = safe;
   } catch (error) {

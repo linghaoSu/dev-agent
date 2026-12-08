@@ -16,6 +16,7 @@ import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
+import { captureDockerCodexAccess } from "./runtime/docker/native-reply-auth.ts";
 import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
 import type { SessionGitCredentialGrant } from "./git-credential-grant.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
@@ -2062,7 +2063,8 @@ export class SessionManager {
         dockerNetwork: this.config.runnerDockerNetwork,
       }, providerInjection, task.mergeRequest && task.agent === "codex" && this.ownDockerSessionCredential &&
         credential.injection?.method === "oauth" && credential.injection.hostDir && providerLaunch.resolved.provider === "default" &&
-        !this.config.serverEgressProxy ? { credentialId: credential.injection.credentialId, gitlabUserId: user.id } : undefined);
+        !this.config.serverEgressProxy ? { credentialId: credential.injection.credentialId, gitlabUserId: user.id,
+          serverDir: credential.injection.serverDir } : undefined);
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
       this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
       await this.confirmDockerExecutable(task.id, session, process, signal);
@@ -2110,7 +2112,7 @@ export class SessionManager {
   private async startDockerInteractive(
     options: InteractiveSessionOptions & { workspaceContainerPath: string },
     injection: Pick<ProviderInjection, "codexConfigOverrides" | "extraArgs">,
-    peerOwner?: { credentialId: string; gitlabUserId: number },
+    peerOwner?: { credentialId: string; gitlabUserId: number; serverDir?: string },
   ): Promise<InteractiveProcessHandle> {
     const command = buildRunnerCommand({
       agent: options.agent, mode: "interactive", workspace: options.workspaceContainerPath,
@@ -2126,8 +2128,10 @@ export class SessionManager {
       ? await this.store.getCredential(peerOwner.credentialId).catch(() => undefined) : undefined;
     const ownedNativeCodexPeer = credential && !credential.disabledReason && credential.agent === "codex" &&
       credential.method === "oauth" && credential.ownerGitlabUserId === peerOwner?.gitlabUserId;
+    const serverDir = peerOwner?.serverDir;
     return this.runner.startInteractive({ ...launch, runnerImage: image.imageId, nativeTerminal: true,
-      ...(ownedNativeCodexPeer ? { ownedNativeCodexPeer: true as const } : {}) });
+      ...(ownedNativeCodexPeer ? { ownedNativeCodexPeer: true as const,
+        ...(serverDir ? { captureDockerCodexAccess: () => captureDockerCodexAccess(serverDir) } : {}) } : {}) });
   }
 
   private async confirmDockerExecutable(taskId: string, opening: SessionOpening, process: InteractiveProcessHandle, signal?: AbortSignal): Promise<void> {
