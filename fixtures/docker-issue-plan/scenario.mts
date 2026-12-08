@@ -647,8 +647,8 @@ async function command(note: string, id: number, status: TaskStatus) {
   let lastFrameStatus: number | undefined;
   let recordedCopilotContainer = false;
   const issueImplementation = note === "/plan approve";
-  const expectsWorkspaceObservation = note.includes(ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker);
-  const expectOrdinaryIssueReport = observeIssuePlanWorkspace && issueImplementation;
+  const expectOrdinaryIssueReport = (observeIssuePlanWorkspace && issueImplementation) ||
+    note.includes(ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker);
   const expectPreview = dockerPreview && issueImplementation;
   const expectAxPreview = Boolean(ax && playwright && issueImplementation);
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
@@ -730,6 +730,7 @@ async function command(note: string, id: number, status: TaskStatus) {
       }
       const progress = JSON.stringify({ status: task.status, route: savedRunnerRoute(task) ?? "absent",
         workerPhase: task.workerPhase ?? null, claimPresent: Boolean(task.runOwner), deliveryEntered: deliveredTaskId === taskId,
+        ...(expectOrdinaryIssueReport ? { reportStatus: task.reportStatus ?? null } : {}),
         actorCheckpoint: task.runnerExecution?.backend === "ax" ? task.runnerExecution.phase : "absent" });
       if (progress !== previousProgress) {
         console.log(`ax-issue-plan step=${step} progress ${progress}`);
@@ -915,8 +916,11 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status === status) {
-      if ((status === "CANCELLED" || (modelRelay && issueImplementation) || expectsWorkspaceObservation || expectOrdinaryIssueReport) &&
-          !finishedTasks.has(taskId)) {
+      // An earlier delivery can return while the replacement still has to report this task.
+      const reportPending = expectOrdinaryIssueReport && hasRecoverableReportState(task.reportStatus);
+      if (expectOrdinaryIssueReport && !reportPending) assert.equal(task.reportStatus, "REPORTED");
+      if (reportPending || ((status === "CANCELLED" || (modelRelay && issueImplementation) || expectOrdinaryIssueReport) &&
+          !finishedTasks.has(taskId))) {
         await sleep(250);
         continue;
       }
