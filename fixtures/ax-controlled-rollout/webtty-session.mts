@@ -478,6 +478,10 @@ export async function verifyHostedWebtty(input: {
     await assert.rejects(observeOwnedAxSessionWorkspaceTemplate({ ...proof, owner: { ...proof.owner, gitlabUserId: 2 } }));
     const native = await backend.worker.client.getTask(before.execution.task);
     assert(native?.status?.id);
+    assert.equal(await observeOwnedAxSessionWorkspaceTemplate({ ...proof, client: {
+      getTask: async () => ({ ...native, status: { ...native.status, id: "same-name-replacement" } }),
+      observeGeneratedWorkspaceTemplate: async () => { throw new Error("A replacement Workspace reached Control projection"); },
+    } }), undefined);
     assert.equal(await backend.worker.client.observeGeneratedWorkspaceTemplate({
       ...native, metadata: { ...native.metadata, creationTimestamp: { seconds: "1", nanos: 0 } },
     }), undefined);

@@ -7,7 +7,7 @@ import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { uploadAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import { runAxExecution } from "../execution/checkpoint.ts";
 import { initializeAxWorkspaceExecution, planAxSessionWorkspace, readAxPreparedWorkspace, type AxWorkspaceInput } from "../workspace/ax-workspace.ts";
-import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime,
+import { axSandboxTaskGeneration, axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime,
   assertAxSessionSandbox, lockOwnedAxSessionRuntime, ownedAxSessionRuntime, readAxSessionCheckpoint,
   renewAxSessionRuntime, resolveAxSessionSandboxImage, setAxSessionWorkspace } from "./runtime.ts";
 import type { TaskQueueStore } from "../../../store.ts";
@@ -27,12 +27,14 @@ export async function observeOwnedAxSessionWorkspaceTemplate(input: {
   signal?.throwIfAborted();
   const current = async () => readAxSessionCheckpoint((await ownedAxSessionRuntime(db, owner, true)).checkpointJson);
   const saved = await current();
-  if (!saved.sandboxImage || saved.execution.task.name !== axSessionSandboxName(owner.sessionId, owner.gitlabUserId)) return;
+  if (!saved.sandboxImage || !saved.sandboxTaskGeneration || saved.execution.task.name !== axSessionSandboxName(owner.sessionId, owner.gitlabUserId)) return;
   const task = await client.getTask(saved.execution.task, signal);
+  if (!isDeepStrictEqual(axSandboxTaskGeneration(task), saved.sandboxTaskGeneration)) return;
   assertAxSessionSandbox(task, saved, { image: saved.sandboxImage });
   const template = await client.observeGeneratedWorkspaceTemplate(task!, signal);
   const latest = await current();
-  if (!isDeepStrictEqual(latest.execution, saved.execution)) return;
+  if (!isDeepStrictEqual(latest.execution, saved.execution) ||
+      !isDeepStrictEqual(latest.sandboxTaskGeneration, saved.sandboxTaskGeneration)) return;
   signal?.throwIfAborted();
   return template;
 }
@@ -134,13 +136,20 @@ export async function prepareAxSessionWorkspace(input: {
       return native!;
     });
     await assertOwner();
-    await measure("native_ready", async () => {
+    const ready = await measure("native_ready", async () => {
       if (native.status?.phase === "Suspended") await input.client.resumeTask(ref, { timeoutMs: input.timeoutMs, signal });
       const ready = await input.client.waitForReady(ref, { timeoutMs: input.timeoutMs, signal });
       assertAxSessionSandbox(ready, state, input);
+      return ready;
     });
     await assertOwner();
     if (upload) {
+      const generation = axSandboxTaskGeneration(ready);
+      if (!state.sandboxTaskGeneration && generation && isDeepStrictEqual(generation, axSandboxTaskGeneration(native))) {
+        state = readAxSessionCheckpoint((await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: {
+          ...state, revision: state.revision + 1, sandboxTaskGeneration: generation,
+        } })).checkpointJson);
+      }
       // Guest WriteFile may create broad parent directories. Initialize and
       // check them before sending credentials, while the durable Session claim
       // already exists. Unknown initialization retains prepared, never replays.
