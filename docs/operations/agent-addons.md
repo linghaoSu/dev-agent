@@ -57,6 +57,12 @@ in disposable GitHub Actions runners and check the CLI version with networking
 disabled. It uses the selected published Nightly, with no package upload or
 deployment receipt.
 
+When authorized to run the original Cursor CLI, select `verify-cursor` to build
+the full add-on on the same bases. The offline check verifies the pinned Cursor
+version, the CLI options used for reviews, and the inherited Git and ripgrep
+executables. Run a separate authenticated task to verify a model response and
+tool use.
+
 In Dev Agent, maintainers can manually run **Operator Claude add-on** from
 `main` with the full release tag. It publishes both variants to the separate
 public GHCR add-on package. Once both digests are verified, the workflow attaches
