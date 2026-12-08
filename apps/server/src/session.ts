@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -19,6 +19,7 @@ import type { createDockerSessionCredentialOwner } from "./runtime/docker/creden
 import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
 import type { SessionGitCredentialGrant } from "./git-credential-grant.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
+import { dockerLiveTurnDigest } from "./review-question/public-task.ts";
 import { credentialDeniedNote } from "./credential-attribution.ts";
 import {
   axRolloutCredentialWarning,
@@ -1738,6 +1739,7 @@ export class SessionManager {
     process.on("data", onData);
     let inputClosed = false;
     let selectingTurn = false;
+    let dockerSelection: { turnId: string; digest: string; approvalId: string } | undefined;
     let resizeSequence = 0, resizing = false;
     const closeExpiredSocket = () => {
       if (inputClosed) return;
@@ -1757,26 +1759,45 @@ export class SessionManager {
       // Control frames are opt-in text only. v1 binary terminal bytes remain
       // byte-exact; a pasted JSON string in a legacy stream is still input.
       if ((resize || canSelectCompletedTurn) && !isBinary) {
-        let packet: { type?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown } | undefined;
+        let packet: { type?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown; turnId?: unknown } | undefined;
         try { packet = JSON.parse(data.toString()); } catch { /* v1 text input stays input */ }
-        if (packet?.type === "select-completed-turn" && canSelectCompletedTurn && selectionAuthorization && readCompletedTurn &&
-            Object.keys(packet).length === 1) {
+        const selectTurn = packet?.type === "select-completed-turn" && Object.keys(packet).length === 1;
+        const confirmTurn = dockerAuthorization && packet?.type === "confirm-completed-turn" &&
+          typeof packet.turnId === "string" && Object.keys(packet).length === 2 ? packet.turnId : undefined;
+        if ((selectTurn || confirmTurn !== undefined) && canSelectCompletedTurn && selectionAuthorization && readCompletedTurn) {
           if (selectingTurn) return;
+          const before = dockerSelection;
+          if (confirmTurn !== undefined && before?.turnId !== confirmTurn) {
+            socket.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: null }));
+            return;
+          }
           selectingTurn = true;
           void (async () => {
             try {
               await assertGeometrySession();
               const { gitlabUserId, projectId } = selectionAuthorization;
               const allowed = await this.authorizationValidator?.(gitlabUserId, projectId);
-              const turn = allowed ? await readCompletedTurn() : undefined;
+              const turn = allowed ? await (confirmTurn === undefined ? readCompletedTurn() : readDockerCompletedTurn(confirmTurn)) : undefined;
               const stillAllowed = !dockerAuthorization || !turn || await this.authorizationValidator?.(gitlabUserId, projectId);
               const current = await assertGeometrySession();
               if (dockerAuthorization && (current.gitlabUserId !== gitlabUserId || this.authorizations.get(taskId) !== dockerAuthorization)) return;
               const selected = stillAllowed && turn && (turn.backend !== "docker" || turn.isCurrent()) ? turn : undefined;
-              const preview = selected?.backend === "docker" ? {
-                text: redactor?.redact(selected.preview.text) ?? selected.preview.text,
-                answer: redactor?.redact(selected.preview.answer) ?? selected.preview.answer,
+              const owned = selected?.backend === "docker" ? selected : undefined;
+              const preview = owned ? {
+                text: redactor?.redact(owned.preview.text) ?? owned.preview.text,
+                answer: redactor?.redact(owned.preview.answer) ?? owned.preview.answer,
               } : undefined;
+              const digest = owned && preview && dockerLiveTurnDigest(owned, preview);
+              if (confirmTurn !== undefined) {
+                const approvalId = before && digest === before.digest && owned?.turnId === before.turnId &&
+                  await owned.confirm?.(before.approvalId, before.digest) ? before.approvalId : null;
+                const authorized = approvalId && await this.authorizationValidator?.(gitlabUserId, projectId);
+                await assertGeometrySession();
+                socket.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: authorized && owned?.isCurrent() ? approvalId : null }));
+                return;
+              }
+              dockerSelection = owned?.confirm && digest ? { turnId: owned.turnId, digest,
+                approvalId: before && before.digest === digest ? before.approvalId : randomUUID() } : undefined;
               socket.send(JSON.stringify({ type: "completed-turn", turnId: selected?.turnId ?? null, ...(preview ? { preview } : {}) }));
             } catch { /* The attachment lost authority while selecting the turn. */ }
             finally { selectingTurn = false; }

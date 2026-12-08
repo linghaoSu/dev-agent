@@ -105,6 +105,11 @@ export interface DockerNativeCodexTurn {
 }
 
 /** Interactive IO contract shared by local and remote process transports. */
+export interface OwnedDockerTurnConfirmation extends DockerNativeCodexTurn {
+  approvalId: string;
+  digest: string;
+}
+
 export interface InteractiveProcessHandle extends EventEmitter {
   /** Pull-based transports resume output for this same process from the last observed offset.
    * Install data, redaction and close handlers first. An active observer is reused.
@@ -125,7 +130,11 @@ export interface InteractiveProcessHandle extends EventEmitter {
   write(input: string | Buffer, options?: { kind: "wheel" }): void;
   terminate(): Promise<void>;
   confirmCredentialStopped?(): Promise<void>;
-  readOwnedDockerCodexTurn?(turnId?: string): Promise<(DockerNativeCodexTurn & { preview: CodexCompletedTurn; isCurrent(): boolean }) | undefined>;
+  readOwnedDockerCodexTurn?(turnId?: string): Promise<(DockerNativeCodexTurn & {
+    preview: CodexCompletedTurn;
+    isCurrent(): boolean;
+    confirm?(approvalId: string, digest: string): Promise<boolean>;
+  }) | undefined>;
 }
 
 export type BatchExecutionContinuation = { kind: "resume" | "fork"; id: string };
@@ -179,6 +188,7 @@ export interface DisposableCredentialReservation {
   bind(container: DisposableDockerIdentity): Promise<boolean>;
   /** Present for a signed-in terminal, which must still own the exact bound container. */
   ownsBoundSession?(container: DisposableDockerIdentity): Promise<boolean>;
+  confirmBoundSessionTurn?(container: DisposableDockerIdentity, approval: OwnedDockerTurnConfirmation): Promise<boolean>;
   releaseUnbound(): Promise<boolean>;
   retire(container: DisposableDockerIdentity, removeAndConfirm: (engineId: string, containerId: string) => Promise<boolean>): Promise<boolean>;
 }

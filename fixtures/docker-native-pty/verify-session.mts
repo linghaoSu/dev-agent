@@ -12,13 +12,14 @@ import WebSocket from "ws";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { dockerLiveTurnDigest, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../apps/server/src/review-question/public-task.ts";
 import { createDockerSessionCredentialOwner } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { workspaceContainerPathForTask } from "../../apps/server/src/workspace-container-path.ts";
-import type { InteractiveSessionOptions } from "../../packages/runner/src/agent-runner.ts";
+import type { InteractiveProcessHandle, InteractiveSessionOptions } from "../../packages/runner/src/agent-runner.ts";
 import { startDockerCodexOAuthEgress } from "../../packages/runner/src/docker-codex-oauth-egress.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
@@ -153,7 +154,7 @@ function attach(address: string, taskId: string, cookieValue: string) {
   sockets.push(ws);
   let output = "";
   const controls: Array<{ type: string; resize?: boolean; cols?: number; rows?: number; selectCompletedTurn?: boolean; turnId?: string | null;
-    preview?: { text: string; answer: string } }> = [];
+    preview?: { text: string; answer: string }; approvalId?: string | null }> = [];
   const closed = once(ws, "close");
   ws.on("message", data => {
     const frame = JSON.parse(data.toString());
@@ -201,7 +202,11 @@ async function verifyDurableOwnerTurn(): Promise<void> {
   const durableApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,
     sessions: durableSessions, userAuth: new GitLabUserAuth(durableConfig, durableStore), queue }, { seedCredentials: false });
   durableApp.log.level = "silent";
-  const task = await durableStore.createTask({ trigger: "SESSION_OPEN", agent: "codex", payload: {}, workspacePath,
+  const headSha = "a".repeat(40);
+  await durableStore.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 3, generation: 1,
+    containerId: "synthetic-durable-owner", workspacePath, headSha, status: "OPEN" });
+  const task = await durableStore.createTask({ trigger: "SESSION_OPEN", agent: "codex", workspacePath, generation: 1,
+    payload: { [DOCKER_SESSION_OPEN_HEAD_KEY]: headSha },
     triggerActor: { gitlabUserId: 1, username: "owner" }, project: { id: 123, pathWithNamespace: "synthetic/project" },
     mergeRequest: { iid: 3, sourceBranch: "feature", targetBranch: "main", title: "Synthetic durable Docker owner" } });
   await durableStore.createCredential({ id: credentialId, agent: "codex", method: "oauth", storageDir: credentialId,
@@ -224,14 +229,22 @@ async function verifyDurableOwnerTurn(): Promise<void> {
       const current = await durableStore.getSession(task.id);
       return current?.id === opening.id && current.createdAt === opening.createdAt && current.gitlabUserId === 1 && current.status === "OPEN";
     } });
-    Object.assign(durableRunner, { startInteractive(options: InteractiveSessionOptions) {
+    let mutatePreview = false;
+    Object.assign(durableRunner, { async startInteractive(options: InteractiveSessionOptions) {
       assert(options.taskId === task.id && options.agent === "codex" && options.nativeTerminal && options.ownedNativeCodexPeer);
       assert.equal(options.command?.[0], "/usr/local/bin/codex");
       assert.equal(options.dockerNetwork, "none");
-      return start({ ...options, env: { ...options.env, CI_AGENT_NATIVE_PTY_FIXTURE_MODEL: "1", CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
+      const process: InteractiveProcessHandle = await start({ ...options,
+        env: { ...options.env, CI_AGENT_NATIVE_PTY_FIXTURE_MODEL: "1", CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
         volumeMounts: [...(options.volumeMounts ?? []),
           { source: activeRelay.socketPath, destination: "/run/ci-agent-codex-oauth.sock", readOnly: true },
           { source: wire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true }] });
+      const read = process.readOwnedDockerCodexTurn?.bind(process);
+      assert(read);
+      return Object.assign(process, { async readOwnedDockerCodexTurn(turnId?: string) {
+        const turn = await read(turnId);
+        return turn && mutatePreview ? { ...turn, preview: { ...turn.preview, answer: "Changed synthetic preview" } } : turn;
+      } });
     } });
     const terminal = attach(address, task.id, owner);
     terminal.ws.on("message", raw => {
@@ -247,6 +260,14 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     const select = async () => {
       send({ type: "select-completed-turn" });
       return until("signed-in completed-turn response", () => terminal.takeControl("completed-turn"));
+    };
+    const confirm = async (turnId: string) => {
+      send({ type: "confirm-completed-turn", turnId });
+      return until("owner confirmation response", () => terminal.takeControl("confirmed-completed-turn"));
+    };
+    const savedApproval = async () => {
+      const origin = await durableStore.getTask(task.id);
+      return (origin?.payload as Record<string, unknown> | undefined)?.[DOCKER_LIVE_TURN_APPROVAL_KEY];
     };
     const ready = await until("normal owned Docker terminal readiness", () => terminal.control("ready"));
     assert.equal(ready.selectCompletedTurn, undefined, "Docker does not offer the public reply action until its Worker is wired");
@@ -276,12 +297,44 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     assert.deepEqual(await select(), { type: "completed-turn", turnId: null });
     await db.agentCredential.update({ where: { id: credentialId }, data: { disabledReason: null } });
     assert.deepEqual(await select(), receipt);
+    assert.equal(await savedApproval(), undefined, "Reading a preview does not confirm it");
+    mutatePreview = true;
+    assert.equal((await confirm(selected)).approvalId, null);
+    assert.equal(await savedApproval(), undefined, "A changed preview cannot be confirmed under the earlier selection");
+    mutatePreview = false;
+    const mrKey = { projectId_mergeRequestIid: { projectId: 123, mergeRequestIid: 3 } };
+    await db.mergeRequestLifecycle.update({ where: mrKey, data: { headSha: "b".repeat(40) } });
+    assert.equal((await confirm(selected)).approvalId, null);
+    assert.equal(await savedApproval(), undefined, "The old Session cannot confirm for a new MR head");
+    await db.mergeRequestLifecycle.update({ where: mrKey, data: { headSha } });
+    const approvalId = (await confirm(selected)).approvalId;
+    assert(approvalId && /^[0-9a-f-]{36}$/.test(approvalId));
+    assert.equal((await confirm(selected)).approvalId, approvalId, "A duplicate confirmation uses the same rooted approval");
+    const record = await savedApproval() as Record<string, unknown>;
+    assert.equal(record.approvalId, approvalId);
+    assert.equal(record.taskId, task.id);
+    assert.equal(record.sessionId, opening.id);
+    assert.equal(record.sessionCreatedAt, opening.createdAt);
+    assert.equal(record.gitlabUserId, 1);
+    assert.equal(record.attemptId, reservation.attemptId);
+    assert.equal(record.containerId, identity.containerId);
+    assert.equal(record.turnId, selected);
+    assert.equal(record.headSha, headSha);
+    assert.equal(record.generation, 1);
+    assert.equal(record.digest, dockerLiveTurnDigest({ threadId: String(record.threadId), turnId: selected,
+      items: record.items as Parameters<typeof dockerLiveTurnDigest>[0]["items"] }, receipt.preview));
+    const persisted = JSON.stringify(record);
+    assert(!persisted.includes(input.prompt) && !persisted.includes(input.answer));
+    const detail = await durableApp.inject({ url: `/api/tasks/${task.id}`, headers: { cookie: owner } });
+    assert.equal(detail.statusCode, 200);
+    assert(!detail.body.includes(approvalId) && !detail.body.includes(String(record.digest)));
     send({ type: "input", data: "/new" });
     await until("stock Docker rendered its new-thread command", () => visible().includes("/new") || undefined);
     await delay(125);
     send({ type: "input", data: "\r" });
     await until("the new TUI thread replaced the original view", () =>
       visible().includes("Ask Codex to do anything") && !visible().includes(input.answer) || undefined);
+    assert.equal((await confirm(selected)).approvalId, null);
     assert.deepEqual(await select(), { type: "completed-turn", turnId: null });
     assert.equal(containerId(identity.containerId), identity.containerId);
     assert.equal((await durableStore.getSession(task.id))?.gitlabUserId, 1);
@@ -289,7 +342,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     await terminal.closed;
     assert.equal(hasContainer(identity.containerId), false);
     assert.equal(await db.axCredentialReservation.findUnique({ where: { key } }), null);
-    console.log("Normal signed-in Docker WebTTY read one exact turn for its durable owner, invalidated it on a new thread, and retired the reservation");
+    console.log("Normal signed-in Docker WebTTY confirmed the exact owner preview once, refused changed and stale content, and retired the reservation");
   } finally {
     screen.dispose();
     try { await durableSessions.close(task.id); }
