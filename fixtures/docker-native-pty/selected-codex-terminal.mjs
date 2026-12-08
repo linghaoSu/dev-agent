@@ -4,7 +4,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const codex = "/usr/local/bin/codex";
 const control = "/run/ci-agent-selected-item-fixture";
-const socket = `unix://${control}/native.sock`;
+const nativeDirectory = "/tmp/ci-agent-selected-item-native";
+const socket = `unix://${nativeDirectory}/native.sock`;
 const launch = (args, options) => {
   const child = spawn(codex, args, options);
   const exit = new Promise(resolve => {
@@ -15,6 +16,7 @@ const launch = (args, options) => {
 };
 
 // The test's fixed peer starts before the signed-in terminal submits either turn.
+await mkdir(nativeDirectory, { mode: 0o700 });
 const server = launch(["-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"',
   "app-server", "--listen", socket], { stdio: "ignore" });
 let terminal;
@@ -33,7 +35,12 @@ const waitFor = async pathname => {
   if (await Promise.race([wait(), server.exit.then(() => false)]) !== true) throw new Error("Native Codex fixture peer was unavailable");
 };
 try {
-  await waitFor(`${control}/native.sock`);
+  try {
+    await waitFor(`${nativeDirectory}/native.sock`);
+  } catch (error) {
+    await writeFile(`${control}/native-failed`, "", { flag: "wx", mode: 0o644 });
+    throw error;
+  }
   await writeFile(`${control}/native-ready`, "", { flag: "wx", mode: 0o644 });
   await waitFor(`${control}/observer-ready`);
   const terminalHome = await mkdtemp("/tmp/selected-codex-tui-");

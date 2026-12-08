@@ -298,7 +298,12 @@ try {
     const initialContainer = containerId(codexTask.id);
     assert.equal(execFileSync("docker", ["exec", initialContainer, "/usr/local/bin/codex", "--version"],
       { encoding: "utf8", timeout: 5_000 }).trim(), "codex-cli 0.174.0");
-    await until("stock Codex exact private peer readiness", () => stat(join(control, "native-ready")).then(() => true, () => undefined));
+    await until("stock Codex exact private peer readiness", async () => {
+      if (await stat(join(control, "native-failed")).then(() => true, () => false)) {
+        throw new Error("Stock Codex did not open its private socket in the disposable Docker container");
+      }
+      return stat(join(control, "native-ready")).then(() => true, () => undefined);
+    });
     peer = await openSelectedCodexItems(initialContainer, control, containerWorkspace);
     await writeFile(join(control, "observer-ready"), "", { flag: "wx", mode: 0o644 });
     const nativeReady = await until("original stock TUI began a thread or asked about workspace trust", () =>

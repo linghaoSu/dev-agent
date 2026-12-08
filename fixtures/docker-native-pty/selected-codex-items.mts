@@ -15,7 +15,7 @@ type NativeFrame = { id?: number; method?: string; result?: unknown; error?: { c
 export async function openSelectedCodexItems(containerId: string, root: string, workspace: string) {
   assert.match(containerId, /^[a-f0-9]{64}$/);
   const relay = spawn("docker", ["exec", "-i", containerId, "/usr/local/bin/node", "-e", [
-    "const socket = require('node:net').connect('/run/ci-agent-selected-item-fixture/native.sock');",
+    "const socket = require('node:net').connect('/tmp/ci-agent-selected-item-native/native.sock');",
     "socket.on('error', () => { process.exitCode = 1; process.stdin.destroy(); });",
     "process.stdin.pipe(socket).pipe(process.stdout);",
   ].join(" ")], { stdio: ["pipe", "pipe", "ignore"] });
