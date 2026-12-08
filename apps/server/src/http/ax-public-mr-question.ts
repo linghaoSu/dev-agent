@@ -98,16 +98,18 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   const approved = owned && input.continueAxLiveQuestion && /^approved-terminal-turn=[a-f0-9-]{36}\n[^\s]/.test(command.message) ? owned : undefined;
   const scope = { projectId, iid: mergeRequestIid, generation, headSha };
   let botIdentity: ReturnType<NonNullable<typeof gitlabClient.getCurrentUser>> | undefined;
-  let review: { taskId: string; credentialId: string } | undefined;
+  let review: { taskId: string; credentialId: string; method: "oauth" | "apikey" } | undefined;
   for (const task of tasks) {
     if (task.triggerActor?.gitlabUserId !== userId || !isReportedCodexReview(task, scope)) continue;
     if (approved && approved.task.id !== task.id) continue;
     const discussions = task.publishedReviewDiscussions ??
       (view?.headSha === headSha && view.reviewTaskId === task.id ? view.findingDiscussions : undefined);
     const provider = providerResolvedFromTask(task);
-    if (provider?.actual !== "default" || provider.nativeMethod !== "oauth" || !provider.credentialId) continue;
+    if (provider?.actual !== "default" || !provider.credentialId) continue;
+    const method = provider.nativeMethod === "oauth" ? "oauth" : approved && provider.nativeMethod === "apiKey" ? "apikey" : undefined;
+    if (!method) continue;
     const credential = await store.getCredential(provider.credentialId);
-    if (credential?.agent !== "codex" || credential.method !== "oauth" ||
+    if (credential?.agent !== "codex" || credential.method !== method ||
         credential.ownerGitlabUserId !== userId || credential.disabledReason) continue;
     if (!approved && !discussions?.length) {
       const emptyNoteId = emptyPublishedReviewNoteId(task);
@@ -120,7 +122,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
       }).catch(missingGitLabEvidence);
       if (!isVerifiedEmptyReviewNote(emptyNote, task, { ...scope, mrId: mr.id, botId: bot.id })) continue;
     }
-    review = { taskId: task.id, credentialId: credential.id };
+    review = { taskId: task.id, credentialId: credential.id, method };
     break;
   }
   if (!review) {
@@ -130,6 +132,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     return refuse("ax_session_active", "请先在控制台关闭当前 AX 终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
   }
   const pin: AxPublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId };
+  const credentialMethod = review.method;
   const previous = approved ? undefined : tasks.find(task => isReportedAxPublicAnswer(task, scope, pin));
   if (previous) pin.previousAnswerTaskId = previous.id;
   const triggerActor = actorIdentityFromOAuth(user, input.config.gitlabUrl);
@@ -140,7 +143,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     explicit, triggerActor, headSha, payload: route,
   });
   if (!preflight.admit || preflight.payload.providerPreResolved?.credentialId !== review.credentialId ||
-      preflight.payload.providerPreResolved.method !== "oauth") {
+      preflight.payload.providerPreResolved.method !== credentialMethod) {
     return refuse("credential_scope_changed", "当前项目无法使用此前评审时本人绑定的 Codex OAuth。请检查凭证绑定后重新发送 /ask。");
   }
   const { task, created } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
@@ -164,7 +167,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
           currentLifecycle?.status !== "OPEN" || currentLifecycle.generation !== generation || currentLifecycle.headSha !== headSha ||
           currentSession?.status !== "OPEN" || currentSession.id !== approved.session.id || currentSession.gitlabUserId !== userId ||
           Date.parse(currentSession.expiresAt) <= Date.now() || !currentCredential || currentCredential.ownerGitlabUserId !== userId ||
-          currentCredential.agent !== "codex" || currentCredential.method !== "oauth" || currentCredential.disabledReason ||
+          currentCredential.agent !== "codex" || currentCredential.method !== credentialMethod || currentCredential.disabledReason ||
           String(currentNote.id) !== String(noteId) || currentNote.author?.id !== userId || currentNote.body !== note.body ||
           currentNote.system !== false || currentNote.internal === true || currentNote.confidential === true ||
           (currentNote.internal !== false && currentNote.confidential !== false)) throw new Error("AX question authority changed");

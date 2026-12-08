@@ -499,7 +499,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       try { await pairedTransportConnected; }
       catch (error) { await process.terminate().catch(() => {}); throw error; }
     }
-    if (registerPairedQuestion && metadata.injection?.credentialId && metadata.nativeMethod === "oauth" && !input.signal.aborted) {
+    if (registerPairedQuestion && metadata.injection?.credentialId && !input.signal.aborted) {
       registerPairedQuestion(metadata.injection.credentialId, text => redactor.redact(text) === text);
     }
     if (input.signal.aborted) await process.terminate();
