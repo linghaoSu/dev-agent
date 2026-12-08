@@ -35,7 +35,8 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
   for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"]) process.on(signal, onExit);
   const front = createServer((_request, response) => response.writeHead(403).end());
   const listener = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024, perMessageDeflate: false });
-  let server, terminal, native, client;
+  let server, terminal, native, client, disconnected;
+  const publish = record => writeSync(receiptFd, `${JSON.stringify(record)}\n`);
   try {
     const startup = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(15_000)]);
     const settings = [...overrides, 'approval_policy="never"', 'sandbox_mode="danger-full-access"'].flatMap(value => ["-c", value]);
@@ -52,7 +53,7 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
     native.on("error", onExit).on("close", onExit);
     await once(native, "open", { signal: startup });
     const observe = createDockerNativeCodexObservation(workspace, receipt => {
-      try { writeSync(receiptFd, `${JSON.stringify({ type: "codexCompletedTurn", ...receipt })}\n`); }
+      try { publish({ type: "codexCompletedTurn", ...receipt }); }
       catch { observe.invalidate(); }
     });
     const forward = (target, inspect) => (data, binary) => {
@@ -70,12 +71,17 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
       listener.handleUpgrade(request, socket, head, accepted => {
         client = accepted;
         front.close();
-        client.on("error", onExit).on("close", onExit);
+        client.on("error", onExit).once("close", () => {
+          // A stock /exit closes its socket before its process reports exit.
+          disconnected = setTimeout(onExit, 3_000);
+          disconnected.unref();
+        });
         client.on("message", forward(native, observe.request));
         native.on("message", forward(client, observe.server));
       });
     });
     await once(front.listen(terminalPath), "listening", { signal: startup });
+    startup.throwIfAborted();
     terminal = launch(executable, ["--remote", `unix://${terminalPath}`, ...terminalArgs],
       { cwd: workspace, env: serverEnv, stdio: "inherit" });
     const closed = once(lifecycle.signal, "abort").then(() => 1);
@@ -87,6 +93,11 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
     listener.close();
     await stop(terminal);
     await stop(server);
+    clearTimeout(disconnected);
+    if (terminal?.child.pid && server?.child.pid && (server.child.exitCode !== null || server.child.signalCode !== null)) {
+      try { publish({ type: "codexPeerStopped", terminalExitCode: terminal.child.exitCode }); }
+      catch { /* The terminal may have disconnected from the receipt stream. */ }
+    }
     await rm(directory, { recursive: true, force: true });
     for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"]) process.removeListener(signal, onExit);
   }

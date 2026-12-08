@@ -500,6 +500,17 @@ try {
           assert.equal(containerId(producerTask.id), exactContainer);
           assert.equal((await store.getSession(producerTask.id))?.createdAt, opening.createdAt);
           assert.equal((await attach(address, producerTask.id, other).closed)[0], 4403);
+          write("/exit");
+          await until("stock producer rendered the exit command", () => visible().includes("/exit") || undefined);
+          await delay(125);
+          write("\r");
+          const stopped = await until("exact stock terminal and native app-server shutdown", async () => {
+            const raw = await readFile(join(control, "produced.jsonl"), "utf8");
+            if (!raw.endsWith("\n")) return;
+            return raw.trim().split("\n").map(line => JSON.parse(line))
+              .find(entry => entry.type === "codexPeerStopped");
+          });
+          assert.deepEqual(stopped, { type: "codexPeerStopped", terminalExitCode: 0 });
           await sessions.close(producerTask.id);
           await terminal.closed;
           assert.equal(hasContainer(exactContainer), false);
@@ -516,7 +527,7 @@ try {
     assert.notEqual(receipts[0]?.turnId, receipts[1]?.turnId);
     assert.notEqual(engines[0], engines[1]);
     assert(receipts[0]!.items.every(item => !receipts[1]!.items.some(next => item.id === next.id)));
-    console.log("Signed-in Docker stock resume-last produced only live turn IDs after both fresh startup and a separate resumed opening");
+    console.log("Signed-in Docker stock resume-last produced only live turn IDs and stopped both native app-servers after fresh and resumed openings");
   } finally {
     await sessions.close(producerTask.id);
     await producerWire.close();
