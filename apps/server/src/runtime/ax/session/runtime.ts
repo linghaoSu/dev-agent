@@ -321,9 +321,11 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
     const precedingExecution = pendingWorkspaceSeal
       ? { ...previous.execution, requestHash, requestPath } : previous.execution;
     assertRunnerExecutionCheckpoint({ ...previous, execution: precedingExecution }, input.checkpoint);
+    let recordsBorrowedRetirement = false;
     if (!pendingWorkspaceSeal && !isDeepStrictEqual(previous.borrowedWorkspace, input.checkpoint.borrowedWorkspace)) {
       const open = session.status === "OPEN" && session.expiresAt > await databaseNow(tx);
       assertBorrowedWorkspaceTransition(previous, input.checkpoint, open && isPreparedAxSessionWorkspace(previous, input), open);
+      recordsBorrowedRetirement = !open;
     }
     if (previous.workspaceDeleteIntent && !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision }, previous)) {
       throw new Error("AX Session workspace deletion intent cannot be replaced");
@@ -401,7 +403,7 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
           input.checkpoint.execution.executionId === axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent"))) {
       throw new Error("AX Session cannot replace its saved execution");
     }
-    if (!recordsWorkspaceDeletion && ["prepared", "starting"].includes(input.checkpoint.phase) &&
+    if (!recordsWorkspaceDeletion && !recordsBorrowedRetirement && ["prepared", "starting"].includes(input.checkpoint.phase) &&
         (session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx))) throw new Error("AX Session startup is closed or expired");
     // Other replicas can record a redeemed Git credential without advancing
     // the native execution revision. Preserve that append-only evidence when

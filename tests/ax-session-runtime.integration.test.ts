@@ -1190,6 +1190,60 @@ integration("AX Session durable ownership", () => {
     expect(sealed).not.toContain("private-oauth-token");
   });
 
+  it("reconciles an exact borrowed Workspace closed before checkout without reopening startup", async () => {
+    const f = await fixture();
+    const task = f.prepared.execution.task;
+    const image = `fixture.test/runner@sha256:${"a".repeat(64)}`;
+    const template = { ...task, name: "review-template", uid: "10000000-0000-4000-8000-000000000001" };
+    const actorUid = "10000000-0000-4000-8000-000000000002";
+    const generation = { id: "prepared-workspace", created: { seconds: "1", nanos: 0 } };
+    const plan = planAxExecution(task, {
+      executionId: axSessionExecutionId(f.identity.sessionId, f.identity.gitlabUserId, "workspace"),
+      workspace: "/workspace", cwd: "/workspace", command: ["prepare"],
+    });
+    const initial = { ...f.prepared, sandboxImage: image, execution: plan.execution };
+    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared: { ...initial, sourceReadPending: true } }))!;
+    const claim = { ...f.identity, runOwner: row.runOwner };
+    const planned = { ...initial, revision: 1, borrowedWorkspace: { template } };
+    await checkpointAxSessionRuntime(first, { ...claim, checkpoint: planned });
+    const creating = { ...planned, revision: 2, borrowedWorkspace: { template, createIntent: true as const } };
+    await checkpointAxSessionRuntime(first, { ...claim, checkpoint: creating });
+    const bound = { ...creating, revision: 3, sandboxTaskGeneration: generation,
+      borrowedWorkspace: { ...creating.borrowedWorkspace, actorUid } };
+    await checkpointAxSessionRuntime(first, { ...claim, checkpoint: bound });
+    await f.store.closeSession(f.task.id, claim.sessionId, claim.gitlabUserId);
+    await expect(checkpointAxSessionRuntime(first, { ...claim, checkpoint: {
+      ...bound, revision: 4, phase: "starting",
+    } })).rejects.toThrow("AX Session startup is closed or expired");
+    await first.axSessionRuntime.update({ where: { sessionId: claim.sessionId }, data: { runClaimUntil: new Date(0) } });
+
+    let native: Awaited<ReturnType<AxClient["getTask"]>> = { apiVersion: "ax.io/v1alpha1", kind: "Task",
+      metadata: { ...task, creationTimestamp: generation.created }, spec: { image, command: ["sleep", "infinity"], debug: true,
+        pinnedActorTemplateName: template.name, pinnedActorTemplateUid: template.uid },
+      status: { id: generation.id, pinnedActorUid: actorUid, phase: "Running" } };
+    const stopTaskBackend = vi.fn<AxClient["stopTaskBackend"]>().mockImplementation(async (_ref, identity) => {
+      const saved = await second.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: claim.sessionId } });
+      expect(readAxSessionCheckpoint(saved.checkpointJson).borrowedWorkspace?.retirement).toEqual({ phase: "dispatched", identity });
+      return { identity, completed: true };
+    });
+    const retireStoppedTask = vi.fn<AxClient["retireStoppedTask"]>().mockImplementation(async (_ref, identity) => {
+      native = undefined;
+      return { identity, completed: true };
+    });
+    const deleteTask = vi.fn();
+    const client = { getTask: async () => native, stopTaskBackend, retireStoppedTask, deleteTask,
+      observeRunningPinnedActorStopCoordinates: async () => ({ actorUid, actorTemplateUid: template.uid,
+        workerUid: "10000000-0000-4000-8000-000000000003", workerPodUid: "10000000-0000-4000-8000-000000000004" }),
+    } as unknown as AxClient;
+    const runtime = new AxOAuthSessions({ db: second, store: f.store, guest: {} as AxGuestClient, client,
+      config: { ax: { image, timeoutMs: 10_000 } } as AppConfig, delivery: copilotDelivery(f.store) });
+    await expect(runtime.reconcile()).resolves.toEqual({ cleaned: 1, retained: 0 });
+    expect(stopTaskBackend).toHaveBeenCalledOnce();
+    expect(retireStoppedTask).toHaveBeenCalledWith(task, stopTaskBackend.mock.calls[0]![1]);
+    expect(deleteTask).not.toHaveBeenCalled();
+    expect(await first.axSessionRuntime.count({ where: { sessionId: claim.sessionId } })).toBe(0);
+  });
+
   it.each(["before dispatch", "after lost acknowledgement"] as const)(
     "recovers the exact borrowed Workspace stop after interruption %s", async interruption => {
       const task = { name: "borrowed-workspace", atespace: "ci-agent-validation" };
