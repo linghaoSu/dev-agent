@@ -59,10 +59,13 @@ export async function createEnforceWorker(
       const { startAxWorkerTask } = await import("../../apps/server/src/runtime/ax/execution/worker-task-start.ts");
       ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
     }
-    if (ax && (!ax.prepareIssueWorkspace || !ax.prepareMergeRequestWorkspace || !ax.observeIssuePlanWorkspace || !ax.discardIssueWorkspace)) {
-      const { discardAxIssueWorkspace, observeAxIssuePlanWorkspace, prepareAxWorkerWorkspace } = await import("../../apps/server/src/runtime/ax/worker-runtime.ts");
+    if (ax && (!ax.prepareIssueWorkspace || !ax.prepareMergeRequestWorkspace ||
+        !ax.observeExecutionFailure || !ax.observeIssuePlanWorkspace || !ax.discardIssueWorkspace)) {
+      const { discardAxIssueWorkspace, observeAxIssuePlanWorkspace, observeAxWorkerExecutionFailure, prepareAxWorkerWorkspace } =
+        await import("../../apps/server/src/runtime/ax/worker-runtime.ts");
       ax.prepareIssueWorkspace ??= (input) => prepareAxWorkerWorkspace(ax, store, input);
       ax.prepareMergeRequestWorkspace ??= (input) => prepareAxWorkerWorkspace(ax, store, input);
+      ax.observeExecutionFailure ??= (input) => observeAxWorkerExecutionFailure(ax, input);
       ax.observeIssuePlanWorkspace ??= (input) => observeAxIssuePlanWorkspace(ax, store, input);
       ax.discardIssueWorkspace ??= (input) => discardAxIssueWorkspace(ax, store, input);
     }

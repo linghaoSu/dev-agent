@@ -9,7 +9,8 @@ import type { Task } from "@ci-agent/shared";
 import type { CredentialDelivery } from "../../credential-delivery.ts";
 import { PrismaTaskStore, TERMINAL_TASK_STATUSES } from "../../prisma-store.ts";
 import type { TaskStore } from "../../store.ts";
-import { discardAxIssueWorkspace, observeAxIssuePlanWorkspace, prepareAxWorkerWorkspace, type WorkerAxRuntime } from "./worker-runtime.ts";
+import { discardAxIssueWorkspace, observeAxIssuePlanWorkspace, observeAxWorkerExecutionFailure,
+  prepareAxWorkerWorkspace, type WorkerAxRuntime } from "./worker-runtime.ts";
 import { suspendIdleAxTaskSandboxes, sweepAxSandboxRetirement } from "./task/retention.ts";
 import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./native-credentials.ts";
 import { AxOAuthSessions } from "./session/oauth.ts";
@@ -166,6 +167,7 @@ export async function createAxBackend(
       startTask: (input) => startAxWorkerTask(store, config, worker, input),
       prepareIssueWorkspace: (input) => prepareAxWorkerWorkspace(worker, store, input),
       prepareMergeRequestWorkspace: (input) => prepareAxWorkerWorkspace(worker, store, input),
+      observeExecutionFailure: (input) => observeAxWorkerExecutionFailure(worker, input),
       observeIssuePlanWorkspace: (input) => observeAxIssuePlanWorkspace(worker, store, input),
       discardIssueWorkspace: (input) => discardAxIssueWorkspace(worker, store, input),
       cancelSavedProcess: async (taskId, expectedRevision) => {

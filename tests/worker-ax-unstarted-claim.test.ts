@@ -9,7 +9,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import type { CredentialScopeGateOutcome } from "../apps/server/src/credential-gate.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
 import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
-import { prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
+import { observeAxWorkerExecutionFailure, prepareAxWorkerWorkspace } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -77,7 +77,10 @@ async function setup(backend: "ax" | "docker") {
   const runner = { checkAuth: vi.fn(async () => 0), executePrompt: vi.fn(async () => { throw new Error("synthetic docker failure"); }) };
   const attribution = { credentialId: "cred-native", ownerUsername: "owner", label: "fixture", source: "project" as const, method: "oauth" as const };
   const ax = backend === "ax" ? axRuntime(config) : undefined;
-  if (ax) ax.prepareMergeRequestWorkspace = (input) => prepareAxWorkerWorkspace(ax, store, input);
+  if (ax) {
+    ax.prepareMergeRequestWorkspace = (input) => prepareAxWorkerWorkspace(ax, store, input);
+    ax.observeExecutionFailure = (input) => observeAxWorkerExecutionFailure(ax, input);
+  }
   const worker = workerModule.createWorkerForQueue({
     store, config, runner: runner as unknown as DockerAgentRunner,
     reporter: { reportSuccess: vi.fn(async () => {}), reportFailure: vi.fn(async () => {}) } as unknown as GitLabReporter,

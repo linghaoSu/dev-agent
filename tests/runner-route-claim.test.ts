@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
+import { observeAxWorkerExecutionFailure } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { AgentTaskHandler, BackendSupport } from "../apps/server/src/ports/task-handler.ts";
 import { RUNNER_ROUTE_PAYLOAD_KEY } from "../apps/server/src/runner-route.ts";
@@ -24,7 +25,11 @@ import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-work
  * A stand-in for the rollout's AX runtime: it has no AX client, so a task that reaches the AX path fails there. These tests
  * only check that the task went to AX, not to Docker, and was not refused; tests/worker-ax.test.ts runs one to completion.
  */
-const fakeAxRollout = () => ({ workspaceConfig: { gitlabToken: "token" } }) as unknown as WorkerAxRuntime;
+function fakeAxRollout(): WorkerAxRuntime {
+  const runtime = { workspaceConfig: { gitlabToken: "token" } } as unknown as WorkerAxRuntime;
+  runtime.observeExecutionFailure = (input) => observeAxWorkerExecutionFailure(runtime, input);
+  return runtime;
+}
 const REFUSED = "AX task requires its AX Worker; refusing Docker fallback";
 const PROJECT = { id: 123, pathWithNamespace: "group/project", webUrl: "https://gitlab.example/group/project", defaultBranch: "main" };
 

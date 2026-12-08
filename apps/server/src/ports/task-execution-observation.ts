@@ -10,7 +10,18 @@ export interface IssuePlanWorkspaceObservationInput {
   signal?: AbortSignal;
 }
 
+export interface TaskExecutionFailureInput {
+  task: Pick<Task, "id" | "status" | "payload" | "runnerExecution">;
+  error: unknown;
+}
+
+export type TaskExecutionFailureObservation =
+  | { status: "unclassified" | "unconfirmed" | "recovery-pending" | "occupancy-wait" }
+  | { status: "refused"; reason: string };
+
 export interface TaskExecutionObservation {
+  /** Observe the evidence available to this backend without starting, stopping or finalizing execution. */
+  observeExecutionFailure(input: TaskExecutionFailureInput): Promise<TaskExecutionFailureObservation>;
   /** An unavailable local workspace hook has no observation. Backend failures are thrown. */
   observeIssuePlanWorkspace(input: IssuePlanWorkspaceObservationInput): Promise<WorkspaceChangeSummary | undefined>;
 }

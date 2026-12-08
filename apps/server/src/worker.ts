@@ -3,7 +3,7 @@ import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
-import { TaskExecutionUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
+import type { AgentRunner, BatchExecutionOptions, ExecutePromptOptions } from "@ci-agent/runner";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, GITLAB_REVIEW_NOTE_RERUN_REASON, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { usesDockerPlaywright } from "./docker-playwright-preview.ts";
@@ -11,7 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
+import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -123,7 +123,7 @@ import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatc
 import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
-import { isTaskExecutionOccupancyWait, TaskExecutionPendingError } from "./runtime/task-execution-pending.ts";
+import { isTaskExecutionOccupancyWait } from "./runtime/task-execution-pending.ts";
 import { resolveControlledCodexBinding } from "./agents/codex/controlled-launch-options.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
@@ -2662,7 +2662,7 @@ export class Worker {
       await this.store.addLog(task.id, "system", `${prefix}: ${message}`);
       return;
     }
-    if (!admitted.ax && error instanceof TaskExecutionUnconfirmedError && currentTask.status === "RUNNING") {
+    if (!admitted.ax && (await this.dockerTaskRuntime.observeExecutionFailure({ task: currentTask, error })).status === "unconfirmed") {
       await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message });
       return;
     }
@@ -2724,24 +2724,20 @@ export class Worker {
     }
     // D-72 MR-4: retrying cannot change a deterministic refusal; with no unfinished execution it fails at once, not counted.
     // With one (an execution still running or unconfirmed) it is retained as before and bounded by the retention limit.
-    if (admitted.ax && error instanceof AxDeterministicRefusalError &&
-        (!currentTask.runnerExecution || currentTask.runnerExecution.phase === "exited")) {
-      const refusal = error.message;
+    const observation = admitted.ax && !axFailure
+      ? await admitted.ax.observeExecutionFailure({ task: currentTask, error }) : undefined;
+    if (observation?.status === "refused") {
+      const refusal = observation.reason;
       axFailure = { explain: (cleanupConfirmed) => axDeterministicRefusalMessage(refusal, cleanupConfirmed) };
       message = axFailure.explain(true);
       await this.store.addLog(task.id, "system", "AX deterministic refusal; failing the task instead of retaining it for recovery").catch(() => undefined);
     }
-    const heldAxReservation = admitted.ax
-      ? await holdsAxWorkerCredentialAfterExit(admitted.ax, currentTask) : false;
-    if (!axFailure && admitted.ax && (heldAxReservation || error instanceof AxPublicQuestionAuthorizationUnavailable ||
-        error instanceof TaskExecutionPendingError ||
-        (error instanceof Error && "code" in error && error.code === "ax_agent_execution_pending") ||
-        (currentTask.runnerExecution && currentTask.runnerExecution.phase !== "exited") ||
-        (!currentTask.runnerExecution && (currentTask.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox))) {
+    if (!axFailure && admitted.ax && (observation?.status === "recovery-pending" ||
+        observation?.status === "occupancy-wait" || error instanceof AxPublicQuestionAuthorizationUnavailable)) {
       // D-72 MR-3: counted, and reset whenever the execution moved on (its checkpoint revision advanced) since the last
       // retention. A shutdown detach (above) and a claim another worker took over (returned above) are not counted, nor is
       // a wait for a credential or MR writer another execution holds (this one has not started; the holder is bounded).
-      if (isTaskExecutionOccupancyWait(error)) {
+      if (observation?.status === "occupancy-wait") {
         state.axRecovery = { shutdown: false, message: `AX execution retained for recovery: ${message}` };
         return;
       }
