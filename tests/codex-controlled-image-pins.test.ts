@@ -54,6 +54,19 @@ describe("controlled image content pins", () => {
     expect(module.createCodexControlledImagePins(f.input)).not.toHaveProperty("sessionPty");
     expect(() => module.createCodexControlledImagePins({ ...f.input, sttyPath: stty })).toThrow("invalid_session_pty_image_scope");
   });
+  it("pins both paired helpers inside the AX image directory", () => {
+    const f = fixture();
+    const appServer = f.write(path.join(f.input.helperDirectory, "ax-codex-session-server.mjs"), "// synthetic app-server\n");
+    const relay = f.write(path.join(f.input.helperDirectory, "ax-codex-session-relay.mjs"), "// synthetic relay\n");
+    const input = { ...f.input, backend: "ax", guestPath: f.guest, pairedSession: true };
+    expect(module.createCodexControlledImagePins(input)).toMatchObject({
+      sessionAppServer: sha(fs.readFileSync(appServer)), sessionExecutorRelay: sha(fs.readFileSync(relay)),
+    });
+    expect(module.createCodexControlledImagePins(f.input)).not.toHaveProperty("sessionAppServer");
+    fs.unlinkSync(relay);
+    fs.symlinkSync(f.codex, relay);
+    expect(() => module.createCodexControlledImagePins(input)).toThrow("helper_outside_image_directory");
+  });
   it("freezes optional Git proof content at image build time without changing legacy manifests", () => {
     const f = fixture(), workspace = f.write(path.join(f.input.helperDirectory, "ax-workspace.mjs"), "// trusted readonly Git helper\n");
     const git = f.write(path.join(f.root, "git"), elf(62, "synthetic-git"), 0o755);
