@@ -123,6 +123,9 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   const selection = request && owned?.task.id === review.taskId ? { sessionId: owned.session.id, turnId: request.turnId } : undefined;
   const channel = selection && await input.sessions?.liveQuestionChannel({ ...selection, taskId: review.taskId, gitlabUserId: userId,
     credentialId: review.credentialId, projectId, mergeRequestIid, generation, headSha });
+  if (selection && !channel) {
+    return refuse("ax_session_active", "当前服务未能确认这个终端轮次。请保持原终端连接并重新选择轮次，或关闭终端后使用公开评审提问。");
+  }
   if ((owned || command.message.startsWith("approved-terminal-turn=")) && !channel) {
     return refuse("ax_session_active", "请先在控制台关闭当前 AX 终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
   }

@@ -48,6 +48,8 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
   /** Opted-in AX clients fit locally before requesting the matching remote size. */
   onResizeSupported?: (supported: boolean) => void;
   onResizeConfirmed?: () => void;
+  onSelectCompletedTurnSupported?: (supported: boolean) => void;
+  onCompletedTurn?: (turnId: string | null) => void;
   /**
    * Docker sessions only: a server that predates the subprotocol (it confirms
    * none, or answers with raw output instead of a ready packet) falls back to
@@ -133,7 +135,8 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
   socket.onmessage = (event) => {
     if (!options.isCurrent() || failed) return;
     if (legacy) { writeRaw(event.data); return; }
-    let packet: { type?: unknown; data?: unknown; resize?: unknown; size?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown } | undefined;
+    let packet: { type?: unknown; data?: unknown; resize?: unknown; size?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown;
+      selectCompletedTurn?: unknown; turnId?: unknown } | undefined;
     try { packet = typeof event.data === "string" ? JSON.parse(event.data) : undefined; }
     catch { /* Raw output from an older server cannot confirm readiness. */ }
     if (!ready && options.allowLegacy && packet?.type !== "ready") {
@@ -150,6 +153,7 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
       ready = true;
       clearTimeout(connectionTimer);
       options.onResizeSupported?.(packet.resize === true);
+      options.onSelectCompletedTurnSupported?.(packet.selectCompletedTurn === true);
       if (validTerminalSize(packet.size)) terminal.resize(packet.size.cols, packet.size.rows);
       if (packet.resize === true && options.onResizeSupported) {
         resizeSubscription = terminal.onResize(resize);
@@ -162,6 +166,9 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
       clearTimeout(resizeTimer);
       options.onResizeConfirmed?.();
       resize(); // A newer local size waits for this acknowledgment, then replaces it.
+    } else if (ready && packet?.type === "completed-turn" && (packet.turnId === null ||
+        (typeof packet.turnId === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(packet.turnId)))) {
+      options.onCompletedTurn?.(packet.turnId);
     } else if (ready && packet?.type === "data" && typeof packet.data === "string") {
       terminal.write(packet.data);
     } else {

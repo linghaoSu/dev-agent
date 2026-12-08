@@ -45,6 +45,7 @@ describe("loadAxBackend (startup-steps.ts)", () => {
       const { loadAxBackend } = await import("../apps/server/src/startup-steps.ts");
       const store = { marker: "store" } as never;
       const credentialDelivery = { marker: "credential-delivery" } as never;
+      const userAuth = { marker: "user-auth" } as never;
 
       await expect(loadAxBackend({ runnerBackend: "docker" } as never, store, { credentialDelivery })).resolves.toBeUndefined();
       expect(loaded).not.toHaveBeenCalled();
@@ -60,8 +61,8 @@ describe("loadAxBackend (startup-steps.ts)", () => {
 
       // 2.9 R1: the rollout list keeps docker as the main backend and loads AX all the same.
       const rollout = { runnerBackend: "docker", axProjects: ["123"], ax: { marker: "ax" } } as never;
-      await expect(loadAxBackend(rollout, store, { credentialDelivery })).resolves.toEqual({ runner: "ax-runner" });
-      expect(createAxBackend).toHaveBeenLastCalledWith(rollout, store, { credentialDelivery });
+      await expect(loadAxBackend(rollout, store, { credentialDelivery, userAuth })).resolves.toEqual({ runner: "ax-runner" });
+      expect(createAxBackend).toHaveBeenLastCalledWith(rollout, store, { credentialDelivery, userAuth });
     } finally {
       vi.doUnmock("../apps/server/src/runtime/ax/ax-backend.ts");
       vi.resetModules();
@@ -134,7 +135,7 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
     };
     visit(file);
     expect(Object.fromEntries(declarations.map((declaration) => [declaration.name.getText(), declaration.initializer?.getText()]))).toEqual({
-      loadedAxBackend: "await loadAxBackend(config, store, { credentialDelivery })",
+      loadedAxBackend: "await loadAxBackend(config, store, { credentialDelivery, userAuth })",
       axBackend: 'config.runnerBackend === "ax" ? loadedAxBackend : undefined',
     });
     // 2.9 R3: the loaded backend serves the process-wide AX duties (the 30s sweep, reconciliation, sandbox retirement,
@@ -191,7 +192,7 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
     const declaration = built[0]!.parent;
     expect(ts.isVariableDeclaration(declaration) && declaration.name.getText()).toBe("credentialDelivery");
     const [load] = callsMatching(file, (call) => calleeText(call) === "loadAxBackend");
-    expect(load?.arguments[2]?.getText()).toBe("{ credentialDelivery }");
+    expect(load?.arguments[2]?.getText()).toBe("{ credentialDelivery, userAuth }");
     const sessionManagers: ts.NewExpression[] = [];
     const visit = (node: ts.Node): void => {
       if (ts.isNewExpression(node) && node.expression.getText() === "SessionManager") sessionManagers.push(node);
