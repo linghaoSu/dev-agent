@@ -13,6 +13,7 @@ import { createCopilotCredentialDelivery } from "../../apps/server/src/credentia
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
+import { enqueueWithQueuedStatusNote } from "../../apps/server/src/http/task-enqueue.ts";
 import { hasWriteScope, type GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import type { SessionManager } from "../../apps/server/src/session.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
@@ -480,7 +481,7 @@ try {
       triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head });
     assert(ordinary.task);
     ordinaryReviewId = ordinary.task.id;
-    await within(stage, 15_000, queue.enqueue(ordinaryReviewId));
+    await within(stage, 15_000, enqueueWithQueuedStatusNote(ordinaryReviewId, queue, store, reporter));
     const ordinarySource = await awaitTerminal(ordinaryReviewId);
     if (ordinarySource.status !== "COMPLETED") {
       console.log("Worker fixture ordinary native OAuth failure", JSON.stringify({

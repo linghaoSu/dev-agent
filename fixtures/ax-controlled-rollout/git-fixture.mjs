@@ -198,6 +198,10 @@ createServer(async (request, reply) => {
         const note = canonicalNotes.get(Number(noteRoute[2]));
         if (!actingBot || note?.author.id !== bot.id || note.noteable_iid !== Number(noteRoute[1])) return reply.writeHead(403).end();
         if (note.kind === "ask") { askReceipt.updated++; askReceipt.answer = body; }
+        if (note.kind === "review") {
+          const receipt = reviewNoteReceipts.get(note.noteable_iid);
+          receipt.completed = body.includes("CI Agent 任务已完成");
+        }
         note.body = body;
         return oauthJson(reply, 200, note);
       }
@@ -217,7 +221,7 @@ createServer(async (request, reply) => {
       reviewNoteReceipt.completed = body.includes("CI Agent 任务已完成");
       const original = targetMr.iid === 1 ? 12345 : 12347;
       const id = reviewNoteReceipt.count === 1 ? original : ++lastNoteId;
-      if (reviewNoteReceipt.count === 1) canonicalNotes.set(id, { ...shape, id });
+      if (reviewNoteReceipt.count === 1) canonicalNotes.set(id, { ...shape, id, kind: "review" });
       return oauthJson(reply, 201, { id, body });
     }
     if (request.method === "GET" && url.pathname === "/fixture/rotation-git") {

@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
+import { isVerifiedEmptyReviewNote } from "../../apps/server/src/review-question/published-review.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import type { AxOwnedQuestionSession } from "../../apps/server/src/runtime/ax/session/codex-approved-turn.ts";
 import { AX_OWNED_GIT_URL } from "../../apps/server/src/runtime/ax/session/owned-git.ts";
@@ -616,7 +617,16 @@ export async function verifyHostedWebtty(input: {
     const note = await get(`${input.hostGitLab}/fixture/review-note?iid=${source.mergeRequest?.iid}`);
     assert.equal(note.status, 200);
     assert.deepEqual(await note.json(), { count: 1, taskLink: taskId, completed: true });
-    console.log("WebTTY fixture: one real GitLab reporter write, REPORTED and original source claim cleared");
+    assert(source.statusNoteId && source.mergeRequest?.iid);
+    assert.deepEqual(source.publishedReviewDiscussions, []);
+    const [published, mergeRequest, bot] = await Promise.all([
+      gitlab.getMergeRequestNote(source.project.id, source.mergeRequest.iid, Number(source.statusNoteId)),
+      gitlab.getMergeRequest(source.project.id, source.mergeRequest.iid), gitlab.getCurrentUser(),
+    ]);
+    assert(mergeRequest.id && bot.id && isVerifiedEmptyReviewNote(published, source, {
+      projectId: source.project.id, iid: source.mergeRequest.iid, mrId: mergeRequest.id, botId: bot.id,
+    }), "The ordinary review report did not publish its canonical zero-findings receipt");
+    console.log("WebTTY fixture: ordinary review status note carried the canonical zero-findings receipt");
 
     async function open(cookie = owner, gitlabUserId = 1) {
       const response = await post("open", {}, cookie);

@@ -167,7 +167,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     if (!bytes) return reply.writeHead(400).end();
     // The complete bounded body is inspected only for fixed comparisons.
     // The counters never contain a prompt, header, hostname or model string.
-    let replyText = answer;
+    let replyText = oauthResponse ? JSON.stringify({ changeSummary: "Synthetic ordinary review", comments: [] }) : answer;
     let replyStream;
     let responseModel = model;
     try {
