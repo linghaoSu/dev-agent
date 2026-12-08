@@ -1,8 +1,9 @@
 import { stripAnsi } from "./ansi.ts";
 import { claudeContentBlockItem, HIDDEN_REASONING } from "./agents/claude-transcript.ts";
+import { cursorToolCallItem, isCursorAggregateResult } from "./agents/cursor-transcript.ts";
 import { mergeOpencodeTextParts, opencodePartItem, opencodeTextItem, type UnmergedTranscriptItem } from "./agents/opencode-transcript.ts";
 import { groupTerminalLogs } from "./terminal-logs.ts";
-import { compactJsonPreview, isRecord, normalizedType, numberValue, splitCommandInput, stringValue } from "./transcript-format.ts";
+import { compactJsonPreview, isRecord, normalizedType, numberValue, recordValue, splitCommandInput, stringValue } from "./transcript-format.ts";
 import type { AgentLog, LogStream } from "./types.ts";
 
 export { HIDDEN_REASONING } from "./agents/claude-transcript.ts";
@@ -1652,52 +1653,6 @@ function eventToTranscriptItem(event: unknown, timestamp: string): UnmergedTrans
   return built ? { ...built, ...threadItemIdentity(itemRecord, item, type) } : undefined;
 }
 
-/** Cursor Agent `--output-format stream-json` tool lifecycle frames. */
-function cursorToolCallItem(
-  event: Record<string, unknown>,
-  type: string | undefined,
-  timestamp: string,
-): AgentTranscriptItem | undefined {
-  if (type !== "tool_call") return undefined;
-  const toolCall = recordValue(event.tool_call) ?? recordValue(event.toolCall);
-  if (!toolCall) return undefined;
-  const union = recordValue(toolCall.tool);
-  const direct = Object.entries(toolCall).find(([, value]) => isRecord(value));
-  const rawName = stringValue(union?.case) ?? direct?.[0] ?? "tool_call";
-  const payload = recordValue(union?.value) ?? (direct && isRecord(direct[1]) ? direct[1] : toolCall);
-  const tool = rawName === "shellToolCall"
-    ? "Bash"
-    : rawName.replace(/ToolCall$/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (char) => char.toUpperCase());
-  const args = payload ? payload.args : undefined;
-  const result = payload ? payload.result : undefined;
-  const resultRecord = recordValue(result);
-  const nativeResult = resultRecord
-    ? Object.entries(resultRecord).find(([key]) => ["success", "approved", "failure", "rejected"].includes(key))
-    : undefined;
-  const resultCase = stringValue(resultRecord?.case) ?? nativeResult?.[0];
-  const resultValue = resultRecord?.value ?? nativeResult?.[1] ?? result;
-  const completed = stringValue(event.subtype) === "completed";
-  const failed = completed && Boolean(resultCase && resultCase !== "success" && resultCase !== "approved");
-  const id = stringValue(event.call_id) ?? stringValue(event.callId);
-  const { command, rest } = splitCommandInput(tool, args);
-  return {
-    kind: "tool",
-    title: tool,
-    tool,
-    provider: undefined,
-    input: compactJsonPreview(rest),
-    ...(command ? { command } : {}),
-    output: completed ? stripAnsi(compactJsonPreview(resultValue) ?? "") : "",
-    status: completed ? failed ? "failed" : "succeeded" : "running",
-    timestamp,
-    durationMs: undefined,
-    ...(id ? {
-      id,
-      lifecycle: completed ? "completed" as const : "started" as const,
-    } : {}),
-  };
-}
-
 /**
  * Item id + lifecycle phase, the two fields `reduceLifecycleItems` needs to
  * collapse Codex's `item.started`/`item.completed` pair into one row. The id
@@ -1821,7 +1776,7 @@ function conversationalText(value: Record<string, unknown>): {
         role: "assistant",
         message: resultText,
         terminal: true,
-        ...(stringValue(value.request_id) ? { aggregateTerminal: true as const } : {}),
+        ...(isCursorAggregateResult(value) ? { aggregateTerminal: true as const } : {}),
       };
     }
   }
@@ -2259,10 +2214,6 @@ function rawItem(log: AgentLogLike, reason: "malformed_json" | "plain_text" | "u
 
 function looksJsonLike(value: string): boolean {
   return value.startsWith("{") || value.startsWith("[");
-}
-
-function recordValue(value: unknown): Record<string, unknown> | undefined {
-  return isRecord(value) ? value : undefined;
 }
 
 function tokenNumber(...values: unknown[]): number {
