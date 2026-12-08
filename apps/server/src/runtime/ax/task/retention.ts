@@ -10,6 +10,7 @@ import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState } from ".
 import { createTaskControlledRetirementAttestation, isTaskControlledPrelaunch, isTaskNeverControlledForRetirement, requiresTaskControlledRetirement,
   type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
 import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "./ax-controlled-backend-stop.ts";
+import { hasAxOrdinaryWriterStopIntent, ordinaryControlStopReceipt, ordinaryWriterStopForRetirement } from "./ax-ordinary-stop-evidence.ts";
 export { createTaskControlledStopAttestation, type TaskControlledStopAttestation } from "../../../task-controlled-retention.ts";
 
 type RetirementClient = Pick<AxClient, "deleteTask" | "getTask"> & Partial<Pick<AxClient, "retireStoppedTask">>;
@@ -154,7 +155,7 @@ async function deleteClaimedSandbox(db: PrismaClient, client: RetirementClient, 
   const beforeDelete = await db.task.findUnique({ where: { id: claimed.id } });
   assertRetirementOwner(beforeDelete ? taskFromRow(beforeDelete) : undefined, claimed, await databaseClock(db));
   // The Task lock fences aggregate insertion; registered or uncertain starts still require their normal stop.
-  const { stopped, creation } = await db.$transaction(async tx => {
+  const { stopped, ordinaryStopped, creation } = await db.$transaction(async tx => {
     await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${claimed.id} FOR UPDATE`);
     const row = await tx.task.findUnique({ where: { id: claimed.id } });
     const current = row ? taskFromRow(row) : undefined;
@@ -166,12 +167,23 @@ async function deleteClaimedSandbox(db: PrismaClient, client: RetirementClient, 
     }
     const stopped = current.payload && Object.prototype.hasOwnProperty.call(current.payload, AX_CONTROLLED_BACKEND_STOP_FIELD)
       ? assertAxControlledBackendStop(current, controls[0]) : undefined;
-    return { stopped, creation };
+    const ordinaryStopped = ordinaryWriterStopForRetirement(current);
+    if (hasAxOrdinaryWriterStopIntent(current) && (!ordinaryStopped || stopped || creation || controls.length)) {
+      throw new Error("AX ordinary sandbox retirement requires its original physical stop receipt");
+    }
+    return { stopped, ordinaryStopped, creation };
   });
-  if (stopped) {
+  const stopIdentity = stopped?.identity ?? ordinaryStopped?.receipt.identity;
+  if (stopIdentity) {
     if (!client.retireStoppedTask) throw new Error("AX stopped-task retirement protocol is unavailable");
+    if (ordinaryStopped) {
+      const sandbox = await client.getTask(ref);
+      if (sandbox && !isDeepStrictEqual(ordinaryControlStopReceipt(sandbox, ordinaryStopped), ordinaryStopped.receipt)) {
+        throw new Error("AX ordinary sandbox retirement found a different Task or physical stop");
+      }
+    }
     try {
-      await client.retireStoppedTask(ref, stopped.identity);
+      await client.retireStoppedTask(ref, stopIdentity);
     } catch (error) {
       // The strict stop is already acknowledged; a lost retirement reply is
       // settled only by confirmed absence of this exact Task, never by a delete.
