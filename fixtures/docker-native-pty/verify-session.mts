@@ -248,6 +248,7 @@ try {
   console.log("Signed-in Docker WebTTY reported the missing Claude executable and cleaned the container");
 
   const turns = [
+    { prompt: "Open the synthetic signed-in thread", answer: "Synthetic signed-in thread is ready." },
     { prompt: "Confirm synthetic selected item alpha", answer: "Synthetic selected item alpha is ready." },
     { prompt: "Confirm synthetic private second item beta", answer: "Synthetic second item beta is ready." },
   ];
@@ -344,21 +345,29 @@ try {
       write("\r");
     }
     const originalThread = await until("original stock TUI thread notification", peer.threadId);
-    await peer.subscribe(originalThread);
     await until("stock Codex WebTTY composer", () => visible().includes("Ask Codex to do anything") || undefined);
-    for (const [index, turn] of turns.entries()) {
+    const submit = async (turn: (typeof turns)[number]) => {
       write(turn.prompt);
       // The pinned TUI holds an immediately following Enter during its paste window.
       await delay(125);
       write("\r");
+    };
+    // Stock Codex announces the new thread before its first input materializes a rollout.
+    // Join the exact running thread without history after its first real WebTTY answer.
+    await submit(turns[0]!);
+    await until("first stock Codex answer in signed-in WebTTY", () => visible().includes(turns[0]!.answer) || undefined);
+    await peer.subscribe(originalThread);
+    console.log("Signed-in stock Docker WebTTY materialized a native OAuth thread and joined it without loading turns");
+    for (const [index, turn] of turns.slice(1).entries()) {
+      await submit(turn);
       await until("stock Codex turn completed in the original WebTTY", () => peer?.completedTurn(index));
     }
     const selected = peer.completedTurn(0);
     assert(selected && peer.completedTurn(1) !== selected);
     const projection = await peer.readSelected(selected);
-    assert.equal(projection?.text, turns[0]!.prompt);
-    assert.equal(projection?.answer, turns[0]!.answer);
-    assert.equal(wire.counts.responses, 2);
+    assert.equal(projection?.text, turns[1]!.prompt);
+    assert.equal(projection?.answer, turns[1]!.answer);
+    assert.equal(wire.counts.responses, turns.length);
     assert.equal(containerId(codexTask.id), initialContainer);
     assert.equal((await store.getSession(codexTask.id))?.id, opening.id);
     const otherUser = attach(address, codexTask.id, other);
@@ -367,7 +376,7 @@ try {
     await sessions.close(codexTask.id);
     await terminal.closed;
     assert.equal(hasContainer(initialContainer), false);
-    console.log("Signed-in stock Docker WebTTY completed two native OAuth turns and read only the selected text items by exact IDs");
+    console.log("Signed-in stock Docker WebTTY read the selected completed native OAuth turn by exact text item IDs after a later turn");
   } finally {
     peer?.close();
     try {
