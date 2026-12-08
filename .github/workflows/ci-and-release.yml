@@ -264,7 +264,6 @@ jobs:
       tag: ${{ steps.prerelease.outputs.tag }}
       id: ${{ steps.prerelease.outputs.id }}
       published: ${{ steps.prerelease.outputs.published }}
-      superseded: ${{ steps.prerelease.outputs.superseded }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

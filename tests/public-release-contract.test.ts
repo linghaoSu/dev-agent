@@ -127,7 +127,6 @@ describe("nightly prerelease", () => {
     expect(release.jobs["prerelease-state"].if).toContain("github.ref == 'refs/heads/main'");
     expect(release.jobs["prerelease-state"].if).toContain("inputs.publish-nightly == true");
     expect(release.jobs["prerelease-state"].needs).toEqual(["change-scope", "validate", "cli", "postgres"]);
-    expect(release.jobs["prerelease-state"].outputs.superseded).toBe("${{ steps.prerelease.outputs.superseded }}");
     expect(release.jobs["prerelease-ax-runner"].needs).toContain("images");
     expect(release.jobs["publish-prerelease"].needs).toEqual(["prerelease-state", "images", "prerelease-ax-runner"]);
     expect(release.jobs["publish-prerelease"].if).toContain("needs.prerelease-state.outputs.published");
