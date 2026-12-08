@@ -115,6 +115,9 @@ export function bindAxCodexSessionChannel(input: { workspace: Socket; native: So
       pending.delete(packet.id);
       await policy.assertOwner();
       if (packet.error !== undefined) {
+        // Native can allocate a thread before its reply fails. A replacement
+        // channel must establish its own thread binding.
+        if (method === "thread/start") return stop();
         send(workspace, { id: packet.id, error: { code: -32000, message: "Native terminal request failed" } }, maxNativeBytes);
       } else {
         if (method === "thread/start") await policy.confirmStartedThread(packet.id, packet.result);

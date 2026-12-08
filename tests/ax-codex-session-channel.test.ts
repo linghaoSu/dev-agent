@@ -49,3 +49,28 @@ it("filters requests, account metadata and native thread events before sending t
   expect(workspace.terminate).toHaveBeenCalledOnce();
   expect(native.terminate).toHaveBeenCalledOnce();
 });
+
+it("closes the owned channel if the exact native thread start is rejected", async () => {
+  const workspace = new Socket();
+  const native = new Socket();
+  const policy = createAxCodexSessionPolicy({ workspace: "/workspace/.ci-agent-runtime/repositories/review",
+    executorId: "remote", assertOwner: async () => {}, projectTrust: async () => "trusted", requirements: async () => null });
+  bindAxCodexSessionChannel({ workspace, native, policy, signal: new AbortController().signal });
+
+  workspace.receive({ id: 1, method: "account/read" });
+  await vi.waitFor(() => expect(native.frames).toHaveLength(1));
+  native.receive({ id: 1, error: { code: -32000, message: "private upstream detail" } });
+  await vi.waitFor(() => expect(workspace.frames).toEqual([
+    { jsonrpc: "2.0", id: 1, error: { code: -32000, message: "Native terminal request failed" } },
+  ]));
+  expect(workspace.terminate).not.toHaveBeenCalled();
+
+  workspace.receive({ id: 2, method: "thread/start" });
+  await vi.waitFor(() => expect(native.frames[1]).toMatchObject({ id: 2, method: "thread/start" }));
+  native.receive({ id: 2, error: { code: -32000, message: "private upstream detail" } });
+  await vi.waitFor(() => expect(workspace.terminate).toHaveBeenCalledOnce());
+  expect(native.terminate).toHaveBeenCalledOnce();
+  workspace.receive({ id: 3, method: "thread/start" });
+  expect(native.frames).toHaveLength(2);
+  expect(workspace.frames).toHaveLength(1);
+});
