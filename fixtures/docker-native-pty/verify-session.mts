@@ -300,7 +300,11 @@ try {
     screen.onData(data => { if (terminal.ws.readyState === WebSocket.OPEN) write(data); });
     let terminalCloseCode: number | undefined;
     void terminal.closed.then(([code]) => { terminalCloseCode = code; screen.dispose(); });
-    const visible = () => Array.from({ length: screen.rows }, (_, row) => screen.buffer.active.getLine(row)?.translateToString(true)).join("\n");
+    const visible = () => {
+      if (terminalCloseCode !== undefined) return "";
+      const buffer = screen.buffer.active;
+      return Array.from({ length: screen.rows }, (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString(true)).join("\n");
+    };
     await until("signed-in native Codex WebTTY readiness", () => terminal.control("ready"));
     const initialContainer = containerId(codexTask.id);
     assert.equal(execFileSync("docker", ["exec", initialContainer, "/usr/local/bin/codex", "--version"],
@@ -345,12 +349,26 @@ try {
       write("\r");
     }
     const originalThread = await until("original stock TUI thread notification", peer.threadId);
-    await until("stock Codex WebTTY composer", () => visible().includes("Ask Codex to do anything") || undefined);
+    await until("stock Codex WebTTY composer", () => {
+      const view = visible();
+      return !view.includes("Trust this folder?") && view.includes("Ask Codex to do anything") || undefined;
+    });
     const submit = async (turn: (typeof turns)[number]) => {
-      write(turn.prompt);
-      // The pinned TUI holds an immediately following Enter during its paste window.
-      await delay(125);
-      write("\r");
+      const previous = wire.counts.responses;
+      try {
+        write(turn.prompt);
+        await until("stock Codex rendered the complete fixture draft", () => visible().includes(turn.prompt) || undefined);
+        // Codex 0.174 suppresses Enter for 120 ms after the rendered paste.
+        await delay(125);
+        write("\r");
+        await until("synthetic native OAuth wire answered the stock TUI turn", () => wire.counts.responses > previous || undefined);
+      } catch (error) {
+        const view = visible();
+        console.log("Stock Docker selected-item submission", JSON.stringify({ ...wire.counts, processExit, terminalCloseCode,
+          draftRendered: view.includes(turn.prompt), composer: view.includes("Ask Codex to do anything"),
+          login: /sign in (with|to)|use an api key/i.test(view), reconnecting: /reconnecting/i.test(view) }));
+        throw error;
+      }
     };
     // Stock Codex announces the new thread before its first input materializes a rollout.
     // Join the exact running thread without history after its first real WebTTY answer.
