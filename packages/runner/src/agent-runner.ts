@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import type { AgentName } from "@ci-agent/shared";
+import type { AgentCommandConfig } from "./commands.ts";
 
 export interface RunnerVolumeMount {
   source: string;
@@ -147,8 +148,7 @@ export interface BatchExecutionOptions {
   abortSignal?: AbortSignal;
   playwrightBrowser?: RunnerPlaywrightPolicy;
   continuation?: BatchExecutionContinuation;
-  /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
-  codexConfigOverrides?: string[];
+  commandConfig?: AgentCommandConfig;
   /** Extra CLI flags for claude/opencode (see RunnerCommandOptions.extraArgs). */
   extraArgs?: string[];
   /**

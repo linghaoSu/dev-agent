@@ -66,6 +66,8 @@ export type DockerProviderTransport = {
 
 export interface ExecutePromptOptions extends BatchExecutionOptions {
   providerTransport?: DockerProviderTransport;
+  /** @deprecated Use the batch commandConfig input for Codex overrides. */
+  codexConfigOverrides?: string[];
   /** @deprecated Use providerTransport with kind "codex-responses". */
   codexResponsesSocket?: string;
   /** @deprecated Use providerTransport with kind "codex-oauth-connect". */

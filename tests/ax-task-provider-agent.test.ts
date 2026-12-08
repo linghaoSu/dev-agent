@@ -13,7 +13,7 @@ import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-wo
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
-import { withCodexApiKeyGateway } from "../apps/server/src/provider-config.ts";
+import { providerCommandConfig, withCodexApiKeyGateway } from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
@@ -65,7 +65,7 @@ function options(current: ReturnType<typeof task>, overrides: Record<string, unk
   return {
     taskId: current.id, agent: current.agent, workspaceContainerPath: WORKSPACE, projectPath: "fe/app",
     prompt: "review", env: { OPENAI_API_KEY: TASK_PROXY_TOKEN },
-    codexConfigOverrides: ["model_providers.ci-agent-copilot.base_url=https://bot.example/proxy/copilot"],
+    commandConfig: { agent: "codex", overrides: ["model_providers.ci-agent-copilot.base_url=https://bot.example/proxy/copilot"] },
     ...overrides,
   } as unknown as ProviderAgentInput["options"];
 }
@@ -110,7 +110,8 @@ async function codexGatewayLaunch(fault?: "wrong task" | "wrong credential" | "w
     store,
     config: { publicBaseUrl: "https://bot.example", providerProxyToken: STATIC_PROXY_TOKEN } as AppConfig,
     options: options(current, {
-      ...launch.injection,
+      commandConfig: providerCommandConfig(launch.injection),
+      extraArgs: launch.injection.extraArgs,
       env: { CODEX_API_KEY: fault === "raw key" ? UPSTREAM_KEY : token },
     }),
     withheldSecrets: [],
@@ -274,7 +275,7 @@ describe("runTaskAxProviderAgent", () => {
   it.each([
     ["the upstream key in the env (today's custom gateway launch)", { env: { OPENAI_API_KEY: UPSTREAM_KEY } }],
     ["the deployment's static proxy token in the env", { env: { OPENAI_API_KEY: STATIC_PROXY_TOKEN } }],
-    ["the upstream key in a codex config override", { codexConfigOverrides: [`model_providers.x.api_key=${UPSTREAM_KEY}`] }],
+    ["the upstream key in a codex config override", { commandConfig: { agent: "codex", overrides: [`model_providers.x.api_key=${UPSTREAM_KEY}`] } }],
     ["the upstream key in an extra argument", { extraArgs: ["--api-key", UPSTREAM_KEY] }],
   ])("refuses a launch carrying %s, before holding the writer or preparing", async (_label, launch) => {
     const current = task({ payload: { providerResolved: { actual: "custom", credentialId: "cred-gateway" } } });
@@ -415,7 +416,7 @@ describe("runTaskAxProviderAgent", () => {
         payload: { providerResolved: { actual: "custom", gateway: "codex-apikey", credentialId: "cred-openai" } },
         runnerExecution: { execution, phase: "running" },
       });
-      const launch = input(current, { withheldSecrets: [], options: options(current, { env: {}, codexConfigOverrides: [] }) });
+      const launch = input(current, { withheldSecrets: [], options: options(current, { env: {}, commandConfig: undefined }) });
       expect(await runTaskAxProviderAgent(launch)).toBe(0);
       expect(h.prepare).not.toHaveBeenCalled();
       expect(h.run.mock.calls[0]![0].execution).toEqual(execution);

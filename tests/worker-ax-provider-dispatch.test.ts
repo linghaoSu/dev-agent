@@ -251,7 +251,7 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
     expect(remote.run).not.toHaveBeenCalled();
     const { options, privateFiles } = remote.providerRun.mock.calls[0]![0];
     expect(options.env.CODEX_API_KEY).toBe(issued.token);
-    expect(options.codexConfigOverrides).toContain("openai_base_url=https://bot.example/proxy/openai/cred-apikey/v1");
+    expect(options.commandConfig?.overrides).toContain("openai_base_url=https://bot.example/proxy/openai/cred-apikey/v1");
     expect(JSON.stringify(privateFiles ?? [])).not.toContain("auth.json");
     expect(providerConfig.providerResolvedFromTask((await store.getTask(task.id))!)).toMatchObject({
       actual: "custom", gateway: "codex-apikey", credentialId: "cred-apikey",
@@ -315,7 +315,7 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
     const options = executePrompt.mock.calls[0]![0];
     const issued = await issue.mock.results[0]!.value;
     expect(options.env?.CODEX_API_KEY).toBe(issued.token);
-    expect(options.codexConfigOverrides).toContain("openai_base_url=http://server:8787/proxy/openai/cred-apikey/v1");
+    expect(options.commandConfig?.overrides).toContain("openai_base_url=http://server:8787/proxy/openai/cred-apikey/v1");
     const mounts = options.volumeMounts ?? [];
     expect(mounts).not.toContainEqual(expect.objectContaining({ source: "/fixture/credential-mounts/cred-apikey" }));
     expect(mounts.some(({ source }) => source.startsWith("/fixture/credential-mounts/"))).toBe(false);

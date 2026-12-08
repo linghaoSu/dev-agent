@@ -103,7 +103,7 @@ import {
   PROXY_TOKEN_FILE_ENV,
 } from "./proxy-token-file.ts";
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
-import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
+import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
 import type { ArtifactService } from "./artifacts/service.ts";
@@ -1934,7 +1934,7 @@ export class Worker {
             workspaceContainerPath: ax ? taskForRun.workspacePath : workspaceContainerPathForTask(taskForRun),
             abortSignal: runnerAbortController.signal,
             ...(resumeSessionId ? { continuation: { kind: "resume", id: resumeSessionId } } : {}),
-            codexConfigOverrides: providerInjection.codexConfigOverrides,
+            commandConfig: providerCommandConfig(providerInjection),
             extraArgs: providerInjection.extraArgs,
           };
         };

@@ -13,7 +13,7 @@ import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
-import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
+import type { BatchExecutionOptions, DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 
 /**
  * A PROFILE_HARVEST task through the real Worker (project-profile-design
@@ -89,7 +89,8 @@ async function setup(options: {
   await store.updateProfileHarvestState(PROJECT_ID, { enabled: true, ...CURSOR, ...options.state });
   let runningTaskId = "";
   const gitlab = harvestGitLab(options.noteBody ?? "接口层的金额字段一律用 string 传输，不要用 number，避免精度丢失");
-  const seen: Array<{ prompt: string; workspaceHostPath?: string; workspaceContainerPath?: string; input?: unknown; inputBytes?: string; codexConfigOverrides?: string[] }> = [];
+  const seen: Array<Pick<BatchExecutionOptions, "prompt" | "workspaceHostPath" | "workspaceContainerPath" | "commandConfig"> &
+    { input?: unknown; inputBytes?: string }> = [];
   const answer = options.answer ?? JSON.stringify({
     candidates: [
       { action: "new", title: "接口金额字段用 string", body: "接口层表示金额的字段必须用 string。", category: "correctness", strength: "must", globs: ["src/api/**"], evidence: ["note:12:9912"], confidence: 0.8 },
@@ -98,14 +99,14 @@ async function setup(options: {
     replies: [],
   });
   const runner = {
-    executePrompt: vi.fn(async (runOptions: { prompt: string; workspaceHostPath?: string; workspaceContainerPath?: string; codexConfigOverrides?: string[] }, events: RunnerEvents) => {
+    executePrompt: vi.fn(async (runOptions: BatchExecutionOptions, events: RunnerEvents) => {
       const file = runOptions.workspaceHostPath ? path.join(runOptions.workspaceHostPath, "harvest-input.json") : undefined;
       const inputBytes = file && existsSync(file) ? readFileSync(file, "utf8") : undefined;
       seen.push({
         prompt: runOptions.prompt,
         workspaceHostPath: runOptions.workspaceHostPath,
         workspaceContainerPath: runOptions.workspaceContainerPath,
-        codexConfigOverrides: runOptions.codexConfigOverrides,
+        commandConfig: runOptions.commandConfig,
         input: inputBytes === undefined ? undefined : JSON.parse(inputBytes),
         inputBytes,
       });
@@ -193,7 +194,7 @@ describe("PROFILE_HARVEST through the worker", () => {
     await worker.processTask(taskId);
 
     expect((await store.getTask(taskId))!.status).toBe("COMPLETED");
-    expect(seen[0]!.codexConfigOverrides).toContain("model=gpt-harvest-mini");
+    expect(seen[0]!.commandConfig?.overrides).toContain("model=gpt-harvest-mini");
   });
 
   it("completes without a runner and without tokens when nothing is worth extracting", async () => {

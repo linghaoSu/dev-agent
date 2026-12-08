@@ -43,10 +43,16 @@ export function buildCodexEvidenceCommand(input: { executable?: string; workspac
     "--ignore-user-config", "--ignore-rules", "--json", "-C", input.workspace, "-"];
 }
 
+export function codexCommandOverrides(
+  options: Pick<RunnerCommandOptions, "commandConfig" | "codexConfigOverrides">,
+): string[] | undefined {
+  return options.commandConfig?.agent === "codex" ? options.commandConfig.overrides : options.codexConfigOverrides;
+}
+
 export function buildCodexCommand(options: RunnerCommandOptions, continuation?: BatchExecutionContinuation): string[] {
   const executable = options.executable ?? "codex";
   // Config overrides and --yolo are root-level flags.
-  const overrides = (options.codexConfigOverrides ?? []).flatMap(pair => ["-c", pair]);
+  const overrides = (codexCommandOverrides(options) ?? []).flatMap(pair => ["-c", pair]);
   const legacy = options.supportsYolo === false;
   // A managed daemon can outlive the TUI and keep writing session history.
   const processFlags = options.mode === "interactive" && options.interactiveSingleProcess ? ["--no-daemon"] : [];

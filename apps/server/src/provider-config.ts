@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { modelInjection } from "@ci-agent/runner";
+import { modelInjection, type AgentCommandConfig } from "@ci-agent/runner";
 
 import { ProviderAuthError, isProviderConfigurableAgent, type CopilotCatalogModel, type ProviderConfigurableAgent, type ProviderName } from "./provider-auth.ts";
 import {
@@ -408,6 +408,10 @@ export interface ProviderInjection {
    */
   proxyTokenEnvKey?: string;
   copilotResponsesPath?: CopilotResponsesPath;
+}
+
+export function providerCommandConfig(injection: ProviderInjection): AgentCommandConfig | undefined {
+  if (injection.codexConfigOverrides.length) return { agent: "codex", overrides: injection.codexConfigOverrides };
 }
 
 /**
