@@ -10,10 +10,19 @@ function nonZeroUuid(value) {
 }
 
 /** Observe the original TUI connection inside the Runner. Publish only completed text item identities. */
-export function createDockerNativeCodexObservation(workspace, publish) {
+export function createDockerNativeCodexObservation(workspace, publish, reset) {
   let pending;
   let thread;
   let turn;
+  const completedTurns = new Map();
+
+  function invalidate() {
+    pending = thread = turn = undefined;
+    if (completedTurns.size) {
+      completedTurns.clear();
+      reset?.();
+    }
+  }
 
   function request(message) {
     const params = message?.params;
@@ -24,16 +33,20 @@ export function createDockerNativeCodexObservation(workspace, publish) {
       turn = turn ? undefined : { requestId: message.id, items: new Map() };
       return;
     }
-    if ((message.method !== "thread/start" && message.method !== "thread/resume") || params.ephemeral === true) return;
+    if (message.method === "thread/unsubscribe" && params.threadId === thread) { invalidate(); return; }
+    if ((message.method !== "thread/start" && message.method !== "thread/resume" && message.method !== "thread/fork") ||
+        params.ephemeral === true) return;
 
+    const previousThread = thread;
     const overlap = pending !== undefined;
     // A user may start or resume a different thread. A receipt must come from
     // the matching native response, never a broadcast for a different client.
-    thread = turn = undefined;
-    pending = undefined;
+    invalidate();
     if (overlap || (params.cwd !== undefined && params.cwd !== null && params.cwd !== workspace) ||
-        (message.method === "thread/resume" && (!nonZeroUuid(params.threadId) || params.path || params.history))) return;
-    pending = { id: message.id, thread: message.method === "thread/resume" ? params.threadId : undefined };
+        (message.method === "thread/resume" && (!nonZeroUuid(params.threadId) || params.path || params.history)) ||
+        (message.method === "thread/fork" && (!previousThread || params.threadId !== previousThread))) return;
+    pending = { id: message.id, thread: message.method === "thread/resume" ? params.threadId : undefined,
+      forkedFrom: message.method === "thread/fork" ? previousThread : undefined };
   }
 
   function finishTurn() {
@@ -42,7 +55,10 @@ export function createDockerNativeCodexObservation(workspace, publish) {
     turn = undefined;
     const types = [...completed.items.values()];
     if (types.includes("userMessage") && types.includes("agentMessage")) {
-      publish({ threadId: thread, turnId: completed.id, items: [...completed.items].map(([id, type]) => ({ id, type })) });
+      const selection = { threadId: thread, turnId: completed.id, items: [...completed.items].map(([id, type]) => ({ id, type })) };
+      completedTurns.set(selection.turnId, selection);
+      if (completedTurns.size > 8) completedTurns.delete(completedTurns.keys().next().value);
+      publish(selection);
     }
   }
 
@@ -52,7 +68,7 @@ export function createDockerNativeCodexObservation(workspace, publish) {
       pending = undefined;
       const result = message.result?.thread;
       if (!message.error && result?.cwd === workspace && nonZeroUuid(result.id) &&
-          (selected.thread === undefined || selected.thread === result.id)) thread = result.id;
+          (selected.thread === undefined || selected.thread === result.id) && result.id !== selected.forkedFrom) thread = result.id;
       return;
     }
     if (turn && message?.id === turn.requestId) {
@@ -92,5 +108,5 @@ export function createDockerNativeCodexObservation(workspace, publish) {
     }
   }
 
-  return { request, server, invalidate() { pending = thread = turn = undefined; } };
+  return { request, server, invalidate, completedTurn: turnId => completedTurns.get(turnId) };
 }

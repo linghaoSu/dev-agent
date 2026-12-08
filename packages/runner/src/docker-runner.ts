@@ -671,12 +671,14 @@ export class DockerAgentRunner implements AgentRunner {
       const child = spawnDocker({ args: ["start", "--attach", "--interactive", prepared.containerId] }, "pipe");
       const process = Object.assign(new InteractiveProcess(child, retire, startupMarker, ownedPeer), { confirmCredentialStopped: retire });
       if (!ownedPeer) return process;
-      return Object.assign(process, { async readOwnedDockerCodexTurn(turnId?: string) {
-        if (retirement || await disposableDockerEngineId() !== prepared.engineId) return;
+      const currentOwner = async () => {
+        if (retirement || await disposableDockerEngineId() !== prepared.engineId) return false;
         const live = await new DockerCliContainerClient().inspectContainer(prepared.containerId);
-        if (live?.id !== prepared.containerId || live.imageId !== prepared.imageId || live.state !== "running" ||
-            !await prepared.ownsBoundSession?.() || retirement) return;
-        return process.readNativeCodexTurn(turnId);
+        return live?.id === prepared.containerId && live.imageId === prepared.imageId && live.state === "running" &&
+          await prepared.ownsBoundSession?.() === true && !retirement;
+      };
+      return Object.assign(process, { async readOwnedDockerCodexTurn(turnId?: string) {
+        return await currentOwner() ? process.readNativeCodexTurn(currentOwner, turnId) : undefined;
       } });
     } catch (error) {
       await retire();
@@ -1995,6 +1997,7 @@ export class InteractiveProcess extends EventEmitter {
         const marker = line.trimEnd();
         if (marker === startupMarker + "_pty") {
           this.terminal = new DockerInteractivePty(child.stdin, ownedPeer ? turn => {
+            if (!turn) { this.nativeCodexTurns.clear(); return; }
             this.nativeCodexTurns.set(turn.turnId, turn);
             if (this.nativeCodexTurns.size > 8) this.nativeCodexTurns.delete(this.nativeCodexTurns.keys().next().value!);
           } : undefined);
@@ -2049,9 +2052,13 @@ export class InteractiveProcess extends EventEmitter {
     });
   }
 
-  readNativeCodexTurn(turnId?: string): DockerNativeCodexTurn | undefined {
+  async readNativeCodexTurn(isCurrent: () => Promise<boolean>, turnId?: string) {
     if (this.childClosed || this.terminateRequested) return;
-    return turnId ? this.nativeCodexTurns.get(turnId) : [...this.nativeCodexTurns.values()].at(-1);
+    const turn = turnId ? this.nativeCodexTurns.get(turnId) : [...this.nativeCodexTurns.values()].at(-1);
+    if (!turn) return;
+    const sameTurn = () => this.nativeCodexTurns.get(turn.turnId) === turn && !this.childClosed && !this.terminateRequested;
+    const preview = await this.terminal?.readOwnedTurn(turn);
+    if (preview && await isCurrent() && sameTurn()) return { ...turn, preview, isCurrent: sameTurn };
   }
 
   async waitForExecutable(signal?: AbortSignal): Promise<void> {

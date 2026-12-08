@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import type { AgentName } from "@ci-agent/shared";
+import type { CodexCompletedTurn } from "./agents/codex-completed-turn.ts";
 import type { AgentCommandConfig } from "./commands.ts";
 
 export interface RunnerVolumeMount {
@@ -124,7 +125,7 @@ export interface InteractiveProcessHandle extends EventEmitter {
   write(input: string | Buffer, options?: { kind: "wheel" }): void;
   terminate(): Promise<void>;
   confirmCredentialStopped?(): Promise<void>;
-  readOwnedDockerCodexTurn?(turnId?: string): Promise<DockerNativeCodexTurn | undefined>;
+  readOwnedDockerCodexTurn?(turnId?: string): Promise<(DockerNativeCodexTurn & { preview: CodexCompletedTurn; isCurrent(): boolean }) | undefined>;
 }
 
 export type BatchExecutionContinuation = { kind: "resume" | "fork"; id: string };

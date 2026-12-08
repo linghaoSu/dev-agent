@@ -62,7 +62,7 @@ jobs:
           RUN printf '%s\n' '#!/bin/sh' 'control=/run/ci-agent-selected-item-fixture' 'touch "$control/wrapper-invoked"' '/usr/local/bin/node /opt/ci-agent/codex-responses-loopback.mjs --oauth-connect /usr/local/bin/node /fixture-selected-codex.mjs' 'status=$?' 'printf "%s\n" "$status" > "$control/wrapper-status"' 'exit "$status"' > /fixture-selected-codex && chmod 0755 /fixture-selected-codex
           RUN printf '%s\n' '#!/bin/sh' 'if [ "$CI_AGENT_NATIVE_PTY_FIXTURE_MODEL" = 1 ]; then' '  exec /usr/local/bin/node /opt/ci-agent/codex-responses-loopback.mjs --oauth-connect /usr/local/bin/ci-agent-runner-entrypoint "$@"' 'fi' 'exec /usr/local/bin/ci-agent-runner-entrypoint "$@"' > /fixture-entrypoint && chmod 0755 /fixture-entrypoint
           ENTRYPOINT ["/fixture-entrypoint"]
-          LABEL io.dev-agent.terminal-pty="1" io.dev-agent.native-codex-peer="1"
+          LABEL io.dev-agent.terminal-pty="1" io.dev-agent.native-codex-peer="2"
           DOCKERFILE
           export INTEGRATED_RUNNER_IMAGE=$(docker image inspect --format '{{.Id}}' native-pty-integrated:fixture)
           pnpm exec tsx fixtures/docker-native-pty/verify-runner.mts

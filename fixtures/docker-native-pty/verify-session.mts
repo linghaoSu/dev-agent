@@ -152,7 +152,8 @@ function attach(address: string, taskId: string, cookieValue: string) {
   });
   sockets.push(ws);
   let output = "";
-  const controls: Array<{ type: string; resize?: boolean; cols?: number; rows?: number; selectCompletedTurn?: boolean; turnId?: string | null }> = [];
+  const controls: Array<{ type: string; resize?: boolean; cols?: number; rows?: number; selectCompletedTurn?: boolean; turnId?: string | null;
+    preview?: { text: string; answer: string } }> = [];
   const closed = once(ws, "close");
   ws.on("message", data => {
     const frame = JSON.parse(data.toString());
@@ -208,7 +209,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
   await durableStore.createCredentialBinding({ credentialId, runnerAgent: "codex", targetKind: "project", targetRef: "123", boundByUserId: 1 });
   await writeFile(join(codexHome, "config.toml"),
     `model = "gpt-5"\n[projects.${JSON.stringify(workspaceContainerPathForTask(task))}]\ntrust_level = "trusted"\n`);
-  const input = { prompt: "Select the completed Docker owner turn", answer: "The selected Docker owner turn is complete." };
+  const input = { prompt: "Select the completed Docker owner turn 选取轮次", answer: "The selected Docker owner turn is complete. 轮次已完成" };
   const wire = await startFixtureCodexOAuthWire(directory, codexHome, [input]);
   let relay: Awaited<ReturnType<typeof startDockerCodexOAuthEgress>> | undefined;
   const screen = new Terminal({ cols: 120, rows: 40, scrollback: 0, allowProposedApi: true });
@@ -268,9 +269,19 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     await until("the real stock owner response rendered", () => visible().includes(input.answer) || undefined);
     const selected = await until("exact completed turn from the owned Docker app-server", async () => (await select()).turnId ?? undefined);
     assert.match(selected, /^[a-f0-9-]{36}$/);
-    assert.deepEqual(await select(), { type: "completed-turn", turnId: selected });
+    const receipt = { type: "completed-turn", turnId: selected, preview: { text: input.prompt, answer: input.answer } };
+    assert.deepEqual(await select(), receipt);
     assert.equal(wire.turnResponses[0], 1);
     await db.agentCredential.update({ where: { id: credentialId }, data: { disabledReason: "fixture-disabled" } });
+    assert.deepEqual(await select(), { type: "completed-turn", turnId: null });
+    await db.agentCredential.update({ where: { id: credentialId }, data: { disabledReason: null } });
+    assert.deepEqual(await select(), receipt);
+    send({ type: "input", data: "/new" });
+    await until("stock Docker rendered its new-thread command", () => visible().includes("/new") || undefined);
+    await delay(125);
+    send({ type: "input", data: "\r" });
+    await until("the new TUI thread replaced the original view", () =>
+      visible().includes("Ask Codex to do anything") && !visible().includes(input.answer) || undefined);
     assert.deepEqual(await select(), { type: "completed-turn", turnId: null });
     assert.equal(containerId(identity.containerId), identity.containerId);
     assert.equal((await durableStore.getSession(task.id))?.gitlabUserId, 1);
@@ -278,7 +289,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     await terminal.closed;
     assert.equal(hasContainer(identity.containerId), false);
     assert.equal(await db.axCredentialReservation.findUnique({ where: { key } }), null);
-    console.log("Normal signed-in Docker WebTTY selected one completed turn only for its live durable owner and retired the exact reservation");
+    console.log("Normal signed-in Docker WebTTY read one exact turn for its durable owner, invalidated it on a new thread, and retired the reservation");
   } finally {
     screen.dispose();
     try { await durableSessions.close(task.id); }
