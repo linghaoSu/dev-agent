@@ -389,6 +389,13 @@ jobs:
           printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
           git -C substrate init --quiet
+          if [[ "${{ matrix.scenario }}" == webtty ]]; then
+            for patch in 0001-terminate-never-started-actor 0004-strict-backend-stop 0009-pin-actor-template-uid; do
+              file="$GITHUB_WORKSPACE/scripts/substrate-patches/$patch.patch"
+              git -C substrate apply --check "$file"
+              git -C substrate apply "$file"
+            done
+          fi
           cp fixtures/ax-cache/data_tag_reuse_test.go fixtures/ax-workspace/{fixed_revision_test.go,guest_router_test.go} substrate/internal/e2e/suites/demo/
           printf 'KUBECONFIG=%s/ax-data-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

@@ -315,6 +315,34 @@ export async function verifyHostedWebtty(input: {
   const workspaceGrants = new Map<string, string>();
   const verifiedPreparationFences = new Set<string>();
   const verifiedRunningActors = new Map<string, string>();
+  const ensureTask = backend.worker.client.ensureTask.bind(backend.worker.client);
+  backend.worker.client.ensureTask = async (...args: Parameters<typeof ensureTask>) => {
+    try {
+      return await ensureTask(...args);
+    } catch (error) {
+      const [planned] = args;
+      if (planned.spec.pinnedActorTemplateUid) {
+        const timeout = AbortSignal.timeout(3_000);
+        const [current, actor] = await Promise.all([
+          backend.worker.client.getTask(planned.metadata, timeout).catch(() => undefined),
+          input.substrate.getActor(planned.metadata, timeout).catch(() => undefined),
+        ]);
+        const details = error && typeof error === "object" && "details" in error && typeof error.details === "string" ? error.details : "";
+        const cause = details.includes("Actor did not confirm the pinned template and identity") ? "pin-acknowledgement" :
+          details.includes("pinned ActorTemplate UID changed") ? "template-replaced" : "unclassified";
+        const phase = current?.status?.phase;
+        console.log("WebTTY fixture pinned credential provision", JSON.stringify({ cause,
+          taskPresent: Boolean(current), actorPresent: Boolean(actor),
+          phase: phase && ["Provisioning", "Failed", "Suspended", "Running"].includes(phase) ? phase : "unknown",
+          requestedTemplate: Boolean(planned.spec.pinnedActorTemplateName && planned.spec.pinnedActorTemplateUid),
+          storedTemplateMatches: current?.spec.pinnedActorTemplateUid === planned.spec.pinnedActorTemplateUid,
+          storedPinnedActorMatches: Boolean(actor && current?.status?.pinnedActorUid === actor.metadata.uid),
+          activeTemplateMatches: actor?.status.currentActorTemplateUid === planned.spec.pinnedActorTemplateUid,
+          usesNoExplicitEnvOrMounts: !planned.spec.env?.length && !planned.spec.workspaces?.length && !planned.spec.workerOptIn }));
+      }
+      throw error;
+    }
+  };
   const verifyRunningActor = backend.worker.client.verifyRunningPinnedActor.bind(backend.worker.client);
   backend.worker.client.verifyRunningPinnedActor = async (...args: Parameters<typeof verifyRunningActor>) => {
     const verified = await verifyRunningActor(...args);
@@ -1221,6 +1249,7 @@ export async function verifyHostedWebtty(input: {
     }
     throw error;
   } finally {
+    backend.worker.client.ensureTask = ensureTask;
     backend.worker.client.verifyRunningPinnedActor = verifyRunningActor;
     backend.worker.client.deleteTask = deleteTask;
     backend.worker.guest.getProcess = getProcess;
