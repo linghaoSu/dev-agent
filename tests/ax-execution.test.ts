@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TaskExecutionUnconfirmedError } from "../packages/runner/src/agent-runner.ts";
 import { AxGuestClient, loadAxGuestServiceDefinition, type AxProcess } from "../packages/runner/src/ax/guest.ts";
-import { prepareAxExecution, prepareAxAgentExecution, planAxInteractiveExecution } from "../packages/runner/src/ax/execution.ts";
+import { AX_CODEX_CREDENTIAL_EXECUTOR_RELAY_PORT, AX_CODEX_WORKSPACE_RELAY_PORT, planAxCredentialCodexServer,
+  planAxInteractiveExecution, planAxRemoteCodexTerminal, prepareAxExecution, prepareAxAgentExecution } from "../packages/runner/src/ax/execution.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
 import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -31,6 +32,32 @@ it.each([
   expect(request.stdinMode).toBe("interactive");
   expect(request.command[2]).toContain(`exec /opt/bin/custom-codex --no-daemon --yolo ${argv}`);
   if ("codexInteractiveFresh" in continuation) expect(request.command[2]).not.toContain("verified-history");
+});
+
+it("seals one cutoff into the two bound native Session roles", () => {
+  const workspace = "/workspace/.ci-agent-runtime/repositories/review";
+  const cutoff = 1_800_000_000_000;
+  const common = { workspace, executionRoot: "/workspace", pairedSessionDeadline: cutoff };
+  const terminal = planAxRemoteCodexTerminal({ atespace: "fixture", name: "session-workspace" }, {
+    ...common, executionId: `session-agent-${"a".repeat(64)}`, projectPath: "fixture/repo", terminalHandoff: "a".repeat(32),
+  });
+  const credential = planAxCredentialCodexServer({ atespace: "fixture", name: "session-credential" }, {
+    ...common, executionId: `session-app-server-${"b".repeat(64)}`, env: {},
+    privateFiles: [{ path: ".codex/auth.json", content: "fixture-private-binding" }],
+  });
+  const workspaceRequest = JSON.parse(terminal.request);
+  expect(workspaceRequest).toMatchObject({ pairedSessionDeadline: cutoff, stdinMode: "interactive" });
+  expect(workspaceRequest.command[2]).toContain("exec script -qe ");
+  expect(workspaceRequest.command[2]).toContain(`--remote ws://127.0.0.1:${AX_CODEX_WORKSPACE_RELAY_PORT}`);
+  expect(workspaceRequest.files.map((file: { path: string }) => file.path)).not.toContain(".codex/auth.json");
+  const credentialRequest = JSON.parse(credential.request);
+  expect(credentialRequest).toMatchObject({ pairedSessionDeadline: cutoff, cwd: workspace,
+    command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server", "[]"],
+    env: { CODEX_EXEC_SERVER_URL: `ws://127.0.0.1:${AX_CODEX_CREDENTIAL_EXECUTOR_RELAY_PORT}` },
+    files: [expect.objectContaining({ path: ".codex/auth.json" })],
+  });
+  expect(credentialRequest.stdinMode).toBeUndefined();
+  expect(terminal.execution.task).not.toEqual(credential.execution.task);
 });
 
 describe("AX execution checkpoint coordinator", () => {
