@@ -45,6 +45,7 @@ export async function startIncrementalGitLab(input: {
   iid: number;
   host?: string;
   captureFindings?: boolean;
+  reviewFocus?: string;
 }) {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   const host = input.host ?? "127.0.0.1";
@@ -65,7 +66,8 @@ export async function startIncrementalGitLab(input: {
   const mrPath = `${api}/merge_requests/${iid}`;
   const mrId = 1000 + iid;
   const project = { id: projectId, path_with_namespace: slug, default_branch: "main" };
-  const sourceNote = { id: 71, body: "/review", author: driver, system: false, internal: false, confidential: false,
+  const sourceNote = { id: 71, body: input.reviewFocus ? `/review ${input.reviewFocus}` : "/review",
+    author: driver, system: false, internal: false, confidential: false,
     created_at: new Date().toISOString() };
   let nextReviewNoteId = sourceNote.id + 1;
   const notes = new Map([[sourceNote.id, sourceNote]]);

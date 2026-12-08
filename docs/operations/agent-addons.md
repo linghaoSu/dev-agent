@@ -60,8 +60,31 @@ deployment receipt.
 When authorized to run the original Cursor CLI, select `verify-cursor` to build
 the full add-on on the same bases. The offline check verifies the pinned Cursor
 version, the CLI options used for reviews, and the inherited Git and ripgrep
-executables. Run a separate authenticated task to verify a model response and
-tool use.
+executables.
+
+### Verify an authenticated Cursor review
+
+On an authorized disposable GitHub runner, use the Docker full add-on built from
+the verified Runner digest. Select a model available to an existing approved
+Cursor API key and supply the path to that key from the runner's private secret
+store. Use the isolated PostgreSQL and Redis setup from the Docker incremental
+review job, with dependencies installed, Prisma generated and migrations applied.
+Pull or build the add-on before running this command. Keep the key file outside
+the checkout and the published artifacts.
+
+```bash
+INCREMENTAL_FIXTURE_IMAGE="$(docker image inspect --format '{{.Id}}' "$CURSOR_REVIEW_IMAGE")" \
+  pnpm exec tsx fixtures/incremental-review-parity/docker.mts cursor \
+    "$CURSOR_REVIEW_MODEL" "$CURSOR_REVIEW_KEY_FILE"
+```
+
+The command makes a real model request using a synthetic repository. The normal
+signed `/review` webhook sends the report to an isolated GitLab fixture.
+Success verifies the pinned CLI, a model tool that reads a value from the exact
+checkout, one structured inline finding delivered by Reporter at the fixed head,
+and removal of the original container on MR close. The isolated runner removes
+its temporary workspace and credential copy on exit. AX authenticated execution
+has its own acceptance.
 
 In Dev Agent, maintainers can manually run **Operator Claude add-on** from
 `main` with the full release tag. It publishes both variants to the separate
