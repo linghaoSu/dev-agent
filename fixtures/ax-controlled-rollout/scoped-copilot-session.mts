@@ -21,6 +21,7 @@ import { copilotModelsForAgent, providerResolvedFromTask } from "../../apps/serv
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter, taskConsoleUrl } from "../../apps/server/src/reporter.ts";
 import { axSessionExecutionId, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import { taskAxSandboxIncarnation } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { axMergeRequestWriterKey } from "../../apps/server/src/runtime/ax/workspace/writer-keys.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
@@ -31,6 +32,7 @@ import { encrypt, parseEncryptionKey } from "../../apps/server/src/token-cipher.
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "../../packages/gitlab/src/client.ts";
+import { readAxTaskIncarnation } from "../../packages/runner/src/ax/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
@@ -279,6 +281,11 @@ async function verify() {
   assert.equal(completed.triggerActor?.gitlabUserId, workerActor.gitlabUserId);
   assert(completed.runnerExecution?.backend === "ax" && completed.runnerExecution.phase === "exited");
   assert.equal(completed.runnerExecution.exitCode, 0);
+  const incarnation = taskAxSandboxIncarnation(completed);
+  assert(incarnation, "The ordinary AX Worker must retain its acknowledged Task incarnation");
+  const nativeTask = await backend.worker.client.getTask(completed.runnerExecution.execution.task, AbortSignal.timeout(3_000));
+  assert.deepEqual(readAxTaskIncarnation(nativeTask), incarnation);
+  console.log("AX scoped Copilot Worker retained its original Control Task incarnation");
   const provider = providerResolvedFromTask(completed);
   assert.equal(provider?.credentialId, credential.id);
   assert.equal(provider?.actual, "copilot");

@@ -1785,6 +1785,8 @@ export interface SetTaskPayloadKeyIfStatusInput {
   status: Task["status"];
   /** Also require this claim owner (D-72 MR-3: only the run holding the claim may write its retention count). */
   runOwner?: string;
+  /** Require this owner and an unexpired process claim. Takes precedence over runOwner. */
+  liveRunOwner?: string;
   key: string;
   value: unknown;
 }
@@ -3370,7 +3372,9 @@ export class InMemoryStore implements TaskStore {
 
   async setTaskPayloadKeyIfStatus(input: SetTaskPayloadKeyIfStatusInput): Promise<Task | undefined> {
     const task = this.tasks.get(input.id);
-    if (!task || task.status !== input.status || (input.runOwner !== undefined && task.runOwner !== input.runOwner)) {
+    const owner = input.liveRunOwner ?? input.runOwner;
+    if (!task || task.status !== input.status || (owner !== undefined && task.runOwner !== owner) ||
+        (input.liveRunOwner !== undefined && !(Date.parse(task.runClaimUntil ?? "") > Date.now()))) {
       return undefined;
     }
     const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload)

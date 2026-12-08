@@ -86,12 +86,14 @@ const CAPACITY_RETRY_INITIAL_MS = 15_000;
 
 export async function ensureAxWorkerSandbox(
   runtime: Pick<WorkerAxRuntime, "client" | "atespace" | "image" | "workerOptIn" | "resources" | "timeoutMs">,
-  store: Pick<TaskQueueStore, "getTask" | "updateTaskIfStatusAndRunOwner">,
+  store: Pick<TaskQueueStore, "getTask" | "updateTaskIfStatusAndRunOwner" | "setTaskPayloadKeyIfStatus">,
   input: AxTaskSandboxInput,
 ): Promise<AxTaskRef> {
   const { ensureTaskAxSandbox } = await import("./task/sandbox.ts");
   const { client, atespace, image, workerOptIn, resources, timeoutMs } = runtime;
-  return ensureTaskAxSandbox({ ...input, store, client, atespace, image, workerOptIn, resources, timeoutMs });
+  return ensureTaskAxSandbox({ ...input, store, client, atespace, image, workerOptIn, resources, timeoutMs,
+    saveIncarnation: async binding => Boolean(await store.setTaskPayloadKeyIfStatus({ id: input.taskId, status: "RUNNING",
+      liveRunOwner: input.runOwner, key: "runnerSandbox", value: binding })) });
 }
 
 /** Persist a confirmed admission wait under the current process claim. */
