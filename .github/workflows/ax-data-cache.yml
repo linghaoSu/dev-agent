@@ -95,6 +95,7 @@ on:
       - 'packages/runner/src/agents/**'
       - 'packages/runner/src/ax/execution.ts'
       - 'packages/runner/src/ax/client.ts'
+      - 'packages/runner/src/ax/ax.proto'
       - 'packages/runner/src/agent-runner.ts'
       - 'packages/runner/src/terminal-resize.ts'
       - 'packages/runner/src/ax/interactive.ts'
@@ -335,6 +336,8 @@ jobs:
                 apps/server/src/modules/review-view/code-impact.ts apps/server/src/ports/review-context.ts \
                 apps/server/src/http/gitlab-webhook.ts apps/server/src/http/merge-request-review.ts docker/ci-agent-code-index.mjs)
               public_ask=$(path_changed "${public_ask_inputs[@]}")
+              ordinary_stop=$(path_changed fixtures/ax-controlled-rollout/ordinary-backend-stop.mts packages/runner/src/ax/ax.proto \
+                scripts/ax-patches/0013-record-original-task-actor.patch scripts/ax-patches/0014-stop-original-ordinary-task-backend.patch)
               ;;
             workflow_dispatch)
               if [[ "$RUN_NATIVE_WEBTTY" == true ]]; then
@@ -349,12 +352,13 @@ jobs:
               native=false
               scoped_copilot=false
               public_ask=$RUN_AX_PUBLIC_ASK
+              ordinary_stop=false
               ;;
             *) exit 1 ;;
           esac
           ordinary=data
           if [[ "$controlled" == true ]]; then ordinary=controlled; fi
-          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson rebase "$rebase" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" --argjson scoped_copilot "$scoped_copilot" '
+          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson rebase "$rebase" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" --argjson scoped_copilot "$scoped_copilot" --argjson ordinary_stop "$ordinary_stop" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $rebase then . + [
@@ -373,6 +377,7 @@ jobs:
                 {name: "isolated-ordinary-opencode-review", scenario: "incremental-review", reviewCase: "opencode", artifact: "ax-ordinary-opencode-review"}
               ] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
+            | if $ordinary_stop then . + [{name: "isolated-ax-ordinary-backend-stop", scenario: "ordinary-stop", artifact: "ax-ordinary-backend-stop-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
             | if $scoped_copilot then . + [
                 {name: "isolated-ax-scoped-copilot", scenario: "scoped-copilot", artifact: "ax-scoped-copilot-evidence"},
@@ -410,7 +415,7 @@ jobs:
           printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
           git -C substrate init --quiet
-          if [[ "${{ matrix.scenario }}" == webtty ]]; then
+          if [[ "${{ matrix.scenario }}" == webtty || "${{ matrix.scenario }}" == ordinary-stop ]]; then
             for patch in 0001-terminate-never-started-actor 0004-strict-backend-stop 0009-pin-actor-template-uid; do
               file="$GITHUB_WORKSPACE/scripts/substrate-patches/$patch.patch"
               git -C substrate apply --check "$file"
@@ -565,6 +570,11 @@ jobs:
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox' "$receipt/native-webtty.log"
+              ;;
+            ordinary-stop)
+              bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/ordinary-backend-stop.mts |
+                tee "$receipt/ordinary-backend-stop.log"
+              grep -Fx 'Ordinary AX strict stop verified the original Task and gVisor assignment, rejected a foreign generation, and retired the stopped sandbox' "$receipt/ordinary-backend-stop.log"
               ;;
             scoped-copilot|scoped-copilot-stock-review)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
