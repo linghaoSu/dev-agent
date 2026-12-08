@@ -3,8 +3,8 @@ import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 // it to the review / auto-fix / plan / slash-command handlers; the webhook inbox
 // replays parked deliveries through the same dispatcher. Moved out of
 // createServerApp (app.ts) (consolidation-plan-2026-11 §5 1.1).
-import { getNoteBody, issueAutomationIntentFromPayload, issueFromPayload, mergeRequestFromPayload, projectFromPayload, shouldCreateIssuePlanTask, shouldConsiderMergeRequestAutoFixTask, shouldConsiderMergeRequestPipelineFailedTask, shouldConsiderMergeRequestReviewFollowupTask, shouldProcessSlashCommand, shouldStopMergeRequestLifecycle, shouldCloseMergeRequestLifecycle, botReviewAssignmentTransition, isMergedMergeRequestEvent, validateActionableWebhookPayload, GitLabRequestError } from "@ci-agent/gitlab";
-import { parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand } from "@ci-agent/shared";
+import { getNoteBody, gitLabWebhookNoteId, headShaFromMergeRequestPayload, issueAutomationIntentFromPayload, issueFromPayload, mergeRequestFromPayload, projectFromPayload, shouldCreateIssuePlanTask, shouldConsiderMergeRequestAutoFixTask, shouldConsiderMergeRequestPipelineFailedTask, shouldConsiderMergeRequestReviewFollowupTask, shouldProcessSlashCommand, shouldStopMergeRequestLifecycle, shouldCloseMergeRequestLifecycle, botReviewAssignmentTransition, isMergedMergeRequestEvent, validateActionableWebhookPayload, GitLabRequestError } from "@ci-agent/gitlab";
+import { GITLAB_REVIEW_NOTE_RERUN_REASON, parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand } from "@ci-agent/shared";
 import { ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../config.ts";
 import { SessionCredentialDeniedError } from "../session.ts";
 import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, messageFromError, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
@@ -18,14 +18,14 @@ import { resolveGitLabActor } from "../actor-identity.ts";
 import { tryAcquireWorkspaceLease } from "../workspace-lease.ts";
 import { isTransactionConflictError } from "../transaction-retry.ts";
 import { DEFAULT_WEBHOOK_INBOX_CONFIG, parkWebhook, staleMergeRequestHead, WebhookInboxReplayer } from "../webhook-inbox.ts";
-import type { MergeRequestLifecycle } from "../store.ts";
+import type { CreateTaskInput, MergeRequestLifecycle } from "../store.ts";
 import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } from "../status-note.ts";
 import type { FastifyInstance } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
-import { createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand } from "./ax-mr-session.ts";
+import { commentMatchesCurrentDiff, createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
 import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
 import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
@@ -163,6 +163,37 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
     issuePlannedImplementationLabels: [...ISSUE_PLANNED_IMPLEMENTATION_LABELS],
   };
   const tryAdmitUnsignedAxMrSession = createUnsignedAxMrSessionAdmission();
+  const tryAdmitUnsignedReviewNote = createUnsignedAxMrSessionAdmission();
+  const verifyUnsignedReviewNote = async (payload: GitLabWebhookPayload, projectId: number, mergeRequestIid: number,
+    lifecycle: MergeRequestLifecycle | undefined): Promise<{ head?: string } | undefined> => {
+    const head = lifecycle?.lastReviewedSha;
+    const deliveredHead = headShaFromMergeRequestPayload(payload);
+    const noteId = gitLabWebhookNoteId(payload);
+    if (!head || lifecycle?.status !== "OPEN" || !gitlabClient?.getMergeRequest || !gitlabClient.getProjectMemberAccessLevel || !noteId) return;
+    const release = tryAdmitUnsignedReviewNote();
+    if (!release) return;
+    try {
+      const proof = await verifyUnsignedSessionNote({
+        payload: { ...payload, object_attributes: { ...payload.object_attributes, id: noteId } },
+        gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig,
+      });
+      if (!proof || proof.note.author?.username !== payload.user?.username) return;
+      const [details, access] = await Promise.all([
+        gitlabClient.getMergeRequest(projectId, mergeRequestIid),
+        gitlabClient.getProjectMemberAccessLevel(projectId, proof.authorId),
+      ]);
+      if (details.state !== "opened" || details.iid !== mergeRequestIid || details.project_id !== projectId || !(access > 0)) return;
+      if (lifecycle.headSha === head && /^[a-f0-9]{40}$/.test(head) && headShaFromMergeRequestDetails(details) === head &&
+          (deliveredHead === undefined || deliveredHead === head) &&
+          await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, details, head, proof.createdAt)) return { head };
+      // A canonical note can identify its old task even after it can no longer start a repeat review.
+      return {};
+    } catch {
+      // An unverified note stays on the ordinary command path without permission to repeat this head.
+    } finally {
+      release();
+    }
+  };
   const webhookInboxConfig = config.webhookInbox ?? DEFAULT_WEBHOOK_INBOX_CONFIG;
 
   fastify.post("/gitlab/webhook", async (request, reply) => {
@@ -598,6 +629,9 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (lifecycle?.status === "CLOSED") {
         return commandReply.send({ status: "ignored", reason: "merge_request_lifecycle_closed", mergeRequestIid: mergeRequest.iid });
       }
+      const unsignedReviewNote = command.kind === "review" && !webhookAuthenticated
+        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle) : undefined;
+      const unsignedReviewHead = unsignedReviewNote?.head;
       const sessionOpenContext = command.kind === "session" && command.action === "open"
         ? sessionOpenContextFromLifecycle(lifecycle)
         : undefined;
@@ -613,6 +647,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         agent,
         trigger,
         explicit,
+        ...(unsignedReviewHead ? { headSha: unsignedReviewHead } : {}),
         // And a session-bound askAgent is obey-proof for the same reason it is
         // not explicit: it is a resolution, but one whose continuity the
         // session depends on — the ask task shares the session's retained
@@ -632,7 +667,9 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // enforce); the created task must run the same agent its pre-resolution
       // snapshot names.
       const launchAgent = preflight.payload.providerPreResolved?.agent ?? agent;
-      const createResult = await store.tryCreateTask({
+      const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
+        payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
+      const taskInput: CreateTaskInput = {
         trigger,
         project,
         mergeRequest,
@@ -651,7 +688,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           : undefined,
         containerId: sessionOpenContext?.ok ? sessionOpenContext.containerId : undefined,
         workspacePath: sessionOpenContext?.ok ? sessionOpenContext.workspacePath : undefined,
-      });
+        ...(unsignedReviewHead ? { headSha: unsignedReviewHead } : {}),
+        ...(verifiedReviewNote ? { rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON } : {}),
+      };
+      const priorReview = unsignedReviewNote && !unsignedReviewHead
+        ? await store.findGitLabReviewNoteTask({ ...taskInput, rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON }) : undefined;
+      const createResult = priorReview ? { task: priorReview, created: false } : await store.tryCreateTask(taskInput);
       const task = createResult.task;
       if (command.kind === "session" && command.action === "open") {
         // Creator-only open (a previous review review): a concurrent duplicate webhook
@@ -774,6 +816,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         }
       }
 
+      if ((verifiedReviewNote || priorReview) && !createResult.created) {
+        if (verifiedReviewNote && task.status === "PENDING") await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter,
+          { updateExistingQueuedNote: false });
+        return commandReply.send({ status: task.status === "PENDING" || task.status === "RUNNING" ? "queued" : task.status.toLowerCase(),
+          taskId: task.id, deduped: true });
+      }
       await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter);
       return commandReply.send({ status: "queued", taskId: task.id });
     }

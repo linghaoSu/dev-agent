@@ -76,6 +76,34 @@ try {
   const ax = backend.worker;
   const signal = AbortSignal.timeout(240_000);
 
+  async function suspendCompletedReview(task: Task, releaseSignal = signal) {
+    const ref = taskAxSandboxRef(task);
+    const before = await substrate.getActor(ref, releaseSignal);
+    if (!before?.status.workerAssignment?.workerPodUid) return;
+    assert(before.metadata.uid && task.runnerExecution?.phase === "exited");
+    for (;;) {
+      releaseSignal.throwIfAborted();
+      const claim = await claimAxSandboxIdleSuspend(ax.db, task.id, await databaseClock(ax.db));
+      if (!claim) {
+        await delay(250, undefined, { signal: releaseSignal });
+        continue;
+      }
+      try {
+        assert.deepEqual(taskAxSandboxRef(claim.task), ref);
+        assert.equal((await substrate.getActor(ref, releaseSignal))?.metadata.uid, before.metadata.uid);
+        const suspended = await ax.client.suspendTask(ref, { timeoutMs: 30_000, signal: releaseSignal });
+        assert.equal(suspended.status?.phase, "Suspended");
+      } finally {
+        await releaseAxSandboxIdleSuspend(ax.db, claim);
+      }
+      const retired = await substrate.getActor(ref, releaseSignal);
+      assert.equal(retired?.metadata.uid, before.metadata.uid);
+      assert(!retired?.status.workerAssignment?.workerPodUid);
+      console.log(`AX released the exact completed ${task.trigger} Actor before starting another review`);
+      return;
+    }
+  }
+
   async function observe(task: Task, expected: { updated: boolean; from: string | null; directCaller: boolean },
     recoveredExecution?: NonNullable<Task["runnerExecution"]>["execution"]) {
     assert.equal(savedRunnerRoute(task), "ax");
@@ -102,27 +130,7 @@ try {
 
     // The updated review is still the source of an automatically queued view.
     // Keep that Actor available until the comparison and MR close have run.
-    if (expected.updated) return;
-    for (;;) {
-      signal.throwIfAborted();
-      const claim = await claimAxSandboxIdleSuspend(ax.db, task.id, await databaseClock(ax.db));
-      if (!claim) {
-        await delay(250, undefined, { signal });
-        continue;
-      }
-      try {
-        assert.deepEqual(taskAxSandboxRef(claim.task), ref);
-        assert.equal((await substrate.getActor(ref, signal))?.metadata.uid, before.metadata.uid);
-        const suspended = await ax.client.suspendTask(ref, { timeoutMs: 30_000, signal });
-        assert.equal(suspended.status?.phase, "Suspended");
-      } finally {
-        await releaseAxSandboxIdleSuspend(ax.db, claim);
-      }
-      const retired = await substrate.getActor(ref, signal);
-      assert.equal(retired?.metadata.uid, before.metadata.uid);
-      assert(!retired?.status.workerAssignment?.workerPodUid);
-      return;
-    }
+    if (!expected.updated) await suspendCompletedReview(task);
   }
 
   const reviewed = await driveIncrementalReview({
@@ -130,6 +138,7 @@ try {
     ...(codegraph ? { codegraph: true as const } : {}),
     ...(upstream ? { opencode: upstream } : {}),
     runtime: { kind: "ax", runner: backend.runner, ax },
+    suspendCompletedReview,
     assertFirstRun: (task, recoveredExecution) => observe(task, { updated: false, from: null, directCaller: false }, recoveredExecution),
     async assertObservedRun(task, expected) {
       assert.equal(expected.narrowed, scenario === "indexed");

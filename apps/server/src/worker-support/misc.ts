@@ -1,7 +1,7 @@
 import { autoFixFromTaskPayload } from "../auto-fix-payload.ts";
 import { isApprovedMergeRequestPlanImplementationTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask } from "./issue-plan.ts";
 import { buildContainerName } from "@ci-agent/runner";
-import { MANUAL_REVIEW_RERUN_REASON, MANUAL_TASK_RERUN_REASON, REVIEW_RE_REQUESTED_RERUN_REASON } from "@ci-agent/shared";
+import { GITLAB_REVIEW_NOTE_RERUN_REASON, MANUAL_REVIEW_RERUN_REASON, MANUAL_TASK_RERUN_REASON, REVIEW_RE_REQUESTED_RERUN_REASON } from "@ci-agent/shared";
 import { triggerTraits } from "../trigger-traits.ts";
 import { randomUUID } from "node:crypto";
 import type { CodexExecSessionBinding } from "../agents/codex/session-history.ts";
@@ -310,5 +310,6 @@ export function allowsReviewedHeadRerun(task: Task): boolean {
   }
   return task.trigger === "SLASH_REVIEW" &&
     task.command?.kind === "review" &&
-    (task.rerunReason === MANUAL_REVIEW_RERUN_REASON || task.rerunReason === MANUAL_TASK_RERUN_REASON);
+    (task.rerunReason === MANUAL_REVIEW_RERUN_REASON || task.rerunReason === MANUAL_TASK_RERUN_REASON ||
+      task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON);
 }

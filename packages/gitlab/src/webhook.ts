@@ -615,6 +615,13 @@ export function getNoteBody(payload: GitLabWebhookPayload): string {
   return String(payload.object_attributes?.note ?? "");
 }
 
+export function gitLabWebhookNoteId(payload: unknown): number | undefined {
+  const attributes = isRecord(payload) && isRecord(payload.object_attributes) ? payload.object_attributes : undefined;
+  const value = attributes?.id ?? attributes?.note_id;
+  const id = typeof value === "string" && /^[1-9]\d*$/.test(value) ? Number(value) : value;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
 export function projectFromPayload(payload: GitLabWebhookPayload): ProjectRef {
   const project = projectRefFromGitLabProject(payload.project as GitLabProjectPayload | undefined);
   if (!project) {
