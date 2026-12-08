@@ -486,6 +486,16 @@ describe("server config", () => {
       expect(usesDockerPlaywright(dockerProject, gatewayTask)).toBe(true);
       expect(usesDockerPlaywright(config, gatewayTask)).toBe(false);
       expect(usesDockerPlaywright(dockerProject, { ...gatewayTask, containerId: "retained" })).toBe(false);
+      const copilotTask = {
+        ...gatewayTask,
+        payload: payloadWithRunnerRoute({ providerResolved: { actual: "copilot", credentialId: "fixture" } }, "docker"),
+      };
+      expect(usesDockerPlaywright(dockerProject, copilotTask)).toBe(true);
+      expect(usesDockerPlaywright(config, copilotTask)).toBe(false);
+      expect(usesDockerPlaywright(dockerProject, { ...copilotTask, agent: "claude" })).toBe(false);
+      expect(usesDockerPlaywright(dockerProject, {
+        ...copilotTask, payload: payloadWithRunnerRoute({ providerResolved: { actual: "copilot" } }, "docker"),
+      })).toBe(false);
     });
 
     it("leaves the config exactly as before when unset or empty: no axProjects key, no ax, AX variables unread", () => {

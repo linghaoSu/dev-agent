@@ -23,18 +23,23 @@ import { persistAxCredentialRefresh } from "../../apps/server/src/runtime/ax/cre
 import { readAxWorkerCapacityWait } from "../../apps/server/src/runtime/ax/task/refusal.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { createCodexApiKeyCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
+import { createCopilotRouteProbe } from "../../apps/server/src/credential-gate.ts";
+import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
+import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
 import { activePlaywrightPreviewLease } from "../../apps/server/src/ports/playwright-preview.ts";
 import { providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { axBrowserPublisherRef, createBoundAxBrowserPreviewFrames } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
-import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
+import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
+import { encrypt } from "../../apps/server/src/token-cipher.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
@@ -66,9 +71,19 @@ if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const dockerPreview = playwright && !useAx;
 const codexRelay = process.argv.includes("--codex-relay");
-assert(!codexRelay || dockerPreview);
+const copilotRelay = process.argv.includes("--copilot-relay");
+const modelRelay = codexRelay || copilotRelay;
+assert(!modelRelay || dockerPreview);
+assert(!(codexRelay && copilotRelay));
 const fixtureApiKey = randomUUID();
 const fixtureAnswer = "The synthetic Codex gateway connection is ready.";
+const copilotModel = "gpt-5.4";
+const copilotIdentity = "synthetic-playwright-github-identity";
+const copilotBearer = randomUUID();
+const copilotV1 = process.argv.includes("--copilot-v1");
+assert(!copilotV1 || copilotRelay);
+const copilotEndpoint = copilotV1 ? "/v1/responses" : "/responses";
+const encryptionKey = Buffer.alloc(32, 1);
 let modelRequests = 0;
 let acceptedModelRequests = 0;
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
@@ -135,7 +150,7 @@ if (browserProxy) {
 }
 
 const mixedAxBrowser = axBrowser && cancelPlaywright;
-const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || codexRelay ? "bridge" : "none";
+const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || codexRelay || copilotV1 ? "bridge" : "none";
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost || dockerRebase ? {
@@ -156,6 +171,7 @@ const config = loadConfig({
     GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
   } : {}),
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
+  ...(copilotRelay ? { PROVIDER_AUTH_DIR: join(root, "provider-auth"), PROVIDER_PROXY_LEGACY_TOKEN: "off" } : {}),
   ...(!controlledRebase ? { CODEX_EXECUTABLE: rebase ? "/opt/fixture/rebase-agent" :
     axCredentialExclusion ? "/opt/fixture/ax-credential-agent" : playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex" } : {}),
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
@@ -226,8 +242,53 @@ const reporter = ax || dockerRebase ? new GitLabReporter(client, config.publicBa
 const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
 const proxyTaskTokens = createProxyTaskTokenService(store);
 const codexDelivery = createCodexApiKeyCredentialDelivery({ config, tokens: proxyTaskTokens });
+const copilotDelivery = createCopilotCredentialDelivery({ config, tokens: proxyTaskTokens });
+const issuedCopilotTokens = new Map<string, string>();
+if (copilotRelay) {
+  const issueCopilotToken = copilotDelivery.issue;
+  copilotDelivery.issue = async input => {
+    const issued = await issueCopilotToken(input);
+    issuedCopilotTokens.set(input.taskId, issued.token);
+    return issued;
+  };
+}
+const networkFetch = globalThis.fetch;
+const copilotFetch: typeof fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const authorization = new Headers(init?.headers).get("authorization");
+  if (url.href === "https://api.github.com/copilot_internal/v2/token") {
+    assert(authorization === `token ${copilotIdentity}`, "Expected the scoped GitHub credential");
+    return Response.json({ token: copilotBearer, expires_at: Math.floor(Date.now() / 1_000) + 1_800 });
+  }
+  assert.equal(url.origin, COPILOT_API_BASE);
+  assert(authorization === `Bearer ${copilotBearer}`, "Expected the exchanged Copilot bearer");
+  if (url.pathname === "/models") return Response.json({ data: [{ id: copilotModel, supported_endpoints: [copilotEndpoint] }] });
+  modelRequests++;
+  assert.equal(url.pathname, copilotEndpoint);
+  assert.equal(init?.method, "POST");
+  assert(init.body);
+  const body = await new Response(init.body).json();
+  assert.equal(body.model, copilotModel);
+  assert(JSON.stringify(body.input).includes("Confirm the synthetic Codex gateway connection."));
+  acceptedModelRequests++;
+  return new Response(responseStream(fixtureAnswer, body.model), { headers: { "content-type": "text/event-stream" } });
+};
+if (copilotRelay) {
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    return (url.hostname === "api.github.com" || url.origin === COPILOT_API_BASE ? copilotFetch : networkFetch)(input, init);
+  };
+}
+const copilotAuth = copilotRelay ? new CopilotAuthManager({ dir: config.providerAuthDir, store, encryptionKey, fetcher: copilotFetch }) : undefined;
+const gateDeps = { config, store, gitlab: client, cache: createCredentialResolverCache() };
+let copilotCredentialId: string | undefined;
 const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
   ...(codexRelay ? { credentialDeliveries: createCredentialDeliveryRegistry([codexDelivery]) } : {}),
+  ...(copilotAuth ? {
+    ...workerCredentialHooks({ ...gateDeps, copilotRoute: createCopilotRouteProbe(copilotAuth) }),
+    credentialDelivery: copilotDelivery,
+    credentialDeliveries: createCredentialDeliveryRegistry([copilotDelivery]),
+  } : {}),
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
   ...(dockerDatabase && ownDockerCredential ? {
@@ -477,6 +538,10 @@ queue.start({ async processTask(taskId) {
   }
 }, processReportRetry: (taskId, now) => (originalPlanDetached ? recoveryWorker! : worker).processReportRetry(taskId, now) });
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
+  ...(copilotAuth ? {
+    copilotAuth, proxyTaskTokens, credentialDelivery: copilotDelivery, launchGate: createTaskLaunchGate(gateDeps),
+    modelUpstream: { fetch: copilotFetch, redactionSecrets: [copilotIdentity, copilotBearer] },
+  } : {}),
   ...(codexRelay ? { proxyTaskTokens, credentialDelivery: codexDelivery, modelUpstream: { redactionSecrets: [fixtureApiKey], fetch: async (url, init) => {
     modelRequests++;
     assert(url === "https://api.openai.com/v1/responses", "Unexpected synthetic upstream route");
@@ -489,7 +554,7 @@ const app = await createEnforceServerApp({ config, store, queue, runner, gitlabC
   } } } : {}),
   ...(ax && axBrowser ? { axPlaywrightPreview: createBoundAxBrowserPreviewFrames(store, ax.backend.worker.client, ax.backend.worker.guest) } : {}),
 });
-if (codexRelay) {
+if (modelRelay) {
   await app.listen({ host: "127.0.0.1", port: 0 });
   const address = app.server.address();
   assert(address && typeof address !== "string");
@@ -522,6 +587,7 @@ async function command(note: string, id: number, status: TaskStatus) {
   let previewPublisher: ReturnType<typeof axBrowserPublisherRef>;
   let cancelledExecution: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
   let lastFrameStatus: number | undefined;
+  let recordedCopilotContainer = false;
   const issueImplementation = note === "/plan approve";
   const expectPreview = dockerPreview && issueImplementation;
   const expectAxPreview = Boolean(ax && playwright && issueImplementation);
@@ -676,11 +742,25 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(response.statusCode, 204);
       }
     }
-    const previewProvider = codexRelay ? providerResolvedFromTask(task) : undefined;
-    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!codexRelay || previewProvider)) {
+    const previewProvider = modelRelay ? providerResolvedFromTask(task) : undefined;
+    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!modelRelay || previewProvider)) {
       if (codexRelay) {
         assert.equal(previewProvider?.gateway, "codex-apikey");
         assert.equal(previewProvider?.credentialId, enforceCredentialId("codex"));
+      }
+      if (copilotRelay) {
+        assert.equal(previewProvider?.actual, "copilot");
+        assert.equal(previewProvider?.credentialId, copilotCredentialId);
+        assert.equal(previewProvider?.model, copilotModel);
+        if (!recordedCopilotContainer) {
+          const id = execFileSync("docker", ["ps", "-q", "--filter", `label=io.dev-agent.playwright.task=${taskId}`], { encoding: "utf8" }).trim();
+          if (id) {
+            const network = execFileSync("docker", ["inspect", "--format", "{{.HostConfig.NetworkMode}}", id], { encoding: "utf8" }).trim();
+            assert.equal(network, "none");
+            recordedCopilotContainer = true;
+            console.log(`Docker Issue Worker selected the scoped Copilot model in an actual network-none container (default=${runnerDockerNetwork})`);
+          }
+        }
       }
       const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
       if (response.statusCode !== lastFrameStatus) {
@@ -717,12 +797,18 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert(!agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" ||
           mount.Destination === "/run/ci-agent-playwright-egress.sock"));
         assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && !mount.RW));
-        if (codexRelay) {
+        if (modelRelay) {
           assert(acceptedModelRequests > 0);
           assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" && !mount.RW));
           assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-approved-issue-plan.md" && !mount.RW));
           assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" ||
             mount.Destination === "/run/ci-agent-approved-issue-plan.md"));
+        }
+        if (copilotRelay) {
+          assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent/proxy-token" && !mount.RW));
+          const scopedToken = issuedCopilotTokens.get(taskId);
+          assert(scopedToken);
+          assert.equal((await proxyTaskTokens.resolve(scopedToken))?.taskId, taskId);
         }
         if (status === "CANCELLED") {
           step = "cancel-active-browser-task";
@@ -759,14 +845,22 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status === status) {
-      if ((status === "CANCELLED" || (codexRelay && issueImplementation)) && !finishedTasks.has(taskId)) {
+      if ((status === "CANCELLED" || (modelRelay && issueImplementation)) && !finishedTasks.has(taskId)) {
         await sleep(250);
         continue;
       }
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
-      if (codexRelay && issueImplementation) {
+      if (modelRelay && issueImplementation) {
         assert(!(await readdir(config.workspaceRoot)).some(name => name.startsWith(".responses-")));
+        if (copilotRelay) {
+          const scopedToken = issuedCopilotTokens.get(taskId);
+          assert(scopedToken);
+          const replay = await app.inject({ method: "POST", url: `/proxy/copilot${copilotEndpoint}`,
+            headers: { authorization: `Bearer ${scopedToken}` } });
+          assert.equal(replay.statusCode, 401);
+          console.log(`Docker Issue Worker revoked the scoped Copilot token after ${status}`);
+        }
       }
       if (ax && expectAxPreview) {
         if (!finishedTasks.has(taskId)) {
@@ -792,7 +886,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           const modelStage = logs.some(log => log.message.includes("failed step=stock-codex")) ? "stock-codex"
             : logs.some(log => log.message.includes("failed step=codex-gateway")) ? "codex-gateway" : "unknown";
           console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}` +
-            (codexRelay ? ` gateway_selected=${previewProvider?.gateway === "codex-apikey"} model_stage=${modelStage}` +
+            (modelRelay ? ` provider=${previewProvider?.actual ?? "unresolved"} model_stage=${modelStage}` +
               ` model_requests=${modelRequests} accepted_model_requests=${acceptedModelRequests}` : ""));
         }
         assert(previewSeen);
@@ -858,6 +952,7 @@ async function logBrowserOutcome(task: Task, previewSeen: boolean): Promise<void
     backend: ax ? "ax" : "docker", status: task.status, workerPhase: task.workerPhase,
     previewSeen, failedPhase, runnerExit, browserStep, browserRequests, refusedBrowserRequests,
     lastBrowserRefusal,
+    ...(copilotRelay ? { provider: providerResolvedFromTask(task)?.actual, modelRequests, acceptedModelRequests } : {}),
     pageOperationConfirmed: hasLog("Task browser fixture confirmed the page operation before preview"),
     browserWorkflowFinished: hasLog("Task browser fixture used the scoped proxy"),
     plannedFirstFailure: hasLog("issue retry fixture stopped before writeback"),
@@ -1210,6 +1305,14 @@ async function verifyIssuePlan() {
   assert(markdown.startsWith(marker));
   assert.equal(planHash(markdown), secondArtifact.planHash);
   assert(!(await store.getLogs(second.id)).some(log => log.stream === "stdout" && log.message.includes(marker)));
+
+  if (copilotRelay) {
+    const credential = await store.createCredential({ method: "copilot", label: "Synthetic Playwright Copilot", ownerGitlabUserId: user.id,
+      ownerUsername: user.username, encryptedMaterial: Buffer.from(encrypt(copilotIdentity, encryptionKey)) });
+    copilotCredentialId = credential.id;
+    await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex", targetKind: "project", targetRef: "1",
+      boundByUserId: user.id, modelMapping: { model: copilotModel } });
+  }
 
   if (cancelPlaywright) {
     if (ax) {

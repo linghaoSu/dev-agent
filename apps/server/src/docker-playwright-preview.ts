@@ -13,10 +13,10 @@ export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser"
   if (savedRunnerRoute(task) === "ax" || task.containerId || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
       !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
   if (config.runnerDockerNetwork === "none") return true;
-  // The Worker can disable networking for this task because its Codex API-key
-  // gateway can be reached over its private socket.
+  // Bound Codex Responses providers can use the task's private socket.
   const provider = providerResolvedFromTask(task);
-  return task.agent === "codex" && provider?.actual === "custom" && provider.gateway === "codex-apikey" && Boolean(provider.credentialId) &&
+  return task.agent === "codex" && Boolean(provider?.credentialId) &&
+    (provider?.actual === "copilot" || (provider?.actual === "custom" && provider.gateway === "codex-apikey")) &&
     !matchesAxProject(task.project, config.axProjects ?? []);
 }
 

@@ -3,11 +3,14 @@ import { createServer, request, type IncomingMessage, type ServerResponse } from
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { tokensEqual } from "../../http/operator-auth.ts";
+import type { CopilotResponsesPath } from "../../provider-config.ts";
+
+type ResponsesTarget = { kind: "api-key"; credentialId: string } | { kind: "copilot"; path: CopilotResponsesPath };
 
 export async function startCodexResponsesRelay(input: {
   root: string;
   port: number;
-  credentialId: string;
+  target: ResponsesTarget;
   token: string;
   signal?: AbortSignal;
   stillCurrent(): Promise<boolean>;
@@ -15,7 +18,8 @@ export async function startCodexResponsesRelay(input: {
   // The workspace root is visible to the local Docker daemon. No task mounts this parent.
   const directory = await mkdtemp(path.join(input.root, ".responses-"));
   const socketPath = path.join(directory, "r");
-  const route = `/proxy/openai/${encodeURIComponent(input.credentialId)}/v1/responses`;
+  const route = input.target.kind === "copilot" ? `/proxy/copilot${input.target.path}`
+    : `/proxy/openai/${encodeURIComponent(input.target.credentialId)}/v1/responses`;
   let closed = false;
   async function forward(incoming: IncomingMessage, reply: ServerResponse) {
     if (incoming.url !== "/v1/responses") { reply.writeHead(404).end(); return; }

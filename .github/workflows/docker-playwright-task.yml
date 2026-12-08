@@ -85,3 +85,7 @@ jobs:
         run: |
           pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --codex-relay
           pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --codex-relay --cancel-playwright
+      - name: Exercise a bound Copilot model through the isolated Issue route
+        run: |
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --copilot-relay --cancel-playwright
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --copilot-relay --copilot-v1

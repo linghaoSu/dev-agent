@@ -1826,6 +1826,8 @@ export class Worker {
           ? profileBlock.compositionRecord.value as ProfileInjectionRecord : undefined;
         const upstreamImpact = promptContext.find((contribution) => contribution.slot === "upstreamImpact")?.text;
         const upstreamNotice = promptContext.find((contribution) => contribution.slot === "upstreamNotice")?.text;
+        const copilotResponses = providerInjection.copilotResponsesPath && state.issuedProxyToken
+          ? { path: providerInjection.copilotResponsesPath, token: state.issuedProxyToken.token } : undefined;
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string, stageFiles: PreparedTaskFiles | undefined = axFiles): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(admitted.ax)),
@@ -1854,7 +1856,7 @@ export class Worker {
           }
           const dockerNetwork = !ax && playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)
             ? "none" : this.config.runnerDockerNetwork;
-          const isolatedIssue = !ax && isolatedCodexIssueBinding(taskForRun, { dockerNetwork, playwrightBrowser, env });
+          const isolatedIssue = !ax && isolatedCodexIssueBinding(taskForRun, { dockerNetwork, playwrightBrowser, env }, copilotResponses);
           const { prompt, composition, blockTexts } = buildPromptWithComposition(
             taskForRun,
             stageFiles?.skills ?? skills,
@@ -2082,7 +2084,7 @@ export class Worker {
               ownCredential && options.agent === "codex" && injection.method === "oauth" && injection.hostDir
                 ? (attemptId, engineId) => ownCredential({ credentialId: injection.credentialId, taskId: id, runOwner, attemptId, engineId })
                 : undefined;
-            return this.dockerTaskRuntime.startTask({ task: launchTask, runOwner, options, events, reserveCredential });
+            return this.dockerTaskRuntime.startTask({ task: launchTask, runOwner, options, events, reserveCredential, copilotResponses });
           }
           const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
             !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
