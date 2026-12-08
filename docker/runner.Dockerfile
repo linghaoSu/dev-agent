@@ -235,6 +235,9 @@ COPY docker/third-party/codex.LICENSE docker/third-party/opencode.LICENSE docker
 COPY docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
 COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/
 COPY docker/docker-session-pty.py /opt/ci-agent/docker-session-pty.py
+RUN npm install --prefix /opt/ci-agent --ignore-scripts --no-audit --no-fund --no-save ws@8.20.1
+COPY docker/docker-native-codex-supervisor.mjs docker/docker-native-codex-observation.mjs /opt/ci-agent/
+LABEL io.dev-agent.native-codex-peer="1"
 LABEL io.dev-agent.terminal-pty="1"
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
 COPY docker/codex-responses-loopback.mjs /opt/ci-agent/codex-responses-loopback.mjs

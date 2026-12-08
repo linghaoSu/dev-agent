@@ -35,7 +35,29 @@ export function createDockerSessionCredentialOwner(db: PrismaClient) {
   return async (claim: DockerSessionClaim): Promise<DisposableCredentialReservation> => {
     const reservation = await reserveDockerCredential(db, claim);
     if (!reservation) throw new Error("The native Codex credential is already in use or the session has closed");
-    return disposableReservation(db, reservation);
+    const { gitlabUserId } = claim;
+    const disposable = disposableReservation(db, reservation);
+    if (gitlabUserId === undefined) return disposable;
+    const identity = reservationIdentity(reservation);
+    return { ...disposable, async ownsBoundSession(container) {
+      const execution = JSON.stringify({ ...queuedExecution(claim), ...container });
+      const [row] = await db.$queryRaw<Array<{ owned: boolean }>>`
+        SELECT EXISTS (
+          SELECT 1 FROM "AgentSession" s
+          JOIN "AxCredentialReservation" r ON r."taskId" = s."taskId"
+          JOIN "AgentCredential" c ON c.id = ${claim.credentialId}
+          WHERE s.id = ${claim.sessionId} AND s."taskId" = ${claim.taskId}
+            AND s."createdAt" = ${new Date(claim.sessionCreatedAt)}
+            AND s."gitlabUserId" = ${gitlabUserId} AND s.status = 'OPEN'
+            AND s."expiresAt" > clock_timestamp() AND r.key = ${identity.key}
+            AND r.backend = ${identity.backend} AND r."attemptId" = ${identity.attemptId}
+            AND r.token = ${identity.token} AND r."executionJson" = ${execution}::jsonb
+            AND c."ownerGitlabUserId" = ${gitlabUserId} AND c.agent = 'codex' AND c.method = 'oauth'
+            AND c."disabledReason" IS NULL
+        ) AS owned
+      `;
+      return row?.owned === true;
+    } };
   };
 }
 

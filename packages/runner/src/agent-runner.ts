@@ -10,6 +10,7 @@ export interface RunnerVolumeMount {
 
 export interface InteractiveSessionOptions {
   nativeTerminal?: boolean;
+  ownedNativeCodexPeer?: true;
   reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
   retainedCredentialContainerId?: string;
   abortSignal?: AbortSignal;
@@ -96,6 +97,12 @@ export class InteractiveExecutableUnavailableError extends Error {
 
 export type TerminalResizePreparation = boolean | "verified-no-tty";
 
+export interface DockerNativeCodexTurn {
+  threadId: string;
+  turnId: string;
+  items: Array<{ id: string; type: "userMessage" | "agentMessage" }>;
+}
+
 /** Interactive IO contract shared by local and remote process transports. */
 export interface InteractiveProcessHandle extends EventEmitter {
   /** Pull-based transports resume output for this same process from the last observed offset.
@@ -117,6 +124,7 @@ export interface InteractiveProcessHandle extends EventEmitter {
   write(input: string | Buffer, options?: { kind: "wheel" }): void;
   terminate(): Promise<void>;
   confirmCredentialStopped?(): Promise<void>;
+  readOwnedDockerCodexTurn?(turnId?: string): Promise<DockerNativeCodexTurn | undefined>;
 }
 
 export type BatchExecutionContinuation = { kind: "resume" | "fork"; id: string };
@@ -168,6 +176,8 @@ export interface DisposableDockerIdentity {
 
 export interface DisposableCredentialReservation {
   bind(container: DisposableDockerIdentity): Promise<boolean>;
+  /** Present for a signed-in terminal, which must still own the exact bound container. */
+  ownsBoundSession?(container: DisposableDockerIdentity): Promise<boolean>;
   releaseUnbound(): Promise<boolean>;
   retire(container: DisposableDockerIdentity, removeAndConfirm: (engineId: string, containerId: string) => Promise<boolean>): Promise<boolean>;
 }

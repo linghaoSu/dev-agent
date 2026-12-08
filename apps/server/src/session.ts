@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
+import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
 import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
@@ -1629,6 +1629,7 @@ export class SessionManager {
           || !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession)
           || current?.status !== "OPEN" || !sameSessionOpening(current, attachedSession) || Date.parse(current.expiresAt) <= Date.now()
           || (axAuthorization && current.gitlabUserId !== axAuthorization.gitlabUserId)) throw new Error("Session terminal geometry owner changed");
+      return current;
     };
     const assertGeometryOwner = async () => {
       await assertGeometrySession();
@@ -1690,11 +1691,15 @@ export class SessionManager {
     }
 
     const resize = resizeTerminal;
-    const completedTurnUser = options?.terminalProtocol === "ci-agent-terminal.v2" && axAuthorization
-      ? axAuthorization.gitlabUserId : undefined;
-    const readCompletedTurn = completedTurnUser === undefined ? undefined :
-      () => this.axOAuthSessions?.latestCompletedTurn?.(taskId, attachedSession.id, completedTurnUser);
-    const canSelectCompletedTurn = await readCompletedTurn?.() !== undefined;
+    const supportsSelection = options?.terminalProtocol === "ci-agent-terminal.v2";
+    const dockerAuthorization = supportsSelection && !ax && typeof userOrToken !== "string" && process.readOwnedDockerCodexTurn
+      ? this.authorizations.get(taskId) : undefined;
+    const selectionAuthorization = supportsSelection ? axAuthorization ?? dockerAuthorization : undefined;
+    const readCompletedTurn = axAuthorization && selectionAuthorization
+      ? () => this.axOAuthSessions?.latestCompletedTurn?.(taskId, attachedSession.id, selectionAuthorization.gitlabUserId)
+      : dockerAuthorization ? async () => (await process.readOwnedDockerCodexTurn?.())?.turnId : undefined;
+    // The existing copy action stays gated on the answering runtime.
+    const canSelectCompletedTurn = ax ? await readCompletedTurn?.() !== undefined : Boolean(readCompletedTurn);
     if (socketDisconnected()) return;
 
     // 实时终端与 scrollback / 任务日志用同一个脱敏器：否则同一段 stdout 在三个出口
@@ -1749,15 +1754,18 @@ export class SessionManager {
       if ((resize || canSelectCompletedTurn) && !isBinary) {
         let packet: { type?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown } | undefined;
         try { packet = JSON.parse(data.toString()); } catch { /* v1 text input stays input */ }
-        if (packet?.type === "select-completed-turn" && canSelectCompletedTurn && Object.keys(packet).length === 1) {
+        if (packet?.type === "select-completed-turn" && canSelectCompletedTurn && selectionAuthorization && readCompletedTurn &&
+            Object.keys(packet).length === 1) {
           if (selectingTurn) return;
           selectingTurn = true;
           void (async () => {
             try {
               await assertGeometrySession();
-              const allowed = await this.authorizationValidator?.(completedTurnUser!, axAuthorization!.projectId);
-              const turn = allowed ? await readCompletedTurn?.() : undefined;
-              await assertGeometrySession();
+              const { gitlabUserId, projectId } = selectionAuthorization;
+              const allowed = await this.authorizationValidator?.(gitlabUserId, projectId);
+              const turn = allowed ? await readCompletedTurn() : undefined;
+              const current = await assertGeometrySession();
+              if (dockerAuthorization && (current.gitlabUserId !== gitlabUserId || this.authorizations.get(taskId) !== dockerAuthorization)) return;
               socket.send(JSON.stringify({ type: "completed-turn", turnId: turn ?? null }));
             } catch { /* The attachment lost authority while selecting the turn. */ }
             finally { selectingTurn = false; }
@@ -1826,7 +1834,7 @@ export class SessionManager {
     // Only opted-in clients receive packets; existing raw CLI/Docker streams are unchanged.
     if (options?.terminalProtocol) socket.send(JSON.stringify({
       type: "ready", ...(resize ? { resize: true } : {}), ...(fixedSize ? { size: fixedSize } : {}),
-      ...(canSelectCompletedTurn ? { selectCompletedTurn: true } : {}),
+      ...(ax && canSelectCompletedTurn ? { selectCompletedTurn: true } : {}),
     }));
     if (scrollback && liveOAuth()) sendOutput(scrollback);
   }
@@ -2020,7 +2028,9 @@ export class SessionManager {
           ...proxyTokenDelivery.volumeMounts,
         ],
         dockerNetwork: this.config.runnerDockerNetwork,
-      }, providerInjection);
+      }, providerInjection, task.mergeRequest && task.agent === "codex" && this.ownDockerSessionCredential &&
+        credential.injection?.method === "oauth" && credential.injection.hostDir && providerLaunch.resolved.provider === "default" &&
+        !this.config.serverEgressProxy ? { credentialId: credential.injection.credentialId, gitlabUserId: user.id } : undefined);
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
       this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
       await this.confirmDockerExecutable(task.id, session, process, signal);
@@ -2068,6 +2078,7 @@ export class SessionManager {
   private async startDockerInteractive(
     options: InteractiveSessionOptions & { workspaceContainerPath: string },
     injection: Pick<ProviderInjection, "codexConfigOverrides" | "extraArgs">,
+    peerOwner?: { credentialId: string; gitlabUserId: number },
   ): Promise<InteractiveProcessHandle> {
     const command = buildRunnerCommand({
       agent: options.agent, mode: "interactive", workspace: options.workspaceContainerPath,
@@ -2077,9 +2088,14 @@ export class SessionManager {
     const launch = { ...options, command };
     if (launch.containerName) return this.runner.startInteractive(launch);
     const image = await this.inspectRunnerImage(launch.runnerImage);
-    return this.runner.startInteractive(image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] === "1"
-      ? { ...launch, runnerImage: image.imageId, nativeTerminal: true }
-      : launch);
+    if (image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] !== "1") return this.runner.startInteractive(launch);
+    const credential = peerOwner && image.labels[DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL] === "1" &&
+      image.labels["io.dev-agent.codex-cli.version"] === "0.174.0" && !this.config.codexExecutableHost && (command[0] === "codex" || command[0] === "/usr/local/bin/codex")
+      ? await this.store.getCredential(peerOwner.credentialId).catch(() => undefined) : undefined;
+    const ownedNativeCodexPeer = credential && !credential.disabledReason && credential.agent === "codex" &&
+      credential.method === "oauth" && credential.ownerGitlabUserId === peerOwner?.gitlabUserId;
+    return this.runner.startInteractive({ ...launch, runnerImage: image.imageId, nativeTerminal: true,
+      ...(ownedNativeCodexPeer ? { ownedNativeCodexPeer: true as const } : {}) });
   }
 
   private async confirmDockerExecutable(taskId: string, opening: SessionOpening, process: InteractiveProcessHandle, signal?: AbortSignal): Promise<void> {

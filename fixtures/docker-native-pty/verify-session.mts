@@ -11,6 +11,10 @@ import WebSocket from "ws";
 
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { createDockerSessionCredentialOwner } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
+import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
+import { SessionManager } from "../../apps/server/src/session.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { workspaceContainerPathForTask } from "../../apps/server/src/workspace-container-path.ts";
@@ -18,7 +22,7 @@ import type { InteractiveSessionOptions } from "../../packages/runner/src/agent-
 import { startDockerCodexOAuthEgress } from "../../packages/runner/src/docker-codex-oauth-egress.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
-import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
+import { enforceCredentialId, enforceSessionGate } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceSessionManager } from "../../tests/helpers/enforce-session.ts";
 import { startFixtureCodexOAuthWire } from "../docker-issue-plan/codex-oauth-wire.mts";
 import { verifyBorrowedStockReply } from "./borrowed-codex-reply.mts";
@@ -119,12 +123,12 @@ function cookie(header: string | string[] | undefined, name: string): string {
   return match.split(";")[0]!;
 }
 
-async function login(code: string): Promise<string> {
-  const start = await app.inject("/api/auth/gitlab/start");
+async function login(code: string, server = app): Promise<string> {
+  const start = await server.inject("/api/auth/gitlab/start");
   assert.equal(start.statusCode, 302);
   const state = new URL(String(start.headers.location)).searchParams.get("state");
   assert(state);
-  const callback = await app.inject({
+  const callback = await server.inject({
     url: `/api/auth/gitlab/callback?${new URLSearchParams({ code, state })}`,
     headers: { cookie: cookie(start.headers["set-cookie"], "ci_agent_oauth_state") },
   });
@@ -148,7 +152,7 @@ function attach(address: string, taskId: string, cookieValue: string) {
   });
   sockets.push(ws);
   let output = "";
-  const controls: Array<{ type: string; resize?: boolean; cols?: number; rows?: number }> = [];
+  const controls: Array<{ type: string; resize?: boolean; cols?: number; rows?: number; selectCompletedTurn?: boolean; turnId?: string | null }> = [];
   const closed = once(ws, "close");
   ws.on("message", data => {
     const frame = JSON.parse(data.toString());
@@ -156,6 +160,10 @@ function attach(address: string, taskId: string, cookieValue: string) {
     else controls.push(frame);
   });
   return { ws, closed, control: (type: string) => controls.find(frame => frame.type === type),
+    takeControl: (type: string) => {
+      const index = controls.findIndex(frame => frame.type === type);
+      return index === -1 ? undefined : controls.splice(index, 1)[0];
+    },
     text: (pattern: RegExp) => pattern.exec(output) ?? undefined };
 }
 
@@ -165,6 +173,123 @@ function hasContainer(taskId: string): boolean {
 
 function containerId(taskId: string): string {
   return execFileSync("docker", ["inspect", "--format", "{{.Id}}", taskId], { encoding: "utf8", timeout: 5_000 }).trim();
+}
+
+async function verifyDurableOwnerTurn(): Promise<void> {
+  const databaseUrl = process.env.DATABASE_URL;
+  assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
+  const { PrismaClient } = await import("../../apps/server/node_modules/@prisma/client/index.js");
+  const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const durableStore = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
+  const durableRunner = new DockerAgentRunner();
+  const start = durableRunner.startInteractive.bind(durableRunner);
+  const directory = await mkdtemp(join(root, "durable-owner-"));
+  const credentials = join(directory, "credentials");
+  const credentialId = enforceCredentialId("codex");
+  const codexHome = join(credentials, credentialId);
+  await mkdir(codexHome, { recursive: true, mode: 0o700 });
+  const workspacePath = join(directory, "workspace");
+  await mkdir(workspacePath);
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", workspacePath], { stdio: "ignore", timeout: 5_000 });
+  const durableConfig = { ...config, credentialsRoot: credentials, credentialsRootHost: credentials,
+    codexExecutable: "/usr/local/bin/codex" };
+  const gate = enforceSessionGate(durableStore, durableConfig);
+  const durableSessions = new SessionManager(durableStore, durableConfig, durableRunner, undefined,
+    gate.resolveCredentialAttribution, gate.credentialScopeGate, undefined, undefined, undefined, undefined,
+    createDockerSessionCredentialOwner(db));
+  const durableApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,
+    sessions: durableSessions, userAuth: new GitLabUserAuth(durableConfig, durableStore), queue }, { seedCredentials: false });
+  durableApp.log.level = "silent";
+  const task = await durableStore.createTask({ trigger: "SESSION_OPEN", agent: "codex", payload: {}, workspacePath,
+    triggerActor: { gitlabUserId: 1, username: "owner" }, project: { id: 123, pathWithNamespace: "synthetic/project" },
+    mergeRequest: { iid: 3, sourceBranch: "feature", targetBranch: "main", title: "Synthetic durable Docker owner" } });
+  await durableStore.createCredential({ id: credentialId, agent: "codex", method: "oauth", storageDir: credentialId,
+    label: "Synthetic Docker owner credential", ownerGitlabUserId: 1, ownerUsername: "owner" });
+  await durableStore.createCredentialBinding({ credentialId, runnerAgent: "codex", targetKind: "project", targetRef: "123", boundByUserId: 1 });
+  await writeFile(join(codexHome, "config.toml"),
+    `model = "gpt-5"\n[projects.${JSON.stringify(workspaceContainerPathForTask(task))}]\ntrust_level = "trusted"\n`);
+  const input = { prompt: "Select the completed Docker owner turn", answer: "The selected Docker owner turn is complete." };
+  const wire = await startFixtureCodexOAuthWire(directory, codexHome, [input]);
+  let relay: Awaited<ReturnType<typeof startDockerCodexOAuthEgress>> | undefined;
+  const screen = new Terminal({ cols: 120, rows: 40, scrollback: 0, allowProposedApi: true });
+  try {
+    const address = (await durableApp.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+    const owner = await login("owner", durableApp);
+    const other = await login("other", durableApp);
+    await durableSessions.open(task);
+    const opening = await durableStore.getSession(task.id);
+    assert(opening?.status === "OPEN");
+    const activeRelay = relay = await startDockerCodexOAuthEgress({ root: directory, connect: wire.connect, async stillCurrent() {
+      const current = await durableStore.getSession(task.id);
+      return current?.id === opening.id && current.createdAt === opening.createdAt && current.gitlabUserId === 1 && current.status === "OPEN";
+    } });
+    Object.assign(durableRunner, { startInteractive(options: InteractiveSessionOptions) {
+      assert(options.taskId === task.id && options.agent === "codex" && options.nativeTerminal && options.ownedNativeCodexPeer);
+      assert.equal(options.command?.[0], "/usr/local/bin/codex");
+      assert.equal(options.dockerNetwork, "none");
+      return start({ ...options, env: { ...options.env, CI_AGENT_NATIVE_PTY_FIXTURE_MODEL: "1", CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
+        volumeMounts: [...(options.volumeMounts ?? []),
+          { source: activeRelay.socketPath, destination: "/run/ci-agent-codex-oauth.sock", readOnly: true },
+          { source: wire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true }] });
+    } });
+    const terminal = attach(address, task.id, owner);
+    terminal.ws.on("message", raw => {
+      const packet = JSON.parse(raw.toString());
+      if (packet.type === "data") screen.write(packet.data);
+    });
+    const send = (frame: object) => terminal.ws.send(JSON.stringify(frame));
+    screen.onData(data => { if (terminal.ws.readyState === WebSocket.OPEN) send({ type: "input", data }); });
+    const visible = () => {
+      const buffer = screen.buffer.active;
+      return Array.from({ length: screen.rows }, (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString(true)).join("\n");
+    };
+    const select = async () => {
+      send({ type: "select-completed-turn" });
+      return until("signed-in completed-turn response", () => terminal.takeControl("completed-turn"));
+    };
+    const ready = await until("normal owned Docker terminal readiness", () => terminal.control("ready"));
+    assert.equal(ready.selectCompletedTurn, undefined, "Docker does not offer the public reply action until its Worker is wired");
+    assert.deepEqual(await select(), { type: "completed-turn", turnId: null });
+    assert.equal((await attach(address, task.id, other).closed)[0], 4403);
+    const key = nativeCredentialKey("codex", credentialId);
+    const reservation = await db.axCredentialReservation.findUnique({ where: { key } });
+    const identity = reservation?.executionJson as { engineId: string; imageId: string; containerId: string; sessionId: string; sessionCreatedAt: string } | undefined;
+    assert(reservation?.backend === "docker" && reservation.attemptId && identity?.engineId && identity.containerId);
+    assert.equal(reservation.taskId, task.id);
+    assert.equal(identity.sessionId, opening.id);
+    assert.equal(identity.sessionCreatedAt, opening.createdAt);
+    assert.equal(identity.imageId, runnerImage);
+    assert.equal(containerId(identity.containerId), identity.containerId);
+    await until("stock Docker Codex composer", () => visible().includes("Ask Codex to do anything") || undefined);
+    send({ type: "input", data: input.prompt });
+    await until("stock owner draft rendered", () => visible().includes(input.prompt) || undefined);
+    await delay(125);
+    send({ type: "input", data: "\r" });
+    await until("the real stock owner response rendered", () => visible().includes(input.answer) || undefined);
+    const selected = await until("exact completed turn from the owned Docker app-server", async () => (await select()).turnId ?? undefined);
+    assert.match(selected, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(await select(), { type: "completed-turn", turnId: selected });
+    assert.equal(wire.turnResponses[0], 1);
+    await db.agentCredential.update({ where: { id: credentialId }, data: { disabledReason: "fixture-disabled" } });
+    assert.deepEqual(await select(), { type: "completed-turn", turnId: null });
+    assert.equal(containerId(identity.containerId), identity.containerId);
+    assert.equal((await durableStore.getSession(task.id))?.gitlabUserId, 1);
+    await durableSessions.close(task.id);
+    await terminal.closed;
+    assert.equal(hasContainer(identity.containerId), false);
+    assert.equal(await db.axCredentialReservation.findUnique({ where: { key } }), null);
+    console.log("Normal signed-in Docker WebTTY selected one completed turn only for its live durable owner and retired the exact reservation");
+  } finally {
+    screen.dispose();
+    try { await durableSessions.close(task.id); }
+    finally {
+      await relay?.close();
+      await wire.close();
+      await durableApp.close();
+      await db.$disconnect();
+      execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), codexHome], { stdio: "ignore", timeout: 5_000 });
+    }
+  }
 }
 
 try {
@@ -437,6 +562,8 @@ try {
       execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), codexHome], { stdio: "ignore", timeout: 5_000 });
     }
   }
+
+  await verifyDurableOwnerTurn();
 
   const producerRoot = await mkdtemp(join(root, "native-producer-"));
   const producerWorkspace = join(producerRoot, "workspace");

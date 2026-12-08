@@ -44,6 +44,7 @@ import type {
 } from "./agent-runner.ts";
 
 import { InteractiveExecutableUnavailableError, TaskExecutionUnconfirmedError } from "./agent-runner.ts";
+import type { DockerNativeCodexTurn } from "./agent-runner.ts";
 
 export { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand, codeGraphPreflightScript, playwrightTaskOwnerArgs } from "./launch-command.ts";
 export { InteractiveExecutableUnavailableError } from "./agent-runner.ts";
@@ -53,6 +54,7 @@ const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
 const INTERACTIVE_STARTUP_TIMEOUT_MS = 120_000;
 export const DOCKER_NATIVE_TERMINAL_IMAGE_LABEL = "io.dev-agent.terminal-pty";
+export const DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL = "io.dev-agent.native-codex-peer";
 
 export type DockerVolumeMount = RunnerVolumeMount;
 
@@ -531,7 +533,8 @@ export class DockerAgentRunner implements AgentRunner {
       signal?.throwIfAborted();
       const identity = { imageId, containerId };
       if (!await reservation.bind(identity)) throw new Error("Disposable Docker credential ownership changed before start");
-      return { containerId, async retire() {
+      const ownsBoundSession = reservation.ownsBoundSession?.bind(reservation, identity);
+      return { ...identity, engineId, ownsBoundSession, async retire() {
         if (!await reservation.retire(identity, removeDisposableDockerCredentialContainer)) {
           throw new Error("Disposable Docker credential retirement is unconfirmed");
         }
@@ -601,6 +604,10 @@ export class DockerAgentRunner implements AgentRunner {
   startInteractive(options: InteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess> {
     const workspace = resolveWorkspaceContainerPath(options);
     const startupMarker = "CI_AGENT_EXEC_" + randomBytes(16).toString("hex");
+    const ownedPeer = options.ownedNativeCodexPeer !== undefined;
+    if (ownedPeer && (!options.nativeTerminal || options.containerName || !options.reserveDisposableCredential || options.agent !== "codex")) {
+      throw new Error("Docker Codex peer requires an owned disposable native terminal");
+    }
     const terminalCommand = options.nativeTerminal ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
     const command = terminalCommand(
       resolveInteractiveAgentCommand(options, workspace),
@@ -617,7 +624,7 @@ export class DockerAgentRunner implements AgentRunner {
       const name = "credential-webtty-" + randomBytes(16).toString("hex");
       return this.startReservedInteractive(
         this.buildDockerArgs(options, "interactive", startupMarker, undefined, false, true, name),
-        options.reserveDisposableCredential, name, startupMarker, options.abortSignal,
+        options.reserveDisposableCredential, name, startupMarker, options.abortSignal, ownedPeer,
       );
     }
     const invocation = options.containerName
@@ -651,15 +658,26 @@ export class DockerAgentRunner implements AgentRunner {
 
   private async startReservedInteractive(
     invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
-    name: string, startupMarker?: string, signal?: AbortSignal,
+    name: string, startupMarker?: string, signal?: AbortSignal, ownedPeer = false,
   ): Promise<InteractiveProcess> {
     const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal);
     let retirement: Promise<void> | undefined;
     const retire = () => retirement ??= prepared.retire();
     try {
+      if (ownedPeer && (!(await prepared.ownsBoundSession?.()) || await disposableDockerEngineId() !== prepared.engineId)) {
+        throw new Error("Disposable Docker terminal ownership changed before start");
+      }
       signal?.throwIfAborted();
       const child = spawnDocker({ args: ["start", "--attach", "--interactive", prepared.containerId] }, "pipe");
-      return Object.assign(new InteractiveProcess(child, retire, startupMarker), { confirmCredentialStopped: retire });
+      const process = Object.assign(new InteractiveProcess(child, retire, startupMarker, ownedPeer), { confirmCredentialStopped: retire });
+      if (!ownedPeer) return process;
+      return Object.assign(process, { async readOwnedDockerCodexTurn(turnId?: string) {
+        if (retirement || await disposableDockerEngineId() !== prepared.engineId) return;
+        const live = await new DockerCliContainerClient().inspectContainer(prepared.containerId);
+        if (live?.id !== prepared.containerId || live.imageId !== prepared.imageId || live.state !== "running" ||
+            !await prepared.ownsBoundSession?.() || retirement) return;
+        return process.readNativeCodexTurn(turnId);
+      } });
     } catch (error) {
       await retire();
       throw error;
@@ -914,8 +932,11 @@ export class DockerAgentRunner implements AgentRunner {
     if (browser?.preview && !isolatedBrowser) throw new Error("Playwright preview requires an independent publisher");
     const terminalCommand = "nativeTerminal" in options && options.nativeTerminal
       ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
+    const ownedPeer = mode === "interactive" && "ownedNativeCodexPeer" in options && options.ownedNativeCodexPeer;
     const wrappedCommand = mode === "interactive"
-      ? terminalCommand(command, workspace, startupMarker)
+      ? ownedPeer
+        ? buildDockerInteractiveRunnerCommand(command, workspace, startupMarker, true)
+        : terminalCommand(command, workspace, startupMarker)
       : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
         checkAgentExecutable: true,
@@ -1388,13 +1409,18 @@ function removeInteractiveContainerOnce(taskId: string): Promise<void> {
   });
 }
 
-function buildDockerInteractiveRunnerCommand(command: string[], workspace?: string, marker?: string): string[] {
+function buildDockerInteractiveRunnerCommand(command: string[], workspace?: string, marker?: string, ownedPeer = false): string[] {
   if (!marker) throw new Error("Docker terminal startup marker is required");
-  const script = buildInteractiveTerminalScript(command, workspace, marker);
+  const launch = ownedPeer ? ["/usr/local/bin/node", "/opt/ci-agent/docker-native-codex-supervisor.mjs",
+    "/usr/local/bin/codex", ...command.slice(1)] : command;
+  const script = buildInteractiveTerminalScript(launch, workspace, marker);
+  const pty = ["/usr/bin/python3", "/opt/ci-agent/docker-session-pty.py",
+    ...(ownedPeer ? ["--owned-codex-peer"] : []), "sh", "-lc", script];
   return ["sh", "-lc", [
     "# ci-agent native terminal",
     `echo ${shellQuote(marker + "_pty")}`,
-    `exec /usr/bin/python3 /opt/ci-agent/docker-session-pty.py ${shellQuoteArgs(["sh", "-lc", script])}`,
+    ...(ownedPeer ? [`test -x /usr/local/bin/codex || { echo ${shellQuote(marker + "_missing")}; exit 127; }`] : []),
+    `exec ${shellQuoteArgs(pty)}`,
   ].join("\n")];
 }
 
@@ -1945,11 +1971,13 @@ export class InteractiveProcess extends EventEmitter {
   private readonly startup: Promise<"found" | "missing" | "unconfirmed">;
   private settleStartup: (state: "found" | "missing" | "unconfirmed") => void = () => undefined;
   private terminal?: DockerInteractivePty;
+  private readonly nativeCodexTurns = new Map<string, DockerNativeCodexTurn>();
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     cleanup?: () => Promise<void>,
     startupMarker?: string,
+    ownedPeer = false,
   ) {
     super();
     this.startup = startupMarker ? new Promise((resolve) => { this.settleStartup = resolve; }) : Promise.resolve("found");
@@ -1966,7 +1994,10 @@ export class InteractiveProcess extends EventEmitter {
         pending = pending.slice(newline + 1);
         const marker = line.trimEnd();
         if (marker === startupMarker + "_pty") {
-          this.terminal = new DockerInteractivePty(child.stdin);
+          this.terminal = new DockerInteractivePty(child.stdin, ownedPeer ? turn => {
+            this.nativeCodexTurns.set(turn.turnId, turn);
+            if (this.nativeCodexTurns.size > 8) this.nativeCodexTurns.delete(this.nativeCodexTurns.keys().next().value!);
+          } : undefined);
           continue;
         }
         if (marker === startupMarker + "_found" || marker === startupMarker + "_missing") {
@@ -1994,6 +2025,7 @@ export class InteractiveProcess extends EventEmitter {
         finished = true;
         this.settleStartup("unconfirmed");
         this.terminal?.close();
+        this.nativeCodexTurns.clear();
         void (async () => {
           try {
             await cleanup?.();
@@ -2015,6 +2047,11 @@ export class InteractiveProcess extends EventEmitter {
         finish(code);
       });
     });
+  }
+
+  readNativeCodexTurn(turnId?: string): DockerNativeCodexTurn | undefined {
+    if (this.childClosed || this.terminateRequested) return;
+    return turnId ? this.nativeCodexTurns.get(turnId) : [...this.nativeCodexTurns.values()].at(-1);
   }
 
   async waitForExecutable(signal?: AbortSignal): Promise<void> {

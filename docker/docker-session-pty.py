@@ -24,11 +24,15 @@ def set_size(fd, cols, rows):
     return actual_cols, actual_rows
 
 
-def relay(master):
+def relay(master, control):
     pending = b""
+    peer_pending = b""
+    peer_discarding = False
     with selectors.DefaultSelector() as selector:
         selector.register(0, selectors.EVENT_READ)
         selector.register(master, selectors.EVENT_READ)
+        if control is not None:
+            selector.register(control, selectors.EVENT_READ)
         while True:
             for key, _ in selector.select():
                 if key.fd == master:
@@ -41,6 +45,24 @@ def relay(master):
                     if not output:
                         return False
                     write_all(1, output)
+                    continue
+
+                if control is not None and key.fd == control:
+                    receipt = os.read(control, 8192)
+                    if not receipt:
+                        selector.unregister(control)
+                        continue
+                    lines = (peer_pending + receipt).split(b"\n")
+                    peer_pending = lines.pop()
+                    if peer_discarding and lines:
+                        lines.pop(0)
+                        peer_discarding = False
+                    for line in lines:
+                        if len(line) <= 8192:
+                            write_all(2, b"ci-agent-owned-codex " + line + b"\n")
+                    if len(peer_pending) > 8192:
+                        peer_pending = b""
+                        peer_discarding = True
                     continue
 
                 chunk = os.read(0, 65536)
@@ -64,18 +86,30 @@ def relay(master):
 
 
 def main(command):
+    owned_peer = command[:1] == ["--owned-codex-peer"]
+    if owned_peer:
+        command = command[1:]
     if not command:
         raise ValueError("a terminal command is required")
+    control, publisher = os.pipe() if owned_peer else (None, None)
     child, master = pty.fork()
     if child == 0:
+        if owned_peer:
+            os.close(control)
+            os.set_inheritable(publisher, True)
+            os.environ["CI_AGENT_DOCKER_PEER_CONTROL_FD"] = str(publisher)
         set_size(0, 120, 40)
         os.execvp(command[0], command)
 
+    if owned_peer:
+        os.close(publisher)
     disconnected = True
     try:
-        disconnected = relay(master)
+        disconnected = relay(master, control)
     finally:
         os.close(master)
+        if owned_peer:
+            os.close(control)
         if disconnected:
             try:
                 os.killpg(child, signal.SIGHUP)

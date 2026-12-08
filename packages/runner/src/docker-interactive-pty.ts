@@ -1,13 +1,17 @@
 import type { Writable } from "node:stream";
+import type { DockerNativeCodexTurn } from "./agent-runner.ts";
 
 type Size = { cols: number; rows: number };
+const peerPrefix = "ci-agent-owned-codex ";
+const uuid = /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const itemId = /^[a-zA-Z0-9_.-]{1,128}$/;
 
 export class DockerInteractivePty {
   private nextId = 0;
   private pending?: { id: number; complete(error?: Error, size?: Size): void };
   private receiveBuffer = "";
 
-  constructor(private readonly input: Writable) {}
+  constructor(private readonly input: Writable, private readonly observeCodexTurn?: (turn: DockerNativeCodexTurn) => void) {}
 
   write(data: string | Buffer): void {
     if (this.pending) throw new Error("Docker terminal resize is pending");
@@ -46,6 +50,10 @@ export class DockerInteractivePty {
     while ((newline = this.receiveBuffer.indexOf("\n")) !== -1) {
       const line = this.receiveBuffer.slice(0, newline + 1);
       this.receiveBuffer = this.receiveBuffer.slice(newline + 1);
+      if (this.observeCodexTurn && line.startsWith(peerPrefix)) {
+        this.readCodexTurn(line.slice(peerPrefix.length));
+        continue;
+      }
       if (!this.readReceipt(line)) onOutput(line);
     }
   }
@@ -57,6 +65,20 @@ export class DockerInteractivePty {
   private send(frame: object): void {
     if (!this.input.writable) throw new Error("Docker terminal input has closed");
     this.input.write(JSON.stringify(frame) + "\n");
+  }
+
+  private readCodexTurn(line: string): void {
+    if (line.length > 8192) return;
+    try {
+      const receipt = JSON.parse(line) as Partial<DockerNativeCodexTurn> & { type?: string };
+      const { threadId, turnId, items } = receipt;
+      if (receipt.type !== "codexCompletedTurn" || typeof threadId !== "string" || !uuid.test(threadId) ||
+          typeof turnId !== "string" || !uuid.test(turnId) || !Array.isArray(items) || items.length < 2 || items.length > 32) return;
+      if (!items.every(item => typeof item?.id === "string" && itemId.test(item.id) &&
+          (item.type === "userMessage" || item.type === "agentMessage")) || new Set(items.map(item => item.id)).size !== items.length) return;
+      if (!items.some(item => item.type === "userMessage") || !items.some(item => item.type === "agentMessage")) return;
+      this.observeCodexTurn?.({ threadId, turnId, items: items.map(({ id, type }) => ({ id, type })) });
+    } catch { /* Peer metadata is optional and never goes to terminal output. */ }
   }
 
   private readReceipt(line: string): boolean {
