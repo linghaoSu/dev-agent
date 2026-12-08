@@ -11,6 +11,7 @@ import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, chec
   axSessionGitFingerprints, recordAxSessionGitFingerprint, type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireAxBorrowedSessionGuest, type AxBorrowedRetirement } from "../apps/server/src/runtime/ax/session/borrowed-retirement.ts";
+import { prepareAxCredentialGuest, startAxCredentialAppServer } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
@@ -1129,7 +1130,7 @@ integration("AX Session durable ownership", () => {
     expect(await first.agentLog.count({ where: { taskId: h.f.task.id } })).toBe(1);
   });
 
-  it("seals owned Git and the exact borrowed Actor before Workspace checkout", async () => {
+  it("seals the Workspace and Credential Guest under their exact separate Actors", async () => {
     const h = await workspaceHarness(true);
     const template = { name: "approved-review-template", atespace: h.input.atespace, uid: "10000000-0000-4000-8000-000000000001" };
     const actorUid = "10000000-0000-4000-8000-000000000002";
@@ -1164,17 +1165,65 @@ integration("AX Session durable ownership", () => {
       expect(saved.borrowedWorkspace).toEqual({ template, createIntent: true, actorUid });
       expect(h.writes.has(saved.execution.requestPath)).toBe(false);
     });
-    await expect(prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumePinnedTask,
+    const workspace = await prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumePinnedTask,
       verifyRunningPinnedActor: async () => true },
       beforeEnsure: async () => { provisionalHash = (await h.saved()).execution.requestHash; return undefined; },
       selectBorrowedWorkspace: () => template, startBorrowedWorkspaceGit,
-    })).resolves.toMatchObject({ borrowedWorkspace: { template, actorUid } });
+    });
+    expect(workspace).toMatchObject({ borrowedWorkspace: { template, actorUid } });
     expect(h.client.resumeTask).not.toHaveBeenCalled();
     expect(startBorrowedWorkspaceGit).toHaveBeenCalledOnce();
     const sealed = [...h.writes.entries()].find(([path]) => path.endsWith("/prompt.txt"))?.[1].toString();
     expect(sealed).toBeDefined();
     expect(JSON.parse(sealed!).config).toMatchObject({ gitlabUrl: "http://127.0.0.1:42021", gitlabToken: "" });
     expect(sealed).not.toContain("private-oauth-token");
+
+    const claim = { ...h.f.identity, runOwner: workspace.runOwner };
+    const credentialActorUid = "10000000-0000-4000-8000-000000000003";
+    let credentialNative: typeof native;
+    const credentialClient = {
+      ensureTask: vi.fn<AxClient["ensureTask"]>().mockImplementation(async spec => {
+        expect((await h.saved()).credentialGuest).toMatchObject({ phase: "creating", template });
+        expect(spec.metadata.name).not.toBe(workspace.taskRef.name);
+        return credentialNative = { ...spec, metadata: { ...spec.metadata, creationTimestamp: { seconds: "2", nanos: 0 } },
+          status: { id: "credential-task", pinnedActorUid: credentialActorUid, phase: "Suspended" } };
+      }),
+      getTask: vi.fn(async () => credentialNative),
+      waitForReady: vi.fn(async () => credentialNative!),
+      verifyRunningPinnedActor: vi.fn(async () => credentialNative?.status?.phase === "Running"),
+      resumePinnedTask: vi.fn<AxClient["resumePinnedTask"]>().mockImplementation(async ref => {
+        expect((await h.saved()).credentialGuest).toMatchObject({ phase: "bound", actorUid: credentialActorUid, generation: { id: "credential-task" } });
+        return credentialNative = { ...ref, status: { ...ref.status, phase: "Running" } };
+      }),
+    };
+    const options = { db: first, claim, client: credentialClient, signal: new AbortController().signal, timeoutMs: 10_000 };
+    const credential = await prepareAxCredentialGuest({ ...options, guest: h.input.guest });
+    const attemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "app-server");
+    const agentAttemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "agent");
+    const reservation = await acquireAxCredentialReservation(first, { ...claim, attemptId,
+      key: axNativeCredentialKey("codex", "fixture-native-credential"), session: h.f.identity });
+    expect(reservation).toBeDefined();
+    const plan = (task: typeof credential.task, executionId: string) => planAxExecution(task, {
+      executionId, workspace: "/workspace", cwd: "/workspace", command: ["fixture"], privateFiles: [],
+    });
+    const current = await h.saved();
+    const { processId, exitCode, stagedSourceHistory, ...prepared } = current;
+    await checkpointAxSessionRuntime(first, { ...claim, checkpoint: { ...prepared, revision: current.revision + 1,
+      execution: plan(workspace.taskRef, agentAttemptId).execution, phase: "prepared", offsets: { stdout: 0, stderr: 0 } } });
+    const start = vi.fn<AxGuestClient["startProcess"]>().mockImplementation(async task => {
+      expect(task).toEqual(credential.task);
+      const state = await h.saved();
+      expect(state.phase).toBe("prepared");
+      expect(state.credentialGuest?.appServer).toMatchObject({ phase: "starting", execution: { executionId: attemptId, task } });
+      const bound = await first.axCredentialReservation.findUnique({ where: { key: reservation!.key } });
+      expect(bound?.executionJson).toEqual(state.credentialGuest?.appServer?.execution);
+      return { processId: "credential-app-server", state: "PROCESS_STATE_RUNNING", exitCode: 0 };
+    });
+    await expect(startAxCredentialAppServer({ ...options, upload: plan(credential.task, attemptId),
+      reservation: reservation!, guest: { writeFile: h.input.guest.writeFile, startProcess: start } })).resolves.toMatchObject({
+      phase: "running", processId: "credential-app-server",
+    });
+    expect(start).toHaveBeenCalledOnce();
   });
 
   it.each(["before dispatch", "after lost acknowledgement"] as const)(
