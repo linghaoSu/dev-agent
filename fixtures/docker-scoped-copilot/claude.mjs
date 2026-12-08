@@ -26,8 +26,8 @@ if (process.argv.includes("--output-format")) {
   const text = await ask(Buffer.concat(chunks).toString("utf8"));
   console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }));
 } else {
-  console.log("fixture terminal ready");
+  console.log(`fixture terminal ready ${process.pid}`);
   for await (const line of createInterface({ input: process.stdin })) {
-    if (line.trim()) console.log(await ask(line));
+    if (line.trim()) console.log(`${await ask(line)} [terminal pid=${process.pid}]`);
   }
 }

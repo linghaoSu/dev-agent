@@ -6264,7 +6264,10 @@ export class Worker {
       await this.cancelRunningTask(task.id, "Merge request active head changed", runOwner);
       throw new Error("Merge request active head changed");
     }
-    if (!isAxMergeRequestAsk(latestTask) && headSha && lifecycle?.lastReviewedSha === headSha && !allowsReviewedHeadRerun(latestTask)) {
+    // An ordinary Docker question can follow a completed review of this head.
+    const dockerAsk = !this.axFor(latestTask) && !latestTask.privateReviewQuestion &&
+      latestTask.trigger === "SESSION_ASK" && latestTask.command?.kind === "ask";
+    if (!dockerAsk && !isAxMergeRequestAsk(latestTask) && headSha && lifecycle?.lastReviewedSha === headSha && !allowsReviewedHeadRerun(latestTask)) {
       await this.cancelRunningTask(task.id, "Head SHA already reviewed", runOwner);
       throw new Error("Head SHA already reviewed");
     }
