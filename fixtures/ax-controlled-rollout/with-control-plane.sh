@@ -111,7 +111,13 @@ openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fi
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
 openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
   -keyout "$tmp/leaf.key" -out "$tmp/leaf.csr" 2>/dev/null
-printf "subjectAltName=DNS:api.openai.com,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n" > "$tmp/leaf.ext"
+oauth_wire=false
+wire_dns=DNS:api.openai.com
+if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
+  oauth_wire=true
+  wire_dns+=,DNS:chatgpt.com
+fi
+printf "subjectAltName=%s,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n" "$wire_dns" > "$tmp/leaf.ext"
 openssl x509 -req -days 1 -in "$tmp/leaf.csr" -CA "$tmp/image/fixture-ca.crt" -CAkey "$tmp/ca.key" \
   -CAcreateserial -extfile "$tmp/leaf.ext" -out "$tmp/leaf.pem" 2>/dev/null
 kubectl_kind -n "$namespace" create secret generic native-wire-tls --from-file=leaf.key="$tmp/leaf.key" --from-file=leaf.pem="$tmp/leaf.pem"
@@ -289,7 +295,7 @@ spec:
         - name: native-wire
           image: $AX_RUNNER_IMAGE
           command: ["node", "--input-type=module", "-e"]
-          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire, rebase: $rebase_wire });']
+          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire, rebase: $rebase_wire, oauth: $oauth_wire });']
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:

@@ -15,9 +15,11 @@ import { writeCredentialMaterial } from "../../apps/server/src/credential-storag
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
 import { hasWriteScope, type GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import type { SessionManager } from "../../apps/server/src/session.ts";
-import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { suspendIdleAxTaskSandboxes } from "../../apps/server/src/runtime/ax/task/retention.ts";
+import { providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { TaskControlError } from "../../apps/server/src/task-control.ts";
@@ -99,7 +101,7 @@ try {
     ownerGitlabUserId: 1, ownerUsername: "fixture", storageDir: "native-fixture", verifiedOk: true,
     verifiedAt: new Date().toISOString() });
   await writeCredentialMaterial(path.join(config.credentialsRoot, "native-fixture"), "codex", "apiKey", "fixture-native-api-key");
-  await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
+  const nativeApiKeyBinding = await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
     targetKind: "project", targetRef: "123", boundByUserId: 1 });
 
   stage = "AX backend construction";
@@ -236,14 +238,25 @@ try {
   let sessionOwner: { sessions: SessionManager; auth: GitLabUserAuth } | undefined;
   const worker = createWorkerForQueue({ store, config, runner: docker, queue, axRollout: backend.worker,
     credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider, reporter,
-    ...(withNativeWebtty ? { liveQuestionChannel: (scope, signal) => sessionOwner?.sessions.liveQuestionChannel(scope, signal) ?? Promise.resolve(undefined),
-      userAuth: { authenticateUserId: id => sessionOwner?.auth.authenticateUserId(id) ?? Promise.resolve(undefined), hasWriteScope } } : {}),
     taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
     ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
   });
+  const ordinaryConfig = { ...config, taskControl: undefined };
+  const { controlled: _controlled, backendStop: _backendStop, ...ordinaryRuntime } = backend.worker;
+  const ordinaryWorker = withNativeWebtty ? createWorkerForQueue({ store, config: ordinaryConfig, runner: docker, queue, axRollout: ordinaryRuntime,
+    credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider, reporter,
+    liveQuestionChannel: (scope, signal) => sessionOwner?.sessions.liveQuestionChannel(scope, signal) ?? Promise.resolve(undefined),
+    userAuth: { authenticateUserId: id => sessionOwner?.auth.authenticateUserId(id) ?? Promise.resolve(undefined), hasWriteScope },
+    taskHandlers: defaultTaskHandlers(store, ordinaryConfig, { gitlabClient: client }),
+    ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config: ordinaryConfig }),
+  }) : undefined;
+  let ordinaryReviewId: string | undefined;
   const finished = new Set<string>();
   queue.start(async id => {
-    await worker.processTask(id);
+    const liveQuestion = ordinaryWorker && sessionOwner && (await store.getTask(id))?.trigger === "SESSION_ASK";
+    const owner = id === ordinaryReviewId || liveQuestion ? ordinaryWorker : worker;
+    assert(owner);
+    await owner.processTask(id);
     if (withNativeWebtty) finished.add(id);
   });
 
@@ -434,11 +447,60 @@ try {
     stage = "WebTTY credential boundary capabilities";
     const { verifyCredentialBoundaryCapabilities } = await import("./credential-boundary.mts");
     await verifyCredentialBoundaryCapabilities(backend.worker);
+    stage = "ordinary review template source";
+    const reportDeadline = Date.now() + 30_000;
+    while (!finished.has(task.id) || (await store.getTask(task.id))?.reportStatus !== "REPORTED") {
+      assert(Date.now() < reportDeadline, "Controlled review reporter did not settle before the ordinary review");
+      await sleep(100);
+    }
+    const cutoff = await databaseClock(prisma);
+    await suspendIdleAxTaskSandboxes(prisma, backend.worker.client, { completedBefore: cutoff, routeOnlySettledBefore: cutoff,
+      max: 4, settled: new Set(), suspendTimeoutMs: 30_000,
+      onError(error) { throw error; } });
+    const oauth = await store.createCredential({ method: "oauth", agent: "codex", label: "Synthetic ordinary Codex account",
+      ownerGitlabUserId: 1, ownerUsername: "fixture", storageDir: "native-oauth-fixture", verifiedOk: true,
+      verifiedAt: new Date().toISOString() });
+    const encoded = (part: object) => Buffer.from(JSON.stringify(part)).toString("base64url");
+    const account = "fixture-native-oauth-account";
+    const idToken = `${encoded({ alg: "none", typ: "JWT" })}.${encoded({
+      email: "fixture@example.com", "https://api.openai.com/auth": {
+        chatgpt_plan_type: "pro", chatgpt_account_id: account, chatgpt_user_id: "fixture-native-user",
+      },
+    })}.c2ln`;
+    await writeCredentialMaterial(path.join(credentialRoot, "native-oauth-fixture"), "codex", "json", JSON.stringify({
+      auth_mode: "chatgpt", OPENAI_API_KEY: null, last_refresh: new Date().toISOString(),
+      tokens: { id_token: idToken, access_token: "fixture", refresh_token: "fixture-native-unused-refresh",
+        account_id: account },
+    }));
+    assert(await store.deleteCredentialBinding(nativeApiKeyBinding.id));
+    await store.createCredentialBinding({ credentialId: oauth.id, runnerAgent: "codex",
+      targetKind: "project", targetRef: "123", boundByUserId: 1 });
+    const ordinary = await store.reserveMergeRequestReviewTask({ trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+      project, mergeRequest: { ...mergeRequest, iid: 3, title: "Synthetic ordinary review template source" },
+      triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head });
+    assert(ordinary.task);
+    ordinaryReviewId = ordinary.task.id;
+    await within(stage, 15_000, queue.enqueue(ordinaryReviewId));
+    const ordinarySource = await awaitTerminal(ordinaryReviewId);
+    if (ordinarySource.status !== "COMPLETED") {
+      console.log("Worker fixture ordinary native OAuth failure", JSON.stringify({
+        provider: providerResolvedFromTask(ordinarySource)?.actual, method: providerResolvedFromTask(ordinarySource)?.nativeMethod,
+        exit: ordinarySource.runnerExecution?.exitCode,
+        phase: ordinarySource.runnerExecution?.phase,
+      }));
+    }
+    assert.equal(ordinarySource.status, "COMPLETED");
+    assert.equal(savedRunnerRoute(ordinarySource), "ax");
+    assert.equal(providerResolvedFromTask(ordinarySource)?.credentialId, oauth.id);
+    assert.equal(providerResolvedFromTask(ordinarySource)?.nativeMethod, "oauth");
+    assert.equal(await backend.worker.controlled.store.get(ordinaryReviewId), undefined);
+    const ordinaryNative = await backend.worker.client.getTask(ordinarySource.runnerExecution!.execution.task);
+    assert.deepEqual(ordinaryNative?.spec.command, ["sleep", "infinity"]);
     stage = "native WebTTY lifecycle";
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
-    await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store, substrate,
+    await verifyHostedWebtty({ config, taskId: ordinaryReviewId, hostGitLab, fixtureWire, backend, db: prisma, store, substrate,
       queue, runner: docker, workspace: workspaceProvider,
-      workerFinished: () => finished.has(task.id),
+      workerFinished: () => finished.has(ordinaryReviewId!),
       bindWorker(sessions, auth) { sessionOwner = { sessions, auth }; },
       scopedCopilotStarted() { stage = "scoped Copilot OAuth renewal"; },
       async prepareClaudeSource() {

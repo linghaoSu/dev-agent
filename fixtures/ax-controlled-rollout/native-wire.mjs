@@ -4,9 +4,13 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { createConnection, createServer as createTcpServer } from "node:net";
 import { pathToFileURL } from "node:url";
+import { zstdDecompressSync } from "node:zlib";
 
 const source = "/run/fixture";
 const syntheticKey = "fixture-native-api-key";
+const oauthToken = "fixture";
+const oauthAccount = "fixture-native-oauth-account";
+const oauthResponsePath = "/backend-api/codex/responses";
 const model = "gpt-5.4";
 const authority = "api.openai.com:443";
 const answer = "SYNTHETIC_CONTROLLED_RESULT";
@@ -60,7 +64,7 @@ function countDeniedHostname(hostname, wire) {
   else wire.deniedOtherHostname++;
 }
 
-function createSocksResponder(upstream, wire, connections) {
+function createSocksResponder(upstream, wire, connections, oauth) {
   return createTcpServer(socket => {
     connections.add(socket);
     socket.on("close", () => connections.delete(socket));
@@ -91,7 +95,7 @@ function createSocksResponder(upstream, wire, connections) {
       const requestLength = 7 + buffer[4];
       if (buffer.length < requestLength) return;
       const hostname = buffer.subarray(5, requestLength - 2);
-      if (!hostname.equals(socksHostname)) {
+      if (!hostname.equals(socksHostname) && !(oauth && hostname.toString("ascii") === "chatgpt.com")) {
         countDeniedHostname(hostname.toString("ascii"), wire);
         return deny("deniedHostname");
       }
@@ -113,7 +117,7 @@ function createSocksResponder(upstream, wire, connections) {
   });
 }
 
-export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase = false } = {}) {
+export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase = false, oauth = false } = {}) {
   let responseCount = 0;
   const wire = {
     connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
@@ -124,6 +128,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     selectedTurnRequests: 0, selectedTurnMatches: 0, selectedTurnParentContinuations: 0,
     selectedTurnTuiModelMatches: 0, selectedTurnTuiPromptRequests: 0,
     canonicalAskRequests: 0, canonicalAskApprovedOnly: 0, canonicalAskExecutionTools: 0,
+    oauthResponses: 0, oauthCanonicalAskRequests: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -132,13 +137,26 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     key: readFileSync(`${source}/leaf.key`), cert: readFileSync(`${source}/leaf.pem`),
   }, async (request, reply) => {
     wire.requests++;
-    if (request.method === "GET" && request.url === "/v1/responses") return reply.writeHead(426).end();
-    if (request.method !== "POST" || request.url !== "/v1/responses") return reply.writeHead(404).end();
+    const oauthResponse = oauth && request.url === oauthResponsePath;
+    const token = request.headers.authorization;
+    if (oauth && request.method === "GET" && request.url?.startsWith("/backend-api/wham/")) {
+      if (token !== `Bearer ${oauthToken}`) return reply.writeHead(401).end();
+      const accountCheck = request.url === "/backend-api/wham/accounts/check";
+      return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(accountCheck
+        ? { accounts: [{ id: oauthAccount, workspace_backend_origin: "https://chatgpt.com", account_routing_override: "NO_CONSTRAINT" }] }
+        : {}));
+    }
+    if (request.url !== "/v1/responses" && !oauthResponse) return reply.writeHead(404).end();
+    if (request.method === "GET") return reply.writeHead(426).end();
+    if (request.method !== "POST") return reply.writeHead(405).end();
     wire.postResponses++;
-    if (request.headers.authorization !== `Bearer ${syntheticKey}`) {
+    if (oauthResponse
+      ? token !== `Bearer ${oauthToken}` || request.headers["chatgpt-account-id"] !== oauthAccount
+      : token !== `Bearer ${syntheticKey}`) {
       wire.unauthorized++;
       return reply.writeHead(401).end();
     }
+    if (oauthResponse) wire.oauthResponses++;
     let bytes = 0;
     const body = [];
     for await (const chunk of request) {
@@ -153,7 +171,9 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     let replyStream;
     let responseModel = model;
     try {
-      const requestText = Buffer.concat(body).toString("utf8");
+      const raw = Buffer.concat(body);
+      const requestText = (request.headers["content-encoding"] === "zstd"
+        ? zstdDecompressSync(raw, { maxOutputLength: 1024 * 1024 }) : raw).toString("utf8");
       const parsed = JSON.parse(requestText);
       if (parsed?.model === "gpt-6-sol") {
         responseModel = "gpt-6-sol";
@@ -186,6 +206,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
       }
       if (requestText.includes("WEBTTY_FIXTURE_CANONICAL_ASK")) {
         wire.canonicalAskRequests++;
+        if (oauthResponse) wire.oauthCanonicalAskRequests++;
         const tools = Array.isArray(parsed?.tools) ? parsed.tools : [];
         const execution = tools.some(tool => /exec|shell|terminal|patch|mcp|web_search|image/i.test(`${tool?.name ?? ""} ${tool?.type ?? ""}`));
         if (execution) wire.canonicalAskExecutionTools++;
@@ -275,7 +296,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     socket.on("close", () => fixture.destroy());
   });
   const connections = new Set();
-  const responder = socks ? createSocksResponder(upstream, wire, connections) : undefined;
+  const responder = socks ? createSocksResponder(upstream, wire, connections, oauth) : undefined;
   if (responder) {
     responder.listen(8080, host);
     await once(responder, "listening");

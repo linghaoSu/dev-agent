@@ -46,7 +46,8 @@ const composer = "Ask Codex to do anything";
 const pasteEnterWindowMs = 125;
 const wireCounters = ["connect", "tls", "tlsErrors", "postResponses", "unauthorized", "webttyRequests",
   "deniedExpectedModel", "deniedAlternateModel", "deniedOtherHostname",
-  "canonicalAskRequests", "canonicalAskApprovedOnly", "canonicalAskExecutionTools"] as const;
+  "canonicalAskRequests", "canonicalAskApprovedOnly", "canonicalAskExecutionTools",
+  "oauthResponses", "oauthCanonicalAskRequests"] as const;
 const startupPhases = [
   "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
   "workspace_upload", "workspace_run", "workspace_receipt", "workspace_git", "credential_preparation",
@@ -612,7 +613,7 @@ export async function verifyHostedWebtty(input: {
     });
     assertAxBusinessTaskSessionAllowed(source);
     sourceRoute = source.runnerExecution?.execution.task;
-    const note = await get(`${input.hostGitLab}/fixture/review-note`);
+    const note = await get(`${input.hostGitLab}/fixture/review-note?iid=${source.mergeRequest?.iid}`);
     assert.equal(note.status, 200);
     assert.deepEqual(await note.json(), { count: 1, taskLink: taskId, completed: true });
     console.log("WebTTY fixture: one real GitLab reporter write, REPORTED and original source claim cleared");
@@ -799,7 +800,7 @@ export async function verifyHostedWebtty(input: {
     const askBefore = await inspectModelWire();
     verifiedRunningActors.clear();
     const [queued, redelivery] = await Promise.all([deliver(ownerNote), deliver(ownerNote)]);
-    assert.equal(queued.status, "queued");
+    assert.equal(queued.status, "queued", `Canonical owner delivery: ${queued.reason ?? "unclassified"}`);
     assert(queued.taskId);
     assert.deepEqual(redelivery, queued);
     const report = await until("ordinary Worker reported the authorized terminal answer", async () => {
@@ -813,6 +814,8 @@ export async function verifyHostedWebtty(input: {
     const written = await get(`${input.hostGitLab}/fixture/ask-note`);
     assert.deepEqual(await written.json(), { created: 1, updated: 1, answer: "WEBTTY_FIXTURE_CANONICAL_ANSWER_FROM_APPROVED_TURN" });
     const askAfter = await inspectModelWire();
+    assert((askBefore.oauthResponses ?? 0) > 0, "The original native terminal did not use the OAuth model wire");
+    assert.equal(askAfter.oauthCanonicalAskRequests, (askBefore.oauthCanonicalAskRequests ?? 0) + 1);
     assert.equal(askAfter.canonicalAskRequests, (askBefore.canonicalAskRequests ?? 0) + 1);
     assert.equal(askAfter.canonicalAskApprovedOnly, (askBefore.canonicalAskApprovedOnly ?? 0) + 1);
     assert.equal(askAfter.canonicalAskExecutionTools, askBefore.canonicalAskExecutionTools);
