@@ -14,7 +14,7 @@ export type ReviewViewTasks = Pick<TaskEnqueuePort, "create" | "addLog">;
 /** 审查视图任务输入里会用到的字段；构造函数只给这些，其余存储层字段（issue、command、terminalStatus 等）审查视图从不设置。 */
 export type ReviewViewTaskInput = Pick<
   CreateTaskInput,
-  "trigger" | "project" | "mergeRequest" | "agent" | "payload" | "headSha" | "lastReviewedSha" | "generation" | "dedupeSuffix" | "processAfter" | "triggerActor"
+  "trigger" | "project" | "mergeRequest" | "agent" | "payload" | "headSha" | "lastReviewedSha" | "generation" | "dedupeSuffix" | "dedupeAcrossStatuses" | "processAfter" | "triggerActor"
 >;
 
 function requestOf(input: ReviewViewTaskInput): ModuleTaskRequest {
@@ -29,6 +29,7 @@ function requestOf(input: ReviewViewTaskInput): ModuleTaskRequest {
     ...(input.lastReviewedSha !== undefined ? { lastReviewedSha: input.lastReviewedSha } : {}),
     ...(input.generation !== undefined ? { generation: input.generation } : {}),
     dedupeKey: input.dedupeSuffix,
+    ...(input.dedupeAcrossStatuses ? { dedupeAcrossStatuses: true } : {}),
     ...(input.processAfter !== undefined ? { processAfter: input.processAfter } : {}),
     ...(input.triggerActor ? { triggerActor: input.triggerActor } : {}),
   };

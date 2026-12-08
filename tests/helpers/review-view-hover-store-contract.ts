@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { SaveReviewViewHoverInput, TaskStore } from "../../apps/server/src/store.ts";
+import { taskEnqueuePort } from "../../apps/server/src/module-ports.ts";
+import { createReviewViewHoverPrewarmTask, REVIEW_VIEW_HOVER_PAYLOAD_KEY } from "../../apps/server/src/modules/review-view/hover-task.ts";
+import type { CreateTaskInput, SaveReviewViewHoverInput, TaskStore } from "../../apps/server/src/store.ts";
 import type { DiffSnapshot, ReviewViewHoverFile } from "../../packages/shared/src/index.ts";
 
 /**
@@ -40,6 +42,49 @@ export function defineReviewViewHoverStoreContract(
       unindexedFiles: [{ fileId: "f-c", path: "README.md", reason: "不支持的语言" }],
       indexedFileIds: ["f-a", "f-b"],
       ...patch,
+    });
+
+    it("reuses a legacy completed dependency prewarm on review retry and allows a new head", async () => {
+      await withStore(async (store) => {
+        const reviewInput = {
+          trigger: "MR_ASSIGNED_REVIEW",
+          project: { id: 7, pathWithNamespace: "example/project" },
+          mergeRequest: { iid: 3, title: "Example change", sourceBranch: "feature", targetBranch: "main" },
+          agent: "codex",
+          payload: {},
+          headSha: "a".repeat(40),
+          generation: 1,
+        } satisfies CreateTaskInput;
+        const review = await store.createTask(reviewInput);
+        const baseSha = "c".repeat(40);
+        const startSha = baseSha;
+        const legacyPrewarm = await store.createTask({
+          ...reviewInput,
+          trigger: "MR_REVIEW_VIEW_HOVER",
+          payload: { [REVIEW_VIEW_HOVER_PAYLOAD_KEY]: { reviewTaskId: review.id, prewarm: { baseSha, startSha } } },
+          lastReviewedSha: review.headSha,
+          dedupeSuffix: "prewarm",
+        });
+        await store.updateTask(legacyPrewarm.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+
+        const tasks = taskEnqueuePort({ store });
+        expect(await createReviewViewHoverPrewarmTask({ tasks, review, baseSha, startSha })).toBeUndefined();
+
+        const nextHead = "b".repeat(40);
+        const nextReview = await store.createTask({ ...reviewInput, headSha: nextHead });
+        const nextInput = { tasks, review: nextReview, baseSha, startSha };
+        const attempts = await Promise.all([
+          createReviewViewHoverPrewarmTask(nextInput),
+          createReviewViewHoverPrewarmTask(nextInput),
+        ]);
+        const created = attempts.filter(task => task !== undefined);
+        expect(created).toHaveLength(1);
+        expect(created[0]).toMatchObject({ headSha: nextHead, status: "PENDING" });
+        expect(created[0]?.id).not.toBe(legacyPrewarm.id);
+
+        const prewarms = (await store.listTasks()).filter(task => task.trigger === "MR_REVIEW_VIEW_HOVER");
+        expect(prewarms.map(task => task.id).sort()).toEqual([legacyPrewarm.id, created[0]!.id].sort());
+      });
     });
 
     it("has nothing for a view until an index is saved", async () => {

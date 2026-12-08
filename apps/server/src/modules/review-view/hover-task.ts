@@ -157,8 +157,8 @@ export function reviewViewHoverPrewarmOf(payload: unknown): ReviewViewHoverPrewa
 }
 
 /**
- * §18.8.5: the pre-warm task of a review that is starting, once per head
- * (the dedupe key has the head); undefined when one exists already.
+ * review-view-design §18.8.5: prewarm once per review head while the task
+ * record is retained, including after it has finished.
  */
 export async function createReviewViewHoverPrewarmTask(input: {
   /** 建任务与建任务日志经任务入队端口（M7b）。 */
@@ -179,6 +179,7 @@ export async function createReviewViewHoverPrewarmTask(input: {
     lastReviewedSha: review.headSha,
     ...(typeof review.generation === "number" ? { generation: review.generation } : {}),
     dedupeSuffix: "prewarm",
+    dedupeAcrossStatuses: true,
     ...(review.triggerActor ? { triggerActor: review.triggerActor } : {}),
   });
   if (!created.created) return undefined;
