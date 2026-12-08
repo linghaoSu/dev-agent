@@ -17,6 +17,7 @@ import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
+import { stockOpenCodeModel, stockOpenCodeVersion, type startStockOpenCodeUpstream } from "./opencode.mts";
 import { assertRecoveredReviewOutcome } from "./recovery-outcome.mts";
 import { generateConsoleReviewView, signInReviewConsole, verifyConsoleReviewComparison } from "./review-view.mts";
 import { assertReviewCanFinish, prepareIncrementalIndexInputs, verifyIncrementalDriverUpdate } from "./scenario.mts";
@@ -41,6 +42,7 @@ interface IncrementalFixtureInput {
   signal: AbortSignal;
   cancelLostStart?: boolean;
   codegraph?: true;
+  opencode?: Awaited<ReturnType<typeof startStockOpenCodeUpstream>>;
 }
 
 /** Compose the actual HTTP, review context, queue and Worker shared by the
@@ -57,10 +59,9 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   assert.equal(config.runnerBackend, runtime.kind);
   assert.equal(config.reviewIncremental?.enabled, true);
   await store.updateProjectSettings(project.id, { reviewViewMode: "on", reviewViewTiming: "on_open" });
-  if (input.codegraph) {
-    // Use the same model profile as the native CodeGraph protocol fixture.
+  if (input.codegraph || input.opencode) {
     await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) }, {
-      perAgent: { codex: { model: "gpt-5.5" } },
+      perAgent: input.opencode ? { opencode: { model: stockOpenCodeModel } } : { codex: { model: "gpt-5.5" } },
     });
   }
   const queue = createTaskQueue(config.redisUrl);
@@ -80,7 +81,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     ...(runtime.kind === "ax" ? { ax: runtime.ax } : {}),
   });
   const worker = await createWorker();
-  const recovery = runtime.kind === "ax" && input.scenario === "indexed" && !input.codegraph
+  const recovery = runtime.kind === "ax" && input.scenario === "indexed" && !input.codegraph && !input.opencode
     ? { guest: runtime.ax.guest, worker: await createWorker() }
     : undefined;
   const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
@@ -199,6 +200,9 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     for (;;) {
       signal.throwIfAborted();
       const task = await store.getTask(taskId);
+      if (input.opencode && task && (task.status === "BLOCKED_AUTH" || task.status === "FAILED" || task.reportStatus === "FAILED_FINAL")) {
+        console.log("Stock OpenCode fixture failure " + JSON.stringify(input.opencode.failureReceipt(task, await store.getLogs(taskId))));
+      }
       if (input.codegraph && task?.status === "FAILED") {
         const lines = (await store.getLogs(taskId)).filter(log => log.stream === "stderr" || log.stream === "system")
           .flatMap(log => log.message.split("\n"))
@@ -219,7 +223,16 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     const firstContext = await store.getLatestGitLabContextSnapshotForTask(previousReview.id);
     assert(firstContext && "mergeRequest" in firstContext);
     assert.equal(firstContext.mergeRequest.headSha, input.history.h1);
-    await gitlabFixture.assertReportedTask(previousReview);
+    const note = await gitlabFixture.assertReportedTask(previousReview);
+    if (input.opencode) {
+      const finding = input.opencode.assertReview(previousReview, await store.getLogs(taskId), note);
+      await gitlabFixture.assertReportedFinding(previousReview, finding);
+      assert.equal(gitlabFixture.countCompletedReports(taskId), 1);
+      console.log(`Stock OpenCode ${stockOpenCodeVersion} on ${runtime.kind} published the structured inline review of ${previousReview.headSha}`);
+      await input.assertFirstRun?.(previousReview);
+      await closeReview(previousReview);
+      return previousReview;
+    }
     if (input.codegraph) {
       const logs = (await store.getLogs(taskId)).map(log => log.message).join("\n");
       const receipts = [...logs.matchAll(/ORDINARY_CODEGRAPH_RECEIPT (\{[^\n]+\})/g)];

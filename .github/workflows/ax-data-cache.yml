@@ -314,6 +314,8 @@ jobs:
                 docker/runner.Dockerfile docker/ax-runner.Dockerfile \
                 apps/server/src/runtime/ax/review/ax-review-incremental.ts apps/server/src/review-incremental.ts \
                 apps/server/src/services/code-index apps/server/src/worker.ts apps/server/src/config.ts \
+                apps/server/src/reporter.ts apps/server/src/runtime/ax/execution/ax-task-agent.ts packages/runner/src/agents/opencode.ts \
+                packages/shared/src/agent-transcript.ts packages/shared/src/agents/opencode-transcript.ts packages/shared/src/review-payload.ts \
                 apps/server/src/runtime/ax/workspace/ax-task-workspace.ts apps/server/src/modules/index.ts \
                 apps/server/src/modules/review-view/code-impact.ts apps/server/src/ports/review-context.ts \
                 apps/server/src/http/gitlab-webhook.ts apps/server/src/http/merge-request-review.ts docker/ci-agent-code-index.mjs)
@@ -352,7 +354,8 @@ jobs:
             | if $incremental then . + [
                 {name: "isolated-incremental-indexed", scenario: "incremental-review", reviewCase: "indexed", artifact: "ax-incremental-indexed"},
                 {name: "isolated-incremental-missing-head", scenario: "incremental-review", reviewCase: "missing-head", artifact: "ax-incremental-missing-head"},
-                {name: "isolated-ordinary-codegraph", scenario: "incremental-review", reviewCase: "codegraph", artifact: "ax-ordinary-codegraph"}
+                {name: "isolated-ordinary-codegraph", scenario: "incremental-review", reviewCase: "codegraph", artifact: "ax-ordinary-codegraph"},
+                {name: "isolated-ordinary-opencode-review", scenario: "incremental-review", reviewCase: "opencode", artifact: "ax-ordinary-opencode-review"}
               ] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
@@ -581,6 +584,13 @@ jobs:
                 exit 0
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == incremental-review ]]; then
+                if [[ "$AX_INCREMENTAL_CASE" == opencode ]]; then
+                  export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:15a2e76a023e03ecb491c26ea4700537073bbe8c8e7933a52d7a59f45e9760c4
+                  FIXTURE_AX_STOCK_OPENCODE=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
+                    pnpm exec tsx fixtures/incremental-review-parity/ax.mts opencode | tee "$receipt/ordinary-opencode.log"
+                  grep -Fx 'Ordinary AX OpenCode review verified the pinned checkout, inline GitLab writeback and Actor retirement' "$receipt/ordinary-opencode.log"
+                  exit 0
+                fi
                 if [[ "$AX_INCREMENTAL_CASE" == codegraph ]]; then
                   export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:15a2e76a023e03ecb491c26ea4700537073bbe8c8e7933a52d7a59f45e9760c4
                   FIXTURE_AX_INCREMENTAL_REVIEW=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \

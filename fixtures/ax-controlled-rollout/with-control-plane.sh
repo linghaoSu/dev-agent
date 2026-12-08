@@ -105,6 +105,9 @@ kubectl_kind -n "$namespace" create configmap native-wire-code --from-file=nativ
 runner_tag=localhost:5001/ax-controlled-rollout-native:fixture
 docker build --network none --platform linux/amd64 --build-arg "AX_BASE=$AX_ROLLOUT_NATIVE_BASE" \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" -f "$fixture_source/Dockerfile" -t "$runner_tag" "$tmp/image"
+if [[ "${FIXTURE_AX_STOCK_OPENCODE:-}" == 1 ]]; then
+  bash fixtures/incremental-review-parity/build-opencode-image.sh "$runner_tag" "$runner_tag" "${AX_ISSUE_PLAN_HOST:?}"
+fi
 docker push "$runner_tag"
 AX_RUNNER_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$runner_tag")
 [[ "$AX_RUNNER_IMAGE" =~ ^localhost:5001/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$ ]]
