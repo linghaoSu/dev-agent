@@ -370,6 +370,51 @@ async function verify() {
   assert.equal(scopedToken.revokedAt, null);
   assert.notEqual(scopedToken.tokenHash, workerToken.tokenHash);
 
+  const route = checkpoint.execution.task;
+  const isSameTask = (task: typeof route) => task.name === route.name && task.atespace === route.atespace;
+  const stopProcess = backend.worker.guest.stopProcess.bind(backend.worker.guest);
+  let stopReceipt: { outcome: string; exitCode?: number } | undefined;
+  backend.worker.guest.stopProcess = async (...args: Parameters<typeof stopProcess>) => {
+    if (!isSameTask(args[0]) || args[1] !== checkpoint.processId) return stopProcess(...args);
+    try {
+      const result = await stopProcess(...args);
+      stopReceipt = result.processId === args[1] && result.state === "PROCESS_STATE_EXITED"
+        ? { outcome: "exact-exit", exitCode: result.exitCode } : { outcome: "unconfirmed" };
+      return result;
+    } catch (error) {
+      stopReceipt = { outcome: "rpc-failed" };
+      throw error;
+    }
+  };
+  const readFile = backend.worker.guest.readFile.bind(backend.worker.guest);
+  let resultRead: "read" | "missing" | "rpc-failed" | undefined;
+  backend.worker.guest.readFile = async function* (...args: Parameters<typeof readFile>) {
+    if (!isSameTask(args[0]) || args[1] !== `${checkpoint.execution.directory}/result.json`) {
+      yield* readFile(...args);
+      return;
+    }
+    try {
+      yield* readFile(...args);
+      resultRead = "read";
+    } catch (error) {
+      resultRead = error && typeof error === "object" && "code" in error && error.code === 5 ? "missing" : "rpc-failed";
+      throw error;
+    }
+  };
+  const cleanupErrorPrefix = "Interactive session cleanup failed: ";
+  const knownCleanupErrors = new Map([
+    ["AX Session exit has no matching durable private result", "missing-exact-result"],
+    ["AX Session history export is unavailable; retaining sandbox", "history-export-unavailable"],
+    ["AX Session history requires its stopped-writer proof", "history-stopped-proof"],
+    ["AX Session sandbox deletion is unconfirmed", "sandbox-deletion-unconfirmed"],
+  ]);
+  async function cleanupLogClass() {
+    const logs = (await store.getLogs(id)).filter(log => log.stream === "system").map(log => log.message);
+    const failure = logs.findLast(message => message.startsWith(cleanupErrorPrefix));
+    if (failure) return knownCleanupErrors.get(failure.slice(cleanupErrorPrefix.length)) ?? "other-cleanup-error";
+    return logs.some(message => message.startsWith("Interactive session transport is unconfirmed"))
+      ? "transport-unconfirmed" : "none";
+  }
   const socketClosed = once(ws, "close", { signal: AbortSignal.timeout(60_000) });
   void socketClosed.catch(() => undefined);
   const closed = await call(`${endpoint}/close`, { method: "POST", headers, body: JSON.stringify({ sessionId: session.id }) });
@@ -380,16 +425,41 @@ async function verify() {
   }
   const [closeCode] = await socketClosed;
   assert.equal(closeCode, 4403);
-  await observe("exact scoped Session cleanup", async () => {
-    const [row, remaining, token, sandbox, reservations] = await Promise.all([store.getSession(id),
-      db.axSessionRuntime.count({ where: { sessionId: session.id } }),
-      db.proxyTaskToken.findUnique({ where: { tokenHash: scopedToken.tokenHash }, select: { revokedAt: true } }),
-      backend.worker.client.getTask(checkpoint.execution.task, AbortSignal.timeout(3_000)),
-      db.axCredentialReservation.count({ where: { backend: "ax", taskId: id, attemptId: { in: [sessionAttempt,
-        axSessionExecutionId(session.id, sessionActor.gitlabUserId, "workspace")] } } })]);
-    return row?.id === session.id && row.status === "CLOSED" && remaining === 0 && token?.revokedAt && !sandbox &&
-      reservations === 0 || undefined;
-  });
+  console.log("AX scoped close reply", JSON.stringify({ status: closed.status, socket: closeCode }));
+  let reconciliation: Awaited<ReturnType<typeof backend.sessions.reconcile>> | undefined;
+  let lastObservation: Record<string, unknown> | undefined;
+  try {
+    await observe("exact scoped Session cleanup", async () => {
+      const [row, saved, token, sandbox, reservations, [claim]] = await Promise.all([store.getSession(id),
+        db.axSessionRuntime.findUnique({ where: { sessionId: session.id }, select: { checkpointJson: true, gitlabUserId: true } }),
+        db.proxyTaskToken.findUnique({ where: { tokenHash: scopedToken.tokenHash }, select: { revokedAt: true } }),
+        backend.worker.client.getTask(route, AbortSignal.timeout(3_000)),
+        db.axCredentialReservation.count({ where: { backend: "ax", taskId: id, attemptId: { in: [sessionAttempt,
+          axSessionExecutionId(session.id, sessionActor.gitlabUserId, "workspace")] } } }),
+        db.$queryRaw<Array<{ expired: boolean }>>`SELECT "runClaimUntil" <= clock_timestamp() AS expired
+          FROM "AxSessionRuntime" WHERE "sessionId" = ${session.id}`,
+      ]);
+      const exactClosed = row?.id === session.id && row.status === "CLOSED";
+      const ledger = saved && readAxSessionCheckpoint(saved.checkpointJson);
+      const exactLedger = ledger && ledger.execution.executionId === sessionAttempt &&
+        isSameTask(ledger.execution.task) && saved?.gitlabUserId === sessionActor.gitlabUserId;
+      lastObservation = { exactClosed, runtime: ledger?.phase ?? "absent", exactLedger: Boolean(exactLedger),
+        savedExit: ledger?.exitCode, originalProcess: ledger?.processId === checkpoint.processId,
+        archivePhase: ledger?.cleanupRecovery?.phase, claimExpired: claim?.expired, tokenRevoked: Boolean(token?.revokedAt),
+        sandboxPresent: Boolean(sandbox), reservations };
+      if (exactClosed && exactLedger && claim?.expired && !reconciliation) {
+        console.log("AX scoped cleanup before production reconcile", JSON.stringify({ ...lastObservation,
+          stopReceipt, resultRead, cleanupLog: await cleanupLogClass() }));
+        reconciliation = await backend.sessions.reconcile();
+      }
+      return exactClosed && !saved && token?.revokedAt && !sandbox && reservations === 0 || undefined;
+    });
+  } finally {
+    console.log("AX scoped cleanup evidence", JSON.stringify({ ...lastObservation,
+      stopReceipt, resultRead, reconciliation, cleanupLog: await cleanupLogClass() }));
+    backend.worker.guest.stopProcess = stopProcess;
+    backend.worker.guest.readFile = readFile;
+  }
   const exchangesBeforeDenial = exchanged;
   const rejected = await proxy(captured);
   captured = undefined;

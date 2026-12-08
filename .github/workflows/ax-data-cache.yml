@@ -337,6 +337,10 @@ jobs:
               public_ask=$(path_changed "${public_ask_inputs[@]}")
               ;;
             workflow_dispatch)
+              if [[ "$RUN_CONTROLLED_PREFLIGHT" == true ]]; then
+                printf '%s\n' 'fixtures={"include":[{"name":"isolated-ax-scoped-copilot","scenario":"scoped-copilot","artifact":"ax-scoped-copilot-evidence"}]}' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
               if [[ "$RUN_NATIVE_WEBTTY" == true ]]; then
                 printf '%s\n' 'fixtures={"include":[{"name":"isolated-native-webtty","scenario":"webtty","artifact":"ax-native-webtty-evidence"}]}' >> "$GITHUB_OUTPUT"
                 exit 0
