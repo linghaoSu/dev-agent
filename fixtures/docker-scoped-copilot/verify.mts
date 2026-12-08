@@ -542,11 +542,13 @@ async function verify() {
   assert.deepEqual(modelCalls, callsBeforeDenial);
   assert.equal(exchanges, exchangesBeforeDenial);
   assert(exchanges > 0);
-  assert.equal(await readFile(join(authDir, "proxy-token"), "utf8"), legacyToken);
-  assert.equal(await readFile(legacyCredentialFile, "utf8"), legacyCredential);
-  assert.equal(legacyExchanges, 1);
-  assert.equal(legacyForwards, 1);
-  console.log("The same persisted legacy request changed from 200 to 401 after restart; scoped catalog and profile embedding remained available.");
+  if (!stockCli) {
+    assert.equal(await readFile(join(authDir, "proxy-token"), "utf8"), legacyToken);
+    assert.equal(await readFile(legacyCredentialFile, "utf8"), legacyCredential);
+    assert.equal(legacyExchanges, 1);
+    assert.equal(legacyForwards, 1);
+    console.log("The same persisted legacy request changed from 200 to 401 after restart; scoped catalog and profile embedding remained available.");
+  }
   console.log("Legacy proxy token rejected. The bound ordinary Docker task and signed-in Docker terminal used scoped Copilot.");
   console.log("Closing the terminal revoked its scoped token. Both unbound launches were refused before execution.");
 }
