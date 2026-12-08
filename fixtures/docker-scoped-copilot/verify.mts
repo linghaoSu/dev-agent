@@ -44,6 +44,8 @@ const stockCodex = process.argv.includes("--stock-codex");
 const stockReview = stockCodex || process.argv.includes("--stock-review");
 const stockTerminal = process.argv.includes("--stock-terminal");
 const stockCli = stockReview || stockTerminal;
+const exerciseMergeRequestAsk = !stockCli;
+const reportToGitLab = stockReview || exerciseMergeRequestAsk;
 const scopedAgent = stockCodex ? "codex" : "claude";
 const codexModel = "gpt-5.2-codex";
 const appHost = stockCli ? process.env.SCOPED_COPILOT_STOCK_GATEWAY : "127.0.0.1";
@@ -71,6 +73,8 @@ const actor = { gitlabUserId: 7, username: "fixture-user" };
 const boundProject = { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
 const unboundProject = { id: 456, pathWithNamespace: "synthetic/unbound", defaultBranch: "main" };
 const fixtureAnswer = "synthetic scoped Copilot answer";
+const askQuestion = "fixture ordinary Docker merge request question";
+const askAnswer = "synthetic Docker merge request answer";
 const finding = { category: "issue", severity: "High", title: "Keep the fixture marker stable",
   body: "Changing the marker breaks readers that expect the original text.", path: "seed.txt", line: 1 };
 const mergeRequest = { iid: 1, sourceBranch: "feature", targetBranch: "main", title: "Synthetic scoped Copilot review" };
@@ -120,11 +124,11 @@ const gitlab = createServer(async (request, response) => {
       return json({ id: actor.gitlabUserId, username: actor.username, access_level: 40 });
     }
   }
-  if (stockReview && request.method === "GET") {
+  if (reportToGitLab && request.method === "GET") {
     if (path === `${mrPath}/notes`) return json(reviewNotes);
     if (path === `${mrPath}/discussions`) return json(reviewDiscussions);
   }
-  if (stockReview && request.headers["private-token"] === "synthetic-gitlab-bot") {
+  if (reportToGitLab && request.headers["private-token"] === "synthetic-gitlab-bot") {
     if (request.method === "POST" && path === `${mrPath}/discussions`) {
       const { body, position } = await readReviewWrite(request);
       const id = 2001 + reviewDiscussions.length;
@@ -141,7 +145,7 @@ const gitlab = createServer(async (request, response) => {
   }
   if (request.method === "POST" && path === `${mrPath}/notes`
       && request.headers["private-token"] === "synthetic-gitlab-bot") {
-    if (stockReview) {
+    if (reportToGitLab) {
       const note = { id: 1001 + reviewNotes.length, body: (await readReviewWrite(request)).body, author: bot };
       reviewNotes.push(note);
       return json(note);
@@ -226,9 +230,12 @@ const modelFetch: typeof fetch = async (input, init) => {
   const body = await new Response(init.body).json() as { model: string; messages: Array<{ content: unknown }>; stream?: boolean };
   assert(copilotModelsForAgent("claude").includes(body.model));
   assert(body.messages.length > 0);
-  const interactive = body.messages.some(message => JSON.stringify(message.content ?? "").includes("fixture interactive request"));
-  modelCalls.push(interactive ? "interactive" : "task");
-  const text = interactive ? fixtureAnswer : JSON.stringify({ changeSummary: fixtureAnswer, comments: stockReview ? [finding] : [] });
+  const contains = (marker: string) => body.messages.some(message => JSON.stringify(message.content ?? "").includes(marker));
+  const interactive = contains("fixture interactive request");
+  const ordinaryAsk = contains(askQuestion);
+  modelCalls.push(interactive ? "interactive" : ordinaryAsk ? "ask" : "task");
+  const text = interactive ? fixtureAnswer : ordinaryAsk ? askAnswer
+    : JSON.stringify({ changeSummary: fixtureAnswer, comments: stockReview ? [finding] : [] });
   const message = { id: "msg_fixture", type: "message", role: "assistant", model: body.model,
     content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null,
     usage: { input_tokens: 4, output_tokens: 5 } };
@@ -289,8 +296,8 @@ credentialDelivery.resolve = async candidate => {
 };
 const sessions = new SessionManager(store, config, runner, workspaceProvider,
   gates.resolveCredentialAttribution, gates.credentialScopeGate, credentialDelivery);
-const reporter = stockReview ? new GitLabReporter(gitlabClient, config.publicBaseUrl) : undefined;
-const contextProvider = stockReview ? new GitLabContextProvider(gitlabClient) : undefined;
+const reporter = reportToGitLab ? new GitLabReporter(gitlabClient, config.publicBaseUrl) : undefined;
+const contextProvider = reportToGitLab ? new GitLabContextProvider(gitlabClient) : undefined;
 const worker = createWorkerForQueue({ config, store, queue, runner, workspaceProvider, gitlabClient, credentialDelivery,
   reporter, contextProvider, ...gates });
 const serverDeps = { store, queue, runner, gitlabClient, sessions, credentialDelivery, statusReporter: reporter,
@@ -300,10 +307,13 @@ const sessionTaskIds: string[] = [];
 const dockerContainerIds = new Set<string>();
 const sockets = new Set<WebSocket>();
 const processed = new Map<string, Promise<void>>();
-queue.start(id => {
-  const result = worker.processTask(id);
-  processed.set(id, result);
-  return result;
+queue.start({
+  processTask(id) {
+    const result = worker.processTask(id);
+    processed.set(id, result);
+    return result;
+  },
+  processReportRetry: worker.processReportRetry.bind(worker),
 });
 
 function cookie(response: Response, name: string): string {
@@ -395,7 +405,7 @@ async function verify() {
   }
 
   let nextNoteId = 1;
-  async function sessionCommand(project: typeof boundProject, note: "/session open --agent claude" | "/session close") {
+  async function noteCommand(project: typeof boundProject, note: string) {
     const response = await get("/gitlab/webhook", { method: "POST", headers: {
       "x-gitlab-token": webhookSecret, "x-gitlab-event": "Note Hook", "content-type": "application/json",
     }, body: JSON.stringify({ object_kind: "note", event_type: "note", user: { id: actor.gitlabUserId, username: actor.username },
@@ -483,7 +493,7 @@ async function verify() {
     if (!stockTerminal) socket.on("message", data => { output += data.toString(); });
     return { socket, output: () => output, closed: once(socket, "close", { signal: AbortSignal.timeout(stockTerminal ? 80_000 : 45_000) }) };
   }
-  const opened = await sessionCommand(boundProject, "/session open --agent claude");
+  const opened = await noteCommand(boundProject, "/session open --agent claude");
   assert.equal(opened.status, "session_opened", opened.reason);
   assert(opened.taskId);
   assert(opened.webUrl);
@@ -512,12 +522,65 @@ async function verify() {
   assert.equal(otherSessionTokens.length, 0);
   assert.equal(sessionToken.credentialId, scoped.id);
   assert.equal(sessionToken.revokedAt, null);
-  const closed = await sessionCommand(boundProject, "/session close");
+  let waitingAsk: { taskId: string; containerName: string } | undefined;
+  if (exerciseMergeRequestAsk) {
+    const lifecycle = await store.getMergeRequestLifecycle(boundProject.id, mergeRequest.iid);
+    assert.equal(completed.reportStatus, "REPORTED");
+    assert.equal(lifecycle?.lastReviewedSha, fixtureGit.head, "The ordinary review must already have reported this head");
+    const original = await store.getTask(sessionTaskId);
+    assert(original?.containerId);
+    const containerName = original.containerId;
+    const engineId = () => execFileSync("docker", ["container", "inspect", "--format", "{{.Id}}", containerName],
+      { encoding: "utf8", timeout: 5_000 }).trim();
+    const originalEngine = engineId();
+    const terminalPid = /fixture terminal ready (\d+)/.exec(attached.output())?.[1];
+    assert(terminalPid);
+    const asked = await noteCommand(boundProject, `/ask ${askQuestion}`);
+    assert(asked.status === "queued" && asked.taskId);
+    const taskId = asked.taskId;
+    const waitingTask = await until("ordinary /ask deferred on the live MR workspace", async () => {
+      const task = await store.getTask(taskId);
+      const log = (await store.getLogs(taskId)).find(entry => entry.stream === "system" && entry.message.startsWith("Workspace is busy"));
+      return task?.status === "PENDING" && log ? task : undefined;
+    });
+    assert.equal(waitingTask.trigger, "SESSION_ASK");
+    assert.equal(waitingTask.agent, original.agent);
+    assert.equal(waitingTask.generation, original.generation);
+    attached.socket.send("fixture interactive request after queued MR ask\r");
+    await until("same native terminal replied while MR /ask waited", () =>
+      attached.output().split(`${fixtureAnswer} [terminal pid=${terminalPid}]`).length === 3 || undefined);
+    assert.equal(engineId(), originalEngine);
+    assert.equal(terminalStarts, 1);
+    assert.equal(batchStarts, 1);
+    assert.equal(modelCalls.includes("ask"), false);
+    waitingAsk = { taskId, containerName };
+    console.log("Ordinary Docker MR /ask waited for the live workspace while the original terminal remained writable");
+  }
+  const closed = await noteCommand(boundProject, "/session close");
   assert.deepEqual(closed, { status: "session_closed", taskId: sessionTaskId });
   await attached.closed;
   assert.equal((await store.getSession(sessionTaskId))?.status, "CLOSED");
   const revoked = await db.proxyTaskToken.findUnique({ where: { tokenHash: sessionToken.tokenHash }, select: { revokedAt: true } });
   assert(revoked?.revokedAt, "Closing the Docker Session must revoke the original scoped token");
+
+  if (waitingAsk) {
+    const taskId = waitingAsk.taskId;
+    const result = await until("ordinary Docker /ask Worker reported on the reviewed MR head", async () => {
+      const task = await store.getTask(taskId);
+      assert.notEqual(task?.errorMessage, "Head SHA already reviewed", "The reviewed-head guard cancelled the question");
+      return task?.status === "COMPLETED" && task.reportStatus === "REPORTED" ? task : undefined;
+    });
+    assert.equal(result.headSha, fixtureGit.head);
+    assert.equal(providerResolvedFromTask(result)?.credentialId, scoped.id);
+    const taskTokens = await db.proxyTaskToken.findMany({ where: { taskId }, select: { revokedAt: true } });
+    assert.equal(taskTokens.length, 1);
+    assert(taskTokens[0]?.revokedAt);
+    assert.equal(reviewNotes.filter(note => note.body?.includes(askAnswer)).length, 1);
+    assert.equal(modelCalls.filter(call => call === "ask").length, 1);
+    await runner.stopPersistentContainer(waitingAsk.containerName);
+    assert.throws(() => execFileSync("docker", ["container", "inspect", waitingAsk.containerName], { stdio: "ignore", timeout: 5_000 }));
+    console.log("Ordinary Docker MR /ask reported one answer on the reviewed head after close, and the fixture removed the retained container");
+  }
 
   const exchangesBeforeDenial = exchanges;
   const callsBeforeDenial = [...modelCalls];
@@ -527,7 +590,7 @@ async function verify() {
   const denied = await rerun(unboundProject);
   assert.equal(denied.status, 409);
   assert.equal((await denied.json()).reason, "credential_scope_denied");
-  const deniedOpen = await sessionCommand(unboundProject, "/session open --agent claude");
+  const deniedOpen = await noteCommand(unboundProject, "/session open --agent claude");
   assert.equal(deniedOpen.status, "blocked", deniedOpen.reason);
   assert.equal(deniedOpen.reason, "credential_scope_denied");
   assert.equal(deniedOpen.webUrl, undefined);
@@ -537,7 +600,7 @@ async function verify() {
   assert.equal(closeCode, 4409);
   assert.equal((await store.getSession(unbound.id))?.status, "CLOSED");
   assert.equal(await db.proxyTaskToken.count({ where: { taskId: unbound.id } }), 0);
-  assert.equal(batchStarts, 1);
+  assert.equal(batchStarts, exerciseMergeRequestAsk ? 2 : 1);
   assert.equal(terminalStarts, 1);
   assert.deepEqual(modelCalls, callsBeforeDenial);
   assert.equal(exchanges, exchangesBeforeDenial);
