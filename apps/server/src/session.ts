@@ -1690,6 +1690,12 @@ export class SessionManager {
     }
 
     const resize = resizeTerminal;
+    const completedTurnUser = options?.terminalProtocol === "ci-agent-terminal.v2" && axAuthorization
+      ? axAuthorization.gitlabUserId : undefined;
+    const readCompletedTurn = completedTurnUser === undefined ? undefined :
+      () => this.axOAuthSessions?.latestCompletedTurn?.(taskId, attachedSession.id, completedTurnUser);
+    const canSelectCompletedTurn = await readCompletedTurn?.() !== undefined;
+    if (socketDisconnected()) return;
 
     // 实时终端与 scrollback / 任务日志用同一个脱敏器：否则同一段 stdout 在三个出口
     // 的口径不一致，实时画面里仍是明文令牌。
@@ -1721,6 +1727,7 @@ export class SessionManager {
     };
     process.on("data", onData);
     let inputClosed = false;
+    let selectingTurn = false;
     let resizeSequence = 0, resizing = false;
     const closeExpiredSocket = () => {
       if (inputClosed) return;
@@ -1739,10 +1746,25 @@ export class SessionManager {
       let data: string | Buffer = isBinary && Buffer.isBuffer(message) ? message : message.toString(), wheel = false;
       // Control frames are opt-in text only. v1 binary terminal bytes remain
       // byte-exact; a pasted JSON string in a legacy stream is still input.
-      if (resize && !isBinary) {
+      if ((resize || canSelectCompletedTurn) && !isBinary) {
         let packet: { type?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown } | undefined;
         try { packet = JSON.parse(data.toString()); } catch { /* v1 text input stays input */ }
-        if (packet?.type === "resize") {
+        if (packet?.type === "select-completed-turn" && canSelectCompletedTurn && Object.keys(packet).length === 1) {
+          if (selectingTurn) return;
+          selectingTurn = true;
+          void (async () => {
+            try {
+              await assertGeometrySession();
+              const allowed = await this.authorizationValidator?.(completedTurnUser!, axAuthorization!.projectId);
+              const turn = allowed ? await readCompletedTurn?.() : undefined;
+              await assertGeometrySession();
+              socket.send(JSON.stringify({ type: "completed-turn", turnId: turn ?? null }));
+            } catch { /* The attachment lost authority while selecting the turn. */ }
+            finally { selectingTurn = false; }
+          })();
+          return;
+        }
+        if (resize && packet?.type === "resize") {
           if (resizing || Object.keys(packet).length !== 4 || !Number.isSafeInteger(packet.sequence) || (packet.sequence as number) <= resizeSequence
               || !Number.isSafeInteger(packet.cols) || (packet.cols as number) < 2 || (packet.cols as number) > 500
               || !Number.isSafeInteger(packet.rows) || (packet.rows as number) < 2 || (packet.rows as number) > 400) {
@@ -1804,6 +1826,7 @@ export class SessionManager {
     // Only opted-in clients receive packets; existing raw CLI/Docker streams are unchanged.
     if (options?.terminalProtocol) socket.send(JSON.stringify({
       type: "ready", ...(resize ? { resize: true } : {}), ...(fixedSize ? { size: fixedSize } : {}),
+      ...(canSelectCompletedTurn ? { selectCompletedTurn: true } : {}),
     }));
     if (scrollback && liveOAuth()) sendOutput(scrollback);
   }

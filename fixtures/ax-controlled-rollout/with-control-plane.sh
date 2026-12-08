@@ -90,13 +90,34 @@ if [[ "${FIXTURE_AX_SCOPED_COPILOT:-}" == 1 ]]; then
 fi
 mkdir -p "$tmp/image/pty-fixture"
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
-  install -m 0644 docker/ax-session-pty.mjs "$tmp/image/pty-fixture/ax-session-pty.mjs"
+  install -m 0644 docker/ax-execute.mjs docker/ax-session-pty.mjs docker/ax-codex-session-server.mjs docker/ax-codex-session-relay.mjs \
+    docker/codex-controlled-image-pins.mjs "$tmp/image/pty-fixture/"
+  node scripts/bundle-ax-workspace.mjs "$tmp/image/pty-fixture/ax-workspace.mjs"
+  node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+  FIXTURE_SESSION_BRIDGE_HOST=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")
+  [[ "$FIXTURE_SESSION_BRIDGE_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+  export FIXTURE_SESSION_BRIDGE_HOST
+  # Keep the pinned Codex CLI from the base image and exercise this checkout's
+  # real Guest image-read policy in the same WebTTY fixture.
+  docker build --platform linux/amd64 --target guest-smoke -f docker/ax-runner.Dockerfile \
+    -t ax-webtty-guest:fixture .
+  (
+    guest=$(docker create ax-webtty-guest:fixture)
+    trap 'docker rm "$guest" >/dev/null' EXIT
+    docker cp "$guest:/usr/local/bin/ax-task-runner" "$tmp/image/pty-fixture/ax-task-runner"
+  )
 fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
 openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
   -keyout "$tmp/leaf.key" -out "$tmp/leaf.csr" 2>/dev/null
-printf "subjectAltName=DNS:api.openai.com,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n" > "$tmp/leaf.ext"
+oauth_wire=false
+wire_dns=DNS:api.openai.com
+if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
+  oauth_wire=true
+  wire_dns+=,DNS:chatgpt.com
+fi
+printf "subjectAltName=%s,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n" "$wire_dns" > "$tmp/leaf.ext"
 openssl x509 -req -days 1 -in "$tmp/leaf.csr" -CA "$tmp/image/fixture-ca.crt" -CAkey "$tmp/ca.key" \
   -CAcreateserial -extfile "$tmp/leaf.ext" -out "$tmp/leaf.pem" 2>/dev/null
 kubectl_kind -n "$namespace" create secret generic native-wire-tls --from-file=leaf.key="$tmp/leaf.key" --from-file=leaf.pem="$tmp/leaf.pem"
@@ -105,9 +126,6 @@ kubectl_kind -n "$namespace" create configmap native-wire-code --from-file=nativ
 runner_tag=localhost:5001/ax-controlled-rollout-native:fixture
 docker build --network none --platform linux/amd64 --build-arg "AX_BASE=$AX_ROLLOUT_NATIVE_BASE" \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" -f "$fixture_source/Dockerfile" -t "$runner_tag" "$tmp/image"
-if [[ "${FIXTURE_AX_STOCK_OPENCODE:-}" == 1 ]]; then
-  bash fixtures/incremental-review-parity/build-opencode-image.sh "$runner_tag" "$runner_tag" "${AX_ISSUE_PLAN_HOST:?}"
-fi
 docker push "$runner_tag"
 AX_RUNNER_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$runner_tag")
 [[ "$AX_RUNNER_IMAGE" =~ ^localhost:5001/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$ ]]
@@ -134,14 +152,23 @@ printf "Native fixture image=%s verified-codex-sha256=%s\n" "$AX_RUNNER_IMAGE" "
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   docker run --pull=never --rm --network none --entrypoint node "$AX_RUNNER_IMAGE" -e '
     const assert = require("node:assert/strict"), fs = require("node:fs"), crypto = require("node:crypto");
-    const pins = require("/opt/ci-agent/codex-controlled-image-pins.json").sessionPty;
+    const manifest = require("/opt/ci-agent/codex-controlled-image-pins.json");
+    const pins = manifest.sessionPty;
     assert(pins, "AX image does not ship the terminal helper pins");
-    for (const [path, expected] of [["/opt/ci-agent/ax-session-pty.mjs", pins.moduleHash], ["/usr/bin/stty", pins.sttyHash]]) {
+    for (const [path, expected] of [
+      ["/opt/ci-agent/ax-session-pty.mjs", pins.moduleHash], ["/usr/bin/stty", pins.sttyHash],
+      ["/opt/ci-agent/ax-codex-session-server.mjs", manifest.sessionAppServer],
+      ["/opt/ci-agent/ax-codex-session-relay.mjs", manifest.sessionExecutorRelay],
+    ]) {
       assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path)).digest("hex"), expected);
     }
     assert.equal(pins.moduleHash, process.argv[1]);
-    console.log("Pinned AX image includes the exact terminal helper and stty");
-  ' "$(sha256sum docker/ax-session-pty.mjs | cut -d ' ' -f 1)"
+    assert.equal(manifest.sessionAppServer, process.argv[2]);
+    assert.equal(manifest.sessionExecutorRelay, process.argv[3]);
+    console.log("Pinned AX image includes the exact terminal and app-server helpers and stty");
+  ' "$(sha256sum docker/ax-session-pty.mjs | cut -d ' ' -f 1)" \
+    "$(sha256sum docker/ax-codex-session-server.mjs | cut -d ' ' -f 1)" \
+    "$(sha256sum docker/ax-codex-session-relay.mjs | cut -d ' ' -f 1)"
 fi
 # The hosted checkout owns the openssl outputs, while the image opens them
 # as its own UID with no DAC override. Keep the fixture copies owner-only.
@@ -268,7 +295,7 @@ spec:
         - name: native-wire
           image: $AX_RUNNER_IMAGE
           command: ["node", "--input-type=module", "-e"]
-          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire, rebase: $rebase_wire });']
+          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire, rebase: $rebase_wire, oauth: $oauth_wire });']
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:

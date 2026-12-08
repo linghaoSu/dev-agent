@@ -53,9 +53,14 @@ export async function prepareAxCredentialGuest(input: {
       task: { atespace: saved.execution.task.atespace, name: axSessionCredentialGuestName(claim.sessionId, claim.gitlabUserId) } });
   }
   let pair = saved.credentialGuest!;
-  if (pair.phase === "creating") throw new Error("AX credential Guest creation is unconfirmed");
   if (pair.phase === "planned") {
     saved = await saveCredentialGuest(db, claim, saved, { ...pair, phase: "creating" });
+    pair = saved.credentialGuest!;
+  }
+  if (pair.phase === "creating") {
+    // The fixed ref and pinned template were sealed before EnsureTask. Its
+    // same-spec recovery may recover a lost creation reply before we bind a UID.
+    await owned();
     const created = await client.ensureTask({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: pair.task,
       spec: { image: pair.image, command: ["sleep", "infinity"], debug: true,
         pinnedActorTemplateName: pair.template.name, pinnedActorTemplateUid: pair.template.uid },

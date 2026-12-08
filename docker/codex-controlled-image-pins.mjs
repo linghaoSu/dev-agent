@@ -80,7 +80,7 @@ export function resolveCodexControlledNative(packageDirectory, arch) {
  * bind this manifest to an immutable image and exclusive sandbox receipt. */
 export function createCodexControlledImagePins(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)
-    || Object.keys(input).some(key => !["backend", "platform", "arch", "codexPath", "codeModeHostPath", "nodePath", "guestPath", "gitPath", "sttyPath", "helperDirectory"].includes(key))) fail("invalid_image_scope");
+    || Object.keys(input).some(key => !["backend", "platform", "arch", "codexPath", "codeModeHostPath", "nodePath", "guestPath", "gitPath", "sttyPath", "helperDirectory", "pairedSession"].includes(key))) fail("invalid_image_scope");
   const { backend, arch, codexPath, codeModeHostPath, nodePath, guestPath, helperDirectory } = input;
   if (!["ax", "docker"].includes(backend) || input.platform !== "linux" || (backend === "ax" ? !guestPath : guestPath !== undefined)) fail("invalid_image_scope");
   target(arch);
@@ -92,12 +92,21 @@ export function createCodexControlledImagePins(input) {
   }
   if (input.gitPath && !inside(directory, identity(path.join(directory, "ax-workspace.mjs")).path)) fail("helper_outside_image_directory");
   if (input.sttyPath && (backend !== "ax" || !inside(directory, identity(path.join(directory, "ax-session-pty.mjs")).path))) fail("invalid_session_pty_image_scope");
+  const pairedPins = {};
+  if (input.pairedSession !== undefined) {
+    if (backend !== "ax" || input.pairedSession !== true) fail("invalid_paired_session_image_scope");
+    for (const [field, name] of [["sessionAppServer", "ax-codex-session-server.mjs"], ["sessionExecutorRelay", "ax-codex-session-relay.mjs"]]) {
+      const value = identity(path.join(directory, name));
+      if (!inside(directory, value.path)) fail("helper_outside_image_directory");
+      pairedPins[field] = value.sha256;
+    }
+  }
   const codex = identity(codexPath, arch);
   // Codex keeps this resident tool host next to its native binary; the
   // controlled census accepts it only as the native's child with this hash.
   const codeModeHost = codeModeHostPath === undefined ? undefined : identity(codeModeHostPath, arch);
   if (codeModeHost && codeModeHost.path !== path.join(path.dirname(codex.path), "codex-code-mode-host")) fail("code_mode_host_outside_native_directory");
-  return Object.freeze({ version: 1, backend, platform: "linux", arch, executables: Object.freeze({
+  return Object.freeze({ version: 1, backend, platform: "linux", arch, ...pairedPins, executables: Object.freeze({
     codex, ...(codeModeHost ? { codeModeHost } : {}), node: identity(nodePath, arch), ...(backend === "ax" ? { guest: identity(guestPath, arch) } : {}),
   }), helpers: Object.freeze(helpers), ...(input.gitPath ? { gitProof: Object.freeze({
     workspaceModuleHash: identity(path.join(directory, "ax-workspace.mjs")).sha256,
@@ -130,7 +139,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const codexPath = resolveCodexControlledNative(PACKAGE, arch), codeModeHostPath = path.join(path.dirname(codexPath), "codex-code-mode-host");
     const manifest = createCodexControlledImagePins({ backend, platform: "linux", arch,
       codexPath, ...(fs.existsSync(codeModeHostPath) ? { codeModeHostPath } : {}), nodePath: process.execPath,
-      ...(backend === "ax" ? { guestPath: "/usr/local/bin/ax-task-runner", gitPath: "/usr/bin/git", sttyPath: "/usr/bin/stty" } : {}), helperDirectory: DIRECTORY });
+      ...(backend === "ax" ? { guestPath: "/usr/local/bin/ax-task-runner", gitPath: "/usr/bin/git", sttyPath: "/usr/bin/stty", pairedSession: true } : {}), helperDirectory: DIRECTORY });
     writeCodexControlledImagePins(path.join(DIRECTORY, "codex-controlled-image-pins.json"), manifest);
   } catch (error) {
     // Image metadata carries no auth; errors still avoid echoing file contents.

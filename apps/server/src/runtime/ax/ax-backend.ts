@@ -57,6 +57,7 @@ export async function createAxBackend(
   // credentialDelivery: the AX OAuth Sessions revoke their per-Session proxy tokens through it (consolidation-plan-2026-11 1.6 C3).
   options: {
     credentialDelivery: CredentialDelivery;
+    userAuth?: import("../../http/gitlab-user-auth.ts").GitLabUserAuth;
     backendStop?: AxControlledBackendStopAdapter;
     /** Server-owned lookup of the pinned template or previously prepared reference for the claimed task. */
     resolveProjectReference?(task: Task, signal: AbortSignal): Promise<PreparedAxProjectReference | AxProjectReferencePlan | undefined>;
@@ -215,7 +216,7 @@ export async function createAxBackend(
         gitCoAuthorPolicy: config.agentGitCoAuthorPolicy },
     };
     const login = new AxOpencodeLogin({ db, client, guest, config, store });
-    const sessions = new AxOAuthSessions({ db, client, guest, config, store, delivery: options.credentialDelivery });
+    const sessions = new AxOAuthSessions({ db, client, guest, config, store, delivery: options.credentialDelivery, userAuth: options.userAuth });
     const runner = createAxRunner({ store, db, config, login, runtime: worker });
     const toolOccupancy = new AxToolSandboxStore(db);
     const toolGuest = guest;

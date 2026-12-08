@@ -35,6 +35,7 @@ export interface InteractiveSessionLaunch {
 /** Attach to a session whose execution and output are owned by the runtime. */
 export interface InteractiveSessionRuntime {
   liveQuestionChannel?(scope: AxLiveQuestionScope, signal?: AbortSignal): Promise<AxLiveQuestionChannel | undefined>;
+  latestCompletedTurn?(taskId: string, sessionId: string, gitlabUserId: number): Promise<string | null | undefined>;
   recordGitCredentialRedemption?(grant: SessionGitCredentialGrant, token: string): Promise<boolean>;
   isGitCredentialGrantLive?(grant: SessionGitCredentialGrant): Promise<boolean>;
   readTerminalSize?(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined>;
