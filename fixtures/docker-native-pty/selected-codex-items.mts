@@ -44,20 +44,25 @@ export async function openSelectedCodexItems(containerId: string, root: string, 
     let nextRequest = 0;
     const pending = new Map<number, (message: NativeFrame) => void>();
     const observed = new Map<string, Map<string, string>>();
+    const started = new Set<string>();
     const completed: string[] = [];
+    let subscribed = false;
     socket.on("message", data => {
       const frame = JSON.parse(data.toString()) as NativeFrame;
       if (frame.id !== undefined) pending.get(frame.id)?.(frame);
       const event = frame.params;
       if (frame.method === "thread/started" && event?.thread?.cwd === workspace) threadId ??= event.thread.id;
-      if (!threadId || event?.threadId !== threadId) return;
-      if (frame.method === "item/completed" && event.turnId && event.item &&
+      if (!subscribed || !threadId || event?.threadId !== threadId) return;
+      if (frame.method === "turn/started" && event.turn?.id) started.add(event.turn.id);
+      if (frame.method === "item/completed" && event.turnId && started.has(event.turnId) && event.item &&
           (event.item.type === "userMessage" || event.item.type === "agentMessage")) {
         const items = observed.get(event.turnId) ?? new Map<string, string>();
         items.set(event.item.id, event.item.type);
         observed.set(event.turnId, items);
       }
-      if (frame.method === "turn/completed" && event.turn?.status === "completed") completed.push(event.turn.id);
+      if (frame.method === "turn/completed" && event.turn && started.delete(event.turn.id) && event.turn.status === "completed") {
+        completed.push(event.turn.id);
+      }
     });
     const request = <T>(method: string, params: object): Promise<T> => {
       const id = ++nextRequest;
@@ -84,6 +89,7 @@ export async function openSelectedCodexItems(containerId: string, root: string, 
         const resumed = await request<{ thread: { id: string; turns: unknown[] } }>("thread/resume", { threadId: id, excludeTurns: true });
         assert.equal(resumed.thread.id, id);
         assert.deepEqual(resumed.thread.turns, []);
+        subscribed = true;
       },
       async readSelected(turnId: string) {
         assert(threadId && completed.includes(turnId));

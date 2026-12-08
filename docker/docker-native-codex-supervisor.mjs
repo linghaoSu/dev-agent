@@ -48,7 +48,7 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
     while (!(await stat(nativePath).then(entry => entry.isSocket(), () => false))) {
       await delay(50, undefined, { signal: startup });
     }
-    native = new WebSocket(`ws+unix://${nativePath}:/`,
+    native = new WebSocket(`ws+unix://${nativePath}:/rpc`,
       { maxPayload: 16 * 1024 * 1024, handshakeTimeout: 5_000, perMessageDeflate: false });
     native.on("error", onExit).on("close", onExit);
     await once(native, "open", { signal: startup });
@@ -67,7 +67,7 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
     };
     front.on("error", onExit);
     front.on("upgrade", (request, socket, head) => {
-      if (client || request.url !== "/") { socket.destroy(); return; }
+      if (client || request.url !== "/rpc") { socket.destroy(); return; }
       listener.handleUpgrade(request, socket, head, accepted => {
         client = accepted;
         front.close();
