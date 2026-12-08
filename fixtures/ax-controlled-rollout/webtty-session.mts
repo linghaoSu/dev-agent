@@ -992,7 +992,24 @@ export async function verifyHostedWebtty(input: {
       assert.equal(response.status, 409);
       assert.equal((await response.json()).reason, "cleanup_pending");
       await waitForReleasedClaim(interrupted.id);
-      assert((await runtime.reconcile()).cleaned >= 1);
+      const settled = await runtime.reconcile();
+      if (settled.cleaned < 1) {
+        const row = await db.axSessionRuntime.findUnique({ where: { sessionId: interrupted.id } });
+        const saved = row ? readAxSessionCheckpoint(row.checkpointJson) : undefined;
+        const observed = await backend.worker.client.getTask(checkpoint.execution.task, AbortSignal.timeout(3_000));
+        const borrowed = saved?.borrowedWorkspace;
+        const coordinates = observed && borrowed && await backend.worker.client.observeRunningPinnedActorStopCoordinates(
+          observed, borrowed.template, AbortSignal.timeout(3_000),
+        ).catch(() => undefined);
+        const phase = pickPhase(observed?.status?.phase, controlPhases);
+        console.log("WebTTY fixture prelaunch strict cleanup", JSON.stringify({
+          result: settled.retained ? "retained" : "unclaimed", runtime: saved?.phase ?? "absent", actor: phase ?? "unavailable",
+          exactActor: Boolean(observed && borrowed?.actorUid === observed.status?.pinnedActorUid), coordinates: Boolean(coordinates),
+          journal: borrowed?.retirement?.phase ?? "absent", controlStop: observed?.status?.strictStop?.completed ? "completed"
+            : observed?.status?.strictStop ? "pending" : "absent",
+        }));
+      }
+      assert(settled.cleaned >= 1);
       assert.equal(await db.axSessionRuntime.count({ where: { sessionId: interrupted.id } }), 0);
       assert.equal(await backend.worker.client.getTask(checkpoint.execution.task), undefined);
     } finally {
