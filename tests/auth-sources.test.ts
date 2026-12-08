@@ -1,15 +1,17 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { credentialServerDir } from "../apps/server/src/credential-dirs.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
+import { createCredentialResolverCache } from "../apps/server/src/credential-resolver.ts";
 import {
   AUTH_VERIFY_TIMEOUT_MS,
   getAuthSourcesOverview,
   readVerifications,
   taskAuthSource,
+  type AuthSourcesOverview,
   verifyAuthSource,
   writeVerification,
 } from "../apps/server/src/auth-sources.ts";
@@ -17,13 +19,16 @@ import { createEnforceServerAppWithoutCredentials } from "./helpers/enforce-app.
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
 import { setModelSelection } from "../apps/server/src/model-selection.ts";
-import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
+import { COPILOT_API_BASE, CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import type { ProviderConfigInput } from "../apps/server/src/provider-config.ts";
 import { seedProviderSelection } from "./helpers/provider-selection.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { SessionManager } from "../apps/server/src/session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import { createTaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
+import { encrypt, parseEncryptionKey } from "../apps/server/src/token-cipher.ts";
+import { GitLabClient } from "../packages/gitlab/src/client.ts";
 import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 import { credentialsApp } from "./helpers/credentials-api.ts";
 
@@ -726,6 +731,76 @@ describe("auth source manager gate", () => {
       await harness.close();
     }
   });
+
+  it("serves the real scoped system catalog with the legacy proxy disabled and its connection retained", async () => {
+    const legacyIdentity = "synthetic-legacy-github-identity";
+    const scopedIdentity = "synthetic-scoped-github-identity";
+    const scopedBearer = "synthetic-scoped-bearer";
+    const oldProxyToken = "synthetic-legacy-proxy-token";
+    const model = "gpt-5.1";
+    const legacy = { githubToken: legacyIdentity, login: "legacy-fixture", connectedAt: "2026-01-01T00:00:00.000Z" };
+    const authDir = dirs().providerAuthDir;
+    await mkdir(authDir);
+    await writeFile(path.join(authDir, "github-copilot.json"), JSON.stringify(legacy), { mode: 0o600 });
+    await writeFile(path.join(authDir, "proxy-token"), oldProxyToken, { mode: 0o600 });
+
+    let actor = { id: 7, username: "alice" };
+    let exchanges = 0;
+    let catalogRequests = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/oauth/token")) {
+        return Response.json({ access_token: `synthetic-user-${actor.id}`, refresh_token: `synthetic-refresh-${actor.id}`,
+          expires_in: 7200, scope: "api write_repository" });
+      }
+      if (url.endsWith("/api/v4/user")) return Response.json(actor);
+      if (url.endsWith("/api/v4/users/7")) return Response.json({ id: 7, username: "alice", state: "active" });
+      const authorization = new Headers(init?.headers).get("authorization");
+      if (url === "https://api.github.com/copilot_internal/v2/token") {
+        expect(authorization).toBe(`token ${scopedIdentity}`);
+        exchanges++;
+        return Response.json({ token: scopedBearer, expires_at: Math.floor(Date.now() / 1000) + 1_800 });
+      }
+      if (url === `${COPILOT_API_BASE}/models`) {
+        expect(authorization).toBe(`Bearer ${scopedBearer}`);
+        catalogRequests++;
+        return Response.json({ data: [{ id: model, name: "Scoped model" }] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    const harness = await createHarness(undefined, { oauth: true, managers: ["alice"], scopedCutover: true });
+    try {
+      expect(harness.config.providerProxyToken).toBeUndefined();
+      const key = parseEncryptionKey(harness.config.gitlabUserTokenEncryptionKey);
+      expect(key).toBeDefined();
+      const credential = await harness.store.createCredential({ method: "copilot", label: "fixture-scoped", ownerGitlabUserId: 7,
+        ownerUsername: "alice", encryptedMaterial: Buffer.from(encrypt(scopedIdentity, key)) });
+      await harness.store.createCredentialBinding({ credentialId: credential.id, targetKind: "system", runnerAgent: "codex",
+        modelMapping: { model }, boundByUserId: 7 });
+
+      for (const { user, readOnly } of [{ user: actor, readOnly: false }, { user: { id: 8, username: "mallory" }, readOnly: true }]) {
+        actor = user;
+        const cookie = await signIn(harness.app);
+        const response = await harness.app.inject({ method: "GET", url: "/api/auth-sources", headers: { cookie } });
+        expect(response.statusCode).toBe(200);
+        const overview = response.json<AuthSourcesOverview>();
+        expect(overview.readOnly).toBe(readOnly);
+        expect(overview.copilot).toMatchObject({ connected: true, login: legacy.login, connectedAt: legacy.connectedAt,
+          catalog: { models: [{ id: model, name: "Scoped model" }] } });
+        expect(overview.copilot).not.toHaveProperty("catalogError");
+        expect(overview.agents.find(entry => entry.agent === "codex")).toMatchObject({ source: "copilot", configured: true,
+          models: [model], copilotModels: { slots: [{ key: "model", model, inCatalog: true }] } });
+        for (const secret of [legacyIdentity, scopedIdentity, scopedBearer, oldProxyToken]) expect(response.body).not.toContain(secret);
+      }
+      expect(exchanges).toBe(1);
+      expect(catalogRequests).toBe(1);
+      expect(await readFile(path.join(authDir, "github-copilot.json"), "utf8")).toBe(JSON.stringify(legacy));
+      expect(await readFile(path.join(authDir, "proxy-token"), "utf8")).toBe(oldProxyToken);
+    } finally {
+      await harness.close();
+    }
+  });
 });
 
 describe("operator API derives the D4 field for every task-shaped response", () => {
@@ -957,6 +1032,7 @@ async function createHarness(
   options: {
     oauth?: boolean;
     managers?: string[];
+    scopedCutover?: true;
     /** Per-credential storage roots, needed when a test verifies a bound native row. */
     credentialRoots?: boolean;
   } = {},
@@ -975,6 +1051,7 @@ async function createHarness(
     runnerImage: "runner:latest",
     workspaceRoot: "/tmp/ci-agent",
     defaultBranch: "main",
+    ...(options.scopedCutover ? { providerProxyLegacyToken: false } : {}),
     // Real OAuth config flips `userAuth.enabled` on; with no session cookie
     // every request is an anonymous non-manager.
     ...(options.oauth
@@ -1005,9 +1082,10 @@ async function createHarness(
     queue,
     runner,
     sessions: { setAuthorizationValidator: vi.fn() } as unknown as SessionManager,
-    // The assembly refuses to boot without a gate; nothing here launches a
-    // task, so an admit-everything stub is enough.
-    launchGate: {
+    // The cutover case also exercises the system credential selection used in production.
+    launchGate: options.scopedCutover ? createTaskLaunchGate({ config, store,
+      gitlab: new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken }), cache: createCredentialResolverCache(),
+    }) : {
       preflight: async () => ({ admit: true as const, payload: {} }),
       resolvePreferredAgent: async () => undefined,
     },
