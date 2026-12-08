@@ -243,6 +243,7 @@ When several people reviewed the current commit, `/ask` uses the findings from y
 
 - When the server restarts, an AX session opened in the console but not yet connected to a terminal is closed; open it again from the task detail after the restart. Sessions already connected are not affected.
 - While the server drains for shutdown (the few dozen seconds before a restart), Docker sessions are refused too, with a message that the server is restarting; reconnect shortly.
+- A stock Codex Docker terminal opened with a signed-in personal OAuth credential stays open when another updated server replica starts. If the server process that owns the terminal exits, open a new terminal after the original session is cleaned up.
 
 **Context inheritance.** Every AX task prepares its workspace in a new sandbox and never resumes an earlier native session. On MRs the default inheritance is **text**: `/plan revise` reads the saved full plan (ownership and hash are checked; the task stops if that fails), and `/fix`, `/batch` and approved implementations receive the previous task's recent log and GitLab context snapshot, logged as `Inherited context from task <old task id> as text`. On issues, `/plan revise` uses the verified plan artifact when available. Otherwise it can use the logs and snapshot from a finished run on the same issue. If an implementation is active and there is no usable finished run, revision is deferred. Add `--no-inherit-context` to start from the current issue.
 

@@ -53,6 +53,7 @@ export type { AuthCheckOptions, InteractiveLoginOptions, InteractiveSessionOptio
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
 const INTERACTIVE_STARTUP_TIMEOUT_MS = 120_000;
+const DOCKER_SESSION_OWNER_HEARTBEAT_MS = 10_000;
 export const DOCKER_NATIVE_TERMINAL_IMAGE_LABEL = "io.dev-agent.terminal-pty";
 export const DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL = "io.dev-agent.native-codex-peer";
 
@@ -519,7 +520,7 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   private async prepareDisposableCredential(invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
-    name: string, signal?: AbortSignal) {
+    name: string, signal?: AbortSignal, leaseOwner?: boolean) {
     signal?.throwIfAborted();
     const engineId = await disposableDockerEngineId();
     const reservation = await reserve(name, engineId);
@@ -532,10 +533,12 @@ export class DockerAgentRunner implements AgentRunner {
       if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Docker did not return the disposable image ID");
       signal?.throwIfAborted();
       const identity = { imageId, containerId };
-      if (!await reservation.bind(identity)) throw new Error("Disposable Docker credential ownership changed before start");
+      const bound = leaseOwner ? await reservation.bind(identity, true) : await reservation.bind(identity);
+      if (!bound) throw new Error("Disposable Docker credential ownership changed before start");
       const ownsBoundSession = reservation.ownsBoundSession?.bind(reservation, identity);
+      const renewBoundSession = reservation.renewBoundSession?.bind(reservation, identity);
       const confirmBoundSessionTurn = reservation.confirmBoundSessionTurn?.bind(reservation, identity);
-      return { ...identity, engineId, ownsBoundSession, confirmBoundSessionTurn, async retire() {
+      return { ...identity, engineId, ownsBoundSession, renewBoundSession, confirmBoundSessionTurn, async retire() {
         if (!await reservation.retire(identity, removeDisposableDockerCredentialContainer)) {
           throw new Error("Disposable Docker credential retirement is unconfirmed");
         }
@@ -662,7 +665,7 @@ export class DockerAgentRunner implements AgentRunner {
     name: string, startupMarker?: string, signal?: AbortSignal, ownedPeer = false,
     captureAccess?: InteractiveSessionOptions["captureDockerCodexAccess"],
   ): Promise<InteractiveProcess> {
-    const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal);
+    const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal, ownedPeer);
     let retirement: Promise<void> | undefined;
     const retire = () => retirement ??= prepared.retire();
     try {
@@ -676,6 +679,17 @@ export class DockerAgentRunner implements AgentRunner {
       const process = Object.assign(new InteractiveProcess(child, retire, startupMarker, ownedPeer), { confirmCredentialStopped: retire });
       if (!ownedPeer) return process;
       process.once("close", () => { snapshot = undefined; });
+      const renew = prepared.renewBoundSession;
+      if (renew) {
+        let renewing = false;
+        const heartbeat = setInterval(() => {
+          if (renewing || retirement || child.exitCode !== null || child.signalCode !== null) return;
+          renewing = true;
+          void renew().catch(() => undefined).finally(() => { renewing = false; });
+        }, DOCKER_SESSION_OWNER_HEARTBEAT_MS);
+        heartbeat.unref();
+        process.once("close", () => clearInterval(heartbeat));
+      }
       const currentOwner = async () => {
         if (retirement || await disposableDockerEngineId() !== prepared.engineId) return false;
         const live = await new DockerCliContainerClient().inspectContainer(prepared.containerId);
