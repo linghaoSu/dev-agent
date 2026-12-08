@@ -177,11 +177,24 @@ export async function startIncrementalGitLab(input: {
   assert(address && typeof address === "object");
   origin = `http://${host}:${address.port}`;
   const client = new GitLabClient({ baseUrl: origin, token: botToken });
+  const reviewNote = async (note: typeof sourceNote) => ({ object_kind: "note", event_type: "note", project, user: driver,
+    merge_request: await mr(), object_attributes: { ...note, action: "create", note: note.body, noteable_type: "MergeRequest",
+      noteable_id: mrId, noteable_iid: iid, created_at: new Date().toISOString() } });
   return {
     origin, client, project, driver, reviewer, botToken,
-    firstReviewNote: { object_kind: "note", event_type: "note", project, user: driver, merge_request: await mr(),
-      object_attributes: { ...sourceNote, action: "create", note: sourceNote.body, noteable_type: "MergeRequest",
-        noteable_id: mrId, noteable_iid: iid, created_at: new Date().toISOString() } },
+    firstReviewNote: await reviewNote(sourceNote),
+    async newReviewNote() {
+      const note = { ...sourceNote, id: 72 };
+      assert(!notes.has(note.id));
+      notes.set(note.id, note);
+      return reviewNote(note);
+    },
+    async sameHeadReviewerAssignment() {
+      const details = await mr();
+      return { object_kind: "merge_request", project, user: driver, reviewers: [reviewer],
+        changes: { reviewers: { previous: [], current: [reviewer] } },
+        object_attributes: { ...details, action: "update", last_commit: { id: details.sha } } };
+    },
     async pushAndExposeHead(head: string) {
       assert.equal(head, history.h2);
       assert.equal(await current(), history.h1);
