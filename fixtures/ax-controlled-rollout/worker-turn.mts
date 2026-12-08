@@ -13,9 +13,10 @@ import { createCopilotCredentialDelivery } from "../../apps/server/src/credentia
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
-import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { suspendIdleAxTaskSandboxes } from "../../apps/server/src/runtime/ax/task/retention.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { TaskControlError } from "../../apps/server/src/task-control.ts";
@@ -236,9 +237,19 @@ try {
     taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
     ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
   });
+  const ordinaryConfig = { ...config, taskControl: undefined };
+  const { controlled: _controlled, backendStop: _backendStop, ...ordinaryRuntime } = backend.worker;
+  const ordinaryWorker = withNativeWebtty ? createWorkerForQueue({ store, config: ordinaryConfig, runner: docker, queue, axRollout: ordinaryRuntime,
+    credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider, reporter,
+    taskHandlers: defaultTaskHandlers(store, ordinaryConfig, { gitlabClient: client }),
+    ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config: ordinaryConfig }),
+  }) : undefined;
+  let ordinaryReviewId: string | undefined;
   const finished = new Set<string>();
   queue.start(async id => {
-    await worker.processTask(id);
+    const owner = id === ordinaryReviewId ? ordinaryWorker : worker;
+    assert(owner);
+    await owner.processTask(id);
     if (withNativeWebtty) finished.add(id);
   });
 
@@ -429,11 +440,33 @@ try {
     stage = "WebTTY credential boundary capabilities";
     const { verifyCredentialBoundaryCapabilities } = await import("./credential-boundary.mts");
     await verifyCredentialBoundaryCapabilities(backend.worker);
+    stage = "ordinary review template source";
+    const reportDeadline = Date.now() + 30_000;
+    while (!finished.has(task.id) || (await store.getTask(task.id))?.reportStatus !== "REPORTED") {
+      assert(Date.now() < reportDeadline, "Controlled review reporter did not settle before the ordinary review");
+      await sleep(100);
+    }
+    const cutoff = await databaseClock(prisma);
+    await suspendIdleAxTaskSandboxes(prisma, backend.worker.client, { completedBefore: cutoff, routeOnlySettledBefore: cutoff,
+      max: 4, settled: new Set(), suspendTimeoutMs: 30_000,
+      onError(error) { throw error; } });
+    const ordinary = await store.reserveMergeRequestReviewTask({ trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+      project, mergeRequest: { ...mergeRequest, iid: 3, title: "Synthetic ordinary review template source" },
+      triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head });
+    assert(ordinary.task);
+    ordinaryReviewId = ordinary.task.id;
+    await within(stage, 15_000, queue.enqueue(ordinaryReviewId));
+    const ordinarySource = await awaitTerminal(ordinaryReviewId);
+    assert.equal(ordinarySource.status, "COMPLETED");
+    assert.equal(savedRunnerRoute(ordinarySource), "ax");
+    assert.equal(await backend.worker.controlled.store.get(ordinaryReviewId), undefined);
+    const ordinaryNative = await backend.worker.client.getTask(ordinarySource.runnerExecution!.execution.task);
+    assert.deepEqual(ordinaryNative?.spec.command, ["sleep", "infinity"]);
     stage = "native WebTTY lifecycle";
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
-    await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store, substrate,
+    await verifyHostedWebtty({ config, taskId: ordinaryReviewId, hostGitLab, fixtureWire, backend, db: prisma, store, substrate,
       queue, runner: docker, workspace: workspaceProvider,
-      workerFinished: () => finished.has(task.id),
+      workerFinished: () => finished.has(ordinaryReviewId!),
       scopedCopilotStarted() { stage = "scoped Copilot OAuth renewal"; },
       async prepareClaudeSource() {
         stage = "ordinary AX Claude source";

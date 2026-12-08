@@ -38,6 +38,7 @@ git(working, "clone", "--bare", working, bare);
 if (pairedHost) git(bare, "config", "http.receivepack", "true");
 git(bare, "update-ref", "refs/merge-requests/1/head", head);
 git(bare, "update-ref", "refs/merge-requests/2/head", head);
+git(bare, "update-ref", "refs/merge-requests/3/head", head);
 if (process.env.FIXTURE_NATIVE_WEBTTY === "1") git(bare, "config", "http.receivepack", "true");
 const file = "example.ts";
 const diff = git(working, "diff", base, head, "--", file);
@@ -48,6 +49,7 @@ const mr = { id: 1001, iid: 1, project_id: 123, source_project_id: 123, target_p
   sha: head, diff_refs: { base_sha: base, start_sha: base, head_sha: head }, web_url: `${project.web_url}/-/merge_requests/1` };
 const changes = [{ old_path: file, new_path: file, new_file: false, renamed_file: false, deleted_file: false, diff }];
 const claudeMr = { ...mr, iid: 2, title: "Synthetic Claude terminal source", web_url: `${project.web_url}/-/merge_requests/2` };
+const ordinaryMr = { ...mr, id: 1003, iid: 3, title: "Synthetic ordinary review template source", web_url: `${project.web_url}/-/merge_requests/3` };
 const supplied = new Map([
   ["/receipt", { project, mergeRequest: mr, head, base }],
   ["/api/v4/projects/123", project],
@@ -62,6 +64,11 @@ const supplied = new Map([
   ["/api/v4/projects/123/merge_requests/2/changes", { ...claudeMr, changes }],
   ["/api/v4/projects/123/merge_requests/2/notes", []],
   ["/api/v4/projects/123/merge_requests/2/discussions", []],
+  ["/api/v4/projects/123/merge_requests/3", ordinaryMr],
+  ["/api/v4/projects/123/merge_requests/3/diffs", changes],
+  ["/api/v4/projects/123/merge_requests/3/changes", { ...ordinaryMr, changes }],
+  ["/api/v4/projects/123/merge_requests/3/notes", []],
+  ["/api/v4/projects/123/merge_requests/3/discussions", []],
   ["/api/v4/projects/123/repository/branches/fixture-change", { name: "fixture-change", commit: { id: head } }],
   ["/api/v4/projects/123/members/all/1", { id: 1, username: "fixture", access_level: 40 }],
 ]);
@@ -95,11 +102,14 @@ const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const modelRoutes = new Set(["/proxy/copilot/models", "/proxy/copilot/v1/models",
   "/proxy/copilot/responses", "/proxy/copilot/v1/responses"]);
 const isPort = value => Number.isInteger(value) && value > 1024 && value <= 65535;
-const reviewNoteReceipt = { count: 0, taskLink: null, completed: false };
+const reviewNoteReceipts = new Map([
+  [1, { count: 0, taskLink: null, completed: false }],
+  [3, { count: 0, taskLink: null, completed: false }],
+]);
 const diffVersion = { id: 1, merge_request_id: mr.id, head_commit_sha: head, created_at: new Date().toISOString() };
 const bot = { id: 3, username: "dev-agent-bot", state: "active" };
 const canonicalNotes = new Map();
-let lastNoteId = 12346;
+let lastNoteId = 12347;
 const askReceipt = { created: 0, updated: 0, answer: "" };
 const oauthJson = (reply, status, value) =>
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
@@ -163,7 +173,7 @@ createServer(async (request, reply) => {
       try { published = git(bare, "rev-parse", "refs/heads/paired-session-git-proof") === head; } catch { /* No published ref yet. */ }
       return oauthJson(reply, 200, { ...ownedGit, published });
     }
-    const noteRoute = /^\/api\/v4\/projects\/123\/merge_requests\/([12])\/notes(?:\/([1-9]\d*))?$/.exec(url.pathname);
+    const noteRoute = /^\/api\/v4\/projects\/123\/merge_requests\/([123])\/notes(?:\/([1-9]\d*))?$/.exec(url.pathname);
     if (noteRoute && request.method === "GET" && noteRoute[2]) {
       const note = canonicalNotes.get(Number(noteRoute[2]));
       return note?.noteable_iid === Number(noteRoute[1]) ? oauthJson(reply, 200, note) : reply.writeHead(404).end();
@@ -192,19 +202,23 @@ createServer(async (request, reply) => {
         return oauthJson(reply, 200, note);
       }
       if (url.pathname.endsWith("/2/notes")) return oauthJson(reply, 201, { id: 12346, body: "Synthetic Claude review note" });
+      const targetMr = Number(noteRoute[1]) === ordinaryMr.iid ? ordinaryMr : mr;
       const shape = { body, author: actor, system: false, internal: false, project_id: 123,
-        noteable_iid: mr.iid, noteable_id: mr.id, noteable_type: "MergeRequest", created_at: new Date().toISOString() };
+        noteable_iid: targetMr.iid, noteable_id: targetMr.id, noteable_type: "MergeRequest", created_at: new Date().toISOString() };
       if (!actingBot || body.includes("trigger=SESSION_ASK")) {
         const note = { ...shape, id: ++lastNoteId, kind: actingBot ? "ask" : "owner" };
         canonicalNotes.set(note.id, note);
         if (actingBot) askReceipt.created++;
         return oauthJson(reply, 201, note);
       }
+      const reviewNoteReceipt = reviewNoteReceipts.get(targetMr.iid);
       reviewNoteReceipt.count++;
       reviewNoteReceipt.taskLink = /http:\/\/127[.]0[.]0[.]1\/\?task=([a-f0-9-]{36})/.exec(body)?.[1] ?? null;
       reviewNoteReceipt.completed = body.includes("CI Agent 任务已完成");
-      if (reviewNoteReceipt.count === 1) canonicalNotes.set(12345, { ...shape, id: 12345 });
-      return oauthJson(reply, 201, { id: reviewNoteReceipt.count === 1 ? 12345 : ++lastNoteId, body });
+      const original = targetMr.iid === 1 ? 12345 : 12347;
+      const id = reviewNoteReceipt.count === 1 ? original : ++lastNoteId;
+      if (reviewNoteReceipt.count === 1) canonicalNotes.set(id, { ...shape, id });
+      return oauthJson(reply, 201, { id, body });
     }
     if (request.method === "GET" && url.pathname === "/fixture/rotation-git") {
       let published = false;
@@ -220,9 +234,12 @@ createServer(async (request, reply) => {
       return reply.writeHead(403).end();
     }
     if (request.method === "GET" && url.pathname === "/api/v4/projects/123/merge_requests/1/versions") return oauthJson(reply, 200, [diffVersion]);
+    if (request.method === "GET" && url.pathname === "/api/v4/projects/123/merge_requests/3/versions") {
+      return oauthJson(reply, 200, [{ ...diffVersion, merge_request_id: ordinaryMr.id }]);
+    }
     if (request.method === "GET" && url.pathname === "/fixture/ask-note") return oauthJson(reply, 200, askReceipt);
     if (request.method === "GET" && url.pathname === "/fixture/review-note") {
-      return oauthJson(reply, 200, reviewNoteReceipt);
+      return oauthJson(reply, 200, reviewNoteReceipts.get(Number(url.searchParams.get("iid") ?? 1)));
     }
     if (request.method === "GET" && url.pathname === "/oauth/authorize") {
       const username = url.searchParams.get("fixture_user");

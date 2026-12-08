@@ -614,7 +614,7 @@ export async function verifyHostedWebtty(input: {
     });
     assertAxBusinessTaskSessionAllowed(source);
     sourceRoute = source.runnerExecution?.execution.task;
-    const note = await get(`${input.hostGitLab}/fixture/review-note`);
+    const note = await get(`${input.hostGitLab}/fixture/review-note?iid=${source.mergeRequest?.iid}`);
     assert.equal(note.status, 200);
     assert.deepEqual(await note.json(), { count: 1, taskLink: taskId, completed: true });
     console.log("WebTTY fixture: one real GitLab reporter write, REPORTED and original source claim cleared");
