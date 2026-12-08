@@ -81,7 +81,7 @@ On AX a Session runs in a remote sandbox and continues from the task's confirmed
 
 For Git over HTTPS in a signed-in AX session, fetch, pull, and push to the task repository or its recorded source fork use your current GitLab credential. Your session must still be open and you must still have Developer access or higher. Git reports an authorization failure if the credential cannot be renewed or your access is withdrawn.
 
-When a signed-in AX Codex terminal offers **选取轮次用于 MR /ask**, finish the turn you want to use and select it before starting another turn. Enter your question, confirm public use of that turn, then paste and send the copied command as a comment on the same MR. The command allows the session to use the selected turn’s question and answer to prepare a public reply.
+When a signed-in AX Codex terminal offers **选取轮次用于 MR /ask**, finish the turn you want to use and select it before starting another turn. Enter your question, confirm public use of that turn, then paste and send the copied command as a comment on the same MR. Keep the original terminal open while it uses the selected turn’s question and answer to prepare a public reply.
 
 On the task's Terminal tab in the console, a finished task with a confirmed AX execution shows an "open session" button. Once open, the terminal connects with your current GitLab login, with no token to paste; the button becomes "close session", and a closed session can be reopened. Close is disabled when the session belongs to another user. When remote cleanup after a close is not yet confirmed, the page says so and offers to retry the close or refresh the session state; after an uncertain result the page never replays an action by itself, so refresh the state before acting again.
 

@@ -7,11 +7,13 @@ import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { assertAxBorrowedTask, retireAxBorrowedSessionGuest } from "./borrowed-retirement.ts";
 import { verifyAxRunningCredentialGuest } from "./credential-guest.ts";
 import { checkpointAxSessionRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, type AxSessionCheckpoint } from "./runtime.ts";
-import { AX_PAIRED_SHUTDOWN_MS } from "./paired-transport.ts";
+
+export const AX_PAIRED_SHUTDOWN_MS = 15_000;
 
 /** Verify an exact final result before retiring either Guest. A stopped native RPC without a sealed result keeps both fences. */
 export async function settleAxPairedSession(input: {
   db: PrismaClient; claim: Parameters<typeof ownedClosedAxSessionRuntime>[1]; client: AxClient; guest: AxGuestClient;
+  timeoutMs: number;
   settleCredential(appServer?: RunnerExecutionCheckpoint): Promise<void>;
   releaseWriter(checkpoint: AxSessionCheckpoint): Promise<void>;
   revoke(): Promise<unknown>;
@@ -31,6 +33,20 @@ export async function settleAxPairedSession(input: {
   const borrowed = saved.borrowedWorkspace;
   if (!borrowed?.actorUid || !saved.sandboxTaskGeneration) throw new Error("AX paired Session has no original Workspace binding");
   const workspace = { task: saved.execution.task, template: borrowed.template, generation: saved.sandboxTaskGeneration, actorUid: borrowed.actorUid };
+  const retire = async (role: Omit<Parameters<typeof retireAxBorrowedSessionGuest>[0], "client" | "assertOwned">) => {
+    if (!role.retirement) {
+      const native = await client.getTask(role.task);
+      assertAxBorrowedTask(native, role);
+      // A closed prelaunch Guest may still be Suspended before its first assignment.
+      // Resume only its already pinned Actor so Control can issue the exact stop receipt.
+      if (native.status?.phase === "Suspended") {
+        await assertOwned();
+        await client.resumePinnedTask(native, role.actorUid, { timeoutMs: input.timeoutMs });
+        await client.waitForReady(role.task, { timeoutMs: input.timeoutMs });
+      }
+    }
+    await retireAxBorrowedSessionGuest({ ...role, client, assertOwned });
+  };
   const exactExit = async (stage: RunnerExecutionCheckpoint, verify: () => Promise<unknown>) => {
     if (stage.phase === "prepared" || stage.phase === "exited") return stage;
     await verify();
@@ -77,13 +93,13 @@ export async function settleAxPairedSession(input: {
     }
     pair = saved.credentialGuest!;
     if (!pair.retirement) await input.settleCredential(pair.appServer);
-    await retireAxBorrowedSessionGuest({ task: pair.task, template: pair.template, actorUid: bound.actorUid!, generation: bound.generation!,
-      retirement: pair.retirement, client, assertOwned, save: retirement => save({ credentialGuest: { ...pair!, retirement } }) });
+    await retire({ task: pair.task, template: pair.template, actorUid: bound.actorUid!, generation: bound.generation!,
+      retirement: pair.retirement, save: retirement => save({ credentialGuest: { ...pair!, retirement } }) });
   }
-  await retireAxBorrowedSessionGuest({ ...workspace, retirement: borrowed.retirement, client, assertOwned,
+  await retire({ ...workspace, retirement: borrowed.retirement,
     save: retirement => save({ borrowedWorkspace: { ...borrowed, retirement } }) });
   await assertOwned();
-  await input.releaseWriter(saved);
   await input.revoke();
+  await input.releaseWriter(saved);
   return saved;
 }

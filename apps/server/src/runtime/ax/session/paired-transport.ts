@@ -9,8 +9,8 @@ import { createAxCodexSessionPolicy } from "./codex-session-policy.ts";
 import { startAxCodexSessionWebSocketBridge } from "./codex-session-websocket.ts";
 import { startAxCredentialAppServer, verifyAxRunningCredentialGuest } from "./credential-guest.ts";
 import { ownedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
+import { AX_PAIRED_SHUTDOWN_MS } from "./paired-cleanup.ts";
 
-export const AX_PAIRED_SHUTDOWN_MS = 15_000;
 export type AxPairedQuestionOwner = AxOwnedQuestionSession & { runOwner: string };
 
 /** Both byte streams are scoped to the same owned Session and stop at its input deadline. */

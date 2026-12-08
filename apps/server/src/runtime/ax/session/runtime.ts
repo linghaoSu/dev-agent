@@ -148,6 +148,17 @@ export function axSessionStoppedForCleanup(checkpoint: RunnerExecutionCheckpoint
   return saved.phase === "exited" || saved.cleanupRecovery?.phase === "confirmed";
 }
 
+/** A sealed companion can exit before the Workspace issues its first launch. */
+export function axSessionCredentialExit(checkpoint: AxSessionCheckpoint, executionId: string): RunnerExecutionCheckpoint | undefined {
+  if (checkpoint.credentialGuest) {
+    const appServer = checkpoint.credentialGuest.appServer;
+    if (appServer?.execution.executionId === executionId && appServer.phase === "exited" &&
+        (checkpoint.phase === "prepared" || axSessionStoppedForCleanup(checkpoint))) return appServer;
+  } else if (checkpoint.execution.executionId === executionId && axSessionStoppedForCleanup(checkpoint)) {
+    return checkpoint;
+  }
+}
+
 interface SessionIdentity { taskId: string; sessionId: string; gitlabUserId: number }
 interface SessionClaim extends SessionIdentity { runOwner: string }
 

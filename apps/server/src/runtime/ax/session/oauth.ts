@@ -24,11 +24,11 @@ import { retireAxBorrowedSessionGuest } from "./borrowed-retirement.ts";
 import { pairedAxReviewSource, observePairedAxReviewTemplate } from "./paired-source.ts";
 import { startAxBorrowedWorkspaceGit } from "./paired-git.ts";
 import { prepareAxCredentialGuest } from "./credential-guest.ts";
-import { AX_PAIRED_SHUTDOWN_MS, startAxPairedTransport, type AxPairedQuestionOwner } from "./paired-transport.ts";
-import { settleAxPairedSession } from "./paired-cleanup.ts";
+import { startAxPairedTransport, type AxPairedQuestionOwner } from "./paired-transport.ts";
+import { AX_PAIRED_SHUTDOWN_MS, settleAxPairedSession } from "./paired-cleanup.ts";
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup, axSessionGitFingerprints, recordAxSessionGitFingerprint,
-  completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime.ts";
+  completeAxSessionCleanup, axSessionStoppedForCleanup, axSessionCredentialExit, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime.ts";
 import { recoverClosedAxSessionHistory } from "./cleanup-recovery.ts";
 import { createAxSessionOutput } from "./output.ts";
 import { startOrRecoverAxSession } from "./execution.ts";
@@ -229,7 +229,8 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       const historyScope = { taskId: input.task.id, gitlabUserId: input.user.id,
         provider: launch.actualProvider ?? "default", credentialId: launch.injection?.credentialId };
       const scopeKey = axHistoryArchiveKey(historyScope);
-      const pairSource = userAuth && launch.nativeMethod === "oauth" && historyScope.provider === "default" && historyScope.credentialId
+      const stockTerminal = (!launch.command.executable || launch.command.executable === "codex") && !launch.command.extraArgs?.length;
+      const pairSource = userAuth && stockTerminal && launch.nativeMethod === "oauth" && historyScope.provider === "default" && historyScope.credentialId
         ? await pairedAxReviewSource({ store, attached: input.task, gitlabUserId: input.user.id, credentialId: historyScope.credentialId }) : undefined;
       let template: (AxTaskRef & { uid: string }) | undefined;
       const observeTemplate = (source: Task, signal: AbortSignal) => observePairedAxReviewTemplate({ source, client, guest, signal,
@@ -742,10 +743,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
   }
 
   private async cleanupPairedSession(task: Task, claim: Parameters<typeof ownedClosedAxSessionRuntime>[1]) {
-    const { db, client, guest, delivery } = this.deps;
+    const { db, client, guest, delivery, config } = this.deps;
     const session = { sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId };
     const reservations = (attemptId: string) => db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: task.id, attemptId } });
-    return settleAxPairedSession({ db, client, guest, claim,
+    return settleAxPairedSession({ db, client, guest, claim, timeoutMs: config.ax!.timeoutMs,
       settleCredential: async appServer => {
         const attemptId = axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "app-server");
         const rows = await reservations(attemptId);
@@ -793,9 +794,8 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     }
     const runtime = await ownedAxSessionRuntime(db, claim);
     const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
-    const paired = checkpoint.credentialGuest?.appServer;
-    const source = paired && paired.execution.executionId === execution.executionId ? paired : checkpoint;
-    if (!axSessionStoppedForCleanup(checkpoint) || !axSessionStoppedForCleanup(source) || !isDeepStrictEqual(source.execution, execution)) {
+    const source = axSessionCredentialExit(checkpoint, execution.executionId);
+    if (!source || !isDeepStrictEqual(source.execution, execution)) {
       throw new Error("AX Session history requires its stopped-writer proof");
     }
     const binding = { ...metadata.archive, execution };

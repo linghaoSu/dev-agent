@@ -1148,18 +1148,18 @@ export async function verifyHostedWebtty(input: {
     try { originalProcess = await resize(oldAccess, 112, 37, "scoped"); }
     finally { backend.worker.guest.startProcess = startProcess; }
     const savedOwner = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: row.id } });
-    const proof = { db, client: backend.worker.client, owner: {
+    const templateProof = { db, client: backend.worker.client, owner: {
       taskId, sessionId: row.id, gitlabUserId: row.gitlabUserId, runOwner: savedOwner.runOwner,
     } };
     assert(readAxSessionCheckpoint(savedOwner.checkpointJson).sandboxTaskGeneration);
     const native = await backend.worker.client.getTask(originalProcess.execution.task);
     assert(native?.status?.id);
     const projected = await backend.worker.client.observeGeneratedWorkspaceTemplate(native);
-    const descriptor = await observeOwnedAxSessionWorkspaceTemplate(proof);
+    const descriptor = await observeOwnedAxSessionWorkspaceTemplate(templateProof);
     assert(descriptor && descriptor.atespace === native.metadata.atespace && descriptor.name !== native.metadata.name);
     assert.deepEqual(descriptor, projected);
-    await assert.rejects(observeOwnedAxSessionWorkspaceTemplate({ ...proof, owner: { ...proof.owner, gitlabUserId: 2 } }));
-    assert.equal(await observeOwnedAxSessionWorkspaceTemplate({ ...proof, client: {
+    await assert.rejects(observeOwnedAxSessionWorkspaceTemplate({ ...templateProof, owner: { ...templateProof.owner, gitlabUserId: 2 } }));
+    assert.equal(await observeOwnedAxSessionWorkspaceTemplate({ ...templateProof, client: {
       getTask: async () => ({ ...native, status: { ...native.status, id: "same-name-replacement" } }),
       observeGeneratedWorkspaceTemplate: async () => { throw new Error("A replacement Workspace reached Control projection"); },
     } }), undefined);
@@ -1189,13 +1189,13 @@ export async function verifyHostedWebtty(input: {
     const stopped = await control.stopTaskBackend(companion, stopIdentity);
     assert.deepEqual(await control.readBackendStopReceipt(companion, stopIdentity), stopped);
     assert.equal(await control.observeRunningPinnedActorStopCoordinates(running, descriptor), undefined);
-    assert.deepEqual(await observeOwnedAxSessionWorkspaceTemplate(proof), descriptor);
+    assert.deepEqual(await observeOwnedAxSessionWorkspaceTemplate(templateProof), descriptor);
     console.log("WebTTY fixture: AX Control bound the pinned companion and its observed Worker to an exact strict stop");
     await assert.rejects(control.retireStoppedTask(companion, { ...stopIdentity, operationId: randomUUID() }));
     assert.deepEqual(await control.readBackendStopReceipt(companion, stopIdentity), stopped);
     assert.deepEqual(await control.retireStoppedTask(companion, stopIdentity), stopped);
     assert.equal(await control.getTask(companion), undefined);
-    assert.deepEqual(await observeOwnedAxSessionWorkspaceTemplate(proof), descriptor);
+    assert.deepEqual(await observeOwnedAxSessionWorkspaceTemplate(templateProof), descriptor);
     console.log("WebTTY fixture: strict retirement removed only the stopped companion and preserved the original Workspace template");
     assert(nativeDeadline && Math.abs(nativeDeadline - row.expiresAt.getTime()) < 10_000,
       "The scoped native Guest did not receive the displayed Session deadline");

@@ -5,7 +5,7 @@ import { createTaskRedactor, type Task, type AxExecutionIdentity } from "@ci-age
 import { isCodexSessionRolloutPath, parseCodexSessionRollout, rebindCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
 import { encrypt, decrypt } from "../../../token-cipher.ts";
 import type { AxHistoryArchiveBinding, AxHistoryArchiveScope as Scope, AxSessionHistory, AxStagedSourceHistory } from "./types.ts";
-import { axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint, type AxSessionCheckpoint } from "./runtime.ts";
+import { axSessionCredentialExit, lockOwnedAxSessionRuntime, readAxSessionCheckpoint, type AxSessionCheckpoint } from "./runtime.ts";
 
 export type { AxHistoryArchiveBinding } from "./types.ts";
 export const MAX_AX_HISTORY_ROLLOUT_BYTES = 8 * 1024 * 1024;
@@ -118,12 +118,8 @@ function matchesTask(binding: AxHistoryArchiveBinding, task: { id: string; agent
 }
 
 function assertArchiveExecution(checkpoint: AxSessionCheckpoint, execution: AxExecutionIdentity) {
-  if (checkpoint.credentialGuest) {
-    const source = checkpoint.credentialGuest.appServer;
-    if (!axSessionStoppedForCleanup(checkpoint) || source?.phase !== "exited" || !isDeepStrictEqual(source.execution, execution)) invalid();
-    return;
-  }
-  if (!axSessionStoppedForCleanup(checkpoint) || !isDeepStrictEqual(checkpoint.execution, execution)) invalid();
+  const source = axSessionCredentialExit(checkpoint, execution.executionId);
+  if (!source || !isDeepStrictEqual(source.execution, execution)) invalid();
 }
 
 export async function saveAxHistoryArchive(db: PrismaClient, input: {

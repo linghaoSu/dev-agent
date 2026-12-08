@@ -19,7 +19,7 @@ import { sameAxExecution } from "../execution/checkpoint.ts";
 import { writeSecretFile } from "../../../file-write-queue.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { clearCredentialVerification } from "../../../credential-verify.ts";
-import { axSessionStoppedForCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
+import { axSessionCredentialExit, ownedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
 import { assertControlledBootstrapFailure, assertControlledRuntimeTransition, type ControlledRuntimeRecord } from "../../../task-control-runtime.ts";
 import { codexBridgeBindingHash } from "../../../../../../packages/runner/src/codex-controlled-bridge.ts";
 import { validateCodexControlledEnvironment } from "../../../../../../docker/codex-controlled-environment.mjs";
@@ -286,9 +286,8 @@ async function claimed(input: RefreshInput) {
     const runtime = await ownedAxSessionRuntime(input.session.db, { taskId: input.taskId, runOwner: input.runOwner,
       sessionId: input.session.sessionId, gitlabUserId: input.session.gitlabUserId });
     const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
-    const appServer = checkpoint.credentialGuest?.appServer;
-    const exact = appServer && record.runnerExecution.execution.executionId === appServer.execution.executionId ? appServer : checkpoint;
-    if (!axSessionStoppedForCleanup(checkpoint) || !axSessionStoppedForCleanup(exact) || !isDeepStrictEqual(exact, record.runnerExecution)) {
+    const exact = axSessionCredentialExit(checkpoint, record.runnerExecution.execution.executionId);
+    if (!exact || !isDeepStrictEqual(exact, record.runnerExecution)) {
       throw new Error("AX Session credential refresh requires its exact stopped-writer proof");
     }
   }
