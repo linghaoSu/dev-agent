@@ -8,7 +8,7 @@ import path from "node:path";
 import { acquireAxCredentialReservation, axNativeCredentialKey, bindAxCredentialExecution, axMergeRequestWriterKey, axIssueWorkspaceWriterKey, releaseAxWorkspaceWriter, readAxMrAgentResult, restoreAxNativeAgentResult, claimAxSandboxRetirement, claimAxTerminalCleanup, renewAxTerminalCleanup, acquireAxManualCredentialReservation, bindAxManualProbe, completeAxManualProbe, releaseAxManualCredentialReservation, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, withAxManualCredentialWrite, writeAxReservedCredential, AxCredentialWritebackRefusedError, recordAxProviderAgentResult, restoreAxProviderAgentResult, listAxTerminalCleanupTaskIds, claimAxSandboxIdleSuspend, claimAxSourceSandboxRead, renewAxSourceSandboxRead, releaseAxSourceSandboxRead, axSourceSandboxSuspendable } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
-import { suspendIdleAxTaskSandboxes } from "../apps/server/src/runtime/ax/task/retention.ts";
+import { retireTaskAxSandbox, suspendIdleAxTaskSandboxes } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { axSessionExecutionId } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { cleanupTaskAxNativeAgent, runTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
@@ -486,7 +486,7 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     expect(after.runClaimUntil).toBeNull();
   });
 
-  it.each(["sealed", "legacy", "wrong-process", "unsent-intent", "lost-ack", "foreign-receipt"] as const)(
+  it.each(["sealed", "legacy", "wrong-process", "unsent-intent", "lost-ack", "foreign-receipt", "retire-foreign-birth"] as const)(
     "settles a provider writer only from its sealed result or original physical stop: %s", async mode => {
       const f = await claimed(`ordinary-stop-${mode}`, 13);
       const writerClaim = { ...f.input, key: axMergeRequestWriterKey(1, 13), mrWriter: true as const };
@@ -528,7 +528,7 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
           identity: { operationId, actorUid: mode === "foreign-receipt" ? randomUUID() : original.actorUid,
             actorTemplateUid: original.templateUid, workerUid: randomUUID(), workerPodUid: randomUUID() },
           templateRef: { atespace: ref.atespace, name: original.templateName, uid: original.templateUid } };
-        if (mode === "lost-ack") throw lostAck;
+        if (mode === "lost-ack" || mode === "retire-foreign-birth") throw lostAck;
       });
       const input = { ...cleanupInput(f), guest: { stopProcess, readFile, startProcess } as unknown as AxGuestClient,
         client: { getTask: vi.fn<AxClient["getTask"]>().mockResolvedValue(sandbox), observeTaskBackend: vi.fn<AxClient["observeTaskBackend"]>(), stopOrdinaryTaskBackend } };
@@ -562,10 +562,11 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
         expect(stopOrdinaryTaskBackend).toHaveBeenCalledWith(ref, incarnation, operationId, expect.any(AbortSignal));
         expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id } })).toBe(0);
       } else {
-        await expect(cleanupTaskAxNativeAgent(input)).rejects.toThrow(mode === "lost-ack" ? lostAck.message : "matching physical receipt");
+        const ackLost = mode === "lost-ack" || mode === "retire-foreign-birth";
+        await expect(cleanupTaskAxNativeAgent(input)).rejects.toThrow(ackLost ? lostAck.message : "matching physical receipt");
         expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id, token: writer.token } })).toBe(1);
         const retry = cleanupTaskAxNativeAgent({ ...input, db: second, store: new PrismaTaskStore(second) });
-        if (mode === "lost-ack") {
+        if (ackLost) {
           await expect(retry).resolves.toBe("released");
           expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id } })).toBe(0);
           await expect(f.store.getTask(f.task.id)).resolves.toMatchObject({ payload: { axProviderWriterStop: { receipt: status.strictStop } } });
@@ -575,6 +576,36 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
         }
         expect(stopOrdinaryTaskBackend).toHaveBeenCalledOnce();
         await expect(f.store.getTask(f.task.id)).resolves.toMatchObject({ status: "SUPERSEDED", runnerExecution: { phase: "unconfirmed", execution } });
+        if (ackLost) {
+          const completedAt = new Date(Date.now() - 5_000);
+          await first.task.update({ where: { id: f.task.id }, data: { completedAt } });
+          const beforeExpiry = new Date(completedAt.getTime() - 1);
+          const cutoff = new Date(completedAt.getTime() + 1);
+          const deleteTask = vi.fn<AxClient["deleteTask"]>();
+          const stopped = mode === "retire-foreign-birth" ? { ...sandbox,
+            metadata: { ...sandbox.metadata, creationTimestamp: { ...incarnation.created, nanos: incarnation.created.nanos + 1 } } } : sandbox;
+          const getTask = vi.fn<AxClient["getTask"]>().mockResolvedValueOnce(stopped).mockResolvedValue(undefined);
+          const retirement = vi.fn<AxClient["retireStoppedTask"]>().mockResolvedValue({ completed: true, identity: status.strictStop!.identity! });
+          const client = { deleteTask, getTask, retireStoppedTask: retirement };
+          expect(await claimAxSandboxIdleSuspend(first, f.task.id, cutoff)).toBeUndefined();
+          expect(await retireTaskAxSandbox(first, client, f.task.id, beforeExpiry)).toBe(false);
+          expect(getTask).not.toHaveBeenCalled();
+          if (mode === "retire-foreign-birth") {
+            await expect(retireTaskAxSandbox(first, client, f.task.id, cutoff)).rejects.toThrow("different Task or physical stop");
+            expect(retirement).not.toHaveBeenCalled();
+            await expect(f.store.getTask(f.task.id)).resolves.toMatchObject({ runnerExecution: { phase: "unconfirmed" } });
+          } else {
+            expect(await retireTaskAxSandbox(first, client, f.task.id, cutoff)).toBe(true);
+            expect(retirement).toHaveBeenCalledOnce();
+            expect(retirement).toHaveBeenCalledWith(ref, status.strictStop!.identity);
+            expect(getTask).toHaveBeenCalledTimes(2);
+            const retired = await f.store.getTask(f.task.id);
+            expect(retired?.runnerExecution).toBeUndefined();
+            expect(retired?.payload).not.toHaveProperty("runnerSandbox");
+            expect(retired?.payload).toMatchObject({ axProviderWriterStop: { receipt: status.strictStop } });
+          }
+          expect(deleteTask).not.toHaveBeenCalled();
+        }
       }
       expect(stopProcess).toHaveBeenCalledOnce();
       expect(stopProcess).toHaveBeenCalledWith(ref, "original-process");

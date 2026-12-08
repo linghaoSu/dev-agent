@@ -16,13 +16,14 @@ import { createCopilotCredentialDelivery } from "../../apps/server/src/credentia
 import { createCopilotRouteProbe } from "../../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
-import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
 import { copilotModelsForAgent, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter, taskConsoleUrl } from "../../apps/server/src/reporter.ts";
 import { axSessionExecutionId, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import { taskAxSandboxIncarnation } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
+import { retireTaskAxSandbox } from "../../apps/server/src/runtime/ax/task/retention.ts";
 import { axMergeRequestWriterKey } from "../../apps/server/src/runtime/ax/workspace/writer-keys.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
@@ -34,6 +35,7 @@ import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "../../packages/gitlab/src/client.ts";
 import { readAxTaskIncarnation } from "../../packages/runner/src/ax/client.ts";
+import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
@@ -329,8 +331,24 @@ async function verify() {
     assert(settled);
     assert.equal(settled.status, "CANCELLED");
     assert.equal(settled.runnerExecution?.phase, "unconfirmed");
-    assert.deepEqual((settled.payload as { axProviderWriterStop?: { receipt?: unknown } }).axProviderWriterStop?.receipt, stopped.status.strictStop);
-    await backend.worker.client.retireStoppedTask(execution.task, stopped.status.strictStop.identity);
+    const receipt = stopped.status.strictStop;
+    const template = receipt.templateRef;
+    assert(template);
+    assert.deepEqual((settled.payload as { axProviderWriterStop?: { receipt?: unknown } }).axProviderWriterStop?.receipt, receipt);
+    const substrateEndpoint = config.ax?.substrateAddress;
+    assert(substrateEndpoint && /^127\.0\.0\.1:[0-9]+$/.test(substrateEndpoint));
+    const substrate = new AxSubstrateReadClient({ address: substrateEndpoint, caFile: config.ax?.substrateCaFile,
+      tokenFile: config.ax?.substrateTokenFile, authority: config.ax?.substrateAuthority });
+    try {
+      assert.equal((await substrate.getActorTemplate(template))?.metadata.uid, template.uid);
+      assert.equal(await retireTaskAxSandbox(db, backend.worker.client, id, await databaseClock(db)), true);
+      assert.equal(await backend.worker.client.getTask(execution.task), undefined);
+      assert.equal(await substrate.getActorTemplate(template), undefined);
+    } finally { substrate.close(); }
+    const retired = await store.getTask(id);
+    assert(retired && !retired.runnerExecution && retired.payload && !Object.hasOwn(retired.payload, "runnerSandbox"));
+    assert.deepEqual((retired.payload as { axProviderWriterStop?: { receipt?: unknown } }).axProviderWriterStop?.receipt, receipt);
+    console.log("AX terminal TTL retired the original provider Task and generated template and retained its physical stop receipt");
 
     const again = await call(`/api/tasks/${source.id}/rerun`, { method: "POST", headers: workerHeaders, body: "{}" });
     assert.equal(again.status, 200);

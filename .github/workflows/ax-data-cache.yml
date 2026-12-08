@@ -337,6 +337,7 @@ jobs:
                 apps/server/src/http/gitlab-webhook.ts apps/server/src/http/merge-request-review.ts docker/ci-agent-code-index.mjs)
               public_ask=$(path_changed "${public_ask_inputs[@]}")
               provider_writer_stop=$(path_changed fixtures/ax-controlled-rollout/scoped-copilot-session.mts \
+                apps/server/src/runtime/ax/task/retention.ts apps/server/src/runtime/ax/task/ax-ordinary-stop-evidence.ts \
                 apps/server/src/runtime/ax/task/ax-ordinary-writer-stop.ts apps/server/src/runtime/ax/execution/checkpoint.ts \
                 apps/server/src/runtime/ax/execution/ax-task-agent.ts apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts \
                 packages/runner/src/ax/client.ts packages/runner/src/ax/ax.proto docker/ax-control.Dockerfile \
@@ -594,6 +595,9 @@ jobs:
               FIXTURE_AX_SCOPED_COPILOT=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
                 pnpm exec tsx fixtures/ax-controlled-rollout/scoped-copilot-session.mts "${scoped_args[@]}" | tee "$receipt/scoped-copilot.log"
               grep -Fx "$expected" "$receipt/scoped-copilot.log"
+              if [[ "$AX_VERIFICATION_SCENARIO" == provider-writer-stop ]]; then
+                grep -Fx 'AX terminal TTL retired the original provider Task and generated template and retained its physical stop receipt' "$receipt/scoped-copilot.log"
+              fi
               ;;
             issue|incremental-review|rebase|controlled-rebase|issue-playwright-publisher|issue-playwright-worker-publisher|issue-playwright-worker-cancel)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"

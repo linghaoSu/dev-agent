@@ -14,6 +14,7 @@ import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } 
 import { taskControlHash, type TaskControlState } from "../../../task-control.ts";
 import { hasTaskControlledRetentionState, isTaskControlledPrelaunch, assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
 import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "../task/ax-controlled-backend-stop.ts";
+import { hasAxOrdinaryWriterStopIntent, ordinaryWriterStopForRetirement } from "../task/ax-ordinary-stop-evidence.ts";
 import { nativeCredentialKey as axNativeCredentialKey } from "../../native-credential-key.ts";
 import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey } from "../workspace/writer-keys.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX } from "../workspace/ax-workspace.ts";
@@ -162,7 +163,7 @@ export async function claimAxSandboxRetirement(
   });
 }
 
-/** Same eligibility as retirement, without its controlled backend stop path:
+/** Same eligibility as retirement, without its strict backend stop paths:
  * the claim fences terminal cleanup only for the suspend call and is then
  * restored exactly, so later retirement still sees the original owner. */
 export async function claimAxSandboxIdleSuspend(db: PrismaClient, taskId: string, completedBefore: Date) {
@@ -277,7 +278,7 @@ export function axClosedSourceCleanupFilter(task: Task): Prisma.AxSessionRuntime
   ] };
 }
 
-async function lockIdleAxSandboxTask(tx: Prisma.TransactionClient, taskId: string, completedBefore: Date, allowControlledStop: boolean) {
+async function lockIdleAxSandboxTask(tx: Prisma.TransactionClient, taskId: string, completedBefore: Date, allowStrictStop: boolean) {
   // The same Task row lock serializes credential acquisition/cleanup and competing sweepers.
   const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`);
   if (!locked.length) return undefined;
@@ -291,6 +292,8 @@ async function lockIdleAxSandboxTask(tx: Prisma.TransactionClient, taskId: strin
       (task.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend !== "ax") return undefined;
   const ref = taskAxSandboxRef(task);
   const checkpoint = task.runnerExecution;
+  const ordinaryStop = hasAxOrdinaryWriterStopIntent(task);
+  if (ordinaryStop && (!allowStrictStop || !ordinaryWriterStopForRetirement(task))) return undefined;
   // A route alone: the task ended (superseded, cancelled, failed at the retention limit) after its sandbox was bound and
   // before any execution, so nothing ran in it and it holds no reservation. Its sandbox is suspended and retired like any
   // other. A failed controlled creation may be inspected, but its intent and remote phase must match before deletion.
@@ -300,8 +303,8 @@ async function lockIdleAxSandboxTask(tx: Prisma.TransactionClient, taskId: strin
     if (hasTaskControlledRetentionState(task.payload) && !failedTaskAxControlledCreation(task)) return undefined;
     const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${taskId} FOR UPDATE`);
     if (controls.length) return undefined;
-  } else if (!["prepared", "exited"].includes(checkpoint.phase)) {
-    if (!allowControlledStop || !(task.payload && Object.prototype.hasOwnProperty.call(task.payload, AX_CONTROLLED_BACKEND_STOP_FIELD))) return undefined;
+  } else if (!["prepared", "exited"].includes(checkpoint.phase) && !ordinaryStop) {
+    if (!allowStrictStop || !(task.payload && Object.prototype.hasOwnProperty.call(task.payload, AX_CONTROLLED_BACKEND_STOP_FIELD))) return undefined;
     const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${taskId} FOR UPDATE`);
     assertAxControlledBackendStop(task, controls[0]);
   }
@@ -309,7 +312,7 @@ async function lockIdleAxSandboxTask(tx: Prisma.TransactionClient, taskId: strin
   if (checkpoint && (checkpoint.execution.task.name !== ref.name || checkpoint.execution.task.atespace !== ref.atespace)) {
     throw new Error("AX retirement sandbox differs from execution route");
   }
-  const sourceCleanup = allowControlledStop ? axClosedSourceCleanupFilter(task) : undefined;
+  const sourceCleanup = allowStrictStop ? axClosedSourceCleanupFilter(task) : undefined;
   const runtimes = await tx.axSessionRuntime.count({ where: { session: { taskId } } });
   if (await tx.axCredentialReservation.count({ where: { taskId } }) ||
     await tx.agentSession.count({ where: { taskId, status: "OPEN" } }) ||

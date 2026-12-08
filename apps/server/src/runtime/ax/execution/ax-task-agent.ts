@@ -37,7 +37,8 @@ import { AxRoundOutput } from "./round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "../../../proxy-task-token.ts";
 import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
-import { hasAxOrdinaryWriterStopIntent, settleAxOrdinaryWriterStop } from "../task/ax-ordinary-writer-stop.ts";
+import { hasAxOrdinaryWriterStopIntent } from "../task/ax-ordinary-stop-evidence.ts";
+import { settleAxOrdinaryWriterStop } from "../task/ax-ordinary-writer-stop.ts";
 import { TaskExecutionPendingError } from "../../task-execution-pending.ts";
 import { assertLaunchWithholdsSecrets } from "../../launch-secrets.ts";
 

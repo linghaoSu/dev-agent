@@ -31,6 +31,8 @@ The ordinary GitLab `/ask` Worker can accept an explicitly approved completed te
 
 An AX prewarm can hold a worker before the agent starts. The idle sandbox sweep retires a failed task with no execution, prepared workspace, active session, or external workspace once AX reports failure or retirement in progress. The sweep keeps the route until AX confirms removal so cleanup can retry.
 
+An ordinary provider review whose writer was released with a saved physical stop receipt becomes eligible for the existing terminal TTL. The sweep verifies the original Task generation and matching Control receipt before retiring the Task and its generated template. It clears the local route only after AX confirms removal and keeps the physical receipt for audit.
+
 For a controlled Codex startup that fails before the first execution checkpoint, the sweep checks the saved creation intent against the sandbox. It retires a failed sandbox and suspends a matching sandbox that started after the caller lost its response. A task that reached controlled execution still requires its execution stop evidence.
 
 ## Routing and sessions
