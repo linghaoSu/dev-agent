@@ -568,6 +568,7 @@ jobs:
             webtty)
               FIXTURE_NATIVE_WEBTTY=1 FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
                 tee "$receipt/native-webtty.log"
+              grep -Fx 'Controlled CLI owner approved the original Worker; a lost shutdown reply recovered from the exact stop receipt' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX Control returned the ordinary Workspace template only for its exact owned Session and Task generation' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX Control bound the pinned companion and its observed Worker to an exact strict stop' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: strict retirement removed only the stopped companion and preserved the original Workspace template' "$receipt/native-webtty.log"
