@@ -22,6 +22,7 @@ export interface AxBackendStopIdentity {
 }
 
 export interface AxBackendStopReceipt { identity: AxBackendStopIdentity; completed: true; }
+type AxBackendStopCoordinates = Omit<AxBackendStopIdentity, "operationId">;
 
 const actorStates = ["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING", "ACTOR_STATE_SUSPENDING", "ACTOR_STATE_SUSPENDED",
   "ACTOR_STATE_PAUSING", "ACTOR_STATE_PAUSED", "ACTOR_STATE_CRASHED", "ACTOR_STATE_DELETING", "ACTOR_STATE_REVERTING"] as const;
@@ -36,6 +37,8 @@ export interface AxBackendObservation {
   localSnapshot: boolean;
   snapshotInProgress: boolean;
 }
+
+type AxRunningBackendObservation = AxBackendObservation & { stopCoordinates?: Omit<AxBackendStopCoordinates, "actorUid"> };
 
 export interface AxTask {
   apiVersion: "ax.io/v1alpha1";
@@ -161,6 +164,20 @@ export class AxClient {
       observed.assignment === "assigned";
   }
 
+  /** Bind strict stop coordinates to a current running Actor and the exact ordered template pin. */
+  async observeRunningPinnedActorStopCoordinates(expected: Pick<AxTask, "metadata" | "status" | "spec">,
+    template: AxTaskRef & { uid: string }, signal?: AbortSignal): Promise<AxBackendStopCoordinates | undefined> {
+    const actorUid = expected.status?.pinnedActorUid;
+    if (!isNonZeroAxUuid(actorUid) || !taskReady(expected) || !isNonZeroAxUuid(template.uid) ||
+        expected.metadata.atespace !== template.atespace || expected.spec.pinnedActorTemplateName !== template.name ||
+        expected.spec.pinnedActorTemplateUid !== template.uid) return;
+    const observed = await this.readTaskBackendObservation(expected, signal, actorUid);
+    const coordinates = observed?.stopCoordinates;
+    if (observed?.actorUid !== actorUid || observed.actorState !== "ACTOR_STATE_RUNNING" || observed.assignment !== "assigned" ||
+        coordinates?.actorTemplateUid !== template.uid) return;
+    return { actorUid, ...coordinates };
+  }
+
   /** Inspect the exact Task's generated workspace launch without reading template environment values. */
   async observeGeneratedWorkspaceTemplate(expected: Pick<AxTask, "metadata" | "status">, signal?: AbortSignal):
     Promise<(AxTaskRef & { uid: string }) | undefined> {
@@ -178,10 +195,10 @@ export class AxClient {
   }
 
   private async readTaskBackendObservation(expected: Pick<AxTask, "metadata" | "status">, signal?: AbortSignal,
-    runningActorUid?: string): Promise<AxBackendObservation | undefined> {
+    runningActorUid?: string): Promise<AxRunningBackendObservation | undefined> {
     const projected = await this.readTaskProjection(expected, "BackendActorObservation", signal, runningActorUid);
     if (!projected) return;
-    let value: Partial<AxBackendObservation> | null;
+    let value: Partial<AxRunningBackendObservation> | null;
     try { value = JSON.parse(projected); } catch { return; }
     const pinned = expected.status?.pinnedActorUid;
     if (!value || !isNonZeroAxUuid(value.actorUid) ||
@@ -190,8 +207,12 @@ export class AxClient {
         !value.actorState || !actorStates.includes(value.actorState) || !value.assignment || !assignmentObservations.includes(value.assignment) ||
         typeof value.externalSnapshot !== "boolean" || typeof value.localSnapshot !== "boolean" ||
         typeof value.snapshotInProgress !== "boolean") return;
-    const { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress } = value;
-    return { actorIdentity: pinned ? "pinned" : "unknown", actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress };
+    const { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress, stopCoordinates } = value;
+    return { actorIdentity: pinned ? "pinned" : "unknown", actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress,
+      ...(runningActorUid && stopCoordinates && isNonZeroAxUuid(stopCoordinates.workerUid) && isNonZeroAxUuid(stopCoordinates.workerPodUid) &&
+        isNonZeroAxUuid(stopCoordinates.actorTemplateUid) ? { stopCoordinates: {
+          workerUid: stopCoordinates.workerUid, workerPodUid: stopCoordinates.workerPodUid, actorTemplateUid: stopCoordinates.actorTemplateUid,
+        } } : {}) };
   }
 
   private async readTaskProjection(expected: Pick<AxTask, "metadata" | "status">,

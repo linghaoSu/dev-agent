@@ -401,6 +401,13 @@ jobs:
           printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
           git -C substrate init --quiet
+          if [[ "${{ matrix.scenario }}" == webtty ]]; then
+            for patch in 0001-terminate-never-started-actor 0004-strict-backend-stop 0009-pin-actor-template-uid; do
+              file="$GITHUB_WORKSPACE/scripts/substrate-patches/$patch.patch"
+              git -C substrate apply --check "$file"
+              git -C substrate apply "$file"
+            done
+          fi
           cp fixtures/ax-cache/data_tag_reuse_test.go fixtures/ax-workspace/{fixed_revision_test.go,guest_router_test.go} substrate/internal/e2e/suites/demo/
           printf 'KUBECONFIG=%s/ax-data-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -543,6 +550,7 @@ jobs:
               FIXTURE_NATIVE_WEBTTY=1 FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
                 tee "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX Control returned the ordinary Workspace template only for its exact owned Session and Task generation' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: AX Control bound the pinned companion and its observed Worker to an exact strict stop' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: original reply restored from the archive in a distinct native process' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"

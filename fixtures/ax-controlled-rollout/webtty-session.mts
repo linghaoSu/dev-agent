@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -491,6 +492,31 @@ export async function verifyHostedWebtty(input: {
     }), undefined);
     assert.equal(native.status.conditions?.some(condition => condition.type === "GeneratedWorkspaceTemplate") ?? false, false);
     console.log("WebTTY fixture: AX Control returned the ordinary Workspace template only for its exact owned Session and Task generation");
+
+    const control = backend.worker.client;
+    const companion = { name: `stop-proof-${randomUUID().replaceAll("-", "")}`, atespace: descriptor.atespace };
+    const provisioned = await control.ensureTask({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: companion,
+      spec: { image: native.spec.image, command: ["sleep", "infinity"], debug: true,
+        pinnedActorTemplateName: descriptor.name, pinnedActorTemplateUid: descriptor.uid,
+        ...(native.spec.workerOptIn ? { workerOptIn: native.spec.workerOptIn } : {}) } });
+    const companionUid = provisioned.status?.pinnedActorUid;
+    assert(companionUid && companionUid !== native.status.pinnedActorUid);
+    await control.resumePinnedTask(provisioned, companionUid, { timeoutMs: 45_000 });
+    const running = await control.waitForReady(companion, { timeoutMs: 45_000 });
+    const coordinates = await control.observeRunningPinnedActorStopCoordinates(running, descriptor);
+    assert(coordinates && coordinates.actorUid === companionUid && coordinates.actorTemplateUid === descriptor.uid);
+    assert.equal(await control.observeRunningPinnedActorStopCoordinates(running, { ...descriptor, uid: randomUUID() }), undefined);
+    assert.equal(await control.observeRunningPinnedActorStopCoordinates({ ...running, status: { ...running.status, pinnedActorUid: randomUUID() } }, descriptor), undefined);
+    assert.equal(await control.observeRunningPinnedActorStopCoordinates({
+      ...running, metadata: { ...running.metadata, creationTimestamp: { seconds: "1", nanos: 0 } },
+    }, descriptor), undefined);
+    const stopIdentity = { ...coordinates, operationId: randomUUID() };
+    const stopped = await control.stopTaskBackend(companion, stopIdentity);
+    assert.deepEqual(await control.readBackendStopReceipt(companion, stopIdentity), stopped);
+    assert.equal(await control.observeRunningPinnedActorStopCoordinates(running, descriptor), undefined);
+    assert.deepEqual(await observeOwnedAxSessionWorkspaceTemplate(proof), descriptor);
+    console.log("WebTTY fixture: AX Control bound the pinned companion and its observed Worker to an exact strict stop");
+
     const unauthorized = attach(other);
     assert.equal(await until("another developer refused", unauthorized.closeCode), 4403);
     first.close();
