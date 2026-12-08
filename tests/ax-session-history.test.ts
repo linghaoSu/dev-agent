@@ -6,7 +6,7 @@ import { codexBridgeBindingHash } from "../packages/runner/src/codex-controlled-
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { taskControlHash } from "../apps/server/src/task-control.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
-import { axHistorySecrets, prepareAxSessionHistory } from "../apps/server/src/runtime/ax/session/history.ts";
+import { axHistorySecrets, prepareAxSessionHistory, readAxExecutionSessionHistory } from "../apps/server/src/runtime/ax/session/history.ts";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const synthetic = (name: string) => ["fixture", name, "1234567890"].join("-");
@@ -353,6 +353,26 @@ describe("AX Codex history handoff", () => {
   it("does not select a newer subagent rollout", async () => {
     const f = fixture(); f.manifest.files.push(f.rollout("subagent", "2026-10-03T00:00:00Z", "other context", { source: { subagent: "thread" } }));
     expect(await prepareAxSessionHistory(f.input)).toMatchObject({ status: "resumed", sessionId: "selected" });
+  });
+
+  it("recognizes native app-server history only for the sealed user Session execution", async () => {
+    const f = fixture();
+    f.manifest.files = [f.rollout("native-thread", "2026-10-02T00:00:00Z", "paired conversation", { source: "vscode" })];
+    const executionId = `session-app-server-${"a".repeat(64)}`;
+    const request = JSON.parse(f.files.get(f.execution.requestPath)!.toString());
+    const raw = Buffer.from(JSON.stringify({ ...request, executionId,
+      command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server"] }));
+    const execution = { ...f.execution, executionId, requestHash: hash(raw) };
+    Object.assign(f.manifest, { executionId, requestHash: execution.requestHash });
+    f.files.set(execution.requestPath, raw);
+    f.files.set(`${execution.directory}/result.json`, Buffer.from(JSON.stringify({
+      version: 1, executionId, requestHash: execution.requestHash, exitCode: 0,
+    })));
+    const input = { guest: f.input.guest, task: f.source, execution, sourceWorkspace: f.source.workspacePath!,
+      workspace: f.input.workspace, exitCode: 0, currentSecrets: [] };
+    await expect(readAxExecutionSessionHistory(input)).resolves.toMatchObject({ status: "fresh", reason: "source_has_no_main_conversation" });
+    await expect(readAxExecutionSessionHistory({ ...input, sessionId: f.input.sessionId, gitlabUserId: f.input.gitlabUserId }))
+      .resolves.toMatchObject({ status: "resumed", sessionId: "native-thread" });
   });
 
   it("rejects a changed source checkpoint or actor during private transport", async () => {
