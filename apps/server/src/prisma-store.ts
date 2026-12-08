@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 import { REPORT_FAILURE_STATUSES } from "./worker-support/report-status.ts";
 import { bindDockerLiveTurnNote, type DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
@@ -5913,8 +5914,8 @@ export async function finalizeMergeRequestReviewInTransaction(
     return { task: summarizeTask(task), shouldReport: false };
   }
 
-  // AX questions own their answer, independent of the MR review slot.
-  if (isAxMergeRequestAsk(task)) {
+  // Scoped public questions own their answer, independent of the MR review slot.
+  if (isAxMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
     if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
     if (!task.headSha || task.generation === undefined || lifecycle?.status !== "OPEN" ||
         lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {

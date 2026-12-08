@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
@@ -3108,8 +3109,8 @@ export class InMemoryStore implements TaskStore {
       return { task: summarizeTask(task), shouldReport: false };
     }
 
-    // AX questions own their answer, independent of the MR review slot.
-    if (isAxMergeRequestAsk(task)) {
+    // Scoped public questions own their answer, independent of the MR review slot.
+    if (isAxMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
       if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
       if (!task.headSha || task.generation === undefined || lifecycle?.status !== "OPEN" ||
           lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {

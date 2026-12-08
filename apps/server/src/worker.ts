@@ -149,6 +149,8 @@ import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReport
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "./http/route-access.ts";
+import { readDockerLiveQuestionExecution, readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
+import type { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
 import { AX_LIVE_QUESTION_DISPATCH_KEY, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand, readAxLiveQuestionRequest } from "./review-question/public-task.ts";
 import type { InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
 import { checkpointAxLiveQuestion } from "./runtime/ax/session/live-question.ts";
@@ -315,6 +317,7 @@ type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
 };
 
 export interface WorkerPreparationDependencies {
+  dockerLiveQuestion?: ReturnType<typeof createDockerLiveQuestionWorker>;
   liveQuestionChannel?: InteractiveSessionRuntime["liveQuestionChannel"];
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
@@ -387,6 +390,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
   liveQuestionChannel?: WorkerPreparationDependencies["liveQuestionChannel"];
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
@@ -486,6 +490,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  dockerLiveQuestion,
   liveQuestionChannel,
   ownDockerDisposableCredential,
   privateQuestions,
@@ -537,6 +542,7 @@ export function createWorkerForQueue({
     moduleLifecycleHooks,
     taskHandlers,
   });
+  if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
   if (liveQuestionChannel) preparation.liveQuestionChannel = liveQuestionChannel;
   if (receipts) preparation.retainedDockerReceipts = receipts;
   preparation.ownDockerDisposableCredential = ownDockerDisposableCredential;
@@ -2993,6 +2999,13 @@ export class Worker {
     }, task);
     const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner, admitted.ax);
     try {
+      if (!admitted.ax && runningTask.trigger === "SESSION_ASK" && runningTask.command?.kind === "ask" &&
+          runningTask.command.message.startsWith("approved-terminal-turn=")) {
+        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
+          runningTask.id, runOwner, runnerAbortController, () => undefined, undefined, true);
+        await this.runDockerLiveQuestion(runningTask, runOwner, runnerAbortController.signal);
+        return;
+      }
       if (admitted.ax && axPublicMrQuestionFromTask(runningTask)?.liveSelection) {
         state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
           runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
@@ -3035,6 +3048,27 @@ export class Worker {
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
+    }
+  }
+
+  private async runDockerLiveQuestion(task: Task, runOwner: string, signal: AbortSignal): Promise<void> {
+    const runtime = this.preparation.dockerLiveQuestion;
+    if (!runtime || !readDockerLiveQuestionPin(task)) throw new Error("Approved Docker terminal reply is unavailable");
+    const result = await runtime.run(task, runOwner, signal).catch(error => {
+      if (error instanceof GitLabRequestError && (error.statusCode === 429 || error.statusCode >= 500)) return "wait";
+      throw new Error("Approved Docker terminal reply is unavailable");
+    });
+    if (result === "wait") {
+      const delayMs = STARTUP_CONFLICT_RETRY_MS;
+      if (await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
+        status: "PENDING", ...releaseProcessClaimPatch(), processAfter: new Date(Date.now() + delayMs).toISOString(),
+      })) await this.preparation.enqueueTask?.(task.id, { delayMs });
+      return;
+    }
+    const finalized = await this.finalizeMergeRequestTask(task, { status: "COMPLETED", completedAt: new Date().toISOString() }, runOwner);
+    const reportable = finalized.shouldReport && await this.store.getTask(task.id);
+    if (reportable && await this.shouldReportSuccess(reportable)) {
+      await this.reportSuccessWithRetry(reportable, await this.agentReportLogs(reportable), new Date());
     }
   }
 
@@ -4370,6 +4404,7 @@ export class Worker {
     const reporter = this.reporter;
     if (!reporter) return;
     let target = task;
+    if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (axPublicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
       if (!await this.axPublicMrQuestionAuthorized(task, signal)) {
         throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
@@ -5476,6 +5511,7 @@ export class Worker {
       ...(hooks?.summaryLines?.length ? { footerLines: hooks.summaryLines } : {}),
     };
     let target = task;
+    if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (publicQuestion && this.reporter) {
       const fingerprint = axPublicMrQuestionEvidenceHash(task);
       if (!fingerprint) throw new AxDeterministicRefusalError("AX 公开问答缺少原始评审意见绑定");
@@ -6193,6 +6229,28 @@ export class Worker {
     const original = axPublicMrQuestionFromTask(task);
     if (!original || JSON.stringify(pin) !== JSON.stringify(original)) return false;
     return this.axPublicMrQuestionAuthorized(current);
+  }
+
+  private async verifiedDockerLiveQuestionReport(task: Task, signal: AbortSignal): Promise<Task> {
+    const runtime = this.preparation.dockerLiveQuestion;
+    const pin = readDockerLiveQuestionPin(task);
+    const refuse = () => new Error("Docker public question no longer has its verified GitLab note and authorization");
+    const authorized = async () => runtime && await runtime.authorized(task, signal).catch(error => {
+      if (error instanceof GitLabRequestError && (error.statusCode === 429 || error.statusCode >= 500)) {
+        throw new GitLabRequestError(error.statusCode, "Docker public question authorization is temporarily unavailable");
+      }
+      throw refuse();
+    });
+    if (!pin || !this.reporter || !await authorized() ||
+        (isReportSuccessStatus(task.status) && readDockerLiveQuestionExecution(task)?.phase !== "answered")) throw refuse();
+    const target = task.statusNoteId ? task : await ensurePublicQuestionStatusNote(task, this.store, this.reporter, signal);
+    if (!task.statusNoteId && !await authorized()) throw refuse();
+    const current = await this.store.getTask(task.id);
+    signal.throwIfAborted();
+    if (!current || current.status !== task.status || current.reportStatus !== "SENDING" || current.nextReportAt !== task.nextReportAt ||
+        current.statusNoteId !== target.statusNoteId || current.headSha !== task.headSha || current.generation !== task.generation ||
+        JSON.stringify(readDockerLiveQuestionPin(current)) !== JSON.stringify(pin)) throw refuse();
+    return target;
   }
 
   private async axPublicMrQuestionAuthorized(task: Task, signal?: AbortSignal): Promise<boolean> {
