@@ -1695,9 +1695,14 @@ export class SessionManager {
     const dockerAuthorization = supportsSelection && !ax && typeof userOrToken !== "string" && process.readOwnedDockerCodexTurn
       ? this.authorizations.get(taskId) : undefined;
     const selectionAuthorization = supportsSelection ? axAuthorization ?? dockerAuthorization : undefined;
-    const readCompletedTurn = axAuthorization && selectionAuthorization
-      ? () => this.axOAuthSessions?.latestCompletedTurn?.(taskId, attachedSession.id, selectionAuthorization.gitlabUserId)
-      : dockerAuthorization ? async () => (await process.readOwnedDockerCodexTurn?.())?.turnId : undefined;
+    const readDockerCompletedTurn = async (turnId?: string) => {
+      const turn = await process.readOwnedDockerCodexTurn?.(turnId);
+      return turn ? { ...turn, backend: "docker" as const } : undefined;
+    };
+    const readCompletedTurn = axAuthorization && selectionAuthorization ? async () => {
+      const turnId = await this.axOAuthSessions?.latestCompletedTurn?.(taskId, attachedSession.id, selectionAuthorization.gitlabUserId);
+      return turnId === undefined ? undefined : { turnId, backend: "ax" as const };
+    } : dockerAuthorization ? readDockerCompletedTurn : undefined;
     // The existing copy action stays gated on the answering runtime.
     const canSelectCompletedTurn = ax ? await readCompletedTurn?.() !== undefined : Boolean(readCompletedTurn);
     if (socketDisconnected()) return;
@@ -1764,9 +1769,15 @@ export class SessionManager {
               const { gitlabUserId, projectId } = selectionAuthorization;
               const allowed = await this.authorizationValidator?.(gitlabUserId, projectId);
               const turn = allowed ? await readCompletedTurn() : undefined;
+              const stillAllowed = !dockerAuthorization || !turn || await this.authorizationValidator?.(gitlabUserId, projectId);
               const current = await assertGeometrySession();
               if (dockerAuthorization && (current.gitlabUserId !== gitlabUserId || this.authorizations.get(taskId) !== dockerAuthorization)) return;
-              socket.send(JSON.stringify({ type: "completed-turn", turnId: turn ?? null }));
+              const selected = stillAllowed && turn && (turn.backend !== "docker" || turn.isCurrent()) ? turn : undefined;
+              const preview = selected?.backend === "docker" ? {
+                text: redactor?.redact(selected.preview.text) ?? selected.preview.text,
+                answer: redactor?.redact(selected.preview.answer) ?? selected.preview.answer,
+              } : undefined;
+              socket.send(JSON.stringify({ type: "completed-turn", turnId: selected?.turnId ?? null, ...(preview ? { preview } : {}) }));
             } catch { /* The attachment lost authority while selecting the turn. */ }
             finally { selectingTurn = false; }
           })();
@@ -2089,7 +2100,7 @@ export class SessionManager {
     if (launch.containerName) return this.runner.startInteractive(launch);
     const image = await this.inspectRunnerImage(launch.runnerImage);
     if (image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] !== "1") return this.runner.startInteractive(launch);
-    const credential = peerOwner && image.labels[DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL] === "1" &&
+    const credential = peerOwner && image.labels[DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL] === "2" &&
       image.labels["io.dev-agent.codex-cli.version"] === "0.174.0" && !this.config.codexExecutableHost && (command[0] === "codex" || command[0] === "/usr/local/bin/codex")
       ? await this.store.getCredential(peerOwner.credentialId).catch(() => undefined) : undefined;
     const ownedNativeCodexPeer = credential && !credential.disabledReason && credential.agent === "codex" &&

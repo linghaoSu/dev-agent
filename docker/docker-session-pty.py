@@ -24,7 +24,8 @@ def set_size(fd, cols, rows):
     return actual_cols, actual_rows
 
 
-def relay(master, control):
+def relay(master, control, requests):
+    peer_limit = 64 * 1024
     pending = b""
     peer_pending = b""
     peer_discarding = False
@@ -58,9 +59,9 @@ def relay(master, control):
                         lines.pop(0)
                         peer_discarding = False
                     for line in lines:
-                        if len(line) <= 8192:
+                        if len(line) <= peer_limit:
                             write_all(2, b"ci-agent-owned-codex " + line + b"\n")
-                    if len(peer_pending) > 8192:
+                    if len(peer_pending) > peer_limit:
                         peer_pending = b""
                         peer_discarding = True
                     continue
@@ -81,6 +82,13 @@ def relay(master, control):
                         cols, rows = set_size(master, cols, rows)
                         receipt = {"type": "resized", "id": frame["id"], "cols": cols, "rows": rows}
                         write_all(2, (json.dumps(receipt) + "\n").encode())
+                    elif frame["type"] == "read-owned-codex-turn" and requests is not None:
+                        request = json.dumps({"id": frame["id"], "turnId": frame["turnId"]}).encode() + b"\n"
+                        if len(request) <= 256:
+                            try:
+                                os.write(requests, request)
+                            except (BlockingIOError, BrokenPipeError):
+                                pass  # Failure of an optional read must not stop the TUI.
                     else:
                         raise ValueError("unknown terminal frame")
 
@@ -92,24 +100,31 @@ def main(command):
     if not command:
         raise ValueError("a terminal command is required")
     control, publisher = os.pipe() if owned_peer else (None, None)
+    reader, requests = os.pipe() if owned_peer else (None, None)
     child, master = pty.fork()
     if child == 0:
         if owned_peer:
             os.close(control)
             os.set_inheritable(publisher, True)
             os.environ["CI_AGENT_DOCKER_PEER_CONTROL_FD"] = str(publisher)
+            os.close(requests)
+            os.set_inheritable(reader, True)
+            os.environ["CI_AGENT_DOCKER_PEER_REQUEST_FD"] = str(reader)
         set_size(0, 120, 40)
         os.execvp(command[0], command)
 
     if owned_peer:
         os.close(publisher)
+        os.close(reader)
+        os.set_blocking(requests, False)
     disconnected = True
     try:
-        disconnected = relay(master, control)
+        disconnected = relay(master, control, requests)
     finally:
         os.close(master)
         if owned_peer:
             os.close(control)
+            os.close(requests)
         if disconnected:
             try:
                 os.killpg(child, signal.SIGHUP)

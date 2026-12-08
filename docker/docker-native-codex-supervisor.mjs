@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createReadStream, writeSync } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer } from "ws";
 import { createDockerNativeCodexObservation } from "./docker-native-codex-observation.mjs";
@@ -26,7 +28,59 @@ async function stop(process) {
   finally { clearTimeout(force); }
 }
 
-async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
+/** Only this fixed request uses the supervisor's private ID space on the TUI's native peer. */
+function readOwnedItems(native, observe, publish, fd) {
+  const namespace = `ci-agent-items-${randomUUID()}-`;
+  const pipe = createReadStream(null, { fd });
+  const requests = createInterface({ input: pipe });
+  let pending;
+  function finish(rows) {
+    if (!pending) return;
+    const { id, turn, timer } = pending;
+    pending = undefined;
+    clearTimeout(timer);
+    try {
+      if (observe.completedTurn(turn.turnId) === turn && Array.isArray(rows)) {
+        publish({ type: "codexTurnItems", id, threadId: turn.threadId, turnId: turn.turnId, items: rows });
+      } else publish({ type: "codexTurnItems", id });
+    } catch { /* The host waits only for a bounded receipt. */ }
+  }
+  pipe.on("error", () => finish());
+  requests.on("error", () => finish());
+  requests.on("line", line => {
+    if (pending || line.length > 256 || native.readyState !== WebSocket.OPEN) return;
+    try {
+      const { id, turnId } = JSON.parse(line);
+      if (!Number.isSafeInteger(id) || id <= 0 || typeof turnId !== "string") return;
+      const turn = observe.completedTurn(turnId);
+      if (!turn) { publish({ type: "codexTurnItems", id }); return; }
+      const rpcId = namespace + id;
+      const timer = setTimeout(finish, 4_000);
+      pending = { id, rpcId, timer, turn };
+      native.send(JSON.stringify({ id: rpcId, method: "thread/items/read",
+        params: { threadId: turn.threadId, turnId, itemIds: turn.items.map(item => item.id) } }), error => {
+        if (error && pending?.rpcId === rpcId) finish();
+      });
+    } catch { finish(); }
+  });
+  return {
+    intercept(data) {
+      if (!data.includes(namespace)) return false;
+      // The owned response never passes through to the foreground TUI, even if late or oversized.
+      if (data.length <= 60 * 1024) {
+        try {
+          const frame = JSON.parse(data.toString());
+          if (pending && frame.id === pending.rpcId) finish(frame.error ? undefined : frame.result?.data);
+        } catch { /* A malformed response cannot satisfy the owned read. */ }
+      }
+      return true;
+    },
+    cancel: () => finish(),
+    close() { finish(); requests.close(); pipe.destroy(); },
+  };
+}
+
+async function run(executable, overrides, workspace, terminalArgs, receiptFd, requestFd) {
   const directory = await mkdtemp("/tmp/ci-agent-docker-codex-");
   const nativePath = join(directory, "native.sock");
   const terminalPath = join(directory, "terminal.sock");
@@ -35,13 +89,14 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
   for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"]) process.on(signal, onExit);
   const front = createServer((_request, response) => response.writeHead(403).end());
   const listener = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024, perMessageDeflate: false });
-  let server, terminal, native, client, disconnected;
+  let server, terminal, native, client, disconnected, ownedItems;
   const publish = record => writeSync(receiptFd, `${JSON.stringify(record)}\n`);
   try {
     const startup = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(15_000)]);
     const settings = [...overrides, 'approval_policy="never"', 'sandbox_mode="danger-full-access"'].flatMap(value => ["-c", value]);
     const serverEnv = { ...process.env };
     delete serverEnv.CI_AGENT_DOCKER_PEER_CONTROL_FD;
+    delete serverEnv.CI_AGENT_DOCKER_PEER_REQUEST_FD;
     server = launch(executable, [...settings, "app-server", "--listen", `unix://${nativePath}`],
       { cwd: workspace, env: serverEnv, detached: true, stdio: "ignore" });
     void server.exited.then(onExit);
@@ -55,7 +110,12 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
     const observe = createDockerNativeCodexObservation(workspace, receipt => {
       try { publish({ type: "codexCompletedTurn", ...receipt }); }
       catch { observe.invalidate(); }
+    }, requestFd === undefined ? undefined : () => {
+      ownedItems?.cancel();
+      try { publish({ type: "codexTurnSelectionReset" }); }
+      catch { /* The request pipe cannot restore lost transport. */ }
     });
+    if (requestFd !== undefined) ownedItems = readOwnedItems(native, observe, publish, requestFd);
     const forward = (target, inspect) => (data, binary) => {
       if (target.readyState !== WebSocket.OPEN) return;
       if (binary || data.length > 128 * 1024) observe.invalidate();
@@ -72,12 +132,16 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
         client = accepted;
         front.close();
         client.on("error", onExit).once("close", () => {
+          observe.invalidate();
           // A stock /exit closes its socket before its process reports exit.
           disconnected = setTimeout(onExit, 3_000);
           disconnected.unref();
         });
         client.on("message", forward(native, observe.request));
-        native.on("message", forward(client, observe.server));
+        const toTerminal = forward(client, observe.server);
+        native.on("message", (data, binary) => {
+          if (!ownedItems?.intercept(data)) toTerminal(data, binary);
+        });
       });
     });
     await once(front.listen(terminalPath), "listening", { signal: startup });
@@ -87,6 +151,7 @@ async function run(executable, overrides, workspace, terminalArgs, receiptFd) {
     const closed = once(lifecycle.signal, "abort").then(() => 1);
     return await Promise.race([terminal.exited, closed]);
   } finally {
+    ownedItems?.close();
     client?.terminate();
     native?.terminate();
     front.close();
@@ -119,7 +184,11 @@ try {
   if (executable !== "/usr/local/bin/codex" || yolo !== "--yolo" || terminalArgs[0] !== "resume" ||
       terminalArgs.at(-2) !== "-C" ||
       !workspace?.startsWith("/") || !Number.isSafeInteger(receiptFd) || receiptFd < 3) throw new Error("Invalid native peer launch");
-  process.exitCode = await run(executable, overrides, workspace, terminalArgs, receiptFd);
+  const requestFd = process.env.CI_AGENT_DOCKER_PEER_REQUEST_FD;
+  if (requestFd !== undefined && (!Number.isSafeInteger(Number(requestFd)) || Number(requestFd) < 3 || Number(requestFd) === receiptFd)) {
+    throw new Error("Invalid native peer request stream");
+  }
+  process.exitCode = await run(executable, overrides, workspace, terminalArgs, receiptFd, requestFd === undefined ? undefined : Number(requestFd));
 } catch {
   process.stderr.write("Docker Codex owned native peer was unavailable\n");
   process.exitCode = 1;

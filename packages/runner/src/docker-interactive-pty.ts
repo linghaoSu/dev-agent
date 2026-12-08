@@ -1,8 +1,12 @@
 import type { Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { projectCodexCompletedTurn, type CodexCompletedTurn } from "./agents/codex-completed-turn.ts";
 import type { DockerNativeCodexTurn } from "./agent-runner.ts";
 
 type Size = { cols: number; rows: number };
 const peerPrefix = "ci-agent-owned-codex ";
+const maxPeerFrameBytes = 64 * 1024;
+const maxPreviewBytes = 16 * 1024;
 const uuid = /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const itemId = /^[a-zA-Z0-9_.-]{1,128}$/;
 
@@ -10,8 +14,10 @@ export class DockerInteractivePty {
   private nextId = 0;
   private pending?: { id: number; complete(error?: Error, size?: Size): void };
   private receiveBuffer = "";
+  private readonly decoder = new StringDecoder("utf8");
+  private pendingRead?: { id: number; turn: DockerNativeCodexTurn; resolve(preview?: CodexCompletedTurn): void };
 
-  constructor(private readonly input: Writable, private readonly observeCodexTurn?: (turn: DockerNativeCodexTurn) => void) {}
+  constructor(private readonly input: Writable, private readonly observeCodexTurn?: (turn?: DockerNativeCodexTurn) => void) {}
 
   write(data: string | Buffer): void {
     if (this.pending) throw new Error("Docker terminal resize is pending");
@@ -44,14 +50,31 @@ export class DockerInteractivePty {
     });
   }
 
+  readOwnedTurn(turn: DockerNativeCodexTurn): Promise<CodexCompletedTurn | undefined> {
+    if (!this.observeCodexTurn || this.pendingRead) return Promise.resolve(undefined);
+    const id = ++this.nextId;
+    return new Promise(resolve => {
+      const done = (preview?: CodexCompletedTurn) => {
+        clearTimeout(timer);
+        this.pendingRead = undefined;
+        resolve(preview);
+      };
+      const timer = setTimeout(done, 5_000);
+      timer.unref();
+      this.pendingRead = { id, turn, resolve: done };
+      try { this.send({ type: "read-owned-codex-turn", id, turnId: turn.turnId }); }
+      catch { done(); }
+    });
+  }
+
   readControl(chunk: Buffer | string, onOutput: (text: string) => void): void {
-    this.receiveBuffer += String(chunk);
+    this.receiveBuffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
     let newline: number;
     while ((newline = this.receiveBuffer.indexOf("\n")) !== -1) {
       const line = this.receiveBuffer.slice(0, newline + 1);
       this.receiveBuffer = this.receiveBuffer.slice(newline + 1);
       if (this.observeCodexTurn && line.startsWith(peerPrefix)) {
-        this.readCodexTurn(line.slice(peerPrefix.length));
+        this.readOwnedPeerFrame(line.slice(peerPrefix.length));
         continue;
       }
       if (!this.readReceipt(line)) onOutput(line);
@@ -60,6 +83,7 @@ export class DockerInteractivePty {
 
   close(): void {
     this.pending?.complete(new Error("Docker terminal exited during resize"));
+    this.pendingRead?.resolve();
   }
 
   private send(frame: object): void {
@@ -67,11 +91,17 @@ export class DockerInteractivePty {
     this.input.write(JSON.stringify(frame) + "\n");
   }
 
-  private readCodexTurn(line: string): void {
-    if (line.length > 8192) return;
+  private readOwnedPeerFrame(line: string): void {
+    if (Buffer.byteLength(line) > maxPeerFrameBytes) return;
     try {
-      const receipt = JSON.parse(line) as Partial<DockerNativeCodexTurn> & { type?: string };
-      const { threadId, turnId, items } = receipt;
+      const receipt = JSON.parse(line);
+      if (receipt.type === "codexTurnSelectionReset") {
+        this.observeCodexTurn?.();
+        this.pendingRead?.resolve();
+        return;
+      }
+      if (receipt.type === "codexTurnItems") { this.readOwnedItems(receipt); return; }
+      const { threadId, turnId, items } = receipt as Partial<DockerNativeCodexTurn>;
       if (receipt.type !== "codexCompletedTurn" || typeof threadId !== "string" || !uuid.test(threadId) ||
           typeof turnId !== "string" || !uuid.test(turnId) || !Array.isArray(items) || items.length < 2 || items.length > 32) return;
       if (!items.every(item => typeof item?.id === "string" && itemId.test(item.id) &&
@@ -79,6 +109,21 @@ export class DockerInteractivePty {
       if (!items.some(item => item.type === "userMessage") || !items.some(item => item.type === "agentMessage")) return;
       this.observeCodexTurn?.({ threadId, turnId, items: items.map(({ id, type }) => ({ id, type })) });
     } catch { /* Peer metadata is optional and never goes to terminal output. */ }
+  }
+
+  private readOwnedItems(frame: { id?: unknown; threadId?: unknown; turnId?: unknown; items?: unknown }): void {
+    const request = this.pendingRead;
+    if (!request || frame.id !== request.id) return;
+    const { threadId, turnId, items } = request.turn;
+    const rows = frame.items;
+    if (frame.threadId !== threadId || frame.turnId !== turnId || !Array.isArray(rows) || rows.length !== items.length ||
+        !items.every((item, index) => rows[index]?.turnId === turnId && rows[index]?.item?.id === item.id && rows[index]?.item?.type === item.type)) {
+      request.resolve();
+      return;
+    }
+    const preview = projectCodexCompletedTurn([{ id: turnId, status: "completed", items: rows.map(row => row.item) }], turnId);
+    const bounded = preview && [preview.text, preview.answer].every(value => Buffer.byteLength(value) <= maxPreviewBytes);
+    request.resolve(bounded ? preview : undefined);
   }
 
   private readReceipt(line: string): boolean {
