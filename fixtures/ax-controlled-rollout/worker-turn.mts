@@ -434,6 +434,7 @@ try {
     await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store, substrate,
       queue, runner: docker, workspace: workspaceProvider,
       workerFinished: () => finished.has(task.id),
+      scopedCopilotStarted() { stage = "scoped Copilot OAuth renewal"; },
       async prepareClaudeSource() {
         stage = "ordinary AX Claude source";
         // Bootstrap a real resumable AX workspace with a no-op batch executable.

@@ -241,6 +241,7 @@ export async function verifyHostedWebtty(input: {
   substrate: Pick<AxSubstrateReader, "getActor" | "getActorTemplate">;
   workspace: WorkspaceProvider; workerFinished: () => boolean;
   prepareClaudeSource: () => Promise<string>;
+  scopedCopilotStarted: () => void;
 }) {
   const { taskId, db, store, backend, queue, runner } = input;
   assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -844,23 +845,24 @@ export async function verifyHostedWebtty(input: {
     } else {
       assert.equal(close.status, 200);
     }
-    async function requireCleanup(sessionId: string, budgetMs?: number) {
+    async function requireCleanup(sessionId: string, scope: "paired" | "scoped" = "paired") {
       await until("native exit, sandbox deletion and release", async () => {
         const bound = expectedExit!;
         const credential = credentialOwners.get(sessionId);
-        assert(credential, "Owned credential process was never observed");
+        if (scope === "paired") assert(credential, "Owned credential process was never observed");
+        else assert.equal(credential, undefined, "Scoped Copilot unexpectedly created a paired credential process");
         const [current, sandboxAbsent, credentialAbsent, runtimeCount, reservations] = await Promise.all([
           store.getSession(taskId),
           backend.worker.client.getTask(bound.task, AbortSignal.timeout(3_000)).then(task => !task),
-          backend.worker.client.getTask(credential.execution.task, AbortSignal.timeout(3_000)).then(task => !task),
+          credential ? backend.worker.client.getTask(credential.execution.task, AbortSignal.timeout(3_000)).then(task => !task) : true,
           db.axSessionRuntime.count({ where: { sessionId } }),
           db.axCredentialReservation.count({ where: { taskId } }),
         ]);
         cleanupState = { nativeExited: exitedBeforeDelete, sessionClosed: current?.status === "CLOSED" && current.id === sessionId,
           sandboxAbsent, runtimeReleased: runtimeCount === 0, reservations };
-        return credentialExits.has(sessionId) && credentialAbsent && cleanupState.nativeExited && cleanupState.sessionClosed && cleanupState.sandboxAbsent &&
+        return (!credential || credentialExits.has(sessionId)) && credentialAbsent && cleanupState.nativeExited && cleanupState.sessionClosed && cleanupState.sandboxAbsent &&
           cleanupState.runtimeReleased && reservations === 0 || undefined;
-      }, budgetMs);
+      });
     }
     await requireCleanup(row.id);
     assert.equal((await requestGit(transportGrant, "synthetic/project")).status, 403);
@@ -1047,6 +1049,7 @@ export async function verifyHostedWebtty(input: {
 
     // This synthetic project has completed its stock-provider checks.
     // Bind the existing scoped Copilot delivery for the refresh regression.
+    input.scopedCopilotStarted();
     const previousBindings = (await store.listCredentialBindingsByTarget("project", String(source.project.id)))
       .filter(binding => binding.runnerAgent === "codex");
     for (const binding of previousBindings) assert(await store.deleteCredentialBinding(binding.id));
@@ -1167,8 +1170,9 @@ export async function verifyHostedWebtty(input: {
     await sessions.revalidateAuthorizations();
     await waitForReleasedClaim(row.id);
     await runtime.reconcile();
-    await requireCleanup(row.id);
-    assert.equal(stopReceipts.filter(receipt => receipt.state === "exited").length, 1);
+    await requireCleanup(row.id, "scoped");
+    const exited = stopReceipts.filter(receipt => receipt.state === "exited");
+    assert.deepEqual(exited.map(receipt => receipt.role), ["workspace"]);
     const revokedModelToken = await db.proxyTaskToken.findFirst({ where: { sessionId: row.id, credentialId: scoped.id } });
     assert(revokedModelToken?.revokedAt);
     console.log("WebTTY fixture: same native process sent model and Git requests after OAuth refresh, then revoked and cleaned up");

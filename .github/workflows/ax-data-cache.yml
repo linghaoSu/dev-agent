@@ -544,6 +544,7 @@ jobs:
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: same native process sent model and Git requests after OAuth refresh, then revoked and cleaned up' "$receipt/native-webtty.log"
               ;;
             scoped-copilot)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
