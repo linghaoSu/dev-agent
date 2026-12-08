@@ -4,6 +4,7 @@ on:
     paths:
       - .github/workflows/docker-native-pty.yml
       - docker/docker-session-pty.py
+      - docker/docker-native-codex-*.mjs
       - docker/runner-entrypoint.sh
       - docker/runner.Dockerfile
       - packages/runner/src/docker-*.ts
@@ -34,7 +35,8 @@ jobs:
       - name: Verify the production Docker launch and close paths
         run: |
           pnpm install --frozen-lockfile
-          docker build --network none --build-arg "BASE=$FIXTURE_RUNNER_IMAGE" -t native-pty-integrated:fixture -f - . <<'DOCKERFILE'
+          ws_package="$(node -p 'require("node:path").dirname(require.resolve("ws/package.json"))')"
+          docker build --network none --build-context "fixture_ws=$ws_package" --build-arg "BASE=$FIXTURE_RUNNER_IMAGE" -t native-pty-integrated:fixture -f - . <<'DOCKERFILE'
           ARG BASE
           FROM ${BASE}
           COPY --chmod=0755 docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
@@ -42,6 +44,9 @@ jobs:
           COPY docker/codex-responses-loopback.mjs /opt/ci-agent/codex-responses-loopback.mjs
           COPY --chmod=0755 fixtures/docker-native-pty/native-process.py /fixture-native
           COPY fixtures/docker-native-pty/selected-codex-terminal.mjs /fixture-selected-codex.mjs
+          COPY --from=fixture_ws / /opt/ci-agent/node_modules/ws/
+          COPY docker/docker-native-codex-observation.mjs docker/docker-native-codex-supervisor.mjs /opt/ci-agent/
+          COPY --chmod=0755 fixtures/docker-native-pty/owned-codex-terminal.sh /fixture-owned-codex
           RUN printf '%s\n' '#!/bin/sh' 'control=/run/ci-agent-selected-item-fixture' 'touch "$control/wrapper-invoked"' '/usr/local/bin/node /opt/ci-agent/codex-responses-loopback.mjs --oauth-connect /usr/local/bin/node /fixture-selected-codex.mjs' 'status=$?' 'printf "%s\n" "$status" > "$control/wrapper-status"' 'exit "$status"' > /fixture-selected-codex && chmod 0755 /fixture-selected-codex
           LABEL io.dev-agent.terminal-pty="1"
           DOCKERFILE

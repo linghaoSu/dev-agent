@@ -103,6 +103,7 @@ class FixtureStore extends InMemoryStore {
 
 const store = new FixtureStore();
 const runner = new DockerAgentRunner();
+const startInteractive = runner.startInteractive.bind(runner);
 const sessions = createEnforceSessionManager(store, config, runner);
 const userAuth = new GitLabUserAuth(config, store);
 const queue = createTaskQueue(undefined);
@@ -402,11 +403,135 @@ try {
     try {
       await sessions.close(codexTask.id);
     } finally {
+      Object.assign(runner, { startInteractive });
       await relay?.close();
       await wire.close();
       // Stock Codex writes private rollout files as the Runner UID in this disposable fixture home.
       execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), codexHome], { stdio: "ignore", timeout: 5_000 });
     }
+  }
+
+  const producerRoot = await mkdtemp(join(root, "native-producer-"));
+  const producerWorkspace = join(producerRoot, "workspace");
+  await mkdir(producerWorkspace);
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", producerWorkspace], { stdio: "ignore", timeout: 5_000 });
+  const producerTask = await store.createTask({ trigger: "SESSION_OPEN", agent: "codex", payload: {}, workspacePath: producerWorkspace,
+    project: { id: 123, pathWithNamespace: "synthetic/project" },
+    mergeRequest: { iid: 2, sourceBranch: "feature", targetBranch: "main", title: "Synthetic ordinary Docker producer" } });
+  tasks.push(producerTask.id);
+  const producerContainerWorkspace = workspaceContainerPathForTask(producerTask);
+  await writeFile(join(codexHome, "config.toml"),
+    `model = "gpt-5"\n[projects.${JSON.stringify(producerContainerWorkspace)}]\ntrust_level = "trusted"\n`);
+  const inputs = [
+    { prompt: "Open the ordinary fresh Docker thread", answer: "The ordinary fresh Docker thread is ready." },
+    { prompt: "Continue the ordinary resumed Docker thread", answer: "The ordinary resumed Docker thread is ready." },
+  ];
+  const producerWire = await startFixtureCodexOAuthWire(producerRoot, codexHome, inputs);
+  type ProducerReceipt = { threadId: string; turnId: string; items: Array<{ id: string; type: string }> };
+  const receipts: ProducerReceipt[] = [];
+  const engines: string[] = [];
+  try {
+    config.codexExecutable = "/fixture-owned-codex";
+    for (const [index, input] of inputs.entries()) {
+      const control = await mkdtemp(join(producerRoot, "turn-"));
+      await sessions.open(producerTask);
+      const opening = await store.getSession(producerTask.id);
+      assert(opening?.status === "OPEN");
+      const relay = await startDockerCodexOAuthEgress({ root: producerRoot, connect: producerWire.connect, async stillCurrent() {
+        const session = await store.getSession(producerTask.id);
+        return session?.id === opening.id && session.createdAt === opening.createdAt && session.status === "OPEN" && session.gitlabUserId === 1;
+      } });
+      try {
+        Object.assign(runner, { startInteractive(options: InteractiveSessionOptions) {
+          assert(options.taskId === producerTask.id && options.agent === "codex" && options.nativeTerminal && options.dockerNetwork === "none");
+          assert.deepEqual(options.command, ["/fixture-owned-codex", "--yolo", "resume", "--last",
+            "--include-non-interactive", "-C", producerContainerWorkspace]);
+          return startInteractive({ ...options, env: { ...options.env, CODEX_CA_CERTIFICATE: "/run/ci-agent-codex-fixture-ca.pem" },
+            volumeMounts: [...(options.volumeMounts ?? []),
+              { source: control, destination: "/run/ci-agent-selected-item-fixture", readOnly: false },
+              { source: relay.socketPath, destination: "/run/ci-agent-codex-oauth.sock", readOnly: true },
+              { source: producerWire.ca, destination: "/run/ci-agent-codex-fixture-ca.pem", readOnly: true }] });
+        } });
+        const terminal = attach(address, producerTask.id, owner);
+        const screen = new Terminal({ cols: 120, rows: 40, scrollback: 0, allowProposedApi: true });
+        const write = (data: string) => terminal.ws.send(JSON.stringify({ type: "input", data }));
+        terminal.ws.on("message", raw => {
+          const packet = JSON.parse(raw.toString());
+          if (packet.type === "data") screen.write(packet.data);
+        });
+        screen.onData(data => { if (terminal.ws.readyState === WebSocket.OPEN) write(data); });
+        const visible = () => {
+          const buffer = screen.buffer.active;
+          return Array.from({ length: screen.rows }, (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString(true)).join("\n");
+        };
+        try {
+          await until("signed-in native owned producer WebTTY readiness", () => terminal.control("ready"));
+          const exactContainer = containerId(producerTask.id);
+          engines.push(exactContainer);
+          const ready = await until("stock producer trust prompt or composer", () => {
+            const view = visible();
+            return view.includes("Trust this folder?") ? "trust" : view.includes("Ask Codex to do anything") ? "composer" : undefined;
+          });
+          if (ready === "trust") {
+            write("1");
+            write("\r");
+            await until("stock producer composer after trust", () => !visible().includes("Trust this folder?") &&
+              visible().includes("Ask Codex to do anything") || undefined);
+          }
+          write(input.prompt);
+          await until("stock producer rendered the complete draft", () => visible().includes(input.prompt) || undefined);
+          await delay(125);
+          write("\r");
+          await until("real stock producer answer in signed-in WebTTY", () => visible().includes(input.answer) || undefined);
+          const receipt = await until("one receipt for the live TUI turn", async () => {
+            const lines = await readFile(join(control, "produced.jsonl"), "utf8").catch(() => "");
+            if (!lines.endsWith("\n")) return;
+            const [entry, ...extra] = lines.trim().split("\n").map(line => JSON.parse(line));
+            assert.deepEqual(extra, []);
+            assert.deepEqual(Object.keys(entry).sort(), ["items", "threadId", "turnId", "type"]);
+            assert.equal(entry.type, "codexCompletedTurn");
+            assert.match(entry.threadId, /^[a-f0-9-]{36}$/);
+            assert.match(entry.turnId, /^[a-f0-9-]{36}$/);
+            assert.deepEqual(entry.items.map((item: { type: string }) => item.type).sort(), ["agentMessage", "userMessage"]);
+            assert(entry.items.every((item: object) => Object.keys(item).sort().join(",") === "id,type"));
+            return entry as ProducerReceipt;
+          });
+          receipts.push(receipt);
+          assert.equal(containerId(producerTask.id), exactContainer);
+          assert.equal((await store.getSession(producerTask.id))?.createdAt, opening.createdAt);
+          assert.equal((await attach(address, producerTask.id, other).closed)[0], 4403);
+          write("/exit");
+          await until("stock producer rendered the exit command", () => visible().includes("/exit") || undefined);
+          await delay(125);
+          write("\r");
+          const stopped = await until("exact stock terminal and native app-server shutdown", async () => {
+            const raw = await readFile(join(control, "produced.jsonl"), "utf8");
+            if (!raw.endsWith("\n")) return;
+            return raw.trim().split("\n").map(line => JSON.parse(line))
+              .find(entry => entry.type === "codexPeerStopped");
+          });
+          assert.deepEqual(stopped, { type: "codexPeerStopped", terminalExitCode: 0 });
+          await sessions.close(producerTask.id);
+          await terminal.closed;
+          assert.equal(hasContainer(exactContainer), false);
+          assert.equal(producerWire.turnResponses[index], 1);
+        } finally {
+          screen.dispose();
+        }
+      } finally {
+        Object.assign(runner, { startInteractive });
+        await relay.close();
+      }
+    }
+    assert.equal(receipts[0]?.threadId, receipts[1]?.threadId);
+    assert.notEqual(receipts[0]?.turnId, receipts[1]?.turnId);
+    assert.notEqual(engines[0], engines[1]);
+    assert(receipts[0]!.items.every(item => !receipts[1]!.items.some(next => item.id === next.id)));
+    console.log("Signed-in Docker stock resume-last produced only live turn IDs and stopped both native app-servers after fresh and resumed openings");
+  } finally {
+    await sessions.close(producerTask.id);
+    await producerWire.close();
+    execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), codexHome], { stdio: "ignore", timeout: 5_000 });
   }
 } catch (error) {
   console.error("Docker WebTTY fixture failed", error);
