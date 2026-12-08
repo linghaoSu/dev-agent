@@ -3,6 +3,7 @@ import type { DisposableCredentialReservation } from "@ci-agent/runner/src/agent
 import { removeDisposableDockerCredentialContainer } from "@ci-agent/runner/src/docker-runner.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../review-question/public-task.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
+import { closeAbandonedDockerSessions } from "./session-owner-lease.ts";
 
 interface DockerCredentialResource {
   credentialId: string;
@@ -23,6 +24,7 @@ type DockerProbeClaim = DockerCredentialResource & { expiresAt: number };
 export type DockerCredentialReservation = (DockerWriterClaim | DockerProbeClaim) & { token: string };
 
 const backend = "docker";
+const SESSION_OWNER_LEASE_MS = 45_000;
 
 export function createDockerDisposableCredentialOwner(db: PrismaClient) {
   return async (claim: DockerCredentialClaim): Promise<DisposableCredentialReservation> => {
@@ -50,11 +52,23 @@ export function createDockerSessionCredentialOwner(db: PrismaClient) {
         AND s."expiresAt" > clock_timestamp() AND r.key = ${identity.key}
         AND r.backend = ${identity.backend} AND r."attemptId" = ${identity.attemptId}
         AND r.token = ${identity.token} AND r."executionJson" = ${JSON.stringify({ ...queuedExecution(claim), ...container })}::jsonb
+        AND (r."dockerSessionOwnerLeaseUntil" IS NULL OR r."dockerSessionOwnerLeaseUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         AND c."ownerGitlabUserId" = ${gitlabUserId} AND c.agent = 'codex' AND c.method = 'oauth'
         AND c."disabledReason" IS NULL
     `;
     return {
       ...disposable,
+      async renewBoundSession(container) {
+        return db.$transaction(async tx => {
+          if (!await lockDockerCredentialWriter(tx, claim)) return false;
+          return (await tx.$executeRaw`
+            UPDATE "AxCredentialReservation" saved SET "dockerSessionOwnerLeaseUntil" =
+              (clock_timestamp() AT TIME ZONE 'UTC') + ${SESSION_OWNER_LEASE_MS} * INTERVAL '1 millisecond'
+            WHERE saved.key = ${identity.key} AND saved.token = ${identity.token}
+              AND saved."dockerSessionOwnerLeaseUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+              AND EXISTS (SELECT 1 ${boundSession(container)})`) === 1;
+        });
+      },
       async ownsBoundSession(container) {
         const [row] = await db.$queryRaw<Array<{ owned: boolean }>>`SELECT EXISTS (SELECT 1 ${boundSession(container)}) AS owned`;
         return row?.owned === true;
@@ -109,7 +123,7 @@ export function createDockerCredentialProbeOwner(db: PrismaClient) {
 
 function disposableReservation(db: PrismaClient, reservation: DockerCredentialReservation): DisposableCredentialReservation {
   return {
-    bind: container => bindDockerCredentialContainer(db, reservation, container),
+    bind: (container, leaseOwner) => bindDockerCredentialContainer(db, reservation, container, leaseOwner),
     releaseUnbound: () => releaseUnboundDockerCredential(db, reservation),
     retire: (container, removeAndConfirm) => retireDockerCredentialContainer(db, reservation, container, removeAndConfirm),
   };
@@ -135,15 +149,17 @@ export async function reserveDockerCredential(db: PrismaClient, claim: DockerWri
 
 /** A Docker create is inert. Only a successful bind may authorize start by ID. */
 export async function bindDockerCredentialContainer(db: PrismaClient, claim: DockerCredentialReservation,
-  container: DockerContainerIdentity): Promise<boolean> {
+  container: DockerContainerIdentity, leaseOwner?: boolean): Promise<boolean> {
   return db.$transaction(async tx => {
     const eligible = "expiresAt" in claim
       ? await databaseTimeMs(tx) < claim.expiresAt
       : await lockDockerCredentialWriter(tx, claim);
     if (!eligible) return false;
+    const lease = leaseOwner && "sessionId" in claim && claim.gitlabUserId !== undefined
+      ? new Date(await databaseTimeMs(tx) + SESSION_OWNER_LEASE_MS) : undefined;
     const saved = await tx.axCredentialReservation.updateMany({
       where: { ...reservationIdentity(claim), executionJson: { equals: queuedExecution(claim) } },
-      data: { executionJson: { ...queuedExecution(claim), ...container } },
+      data: { executionJson: { ...queuedExecution(claim), ...container }, ...(lease ? { dockerSessionOwnerLeaseUntil: lease } : {}) },
     });
     return saved.count === 1;
   });
@@ -171,6 +187,7 @@ export async function retireDockerCredentialContainer(db: PrismaClient, claim: D
 
 /** A bound container may still be writing after its owner expires. */
 export async function reconcileDockerCredentialReservations(db: PrismaClient): Promise<void> {
+  await closeAbandonedDockerSessions(db);
   const abandoned = await db.$queryRaw<Array<{ key: string; token: string; executionJson: Prisma.JsonValue }>>`
     SELECT r.key, r.token, r."executionJson"
     FROM "AxCredentialReservation" r

@@ -193,9 +193,10 @@ export interface DisposableDockerIdentity {
 }
 
 export interface DisposableCredentialReservation {
-  bind(container: DisposableDockerIdentity): Promise<boolean>;
+  bind(container: DisposableDockerIdentity, leaseOwner?: boolean): Promise<boolean>;
   /** Present for a signed-in terminal, which must still own the exact bound container. */
   ownsBoundSession?(container: DisposableDockerIdentity): Promise<boolean>;
+  renewBoundSession?(container: DisposableDockerIdentity): Promise<boolean>;
   confirmBoundSessionTurn?(container: DisposableDockerIdentity, approval: OwnedDockerTurnConfirmation): Promise<boolean>;
   releaseUnbound(): Promise<boolean>;
   retire(container: DisposableDockerIdentity, removeAndConfirm: (engineId: string, containerId: string) => Promise<boolean>): Promise<boolean>;

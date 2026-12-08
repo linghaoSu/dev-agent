@@ -4,6 +4,7 @@ import { isAxMergeRequestAsk } from "./runner-route.ts";
 import { REPORT_FAILURE_STATUSES } from "./worker-support/report-status.ts";
 import { bindDockerLiveTurnNote, type DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
+import { hasLiveDockerSessionOwner } from "./runtime/docker/session-owner-lease.ts";
 import {
   Prisma,
   type AgentCredential as PrismaAgentCredentialModel,
@@ -3656,6 +3657,8 @@ export class PrismaTaskStore implements TaskStore {
     for (const row of rows) {
       let expiredAuditAttempted = false;
       try {
+        // The common live-owner path need not lock a Task that its terminal is using.
+        if (row.expiresAt.getTime() > nowMs && await hasLiveDockerSessionOwner(this.prisma, row)) continue;
         const changed = await this.prisma.$transaction(async tx => {
           // Match AX claim's lock order and recheck a runtime created after the snapshot.
           await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${row.taskId} FOR UPDATE`);
@@ -3663,6 +3666,7 @@ export class PrismaTaskStore implements TaskStore {
           const current = await tx.agentSession.findUnique({ where: { taskId: row.taskId }, include: { axRuntime: true } });
           if (!current || current.id !== row.id || current.createdAt.getTime() !== row.createdAt.getTime()
               || current.status !== "OPEN" || current.axRuntime) return false;
+          if (current.expiresAt.getTime() > nowMs && await hasLiveDockerSessionOwner(tx, current)) return false;
           if ((await tx.agentSession.updateMany({ where: { id: row.id, status: "OPEN" }, data: { status: "CLOSED" } })).count !== 1) return false;
           if (current.expiresAt.getTime() <= nowMs) {
             expiredAuditAttempted = true;
