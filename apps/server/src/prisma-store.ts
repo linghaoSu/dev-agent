@@ -120,6 +120,7 @@ import {
   makeTaskDedupeKey,
   GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX,
   gitLabJoinedReviewNoteMessage,
+  gitLabReviewNoteSource,
   verifiedGitLabReviewNoteId,
   MERGE_REQUEST_SESSION_SOURCE_TRIGGERS,
   isAxBusinessTaskSessionAllowed,
@@ -1038,6 +1039,40 @@ export class PrismaTaskStore implements TaskStore {
         return this.findOrCreateTask(tx, input, dedupeKey);
       }, { isolationLevel: "Serializable" }),
     );
+  }
+
+  async findGitLabReviewNoteTask(input: CreateTaskInput): Promise<Task | undefined> {
+    const noteId = verifiedGitLabReviewNoteId(input);
+    if (noteId === undefined) return;
+    return this.lookupGitLabReviewNote(this.prisma, input, noteId);
+  }
+
+  private async lookupGitLabReviewNote(db: Pick<PrismaTaskStoreTransactionClient, "task">, input: CreateTaskInput,
+    noteId: number): Promise<Task | undefined> {
+    // Old webhook rows retain the actor and body before a note is verified. Console reruns may copy that payload.
+    const source = gitLabReviewNoteSource(input.payload);
+    const legacyMatch: Prisma.TaskWhereInput[] = source ? [{ rerunReason: null, AND: [
+      { payloadJson: { path: ["user", "id"], equals: source.userId } },
+      { payloadJson: { path: ["user", "username"], equals: source.username } },
+      { payloadJson: { path: ["object_attributes", "note"], equals: source.body } },
+    ] }] : [];
+    const row = await db.task.findFirst({
+      where: {
+        projectId: input.project.id, mergeRequestIid: input.mergeRequest!.iid, trigger: "SLASH_REVIEW",
+        commandJson: { path: ["kind"], equals: "review" },
+        OR: [
+          { logs: { some: { stream: "gitlab", message: gitLabJoinedReviewNoteMessage(noteId) } } },
+          { AND: [
+            { OR: [{ rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON }, ...legacyMatch] },
+            { OR: ["id", "note_id"].flatMap(field => [noteId, String(noteId)].map(value => ({
+              payloadJson: { path: ["object_attributes", field], equals: value },
+            }))) },
+          ] },
+        ],
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+    return row ? taskFromRow(row) : undefined;
   }
 
   async reserveMergeRequestReviewTask(input: CreateTaskInput): Promise<ReserveMergeRequestReviewTaskResult> {
@@ -5462,24 +5497,8 @@ export class PrismaTaskStore implements TaskStore {
     }
     const reviewNoteId = verifiedGitLabReviewNoteId(input);
     if (reviewNoteId !== undefined) {
-      // Old and new webhook reviews retain the original note. Console reruns may copy its payload.
-      const replay = await tx.task.findFirst({
-        where: {
-          projectId: input.project.id, mergeRequestIid: input.mergeRequest!.iid, trigger: "SLASH_REVIEW",
-          commandJson: { path: ["kind"], equals: "review" },
-          OR: [
-            { logs: { some: { stream: "gitlab", message: gitLabJoinedReviewNoteMessage(reviewNoteId) } } },
-            { AND: [
-              { OR: [{ rerunReason: null }, { rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON }] },
-              { OR: ["id", "note_id"].flatMap(field => [reviewNoteId, String(reviewNoteId)].map(value => ({
-                payloadJson: { path: ["object_attributes", field], equals: value },
-              }))) },
-            ] },
-          ],
-        },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-      });
-      if (replay) return { task: taskFromRow(replay), created: false };
+      const replay = await this.lookupGitLabReviewNote(tx, input, reviewNoteId);
+      if (replay) return { task: replay, created: false };
     }
     const publicQuestion = isAxPublicMrQuestionNoteInput(input);
     if (publicQuestion || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {

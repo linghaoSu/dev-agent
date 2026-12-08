@@ -4,7 +4,7 @@ import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
 import { TaskExecutionUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
-import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, GITLAB_REVIEW_NOTE_RERUN_REASON, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
@@ -5688,6 +5688,11 @@ export class Worker {
     );
     await this.store.addLog(task.id, "system", "Preparing merge request workspace");
     const preparedWorkspace = await this.prepareMergeRequestWorkspace(task);
+    if (task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON && task.headSha && task.headSha !== preparedWorkspace.headSha) {
+      const reason = "Merge request head changed after the GitLab review note was verified";
+      await this.cancelRunningTask(task.id, reason, runOwner);
+      throw new Error(reason);
+    }
     const headSha = task.headSha ?? preparedWorkspace.headSha;
     const containerName = task.containerId ?? mergeRequestContainerName(task);
     await this.ensureMergeRequestTaskRunnable(

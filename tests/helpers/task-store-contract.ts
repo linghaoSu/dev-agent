@@ -140,7 +140,7 @@ export function defineTaskStoreContract({
       await withStore(createStore, async store => {
         const note = (id: number, patch: Partial<CreateTaskInput> = {}) => createReviewInput({
           trigger: "SLASH_REVIEW", command: { kind: "review", scope: "diff" },
-          payload: { object_kind: "note", object_attributes: { id, note: "/review" } },
+          payload: { object_kind: "note", user: { id: 17, username: "fixture-reviewer" }, object_attributes: { id, note: "/review" } },
           rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON, headSha: undefined, ...patch,
         });
         const prior = await store.createTask(note(70, { rerunReason: undefined }));

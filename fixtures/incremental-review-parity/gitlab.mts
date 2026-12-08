@@ -63,7 +63,9 @@ export async function startIncrementalGitLab(input: {
   const mrPath = `${api}/merge_requests/${iid}`;
   const mrId = 1000 + iid;
   const project = { id: projectId, path_with_namespace: slug, default_branch: "main" };
-  const sourceNote = { id: 71, body: "/review", author: driver, system: false, internal: false, confidential: false };
+  const sourceNote = { id: 71, body: "/review", author: driver, system: false, internal: false, confidential: false,
+    created_at: new Date().toISOString() };
+  let nextReviewNoteId = sourceNote.id + 1;
   const notes = new Map([[sourceNote.id, sourceNote]]);
   const updates = new Map<number, Set<string>>();
   const completedNotes: string[] = [];
@@ -83,12 +85,12 @@ export async function startIncrementalGitLab(input: {
     const head = await current();
     return { id: mrId, iid, project_id: projectId, source_project_id: projectId, target_project_id: projectId,
       title: "Synthetic incremental review", state, source_branch: history.branch, target_branch: "main",
-      web_url: `${origin}/${slug}/-/merge_requests/${iid}`, sha: head, diff_refs: await refs(head), reviewers: [reviewer] };
+      web_url: `${origin}/${slug}/-/merge_requests/${iid}`, sha: head, last_commit: { id: head }, diff_refs: await refs(head), reviewers: [reviewer] };
   };
   const version = async (head: string, id: number) => {
     const currentRefs = await refs(head);
     return { id, merge_request_id: mrId, state: "collected", head_commit_sha: head,
-      base_commit_sha: currentRefs.base_sha, start_commit_sha: currentRefs.start_sha };
+      base_commit_sha: currentRefs.base_sha, start_commit_sha: currentRefs.start_sha, created_at: new Date(id * 1000).toISOString() };
   };
   const diffs = async (head: string) => {
     const { base_sha } = await refs(head);
@@ -150,7 +152,8 @@ export async function startIncrementalGitLab(input: {
         }
       }
       if (request.method === "POST" && route === mrPath + "/notes") {
-        const note = { id: 1000 + notes.size, body: await readNoteBody(request), author: reviewer, system: false, internal: false, confidential: false };
+        const note = { id: 1000 + notes.size, body: await readNoteBody(request), author: reviewer, system: false, internal: false,
+          confidential: false, created_at: new Date().toISOString() };
         notes.set(note.id, note);
         recordCompletedNote(note.body);
         return send(reply, 201, note);
@@ -179,12 +182,12 @@ export async function startIncrementalGitLab(input: {
   const client = new GitLabClient({ baseUrl: origin, token: botToken });
   const reviewNote = async (note: typeof sourceNote) => ({ object_kind: "note", event_type: "note", project, user: driver,
     merge_request: await mr(), object_attributes: { ...note, action: "create", note: note.body, noteable_type: "MergeRequest",
-      noteable_id: mrId, noteable_iid: iid, created_at: new Date().toISOString() } });
+      noteable_id: mrId, noteable_iid: iid } });
   return {
     origin, client, project, driver, reviewer, botToken,
     firstReviewNote: await reviewNote(sourceNote),
     async newReviewNote() {
-      const note = { ...sourceNote, id: 72 };
+      const note = { ...sourceNote, id: nextReviewNoteId++, created_at: new Date().toISOString() };
       assert(!notes.has(note.id));
       notes.set(note.id, note);
       return reviewNote(note);

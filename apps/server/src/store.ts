@@ -2539,6 +2539,7 @@ export interface TaskQueueStore {
   appliedMigrations?(): Promise<{ count: number; latest: string } | undefined>;
   createTask(input: CreateTaskInput): Promise<Task>;
   tryCreateTask(input: CreateTaskInput): Promise<CreateTaskResult>;
+  findGitLabReviewNoteTask(input: CreateTaskInput): Promise<Task | undefined>;
   reserveMergeRequestReviewTask(input: CreateTaskInput): Promise<ReserveMergeRequestReviewTaskResult>;
   finalizeMergeRequestReviewTask(input: FinalizeMergeRequestReviewTaskInput): Promise<FinalizeMergeRequestReviewTaskResult>;
   cancelMergeRequestReviewTask(input: CancelMergeRequestReviewTaskInput): Promise<CancelMergeRequestReviewTaskResult>;
@@ -2792,6 +2793,21 @@ export class InMemoryStore implements TaskStore {
     return this.tryCreateTaskUnlocked(input);
   }
 
+  async findGitLabReviewNoteTask(input: CreateTaskInput): Promise<Task | undefined> {
+    const noteId = verifiedGitLabReviewNoteId(input);
+    if (noteId !== undefined) return this.lookupGitLabReviewNote(input, noteId);
+  }
+
+  private lookupGitLabReviewNote(input: CreateTaskInput, noteId: number): Task | undefined {
+    const source = gitLabReviewNoteSource(input.payload);
+    return Array.from(this.tasks.values()).find(task =>
+      task.trigger === "SLASH_REVIEW" && task.command?.kind === "review" && task.project.id === input.project.id &&
+      task.mergeRequest?.iid === input.mergeRequest?.iid &&
+      ((gitLabWebhookNoteId(task.payload) === noteId && (task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON ||
+        (!task.rerunReason && source !== undefined && isDeepStrictEqual(gitLabReviewNoteSource(task.payload), source)))) ||
+        this.logs.get(task.id)?.some(log => log.stream === "gitlab" && log.message === gitLabJoinedReviewNoteMessage(noteId))));
+  }
+
   private tryCreateTaskUnlocked(input: CreateTaskInput): CreateTaskResult {
     const dedupeKey = makeTaskDedupeKey(input);
     const reviewNoteId = verifiedGitLabReviewNoteId(input);
@@ -2812,11 +2828,7 @@ export class InMemoryStore implements TaskStore {
       return { task: record, created: true };
     }
     if (reviewNoteId !== undefined) {
-      const replay = Array.from(this.tasks.values()).find((task) =>
-        task.trigger === "SLASH_REVIEW" && task.command?.kind === "review" && task.project.id === input.project.id &&
-        task.mergeRequest?.iid === input.mergeRequest?.iid &&
-        (((!task.rerunReason || task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON) && gitLabWebhookNoteId(task.payload) === reviewNoteId) ||
-          this.logs.get(task.id)?.some(log => log.stream === "gitlab" && log.message === gitLabJoinedReviewNoteMessage(reviewNoteId))));
+      const replay = this.lookupGitLabReviewNote(input, reviewNoteId);
       if (replay) return { task: replay, created: false };
     }
     if (isAxPublicMrQuestionNoteInput(input) || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
@@ -6547,6 +6559,14 @@ export function verifiedGitLabReviewNoteId(input: CreateTaskInput): number | und
       input.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON) return gitLabWebhookNoteId(input.payload);
 }
 
+export function gitLabReviewNoteSource(payload: unknown): { userId: number; username: string; body: string } | undefined {
+  const webhook = payload as GitLabWebhookPayload | undefined;
+  const userId = webhook?.user?.id;
+  const username = webhook?.user?.username;
+  const body = webhook?.object_attributes?.note;
+  if (typeof userId === "number" && typeof username === "string" && typeof body === "string") return { userId, username, body };
+}
+
 /** Coalesced notes inherit the active task's lifetime, including after log compaction. */
 export const GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX = "Joined GitLab review note #";
 
@@ -6555,6 +6575,7 @@ export function gitLabJoinedReviewNoteMessage(noteId: number): string {
 }
 
 function dedupeHeadKey(input: CreateTaskInput): string {
+  if (verifiedGitLabReviewNoteId(input) !== undefined) return "no-head";
   if (input.trigger === "MR_REVIEW_FOLLOWUP" && input.dedupeSuffix) {
     return "followup-any-head";
   }

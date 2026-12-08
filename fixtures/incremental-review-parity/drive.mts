@@ -35,6 +35,7 @@ interface IncrementalFixtureInput {
   runtime: PreparedRuntime;
   index?: Pick<IndexInputs, "checkout" | "exec">;
   assertFirstRun?: (task: Task, recoveredExecution?: NonNullable<Task["runnerExecution"]>["execution"]) => Promise<void>;
+  suspendCompletedReview?: (task: Task) => Promise<void>;
   history: ReviewUpdate["history"];
   scenario: ReviewUpdate["scenario"];
   assertObservedRun: ReviewUpdate["assertObservedRun"];
@@ -86,13 +87,14 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
     statusReporter: reporter, modulePorts: ports });
   app.log.level = "silent";
-  const submitWebhook: ReviewUpdate["submitWebhook"] = payload => app.inject({ method: "POST", url: "/gitlab/webhook",
+  const submitTo = (server: typeof app, secret?: string): ReviewUpdate["submitWebhook"] => payload => server.inject({ method: "POST", url: "/gitlab/webhook",
     headers: {
       "content-type": "application/json",
-      ...(config.webhookSecret ? { "x-gitlab-token": config.webhookSecret } : {}),
+      ...(secret ? { "x-gitlab-token": secret } : {}),
     },
     payload: JSON.stringify(payload),
   });
+  const submitWebhook = submitTo(app, config.webhookSecret);
   let firstReviewId: string | undefined;
   let lostStart: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
   let handedOff = false;
@@ -295,42 +297,88 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     if (input.scenario === "missing-head") {
       assert(reviewed.mergeRequest?.iid);
       assert.equal((await store.getMergeRequestLifecycle(project.id, reviewed.mergeRequest.iid))?.lastReviewedSha, reviewed.headSha);
-      const note = await gitlabFixture.newReviewNote();
-      const response = await submitWebhook(note);
-      assert.equal(response.statusCode, 200);
-      const manual = response.json() as { status?: string; taskId?: string };
-      assert(manual.status === "queued" && manual.taskId && manual.taskId !== previousReview.id && manual.taskId !== reviewed.id);
-      console.log(`Authorized GitLab review note queued for the exact already reviewed ${runtime.kind} head`);
-      let completedReview: Task;
-      for (;;) {
-        signal.throwIfAborted();
-        const task = await store.getTask(manual.taskId);
-        if (task?.status === "CANCELLED" && task.errorMessage === "Head SHA already reviewed") {
-          assert.fail("Distinct authorized GitLab /review was cancelled: Head SHA already reviewed");
+      const viewTaskId = (await store.getReviewView(toId))?.viewTaskId;
+      const viewTask = viewTaskId ? await store.getTask(viewTaskId) : undefined;
+      if (viewTask?.runnerExecution?.phase === "exited") await input.suspendCompletedReview?.(viewTask);
+      await input.suspendCompletedReview?.(reviewed);
+      const verifyReview = async (submit: ReviewUpdate["submitWebhook"], note: Awaited<ReturnType<typeof gitlabFixture.newReviewNote>>,
+        ingress: "signed" | "unsigned") => {
+        const response = await submit(note);
+        assert.equal(response.statusCode, 200);
+        const manual = response.json() as { status?: string; taskId?: string };
+        assert(manual.status === "queued" && manual.taskId && manual.taskId !== previousReview.id && manual.taskId !== reviewed.id);
+        let completedReview: Task;
+        let progress: string | undefined;
+        for (;;) {
+          signal.throwIfAborted();
+          const task = await store.getTask(manual.taskId);
+          if (task?.status === "CANCELLED" && task.errorMessage === "Head SHA already reviewed") {
+            assert.fail(`Distinct authorized ${ingress} GitLab /review was cancelled: Head SHA already reviewed`);
+          }
+          assertReviewCanFinish(task, "updated-review");
+          const phase = `${task.status}/${task.workerPhase ?? "idle"}/${task.runnerExecution?.phase ?? "no checkpoint"}/${task.reportStatus ?? "no report"}`;
+          if (phase !== progress) {
+            progress = phase;
+            console.log(`${runtime.kind} ${ingress} same-head review ${phase}`);
+          }
+          if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
+            assert.equal(task.trigger, "SLASH_REVIEW");
+            assert.equal(task.headSha, reviewed.headSha);
+            if (runtime.kind === "ax") assert(task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
+            else assert.equal(task.containerId, reviewed.containerId);
+            completedReview = task;
+            break;
+          }
+          await delay(250, undefined, { signal });
         }
-        assertReviewCanFinish(task, "updated-review");
-        if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
-          assert.equal(task.trigger, "SLASH_REVIEW");
-          assert.equal(task.headSha, reviewed.headSha);
-          if (runtime.kind === "ax") assert(task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
-          else assert.equal(task.containerId, reviewed.containerId);
-          await gitlabFixture.assertReportedTask(task);
-          completedReview = task;
-          break;
-        }
-        await delay(250, undefined, { signal });
+        const replay = await submit(note);
+        assert.equal(replay.statusCode, 200);
+        assert.deepEqual(replay.json(), { status: "completed", taskId: manual.taskId, deduped: true });
+        await gitlabFixture.assertReportedTask(completedReview);
+        assert.equal(gitlabFixture.countCompletedReports(manual.taskId), 1);
+        await input.suspendCompletedReview?.(completedReview);
+        console.log(`Ordinary ${runtime.kind} GitLab review completed on the same head and reused its ${ingress} note replay`);
+      };
+      await verifyReview(submitWebhook, await gitlabFixture.newReviewNote(), "signed");
+      const unsigned = await createEnforceServerApp({ config: { ...consoleConfig, webhookSecret: undefined }, store,
+        runner: runtime.runner, queue, gitlabClient: gitlab, userAuth, statusReporter: reporter, modulePorts: ports });
+      unsigned.log.level = "silent";
+      try {
+        const submit = submitTo(unsigned);
+        const note = await gitlabFixture.newReviewNote();
+        const assertLegacyCancellation = async (event: typeof note) => {
+          const response = await submit(event);
+          assert.equal(response.statusCode, 200);
+          const id = (response.json() as { taskId?: string }).taskId;
+          assert(id);
+          for (;;) {
+            signal.throwIfAborted();
+            const task = await store.getTask(id);
+            if (task?.status === "CANCELLED") {
+              assert.equal(task.errorMessage, "Head SHA already reviewed");
+              return;
+            }
+            assert(task?.status === "PENDING" || task?.status === "RUNNING");
+            await delay(250, undefined, { signal });
+          }
+        };
+        await assertLegacyCancellation({ ...note, object_attributes: { ...note.object_attributes, note: "/review different focus" } });
+        await assertLegacyCancellation({ ...note, user: { ...note.user, username: "another-fixture-user" } });
+        const prior = await submit(firstReviewNote);
+        assert.equal(prior.statusCode, 200);
+        assert.deepEqual(prior.json(), { status: "completed", taskId: previousReview.id, deduped: true });
+        const priorHead = await gitlabFixture.newReviewNote();
+        await assertLegacyCancellation({ ...priorHead, merge_request: { ...priorHead.merge_request, last_commit: { id: input.history.h1 } } });
+        await verifyReview(submit, note, "unsigned");
+      } finally {
+        await unsigned.close();
       }
-      const replay = await submitWebhook(note);
-      assert.equal(replay.statusCode, 200);
-      assert.deepEqual(replay.json(), { status: "completed", taskId: manual.taskId, deduped: true });
-      await gitlabFixture.assertReportedTask(completedReview);
       const automatic = await submitWebhook(await gitlabFixture.sameHeadReviewerAssignment());
       assert.equal(automatic.statusCode, 200);
       const autoResult = automatic.json() as { status?: string; reason?: string };
       assert.equal(autoResult.status, "ignored");
       assert.equal(autoResult.reason, "head_sha_already_reviewed");
-      assert.equal(gitlabFixture.countCompletedReports(manual.taskId), 1);
-      console.log(`Ordinary ${runtime.kind} GitLab review completed on the same head, note replay reused it, and automatic review stayed suppressed`);
+      console.log(`Ordinary ${runtime.kind} automatic review stayed suppressed on the already reviewed head`);
     }
     await closeReview(reviewed);
     return reviewed;
