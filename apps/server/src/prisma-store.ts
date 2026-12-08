@@ -1549,8 +1549,14 @@ export class PrismaTaskStore implements TaskStore {
   async setTaskPayloadKeyIfStatus(input: SetTaskPayloadKeyIfStatusInput): Promise<Task | undefined> {
     return this.withSerializableRetry(() =>
       this.prisma.$transaction(async (tx) => {
+        const owner = input.liveRunOwner ?? input.runOwner;
+        let now: Date | undefined;
+        if (input.liveRunOwner !== undefined) {
+          await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${input.id} FOR UPDATE`);
+          now = await databaseClock(tx);
+        }
         const row = await tx.task.findFirst({ where: { id: input.id, status: input.status,
-          ...(input.runOwner !== undefined ? { runOwner: input.runOwner } : {}) } });
+          ...(owner !== undefined ? { runOwner: owner } : {}), ...(now ? { runClaimUntil: { gt: now } } : {}) } });
         if (!row) {
           return undefined;
         }

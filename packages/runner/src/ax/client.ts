@@ -13,6 +13,26 @@ export interface AxTaskRef {
   atespace: string;
 }
 
+export type AxTaskIncarnation = { id: string; created: { seconds: string; nanos: number } };
+
+export function isAxTaskIncarnation(value: AxTaskIncarnation | undefined): value is AxTaskIncarnation {
+  return typeof value?.id === "string" && value.id.length > 0 && value.id.length <= 128 &&
+    typeof value.created?.seconds === "string" && /^[1-9][0-9]{0,11}$/.test(value.created.seconds) &&
+    Number.isInteger(value.created.nanos) && value.created.nanos >= 0 && value.created.nanos < 1_000_000_000;
+}
+
+export function readAxTaskIncarnation(task?: AxTask): AxTaskIncarnation | undefined {
+  const id = task?.status?.id;
+  const created = task?.metadata.creationTimestamp;
+  if (!id || typeof created?.seconds !== "string" || typeof created.nanos !== "number") return;
+  const incarnation = { id, created: { seconds: created.seconds, nanos: created.nanos } };
+  return isAxTaskIncarnation(incarnation) ? incarnation : undefined;
+}
+
+export class AxTaskIncarnationChangedError extends Error {
+  constructor() { super("AX sandbox incarnation is missing or changed"); }
+}
+
 export interface AxBackendStopIdentity {
   operationId: string;
   actorUid: string;
@@ -251,7 +271,13 @@ export class AxClient {
   }
 
   /** Recover an uncertain create by querying the same name, never by renaming. */
-  async ensureTask(task: AxTask, options?: { onInitialLookupError?(): void; pinnedActorUid?: string }): Promise<AxTask> {
+  async ensureTask(task: AxTask, options?: {
+    onInitialLookupError?(): void;
+    /** Observes only a direct CreateTask acknowledgement, before using the Task. */
+    onCreated?(created: AxTask): void;
+    pinnedActorUid?: string;
+    expectedIncarnation?: AxTaskIncarnation;
+  }): Promise<AxTask> {
     validateAxTaskRef(task.metadata);
     validateAxWorkerOptIn(task.spec.workerOptIn);
     const { pinnedActorTemplateName, pinnedActorTemplateUid } = task.spec;
@@ -269,6 +295,9 @@ export class AxClient {
     if (options?.pinnedActorUid && (!existing || existing.status?.pinnedActorUid !== options.pinnedActorUid)) {
       throw new Error("AX saved pinned Actor is unavailable");
     }
+    if (options?.expectedIncarnation && !isDeepStrictEqual(readAxTaskIncarnation(existing), options.expectedIncarnation)) {
+      throw new AxTaskIncarnationChangedError();
+    }
     if (existing) return assertSameTask(existing, task);
     try {
       const created = assertSameTask(await this.unary<AxTask>("CreateTask", { task }), task);
@@ -281,8 +310,10 @@ export class AxClient {
         if (pinnedActorTemplateUid && persisted.status?.pinnedActorUid !== created.status?.pinnedActorUid) {
           throw new Error("AX pinned Actor changed after task creation");
         }
+        options?.onCreated?.(created);
         return persisted;
       }
+      options?.onCreated?.(created);
       return created;
     } catch (error) {
       if (!hasCode(error, grpc.status.ALREADY_EXISTS, grpc.status.UNAVAILABLE, grpc.status.DEADLINE_EXCEEDED)) {

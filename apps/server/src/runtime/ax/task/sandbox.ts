@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { isNonZeroAxUuid, validateAxTaskRef, validateAxWorkerOptIn, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
+import { AxTaskIncarnationChangedError, isAxTaskIncarnation, isNonZeroAxUuid, readAxTaskIncarnation, validateAxTaskRef, validateAxWorkerOptIn,
+  type AxClient, type AxTask, type AxTaskIncarnation, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
 import type { TaskQueueStore } from "../../../store.ts";
+import { TaskExecutionPendingError } from "../../task-execution-pending.ts";
 import { AxWorkerCapacityWaitError, axRefusal, readAxWorkerCapacityWait } from "./refusal.ts";
 
 type PinnedTemplate = { name: string; uid: string };
 type SandboxBinding = { version: 1; backend: "ax"; name: string; atespace: string; image: string; workerOptIn?: string; command?: string[];
-  resources?: AxTask["spec"]["resources"]; pinnedTemplate?: PinnedTemplate; pinnedActorUid?: string };
+  resources?: AxTask["spec"]["resources"]; pinnedTemplate?: PinnedTemplate; pinnedActorUid?: string; incarnation?: AxTaskIncarnation };
 const sandboxName = (taskId: string) => `ci-agent-${createHash("sha256").update(taskId).digest("hex").slice(0, 40)}`;
 
 /** Read the saved launch, never derive a replacement route for an existing execution. */
@@ -15,6 +17,10 @@ export function taskAxSandboxRef(task: Task): AxTaskRef {
   const binding = readBinding(task);
   if (!binding) throw new Error("AX Task has no saved sandbox launch");
   return { name: binding.name, atespace: binding.atespace };
+}
+
+export function taskAxSandboxIncarnation(task: Task): AxTaskIncarnation | undefined {
+  return readBinding(task)?.incarnation;
 }
 
 /** This condition identifies failed actor allocation before a worker ever ran. */
@@ -60,6 +66,8 @@ export async function ensureTaskAxSandbox(input: {
   workerOptIn?: string;
   /** The controlled caller owns its startup and retirement protocol. */
   controlledLaunch?: true;
+  /** Save the first acknowledged incarnation under the current live Worker claim. */
+  saveIncarnation?: (binding: SandboxBinding) => Promise<boolean>;
 } & ({ pinnedTemplate?: undefined } | { pinnedTemplate: PinnedTemplate;
   client: Pick<AxClient, "resumePinnedTask"> })): Promise<AxTaskRef & { pinnedActorUid?: string }> {
   validateAxTaskRef({ name: sandboxName(input.taskId), atespace: input.atespace });
@@ -79,6 +87,8 @@ export async function ensureTaskAxSandbox(input: {
   const deadline = Date.now() + input.timeoutMs;
   let task = await claimed();
   let binding = readBinding(task);
+  const saveIncarnation = !binding && task.mergeRequest && !task.privateReviewQuestion && task.trigger !== "SESSION_ASK" &&
+    !input.controlledLaunch && !input.pinnedTemplate ? input.saveIncarnation : undefined;
   if (!binding) {
     if (task.runnerExecution || task.containerId) throw new Error("AX refuses to create a replacement for an existing execution or Docker container");
     binding = { version: 1, backend: "ax", name: sandboxName(task.id), atespace: input.atespace, image: input.image,
@@ -111,10 +121,24 @@ export async function ensureTaskAxSandbox(input: {
         pinnedActorTemplateName: binding.pinnedTemplate.name, pinnedActorTemplateUid: binding.pinnedTemplate.uid,
       } : {}) } };
   if (binding.pinnedTemplate && !binding.pinnedActorUid && execution) throw new Error("AX reference sandbox lost its Actor receipt");
-  const sandbox = binding.pinnedActorUid
-    ? await input.client.ensureTask(launch, { pinnedActorUid: binding.pinnedActorUid })
-    : await input.client.ensureTask(launch);
+  let createdIncarnation: AxTaskIncarnation | undefined;
+  let options: Parameters<AxClient["ensureTask"]>[1];
+  if (binding.pinnedActorUid) options = { pinnedActorUid: binding.pinnedActorUid };
+  if (binding.incarnation) options = { expectedIncarnation: binding.incarnation };
+  if (saveIncarnation) options = { onCreated: created => { createdIncarnation = readAxTaskIncarnation(created); } };
+  const sandbox = await (options ? input.client.ensureTask(launch, options) : input.client.ensureTask(launch)).catch((error: unknown) => {
+    if (error instanceof AxTaskIncarnationChangedError) throw incarnationPending();
+    throw error;
+  });
   const afterCreate = await claimed();
+  if (createdIncarnation && saveIncarnation) {
+    if (!isDeepStrictEqual(readAxTaskIncarnation(sandbox), createdIncarnation)) throw incarnationPending();
+    if (!isDeepStrictEqual(readBinding(afterCreate), binding) || afterCreate.runnerExecution || afterCreate.workspacePath || afterCreate.containerId) {
+      throw new Error("AX sandbox launch changed before saving its incarnation");
+    }
+    binding = { ...binding, incarnation: createdIncarnation };
+    if (!await saveIncarnation(binding)) throw new Error("AX sandbox incarnation lost its Task claim");
+  }
   let pinnedActorUid = binding.pinnedActorUid;
   if (input.pinnedTemplate && !pinnedActorUid) {
     pinnedActorUid = sandbox.status?.pinnedActorUid;
@@ -168,6 +192,7 @@ export async function ensureTaskAxSandbox(input: {
   }
   const ready = await input.client.waitForReady(ref, { timeoutMs: remaining(), signal: input.signal });
   if (ready.metadata?.name !== ref.name || ready.metadata?.atespace !== ref.atespace) throw new Error("AX readiness returned another sandbox");
+  if (binding.incarnation && !isDeepStrictEqual(readAxTaskIncarnation(ready), binding.incarnation)) throw incarnationPending();
   if (binding.workerOptIn && (ready.spec.workerOptIn !== binding.workerOptIn || ready.status?.workerOptIn !== binding.workerOptIn)) {
     throw new Error("AX sandbox worker opt-in changed during readiness");
   }
@@ -192,6 +217,11 @@ export async function ensureTaskAxSandbox(input: {
   }
 }
 
+function incarnationPending(): TaskExecutionPendingError {
+  const error = new AxTaskIncarnationChangedError();
+  return new TaskExecutionPendingError(error.message, error, "recovery");
+}
+
 function readBinding(task: Task): SandboxBinding | undefined {
   const value = (task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox;
   if (value === undefined) return undefined;
@@ -203,6 +233,7 @@ function readBinding(task: Task): SandboxBinding | undefined {
   if (binding.pinnedActorUid !== undefined && (!binding.pinnedTemplate || !isNonZeroAxUuid(binding.pinnedActorUid))) {
     throw new Error("Invalid AX saved pinned Actor receipt");
   }
+  if (binding.incarnation !== undefined && !isAxTaskIncarnation(binding.incarnation)) throw new Error("Invalid AX saved sandbox incarnation");
   return binding;
 }
 

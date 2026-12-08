@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AxClient, loadAxServiceDefinition, type AxTask } from "../packages/runner/src/ax/client.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { AxWorkerCapacityWaitError } from "../apps/server/src/runtime/ax/task/refusal.ts";
-import { ensureTaskAxSandbox, taskAxSandboxRef } from "../apps/server/src/runtime/ax/task/sandbox.ts";
+import { ensureTaskAxSandbox, taskAxSandboxIncarnation, taskAxSandboxRef } from "../apps/server/src/runtime/ax/task/sandbox.ts";
+import { ensureAxWorkerSandbox } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 
 describe("AX control protocol over real gRPC", () => {
   let server: grpc.Server;
@@ -175,6 +176,37 @@ describe("AX control protocol over real gRPC", () => {
     expect(created).not.toHaveBeenCalled();
   });
 
+  it("saves an MR sandbox incarnation before resume and refuses a replacement under the same name", async () => {
+    const store = new InMemoryStore();
+    const record = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
+      project: { id: 1, pathWithNamespace: "test/ax" },
+      mergeRequest: { iid: 1, title: "MR", sourceBranch: "feature", targetBranch: "main" }, payload: {} });
+    await store.claimProcessTask({ taskId: record.id, runOwner: "owner", now: new Date().toISOString(),
+      claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
+    const incarnation = { id: "ax-task-id", created: { seconds: "1796000000", nanos: 7 } };
+    created.mockImplementation((request: AxTask) => {
+      request.metadata.creationTimestamp = { ...incarnation.created };
+      request.status = { id: incarnation.id, phase: "Suspended" };
+    });
+    let atResume: ReturnType<typeof store.getTask> | undefined;
+    resumed.mockImplementation(() => { atResume = store.getTask(record.id); });
+    const runtime = { client, atespace: "ci-agent", image: "runner:test", timeoutMs: 1_000 };
+    const input = { taskId: record.id, runOwner: "owner" };
+
+    const ref = await ensureAxWorkerSandbox(runtime, store, input);
+    expect(taskAxSandboxIncarnation((await atResume)!)).toEqual(incarnation);
+    expect(await ensureAxWorkerSandbox(runtime, store, input)).toEqual(ref);
+
+    const remote = tasks.get(ref.name)!;
+    remote.metadata.creationTimestamp = { ...incarnation.created, nanos: 8 };
+    await expect(ensureAxWorkerSandbox(runtime, store, input)).rejects.toMatchObject({ reason: "recovery" });
+    tasks.delete(ref.name);
+    await expect(ensureAxWorkerSandbox(runtime, store, input)).rejects.toMatchObject({ reason: "recovery" });
+    expect(created).toHaveBeenCalledOnce();
+    expect(resumed).toHaveBeenCalledOnce();
+    expect(taskAxSandboxIncarnation((await store.getTask(record.id))!)).toEqual(incarnation);
+  });
+
   it("rejects an older server that echoes the spec without its own acknowledgment", async () => {
     const store = new InMemoryStore();
     const record = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "test/ax" }, payload: {} });
@@ -246,13 +278,15 @@ describe("AX control protocol over real gRPC", () => {
 
   it("records the sandbox before CreateTask and recovers a lost reply through the same real gRPC resource", async () => {
     const store = new InMemoryStore();
-    const record = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "test/ax" }, payload: {} });
+    const record = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "test/ax" },
+      mergeRequest: { iid: 1, title: "MR", sourceBranch: "feature", targetBranch: "main" }, payload: {} });
     await store.claimProcessTask({ taskId: record.id, runOwner: "old", now: new Date().toISOString(),
       claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
     let observed: ReturnType<typeof store.getTask> | undefined;
     created.mockImplementation((request: AxTask) => {
       observed = store.getTask(record.id);
-      request.status = { phase: "Running", conditions: [{ type: "Ready", status: "True" }] };
+      request.metadata.creationTimestamp = { seconds: "1796000000", nanos: 7 };
+      request.status = { id: "ax-task-id", phase: "Running", conditions: [{ type: "Ready", status: "True" }] };
     });
     const input = { store, taskId: record.id, runOwner: "old", atespace: "ci-agent", image: `runner@sha256:${"a".repeat(64)}`, resources: { requests: { cpu: "2", memory: "4Gi" }, limits: { cpu: "4", memory: "8Gi" } }, timeoutMs: 1000 };
     await expect(ensureTaskAxSandbox({ ...input, client: { getTask: client.getTask.bind(client), resumeTask: client.resumeTask.bind(client), waitForReady: client.waitForReady.bind(client), ensureTask: async (request) => {
@@ -267,10 +301,11 @@ describe("AX control protocol over real gRPC", () => {
     expect(created.mock.calls[0]?.[0].spec.env ?? []).toEqual([]);
     await store.updateTask(record.id, { runOwner: "new" });
     const upgraded = { ...input, runOwner: "new", client, image: `runner@sha256:${"b".repeat(64)}` };
-    expect(await ensureTaskAxSandbox(upgraded)).toEqual(ref);
+    expect(await ensureAxWorkerSandbox(upgraded, store, { taskId: record.id, runOwner: "new" })).toEqual(ref);
     expect(created).toHaveBeenCalledOnce();
     expect((await client.getTask(ref))!.spec.image).toBe(input.image);
     expect((await store.getTask(record.id))!.payload).toEqual(saved.payload);
+    expect(taskAxSandboxIncarnation((await store.getTask(record.id))!)).toBeUndefined();
     await expect(ensureTaskAxSandbox({ ...input, runOwner: "new", client, atespace: "another" })).rejects.toThrow("runtime configuration");
     await expect(ensureTaskAxSandbox({ ...input, runOwner: "new", client, resources: undefined })).rejects.toThrow("runtime configuration");
     await expect(ensureTaskAxSandbox({ ...input, runOwner: "new", client, resources: { limits: { memory: "16Gi" } } })).rejects.toThrow("runtime configuration");

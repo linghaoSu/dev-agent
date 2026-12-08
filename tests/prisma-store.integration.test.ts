@@ -1118,6 +1118,14 @@ describePrisma("PrismaTaskStore", () => {
     expect(counted?.payload).toEqual({ webhook: 1, runnerSandbox: { backend: "ax" }, axRecoveryRetention: { count: 1, revision: -1 } });
     // Without runOwner the status CAS alone applies, as before.
     expect(await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", key: "other", value: true })).toBeDefined();
+
+    const receipt = { id: task.id, status: "RUNNING" as const, liveRunOwner: "retaining-run", key: "runnerSandbox" };
+    const incarnation = { id: "ax-task-id", created: { seconds: "1796000000", nanos: 7 } };
+    expect((await store.setTaskPayloadKeyIfStatus({ ...receipt, value: { backend: "ax", incarnation } }))?.payload)
+      .toMatchObject({ webhook: 1, other: true, runnerSandbox: { incarnation } });
+    await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+    expect(await store.setTaskPayloadKeyIfStatus({ ...receipt, value: null })).toBeUndefined();
+    expect((await store.getTask(task.id))?.payload).toMatchObject({ runnerSandbox: { incarnation } });
   });
 
   it("serializes concurrent status note creation claims", async () => {

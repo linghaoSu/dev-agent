@@ -2116,6 +2116,19 @@ describe("Worker optional AX path", () => {
   it("prepares a remote MR, executes with its private paths and reports through the normal flow without Docker calls", async () => {
     const f = await fixture();
     f.ax.resources = { requests: { cpu: "2", memory: "4Gi" }, limits: { cpu: "4", memory: "8Gi" } };
+    const incarnation = { id: "task-fixture-create", created: { seconds: "1796688000", nanos: 123 } };
+    let created: AxTask;
+    vi.mocked(f.ax.client.ensureTask).mockImplementationOnce(async (launch, options) => {
+      created = { ...launch, metadata: { ...launch.metadata, creationTimestamp: incarnation.created },
+        status: { id: incarnation.id, phase: "Suspended" } };
+      options?.onCreated?.(created);
+      return created;
+    });
+    vi.mocked(f.ax.client.resumeTask).mockImplementationOnce(async () => {
+      expect((await f.store.getTask(f.task.id))?.payload).toMatchObject({ runnerSandbox: { incarnation } });
+      return { ...created, status: { id: incarnation.id, phase: "Running" } };
+    });
+    vi.mocked(f.ax.client.waitForReady).mockImplementationOnce(async () => ({ ...created, status: { id: incarnation.id, phase: "Running" } }));
     const workspacePath = "/workspace/.ci-agent-runtime/repositories/mr-1";
     remote.prepare.mockImplementation(async (input) => {
       expect(input.expectedHeadSha).toBe("a".repeat(40));
@@ -2132,8 +2145,9 @@ describe("Worker optional AX path", () => {
     });
     await f.worker.processTask(f.task.id);
     expect((await f.store.getTask(f.task.id))?.status).toBe("COMPLETED");
-    expect(f.ax.client.ensureTask).toHaveBeenCalledWith(expect.objectContaining({ spec: expect.objectContaining({ resources: f.ax.resources }) }));
-    expect((await f.store.getTask(f.task.id))?.payload).toMatchObject({ runnerSandbox: { resources: f.ax.resources } });
+    expect(f.ax.client.ensureTask).toHaveBeenCalledWith(expect.objectContaining({ spec: expect.objectContaining({ resources: f.ax.resources }) }),
+      { onCreated: expect.any(Function) });
+    expect((await f.store.getTask(f.task.id))?.payload).toMatchObject({ runnerSandbox: { incarnation, resources: f.ax.resources } });
     expect(remote.prepare).toHaveBeenCalledOnce();
     expect(remote.run).toHaveBeenCalledOnce();
     // phase2 2.8 N4: a native credential route never takes the provider path.
