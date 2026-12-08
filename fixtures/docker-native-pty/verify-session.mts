@@ -403,8 +403,15 @@ try {
     assert.equal(refreshes, 1);
     await verifyBorrowedStockReply({ imageId: runnerImage, authFile: join(codexHome, "auth.json"), ca: wire.ca, root,
       prompt: JSON.stringify({ question, approvedTurn: projection }), answer: borrowedReply.answer,
-      stillCurrent, connect: wire.connect });
+      stillCurrent, connect: wire.connect }).catch(error => {
+      console.log("Workspace-free native OAuth fixture scope", JSON.stringify({
+        replies: wire.counts.borrowedReplies, scopeRefusals: wire.counts.borrowedRefusals,
+        liveRefreshes: wire.counts.refreshes - refreshes,
+      }));
+      throw error;
+    });
     assert.equal(wire.counts.borrowedReplies, 1);
+    assert.equal(wire.counts.borrowedRefusals, 0);
     assert.equal(wire.counts.refreshes, refreshes);
     assert.equal(containerId(codexTask.id), initialContainer);
     terminal.ws.send(JSON.stringify({ type: "resize", sequence: 1, cols: 112, rows: 34 }));

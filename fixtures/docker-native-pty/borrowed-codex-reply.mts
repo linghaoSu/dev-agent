@@ -13,10 +13,20 @@ const deadline = 25_000;
 
 function readNativeFixtureAuth(path: string) {
   return readFile(path).catch(error => {
-    if (error?.code !== "EACCES") throw error;
-    // Read the disposable test credential without changing its file ownership or contents.
-    return execFileSync("sudo", ["cat", "--", path], { stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 });
+    if (error?.code !== "EACCES") throw new Error("Could not read the managed fixture auth file");
+    try {
+      // Read the disposable test credential without changing its file ownership or contents.
+      return execFileSync("sudo", ["cat", "--", path], { stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 });
+    } catch {
+      throw new Error("Could not read the managed fixture auth file");
+    }
   });
+}
+
+function classifyStockFailure(output: string): string {
+  if (/auth\.json|invalid credentials|token.*(invalid|parse|format)|not logged in/i.test(output)) return "managed-auth";
+  if (/certificate|proxy|\bTLS\b|connect|stream disconnected/i.test(output)) return "relay-or-upstream";
+  return "stock-cli";
 }
 
 async function verifyDeniedRefresh(socketPath: string, ca: string) {
@@ -44,8 +54,11 @@ export async function verifyBorrowedStockReply(input: {
   assert.match(input.imageId, /^sha256:[a-f0-9]{64}$/);
   assert(Buffer.byteLength(input.prompt) <= 16_384);
   const original = await readNativeFixtureAuth(input.authFile);
-  const { auth_mode, last_refresh, tokens } = JSON.parse(original.toString());
-  assert(auth_mode === "chatgpt" && typeof last_refresh === "string");
+  let auth;
+  try { auth = JSON.parse(original.toString()); }
+  catch { throw new Error("Managed fixture auth file is malformed"); }
+  const { auth_mode, last_refresh, tokens } = auth ?? {};
+  assert(auth_mode === "chatgpt" && typeof last_refresh === "string", "Managed fixture auth format is unavailable");
   const { access_token: access, id_token: identity, account_id: account, refresh_token: refresh } = tokens ?? {};
   assert(typeof access === "string" && typeof identity === "string" &&
     typeof account === "string" && typeof refresh === "string" && refresh.length > 0);
@@ -55,12 +68,15 @@ export async function verifyBorrowedStockReply(input: {
   assert(await input.stillCurrent());
 
   let deniedRefresh = 0;
+  let modelDials = 0;
   const relay = await startDockerCodexOAuthEgress({ root: input.root, stillCurrent: input.stillCurrent, async connect(origin, signal) {
     if (origin !== "chatgpt.com") {
       deniedRefresh++;
       throw new Error("The disposable reply may not contact the OAuth issuer");
     }
-    return input.connect(origin, signal);
+    const upstream = await input.connect(origin, signal);
+    modelDials++;
+    return upstream;
   } });
   let id: string | undefined;
   try {
@@ -109,11 +125,14 @@ export async function verifyBorrowedStockReply(input: {
     const stdout = await new Promise<string>((resolve, reject) => {
       const child = execFile("docker", ["start", "--attach", "--interactive", id!], {
         encoding: "utf8", timeout: deadline, maxBuffer: 1024 * 1024,
-      }, (error, output) => error ? reject(new Error("The disposable native OAuth reply did not complete")) : resolve(output));
+      }, (error, output, stderr) => {
+        if (!error) resolve(output);
+        else reject(new Error(`Disposable native OAuth reply failed (${classifyStockFailure(output + stderr)}, model dials ${modelDials}, issuer denials ${deniedRefresh})`));
+      });
       child.stdin?.on("error", () => {});
       child.stdin?.end(`${snapshot}\n${input.prompt}`);
     });
-    assert.equal(codexEvidenceAnswer(stdout), input.answer);
+    assert(codexEvidenceAnswer(stdout) === input.answer, "Stock Codex did not return the expected fixture answer");
     assert((await readNativeFixtureAuth(input.authFile)).equals(original), "The companion changed the original credential");
     assert(await input.stillCurrent());
     assert.equal(deniedRefresh, 1, "Stock Codex attempted a refresh in the isolated reply");
@@ -121,7 +140,8 @@ export async function verifyBorrowedStockReply(input: {
     try {
       if (id && /^[a-f0-9]{64}$/.test(id)) {
         execFileSync("docker", ["rm", "--force", id], { stdio: "ignore", timeout: 5_000 });
-        assert.notEqual(spawnSync("docker", ["inspect", id], { stdio: "ignore", timeout: 5_000 }).status, 0);
+        const removed = spawnSync("docker", ["inspect", id], { encoding: "utf8", timeout: 5_000 });
+        assert(removed.status === 1 && /No such (object|container)/i.test(removed.stderr), "The exact fixture container was still present");
       }
     } finally {
       await relay.close();

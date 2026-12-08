@@ -41,7 +41,7 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
     tokens: { id_token: idToken, access_token: originalAccess, refresh_token: originalRefresh, account_id: account },
   }), { mode: 0o600 });
 
-  const counts = { dials: 0, accountChecks: 0, refreshes: 0, responses: 0, titleResponses: 0, borrowedReplies: 0 };
+  const counts = { dials: 0, accountChecks: 0, refreshes: 0, responses: 0, titleResponses: 0, borrowedReplies: 0, borrowedRefusals: 0 };
   const turnResponses = (turns ?? []).map(() => 0);
   const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (request, reply) => {
     const json = (value: unknown) => reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
@@ -81,10 +81,11 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
           .map((part: { text: string }) => part.text).join("\n");
         const format = body.text?.format;
         if (borrowedReply && input === borrowedReply.prompt) {
-          assert.equal(format, undefined);
-          assert.equal(body.input.filter((item: { role?: string }) => item?.role === "user").length, 1);
-          assert(body.previous_response_id == null && body.conversation == null);
-          assert.deepEqual(body.tools ?? [], []);
+          if (format !== undefined || body.input.filter((item: { role?: string }) => item?.role === "user").length !== 1 ||
+              body.previous_response_id != null || body.conversation != null || !isDeepStrictEqual(body.tools ?? [], [])) {
+            counts.borrowedRefusals++;
+            return reply.writeHead(422).end();
+          }
           counts.borrowedReplies++;
           answer = borrowedReply.answer;
         } else if (format?.type === "json_schema" && format.name === "codex_output_schema" &&
