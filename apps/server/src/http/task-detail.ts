@@ -4,14 +4,12 @@ import { savedRunnerRoute } from "../runner-route.ts";
 // prompt block, the rebuilt prompt segments, a browser artifact file, the
 // logs alone). Moved out of createServerApp (app.ts)
 // (consolidation-plan-2026-11 §5 1.1).
-import { access } from "node:fs/promises";
-import path from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { agentTokenUsageBaseline, parseAgentThreadId, parseAgentTokenUsage, parseSkillContent, type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { agentTokenUsageBaseline, parseAgentTokenUsage, parseSkillContent, type AgentLog, type AgentSubagentThread,
+  type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import { dockerPlaywrightPreviewUrl, usesDockerPlaywright } from "../docker-playwright-preview.ts";
 import { browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
-import { readCodexSubagentThreads } from "../agents/codex/subagent-history.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { SessionActionError, type TaskSnapshotStore } from "../store.ts";
@@ -21,7 +19,7 @@ import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 export interface TaskDetailRouteDeps {
-  resolveCodexHistoryDir(task: Task): Promise<string | undefined>;
+  readSubagentThreads(task: Task, logs: AgentLog[], debug: (fields: Record<string, unknown>, message: string) => void): Promise<AgentSubagentThread[]>;
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
   sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize">;
@@ -39,7 +37,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
-  config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl, playwrightPreviewEnabled, resolveCodexHistoryDir, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+  config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl, playwrightPreviewEnabled, readSubagentThreads, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
@@ -58,37 +56,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const preview = playwrightPreview ?? (task.status === "RUNNING" && !dockerTask
       ? browserPreviewUrlForTask(config, task.id, Boolean(verifiedAxPreview)) : undefined);
     const browserPreviewStatus = playwrightPreview ? "ready" : preview ? await verifiedAxPreview?.previewStatus(task) : undefined;
-    // `codex exec --json` projects the ROOT thread only, so a delegation shows
-    // up on the stream as an empty `wait` and the child's work is invisible.
-    // The child threads write their own rollout files naming this thread as
-    // their parent, which is the only place that work can be recovered from.
-    // The task window is required, not decorative: a resumed Codex session
-    // keeps its root thread id, so without it an old task would show children
-    // spawned by a LATER run of that same session.
-    // enforce 下历史任务的会话在它当时那个凭证目录里；目录解不出来（凭证已删、
-    // 旧行的 storageDir 与 id 不一致）就读空，绝不回落全局目录。
-    const codexHistoryDir = await resolveCodexHistoryDir(task);
-    const subagentThreads = codexHistoryDir
-      ? await readCodexSubagentThreads({
-        codexHome: codexHistoryDir,
-        parentThreadId: parseAgentThreadId(logs) ?? "",
-        startedAt: task.startedAt ?? task.createdAt,
-        completedAt: task.completedAt,
-      }).catch(() => [])
-      : [];
-    // 目录是按 credentialId 重建的，可能与运行时 `storageDir ?? id` 的回退不一致。
-    // readCodexSubagentThreads 对缺目录静默返回空，这条日志是运维区分「凭证已删」
-    // 与「storageDir 不一致」的唯一线索。探测只在空结果时做，且必须异步：
-    // CREDENTIALS_ROOT 可能落在网络文件系统上，同步探测会阻塞整个事件循环。
-    if (codexHistoryDir && subagentThreads.length === 0) {
-      const missing = await access(path.join(codexHistoryDir, "sessions")).then(() => false, () => true);
-      if (missing) {
-        request.log.debug(
-          { taskId, codexHistoryDir },
-          "codex subagent history dir missing (rebuilt from credentialId)",
-        );
-      }
-    }
+    const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));
     const session = await store.getSession(taskId);
     const gitlabUserId = oauthUserFromRequest(request)?.id;
     const sessionCleanupPending = gitlabUserId !== undefined && session?.status === "CLOSED" &&

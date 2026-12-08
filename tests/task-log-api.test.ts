@@ -758,7 +758,7 @@ describe("task log API presentation", () => {
    * parent, and the API recovers it from there — without this the operator
    * can see that a subagent ran but nothing about what it did.
    */
-  it("serves subagent work recovered from the runner's rollout files", async () => {
+  it("serves recovered subagent work only for the Codex task", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask({
       trigger: "MR_ASSIGNED_REVIEW",
@@ -769,6 +769,14 @@ describe("task log API presentation", () => {
     });
     const threadId = "019f6a3a-65ba-7413-aaee-1d96581782ac";
     await store.addLog(task.id, "stdout", `${JSON.stringify({ type: "thread.started", thread_id: threadId })}\n`);
+    const otherTask = await store.createTask({
+      trigger: "MR_ASSIGNED_REVIEW",
+      project: task.project,
+      mergeRequest: { iid: 46, sourceBranch: "feature", targetBranch: "main" },
+      agent: "opencode",
+      payload: { object_kind: "merge_request" },
+    });
+    await store.addLog(otherTask.id, "stdout", `${JSON.stringify({ type: "thread.started", thread_id: threadId })}\n`);
     await store.addLog(task.id, "stdout", `${JSON.stringify({
       type: "item.completed",
       item: { id: "item_15", type: "collab_tool_call", tool: "wait", sender_thread_id: threadId, receiver_thread_ids: [], prompt: null, agents_states: {}, status: "completed" },
@@ -811,6 +819,10 @@ describe("task log API presentation", () => {
       expect(threads).toHaveLength(1);
       expect(threads[0]).toMatchObject({ nickname: "Hubble", agentPath: "/root/correctness_review" });
       expect(threads[0]!.messages[0]!.text).toBe("定位 popover 定位链路");
+
+      const otherDetail = await app.inject({ method: "GET", url: `/api/tasks/${otherTask.id}` });
+      expect(otherDetail.statusCode).toBe(200);
+      expect(otherDetail.json<{ subagentThreads: unknown[] }>().subagentThreads).toEqual([]);
     } finally {
       await app.close();
     }

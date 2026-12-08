@@ -1,5 +1,7 @@
-import { open, readdir } from "node:fs/promises";
+import { access, open, readdir } from "node:fs/promises";
 import path from "node:path";
+
+import { parseAgentThreadId, type AgentLog, type AgentSubagentMessage, type AgentSubagentThread, type Task } from "@ci-agent/shared";
 
 /**
  * Recovers subagent activity from Codex's on-disk rollout files.
@@ -23,26 +25,32 @@ import path from "node:path";
  * narrow mapping rather than reusing the transcript parser.
  */
 
-export interface CodexSubagentThread {
-  threadId: string;
-  parentThreadId: string;
-  /** Codex's display name for the agent, e.g. "Hubble". */
-  nickname?: string;
-  /** Path of the agent definition, which is what its role actually was. */
-  agentPath?: string;
-  role?: string;
-  startedAt?: string;
-  completedAt?: string;
-  /** 1 for a direct child of the task's thread, 2 for a grandchild, and so on. */
-  depth?: number;
-  /** Highest-signal prose the child produced, oldest first. */
-  messages: CodexSubagentMessage[];
-}
+export type CodexSubagentThread = AgentSubagentThread;
+export type CodexSubagentMessage = AgentSubagentMessage;
 
-export interface CodexSubagentMessage {
-  kind: "message" | "reasoning" | "command" | "file_change";
-  text: string;
-  timestamp?: string;
+/** Project the Codex descendants of an already authorized task. */
+export function createCodexTaskSubagentReader(resolveHistoryDir: (task: Task) => Promise<string | undefined>) {
+  return async (task: Task, logs: AgentLog[],
+    debug: (fields: { taskId: string; codexHistoryDir: string }, message: string) => void): Promise<AgentSubagentThread[]> => {
+    if (task.agent !== "codex") return [];
+    const codexHistoryDir = await resolveHistoryDir(task);
+    if (!codexHistoryDir) return [];
+    const threads = await readCodexSubagentThreads({
+      codexHome: codexHistoryDir,
+      parentThreadId: parseAgentThreadId(logs) ?? "",
+      startedAt: task.startedAt ?? task.createdAt,
+      completedAt: task.completedAt,
+    }).catch(() => []);
+    // The disk reader returns no threads for a removed credential directory
+    // or a storage directory that differs from the saved credential ID.
+    if (threads.length === 0) {
+      const missing = await access(path.join(codexHistoryDir, "sessions")).then(() => false, () => true);
+      if (missing) {
+        debug({ taskId: task.id, codexHistoryDir }, "codex subagent history dir missing (rebuilt from credentialId)");
+      }
+    }
+    return threads;
+  };
 }
 
 export interface ReadCodexSubagentThreadsInput {

@@ -13,6 +13,26 @@ export interface TranscriptSubagentState {
   role?: string;
 }
 
+export interface AgentSubagentMessage {
+  kind: "message" | "reasoning" | "command" | "file_change";
+  text: string;
+  timestamp?: string;
+}
+
+/** Delegated work recovered from the agent's own artifacts. */
+export interface AgentSubagentThread {
+  threadId: string;
+  parentThreadId: string;
+  nickname?: string;
+  agentPath?: string;
+  role?: string;
+  startedAt?: string;
+  completedAt?: string;
+  /** 1 for a direct child of the task's thread, 2 for a grandchild, and so on. */
+  depth?: number;
+  messages: AgentSubagentMessage[];
+}
+
 /**
  * Identity carried by every transcript item, modelled on Codex App Server's
  * thread-item protocol: a frame announces an item with `item.started` and
