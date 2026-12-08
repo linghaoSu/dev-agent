@@ -386,6 +386,8 @@ try {
     assert.equal(projection?.text, turns[1]!.prompt);
     assert.equal(projection?.answer, turns[1]!.answer);
     assert.equal(wire.counts.responses, turns.length);
+    assert.deepEqual(wire.turnResponses, [1, 1, 1]);
+    assert.equal(wire.counts.titleResponses, 1);
     assert.equal(containerId(codexTask.id), initialContainer);
     assert.equal((await store.getSession(codexTask.id))?.id, opening.id);
     const otherUser = attach(address, codexTask.id, other);
