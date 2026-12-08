@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { PrismaClient } from "@prisma/client";
 import type { SecretRedactor, Task } from "@ci-agent/shared";
-import { validateAxWorkerOptIn, type AxClient } from "@ci-agent/runner/src/ax/client.ts";
+import { isNonZeroAxUuid, validateAxWorkerOptIn, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { uploadAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import { runAxExecution } from "../execution/checkpoint.ts";
@@ -12,9 +12,12 @@ import { axSandboxTaskGeneration, axSessionExecutionId, axSessionSandboxName, cl
   renewAxSessionRuntime, resolveAxSessionSandboxImage, setAxSessionWorkspace } from "./runtime.ts";
 import type { TaskQueueStore } from "../../../store.ts";
 import type { AxStagedSourceHistory } from "./types.ts";
+import { verifyPairedAxSessionImage } from "./paired-image.ts";
+
+const ownedGitWorkspaceUrl = "http://127.0.0.1:42021";
 
 export type AxSessionWorkspacePhase = "native_ensure" | "native_ready" | "guest_init" |
-  "workspace_upload" | "workspace_run" | "workspace_receipt";
+  "workspace_upload" | "workspace_run" | "workspace_receipt" | "workspace_git";
 
 /** Only the live Session execution owner can request its generated template. */
 export async function observeOwnedAxSessionWorkspaceTemplate(input: {
@@ -45,7 +48,8 @@ export async function observeOwnedAxSessionWorkspaceTemplate(input: {
 export async function prepareAxSessionWorkspace(input: {
   db: PrismaClient;
   store: Pick<TaskQueueStore, "getTask">;
-  client: Pick<AxClient, "getTask" | "ensureTask" | "resumeTask" | "waitForReady">;
+  client: Pick<AxClient, "getTask" | "ensureTask" | "resumeTask" | "waitForReady">
+    & Partial<Pick<AxClient, "resumePinnedTask" | "verifyRunningPinnedActor">>;
   guest: AxGuestClient;
   taskId: string;
   sessionId: string;
@@ -62,6 +66,8 @@ export async function prepareAxSessionWorkspace(input: {
   signal?: AbortSignal;
   measure?: <T>(phase: AxSessionWorkspacePhase, operation: () => T | Promise<T>) => Promise<T>;
   beforeEnsure?: (runOwner: string, signal: AbortSignal, sourceCleanupHash?: string) => Promise<AxStagedSourceHistory | undefined>;
+  selectBorrowedWorkspace?: () => (AxTaskRef & { uid: string }) | undefined;
+  startBorrowedWorkspaceGit?: (owner: Parameters<typeof ownedAxSessionRuntime>[1], ready: AxTask, signal: AbortSignal) => Promise<void>;
 }) {
   const measure: NonNullable<typeof input.measure> = input.measure ?? (async (_phase, operation) => operation());
   validateAxWorkerOptIn(input.workerOptIn);
@@ -79,9 +85,10 @@ export async function prepareAxSessionWorkspace(input: {
   const previous = await input.db.axSessionRuntime.findUnique({ where: { sessionId: input.sessionId } });
   const pending = previous ? readAxSessionCheckpoint(previous.checkpointJson) : undefined;
   // A pending source read proves no native provisioning was attempted.
-  const upload = previous && !pending?.sourceReadPending ? undefined : planAxSessionWorkspace(ref, stageId, {
-    config: input.config, project: task.project, source, expectedHeadSha: task.headSha, identity: input.identity,
+  const plan = (config: AxWorkspaceInput["config"]) => planAxSessionWorkspace(ref, stageId, {
+    config, project: task.project, source, expectedHeadSha: task.headSha, identity: input.identity,
   });
+  let upload = previous && !pending?.sourceReadPending ? undefined : plan(input.config);
   const row = await claimAxSessionRuntime(input.db, { ...identity,
     ...(upload ? { prepared: { backend: "ax" as const, revision: 0, phase: "prepared" as const,
       offsets: { stdout: 0, stderr: 0 }, execution: upload.execution, sandboxImage: input.image,
@@ -116,18 +123,31 @@ export async function prepareAxSessionWorkspace(input: {
         throw error;
       });
       await assertOwner();
-      // Record both the encrypted handoff and the boundary after which native
-      // CreateTask may have been attempted, before sending the RPC.
+      const borrowed = input.selectBorrowedWorkspace?.();
+      if (borrowed) {
+        if (!input.startBorrowedWorkspaceGit || !input.client.resumePinnedTask || !input.client.verifyRunningPinnedActor) {
+          throw new Error("AX Session borrowed Workspace is unavailable");
+        }
+        upload = plan({ ...input.config, gitlabUrl: ownedGitWorkspaceUrl, gitlabToken: "", gitlabUsername: "oauth2" });
+      }
+      // This is the last boundary where a configuration change cannot replace
+      // an already dispatched Workspace. Seal the actual launch before CreateTask.
       const { sourceReadPending, sourceCleanupHash, ...checkpoint } = state;
       state = readAxSessionCheckpoint((await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: {
-        ...checkpoint, revision: checkpoint.revision + 1, ...(stagedSourceHistory ? { stagedSourceHistory } : {}),
+        ...checkpoint, revision: checkpoint.revision + 1, execution: upload.execution,
+        ...(borrowed ? { borrowedWorkspace: { template: borrowed } } : {}),
+        ...(stagedSourceHistory ? { stagedSourceHistory } : {}),
       } })).checkpointJson);
     }
     const image = resolveAxSessionSandboxImage(state, input);
+    const borrowed = state.borrowedWorkspace;
+    if (borrowed && !upload) throw new Error("AX Workspace has lost the original owned Git relay");
     const specification = { apiVersion: "ax.io/v1alpha1" as const, kind: "Task" as const, metadata: ref,
       spec: { image, command: ["sleep", "infinity"], debug: true,
-        ...(state.sandboxWorkerOptIn ? { workerOptIn: state.sandboxWorkerOptIn } : {}),
-        ...(input.resources ? { resources: input.resources } : {}) } };
+        ...(borrowed ? { pinnedActorTemplateName: borrowed.template.name, pinnedActorTemplateUid: borrowed.template.uid } : {
+          ...(state.sandboxWorkerOptIn ? { workerOptIn: state.sandboxWorkerOptIn } : {}),
+          ...(input.resources ? { resources: input.resources } : {}),
+        }) } };
     const native = await measure("native_ensure", async () => {
       const native = upload ? await input.client.ensureTask(specification) : await input.client.getTask(ref);
       // Missing old sandboxes must never become empty replacements for a saved
@@ -136,13 +156,38 @@ export async function prepareAxSessionWorkspace(input: {
       return native!;
     });
     await assertOwner();
+    if (borrowed) {
+      const generation = axSandboxTaskGeneration(native), actorUid = native.status?.pinnedActorUid;
+      if (!generation || !isNonZeroAxUuid(actorUid) || !input.startBorrowedWorkspaceGit ||
+          !input.client.resumePinnedTask || !input.client.verifyRunningPinnedActor) {
+        throw new Error("AX borrowed Workspace launch has no exact Actor binding");
+      }
+      state = readAxSessionCheckpoint((await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: {
+        ...state, revision: state.revision + 1, sandboxTaskGeneration: generation, borrowedWorkspace: { ...borrowed, actorUid },
+      } })).checkpointJson);
+    }
     const ready = await measure("native_ready", async () => {
-      if (native.status?.phase === "Suspended") await input.client.resumeTask(ref, { timeoutMs: input.timeoutMs, signal });
+      if (native.status?.phase === "Suspended") {
+        const options = { timeoutMs: input.timeoutMs, signal };
+        if (state.borrowedWorkspace?.actorUid) await input.client.resumePinnedTask!(native, state.borrowedWorkspace.actorUid, options);
+        else await input.client.resumeTask(ref, options);
+      }
       const ready = await input.client.waitForReady(ref, { timeoutMs: input.timeoutMs, signal });
       assertAxSessionSandbox(ready, state, input);
       return ready;
     });
     await assertOwner();
+    if (borrowed) {
+      await measure("workspace_git", async () => {
+        if (!await input.client.verifyRunningPinnedActor!(ready, signal)) throw new Error("AX borrowed Workspace is not the current Actor");
+        if (!await verifyPairedAxSessionImage({ guest: input.guest, task: ref, image, signal })) {
+          throw new Error("AX borrowed Workspace has no pinned paired image");
+        }
+        await assertOwner();
+        await input.startBorrowedWorkspaceGit!(claim, ready, signal);
+      });
+      await assertOwner();
+    }
     if (upload) {
       const generation = axSandboxTaskGeneration(ready);
       if (!state.sandboxTaskGeneration && generation && isDeepStrictEqual(generation, axSandboxTaskGeneration(native))) {
@@ -205,7 +250,8 @@ export async function prepareAxSessionWorkspace(input: {
       await setAxSessionWorkspace(input.db, { ...claim, workspacePath: workspace.workspacePath });
       return workspace;
     });
-    return { ...workspace, runOwner: claim.runOwner, taskRef: ref, stagedSourceHistory: state.stagedSourceHistory };
+    return { ...workspace, runOwner: claim.runOwner, taskRef: ref, stagedSourceHistory: state.stagedSourceHistory,
+      borrowedWorkspace: state.borrowedWorkspace };
   } finally {
     clearInterval(heartbeat);
     await renewal;

@@ -1128,6 +1128,54 @@ integration("AX Session durable ownership", () => {
     expect(await first.agentLog.count({ where: { taskId: h.f.task.id } })).toBe(1);
   });
 
+  it("seals owned Git and the exact borrowed Actor before Workspace checkout", async () => {
+    const h = await workspaceHarness(true);
+    const template = { name: "approved-review-template", atespace: h.input.atespace, uid: "10000000-0000-4000-8000-000000000001" };
+    const actorUid = "10000000-0000-4000-8000-000000000002";
+    const image = "runner.test/image@sha256:" + "a".repeat(64);
+    const helper = Buffer.from("synthetic pinned paired helper");
+    const digest = createHash("sha256").update(helper).digest("hex");
+    h.writes.set("/opt/ci-agent/codex-controlled-image-pins.json", Buffer.from(JSON.stringify({
+      version: 1, backend: "ax", sessionAppServer: digest, sessionExecutorRelay: digest,
+    })));
+    h.writes.set("/opt/ci-agent/ax-codex-session-server.mjs", helper);
+    h.writes.set("/opt/ci-agent/ax-codex-session-relay.mjs", helper);
+    let native: Awaited<ReturnType<AxClient["ensureTask"]>> | undefined;
+    let provisionalHash: string | undefined;
+    h.client.ensureTask.mockImplementation(async spec => {
+      const saved = await h.saved();
+      expect(saved.sourceReadPending).toBeUndefined();
+      expect(saved.borrowedWorkspace).toEqual({ template });
+      expect(saved.execution.requestHash).not.toBe(provisionalHash);
+      expect(spec.spec).toMatchObject({ pinnedActorTemplateName: template.name, pinnedActorTemplateUid: template.uid });
+      expect(spec.spec.workerOptIn).toBeUndefined();
+      return native = { ...spec, metadata: { ...spec.metadata, creationTimestamp: { seconds: "1", nanos: 0 } },
+        status: { id: "original-task", pinnedActorUid: actorUid, phase: "Suspended" } };
+    });
+    h.client.waitForReady.mockImplementation(async () => native!);
+    const resumePinnedTask = vi.fn(async (ref: NonNullable<typeof native>) => {
+      expect((await h.saved()).borrowedWorkspace).toEqual({ template, actorUid });
+      expect((await h.saved()).sandboxTaskGeneration?.id).toBe("original-task");
+      return native = { ...ref, status: { ...ref.status, phase: "Running" } };
+    });
+    const startBorrowedWorkspaceGit = vi.fn(async () => {
+      const saved = await h.saved();
+      expect(saved.borrowedWorkspace).toEqual({ template, actorUid });
+      expect(h.writes.has(saved.execution.requestPath)).toBe(false);
+    });
+    await expect(prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumePinnedTask,
+      verifyRunningPinnedActor: async () => true },
+      beforeEnsure: async () => { provisionalHash = (await h.saved()).execution.requestHash; return undefined; },
+      selectBorrowedWorkspace: () => template, startBorrowedWorkspaceGit,
+    })).resolves.toMatchObject({ borrowedWorkspace: { template, actorUid } });
+    expect(h.client.resumeTask).not.toHaveBeenCalled();
+    expect(startBorrowedWorkspaceGit).toHaveBeenCalledOnce();
+    const sealed = [...h.writes.entries()].find(([path]) => path.endsWith("/prompt.txt"))?.[1].toString();
+    expect(sealed).toBeDefined();
+    expect(JSON.parse(sealed!).config).toMatchObject({ gitlabUrl: "http://127.0.0.1:42021", gitlabToken: "" });
+    expect(sealed).not.toContain("private-oauth-token");
+  });
+
   it("releases the workspace intent claim when the pre-provision read fails so the next attach can retry", async () => {
     const h = await workspaceHarness();
     const beforeEnsure = vi.fn(async () => { throw new Error("source history read failed"); });
