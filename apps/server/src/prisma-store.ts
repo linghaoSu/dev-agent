@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 import { REPORT_FAILURE_STATUSES } from "./worker-support/report-status.ts";
+import { bindDockerLiveTurnNote, type DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
 import {
   Prisma,
@@ -3585,6 +3586,10 @@ export class PrismaTaskStore implements TaskStore {
       return { task: taskFromRow(taskRow), session: sessionFromRow(row) };
     }
     return undefined;
+  }
+
+  bindDockerLiveTurnNote(input: DockerLiveTurnNoteInput): Promise<boolean> {
+    return bindDockerLiveTurnNote(this.prisma, input);
   }
 
   async listOpenMergeRequestSessions(projectId: number, mergeRequestIid: number): Promise<OpenMergeRequestSession[]> {

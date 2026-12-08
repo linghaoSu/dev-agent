@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
@@ -2483,6 +2484,7 @@ export interface AuditStore {
 }
 
 export interface SessionStore {
+  bindDockerLiveTurnNote?(input: DockerLiveTurnNoteInput): Promise<boolean>;
   consumeAxMrSessionNote?(projectId: number, mergeRequestIid: number, noteId: number): Promise<boolean>;
   createSession(
     taskId: string,

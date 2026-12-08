@@ -28,6 +28,7 @@ import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
 import { commentMatchesCurrentDiff, createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
 import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
+import { bindCanonicalDockerLiveQuestion } from "./docker-live-question-note.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
 import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
 
@@ -611,6 +612,14 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         const mergeRequest = helpMergeRequestFromPayload(payload);
         const route = decideRunnerRoute({ trigger: "SESSION_ASK", project, payload: {} },
           launchRouteConfig(config), { forTrigger: () => undefined }).route;
+        if (route === "docker" && mergeRequest && command.message.startsWith("approved-terminal-turn=")) {
+          const release = webhookAuthenticated ? undefined : tryAdmitUnsignedDockerAskNote();
+          if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
+          try {
+            return commandReply.send(await bindCanonicalDockerLiveQuestion({ project, mergeRequest, command, payload,
+              webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory, launchGate }));
+          } finally { release?.(); }
+        }
         const noteId = gitLabWebhookNoteId(payload);
         if (mergeRequest && noteId !== undefined) {
           const prior = await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId));

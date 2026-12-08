@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -16,9 +17,10 @@ import { dockerLiveTurnDigest, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPE
 import { createDockerSessionCredentialOwner } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
-import { InMemoryStore } from "../../apps/server/src/store.ts";
+import { dockerAskNoteDedupeKey, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { workspaceContainerPathForTask } from "../../apps/server/src/workspace-container-path.ts";
+import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { InteractiveProcessHandle, InteractiveSessionOptions } from "../../packages/runner/src/agent-runner.ts";
 import { startDockerCodexOAuthEgress } from "../../packages/runner/src/docker-codex-oauth-egress.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
@@ -38,6 +40,10 @@ assert(runnerImage && /^sha256:[a-f0-9]{64}$/.test(runnerImage));
 const root = await mkdtemp(join(tmpdir(), "docker-webtty-oauth-"));
 await mkdir(join(root, "credentials", enforceCredentialId("claude")), { recursive: true, mode: 0o700 });
 const origin = "http://console.fixture.invalid";
+const durableHead = "a".repeat(40);
+const canonicalNotes = new Map<number, { body: string; by: "owner" | "other" }>();
+const versionCreated = new Date(Date.now() - 60_000).toISOString();
+let unavailableNote: number | undefined;
 const gitlab = createServer(async (request, reply) => {
   const path = request.url?.split("?", 1)[0];
   if (path === "/oauth/token") {
@@ -63,6 +69,27 @@ const gitlab = createServer(async (request, reply) => {
     reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
       id: owner ? 1 : 2, username: owner ? "owner" : "other",
     }));
+    return;
+  }
+  const durableMr = "/api/v4/projects/123/merge_requests/3";
+  if (path === durableMr) {
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: 901, iid: 3, project_id: 123,
+      state: "opened", source_branch: "feature", target_branch: "main", sha: durableHead, diff_refs: { head_sha: durableHead } }));
+    return;
+  }
+  if (path === `${durableMr}/versions`) {
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([
+      { id: 902, merge_request_id: 901, head_commit_sha: durableHead, created_at: versionCreated },
+    ]));
+    return;
+  }
+  if (path?.startsWith(`${durableMr}/notes/`)) {
+    const id = Number(path.slice(`${durableMr}/notes/`.length));
+    if (id === unavailableNote) { reply.writeHead(503).end(); return; }
+    const note = canonicalNotes.get(id);
+    if (!note) { reply.writeHead(404).end(); return; }
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id, body: note.body, system: false, internal: false,
+      author: { id: note.by === "owner" ? 1 : 2, username: note.by }, created_at: new Date().toISOString() }));
     return;
   }
   if (path === "/api/v4/projects/123") {
@@ -199,10 +226,11 @@ async function verifyDurableOwnerTurn(): Promise<void> {
   const durableSessions = new SessionManager(durableStore, durableConfig, durableRunner, undefined,
     gate.resolveCredentialAttribution, gate.credentialScopeGate, undefined, undefined, undefined, undefined,
     createDockerSessionCredentialOwner(db));
+  const bot = new GitLabClient({ baseUrl: durableConfig.gitlabUrl, token: "fixture-bot" });
   const durableApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,
-    sessions: durableSessions, userAuth: new GitLabUserAuth(durableConfig, durableStore), queue }, { seedCredentials: false });
+    sessions: durableSessions, userAuth: new GitLabUserAuth(durableConfig, durableStore), gitlabClient: bot, queue }, { seedCredentials: false });
   durableApp.log.level = "silent";
-  const headSha = "a".repeat(40);
+  const headSha = durableHead;
   await durableStore.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 3, generation: 1,
     containerId: "synthetic-durable-owner", workspacePath, headSha, status: "OPEN" });
   const task = await durableStore.createTask({ trigger: "SESSION_OPEN", agent: "codex", workspacePath, generation: 1,
@@ -328,6 +356,68 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     const detail = await durableApp.inject({ url: `/api/tasks/${task.id}`, headers: { cookie: owner } });
     assert.equal(detail.statusCode, 200);
     assert(!detail.body.includes(approvalId) && !detail.body.includes(String(record.digest)));
+
+    const noteBody = `/ask approved-terminal-turn=${approvalId}\nWhich response was approved?`;
+    const deliver = async (id: number, body: string, by: "owner" | "other" = "owner", server = durableApp, secret?: string) => {
+      const result = await server.inject({ method: "POST", url: "/gitlab/webhook",
+        ...(secret ? { headers: { "x-gitlab-token": secret } } : {}), payload: {
+          object_kind: "note", event_type: "note", user: { id: by === "owner" ? 1 : 2, username: by },
+          project: { id: 123, path_with_namespace: "synthetic/project" },
+          merge_request: { iid: 3, state: "opened", source_branch: "feature", target_branch: "main", last_commit: { id: durableHead } },
+          object_attributes: { id, noteable_type: "MergeRequest", note: body, system: false },
+        } });
+      assert.equal(result.statusCode, 200);
+      return result.json();
+    };
+    canonicalNotes.set(701, { body: noteBody, by: "other" });
+    assert.deepEqual(await deliver(701, noteBody, "other"), { status: "ask_skipped", reason: "approved_terminal_turn_unavailable" });
+    canonicalNotes.set(702, { body: noteBody, by: "owner" });
+    unavailableNote = 702;
+    assert.deepEqual(await deliver(702, noteBody), { status: "ask_skipped", reason: "ask_note_unverified" });
+    assert.deepEqual(await savedApproval(), record);
+    unavailableNote = undefined;
+    const unavailable = { status: "ask_skipped", reason: "docker_live_reply_unavailable" };
+    assert.deepEqual(await Promise.all([deliver(702, noteBody), deliver(702, noteBody)]), [unavailable, unavailable]);
+    const bound = await savedApproval() as Record<string, unknown>;
+    assert.equal(bound.noteId, 702);
+    assert.match(String(bound.noteDigest), /^[0-9a-f]{64}$/);
+    assert(!JSON.stringify(bound).includes(noteBody));
+    assert.equal((await confirm(selected)).approvalId, approvalId);
+    assert.deepEqual(await savedApproval(), bound, "A repeated confirmation cannot release its note reservation");
+    const edited = `${noteBody} Edited.`;
+    canonicalNotes.set(702, { body: edited, by: "owner" });
+    assert.deepEqual(await deliver(702, edited), { status: "ask_skipped", reason: "approved_terminal_turn_unavailable" });
+    canonicalNotes.set(703, { body: noteBody, by: "owner" });
+    assert.deepEqual(await deliver(703, noteBody), { status: "ask_skipped", reason: "approved_terminal_turn_unavailable" });
+    canonicalNotes.set(702, { body: noteBody, by: "owner" });
+    assert.deepEqual(await deliver(702, noteBody), unavailable);
+    const signedConfig = { ...durableConfig, webhookSecret: randomUUID() };
+    const signedQueue = createTaskQueue(undefined);
+    const signedApp = await createEnforceServerApp({ config: signedConfig, store: durableStore, runner: durableRunner,
+      sessions: durableSessions, userAuth: new GitLabUserAuth(signedConfig, durableStore), gitlabClient: bot, queue: signedQueue }, { seedCredentials: false });
+    signedApp.log.level = "silent";
+    try {
+      canonicalNotes.set(702, { body: edited, by: "owner" });
+      assert.deepEqual(await deliver(702, noteBody, "owner", signedApp, signedConfig.webhookSecret),
+        { status: "ask_skipped", reason: "ask_note_unverified" });
+      canonicalNotes.set(702, { body: noteBody, by: "owner" });
+      assert.deepEqual(await deliver(702, noteBody, "owner", signedApp, signedConfig.webhookSecret), unavailable);
+      const prior = await durableStore.createTask({ trigger: "SESSION_ASK", agent: "codex", project: task.project,
+        mergeRequest: task.mergeRequest, headSha, generation: 1, payload: {}, verifiedDockerAskNoteId: 704,
+        dedupeAcrossStatuses: true, command: { kind: "ask", message: "An ordinary Docker question" } });
+      await durableStore.updateTask(prior.id, { status: "COMPLETED", reportStatus: "REPORTED" });
+      canonicalNotes.set(704, { body: noteBody, by: "owner" });
+      assert.deepEqual(await deliver(704, noteBody, "owner", signedApp, signedConfig.webhookSecret),
+        { status: "ask_skipped", reason: "ask_note_already_used" });
+      const retained = await durableStore.findTaskByDedupeKey(dockerAskNoteDedupeKey(123, 3, 704));
+      assert(retained?.id === prior.id && retained.reportStatus === "REPORTED");
+    } finally {
+      await signedApp.close();
+      await signedQueue.close();
+    }
+    for (const note of [701, 702, 703]) assert.equal(await durableStore.findTaskByDedupeKey(dockerAskNoteDedupeKey(123, 3, note)), undefined);
+    assert.deepEqual(await savedApproval(), bound);
+    canonicalNotes.clear();
     send({ type: "input", data: "/new" });
     await until("stock Docker rendered its new-thread command", () => visible().includes("/new") || undefined);
     await delay(125);
@@ -342,7 +432,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     await terminal.closed;
     assert.equal(hasContainer(identity.containerId), false);
     assert.equal(await db.axCredentialReservation.findUnique({ where: { key } }), null);
-    console.log("Normal signed-in Docker WebTTY confirmed the exact owner preview once, refused changed and stale content, and retired the reservation");
+    console.log("Normal signed-in Docker WebTTY bound one verified canonical note to the exact owner preview and retired the reservation without enqueue");
   } finally {
     screen.dispose();
     try { await durableSessions.close(task.id); }
