@@ -50,7 +50,7 @@ export interface DockerLiveTurnNoteInput {
 export async function bindDockerLiveTurnNote(db: Pick<PrismaTaskStoreClient, "$executeRaw">, input: DockerLiveTurnNoteInput): Promise<boolean> {
   const { source, approvalId, noteId, noteDigest } = input;
   const approval = rootedDockerTurn(source, approvalId);
-  if (!approval || !Number.isSafeInteger(noteId) || noteId <= 0 || !/^[0-9a-f]{64}$/.test(noteDigest) ||
+  if (!db.$executeRaw || !approval || !Number.isSafeInteger(noteId) || noteId <= 0 || !/^[0-9a-f]{64}$/.test(noteDigest) ||
       (approval.noteId !== undefined && (approval.noteId !== noteId || approval.noteDigest !== noteDigest))) return false;
   const { noteId: _noteId, noteDigest: _noteDigest, ...pin } = approval;
   const { taskId, sessionId, sessionCreatedAt, gitlabUserId, credentialId, engineId, attemptId, imageId, containerId,
