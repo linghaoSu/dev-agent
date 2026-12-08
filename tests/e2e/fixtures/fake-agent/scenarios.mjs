@@ -236,6 +236,10 @@ export const FIX_PLAN_MARKER = "e2e-fix-plan-marker";
 // so either detector matches.
 export const PLAN_SCHEMA_VERSION = "e2e-fake-plan-v1";
 export const PLAN_ISSUE_REF = "e2e-target#1";
+export const ISSUE_PLAN_WORKSPACE_OBSERVATION = {
+  promptMarker: "fixture issue plan workspace observation",
+  fileName: "issue-plan-workspace-observation.txt",
+};
 
 export const PLAN_MARKDOWN = [
   "# Issue Plan: fake-codex e2e scenario",

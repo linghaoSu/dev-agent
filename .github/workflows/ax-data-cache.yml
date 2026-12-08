@@ -31,6 +31,8 @@ on:
       - 'fixtures/ax-controlled-rollout/*.mts'
       - 'fixtures/ax-controlled-rollout/*.sh'
       - 'fixtures/docker-issue-plan/**'
+      - 'scripts/e2e-bundle-fake-codex.mjs'
+      - 'tests/e2e/fixtures/fake-agent/**'
       - 'apps/server/src/runtime/ax/workspace/ax-rebase-publication.ts'
       - 'apps/server/src/rebase-task-payload.ts'
       - 'apps/server/src/http/merge-request-auto-fix.ts'
@@ -51,6 +53,9 @@ on:
       - 'apps/server/src/config.ts'
       - 'apps/server/src/startup-steps.ts'
       - 'apps/server/src/runtime/ax/ax-backend.ts'
+      - 'apps/server/src/runtime/ax/worker-runtime.ts'
+      - 'apps/server/src/ports/task-execution-observation.ts'
+      - 'apps/server/src/workspace-changes.ts'
       - 'apps/server/src/runtime/ax/client-options.ts'
       - 'apps/server/src/runtime/ax/browser-publisher.ts'
       - 'apps/server/src/runtime/ax/browser-command-relay.ts'
@@ -272,8 +277,12 @@ jobs:
           case "$GITHUB_EVENT_NAME" in
             pull_request)
               controlled=$(path_changed "${controlled_inputs[@]}")
-              issue=$(path_changed fixtures/docker-issue-plan apps/server/src/runtime/native-credential-key.ts \
-                apps/server/src/runtime/docker/credential-reservation.ts)
+              issue=$(path_changed fixtures/docker-issue-plan tests/e2e/fixtures/fake-agent scripts/e2e-bundle-fake-codex.mjs \
+                apps/server/src/runtime/native-credential-key.ts \
+                apps/server/src/runtime/docker/credential-reservation.ts apps/server/src/worker.ts apps/server/src/workspace-changes.ts \
+                apps/server/src/ports/task-execution-observation.ts apps/server/src/runtime/ax/ax-backend.ts \
+                apps/server/src/runtime/ax/worker-runtime.ts apps/server/src/runtime/ax/workspace/ax-task-workspace.ts \
+                apps/server/src/runtime/ax/workspace/ax-workspace-command.ts)
               rebase=$(path_changed fixtures/docker-issue-plan/rebase-agent.mjs fixtures/docker-issue-plan/scenario.mts \
                 fixtures/docker-issue-plan/gitlab.mts apps/server/src/runtime/ax/workspace \
                 apps/server/src/workspace.ts apps/server/src/worker.ts apps/server/src/runner-options.ts apps/server/src/prompts.ts \

@@ -42,15 +42,17 @@ import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.
 import { encrypt } from "../../apps/server/src/token-cipher.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
+import { extractLatestIssuePlanWorkspaceChanges } from "../../apps/server/src/workspace-changes.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
-import { readAxExecutionReceipt } from "../../packages/runner/src/ax/execution.ts";
+import { isAxReadFileNotFoundError, readAxExecutionReceipt } from "../../packages/runner/src/ax/execution.ts";
 import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
 import type { Task, TaskStatus } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId, enforceWorkerDeps } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
+import { ISSUE_PLAN_WORKSPACE_OBSERVATION } from "../../tests/e2e/fixtures/fake-agent/scenarios.mjs";
 import { startIssueGitLab } from "./gitlab.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -65,6 +67,7 @@ assert(!staleDockerRebase || dockerRebase);
 const axRebase = process.argv.includes("--rebase") || controlledRebase;
 const rebase = axRebase || dockerRebase;
 if (rebase) assert(useAx === axRebase && !playwright);
+const observeIssuePlanWorkspace = !rebase && !playwright;
 const cancelPlaywright = process.argv.includes("--cancel-playwright");
 const axBrowser = useAx && playwright;
 if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
@@ -238,7 +241,7 @@ const workspaceProvider = new WorkspaceProvider({
   gitlabUrl: git.origin, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
   workspaceRoot: config.workspaceRoot, defaultBranch: "main",
 });
-const reporter = ax || dockerRebase ? new GitLabReporter(client, config.publicBaseUrl) : undefined;
+const reporter = ax || dockerRebase || observeIssuePlanWorkspace ? new GitLabReporter(client, config.publicBaseUrl) : undefined;
 const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
 const proxyTaskTokens = createProxyTaskTokenService(store);
 const codexDelivery = createCodexApiKeyCredentialDelivery({ config, tokens: proxyTaskTokens });
@@ -589,6 +592,7 @@ async function command(note: string, id: number, status: TaskStatus) {
   let lastFrameStatus: number | undefined;
   let recordedCopilotContainer = false;
   const issueImplementation = note === "/plan approve";
+  const expectsWorkspaceObservation = note.includes(ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker);
   const expectPreview = dockerPreview && issueImplementation;
   const expectAxPreview = Boolean(ax && playwright && issueImplementation);
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
@@ -845,7 +849,7 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status === status) {
-      if ((status === "CANCELLED" || (modelRelay && issueImplementation)) && !finishedTasks.has(taskId)) {
+      if ((status === "CANCELLED" || (modelRelay && issueImplementation) || expectsWorkspaceObservation) && !finishedTasks.has(taskId)) {
         await sleep(250);
         continue;
       }
@@ -1245,12 +1249,38 @@ async function verifyIssuePlan() {
   }
   step = "initial-plan";
   if (axCredentialExclusion) releaseDockerHolder = await holdDockerCredentialForAx(8);
-  const initial = await command(axCredentialExclusion
+  const initialPlan = axCredentialExclusion
     ? "/plan revise Draft an implementation plan. WAIT_FOR_AX_CREDENTIAL_PEER"
-    : "/plan revise Draft an implementation plan.", 101, "COMPLETED");
+    : "/plan revise Draft an implementation plan.";
+  const initial = await command(observeIssuePlanWorkspace
+    ? `${initialPlan} ${ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker}` : initialPlan, 101, "COMPLETED");
   assert.equal(releaseDockerHolder, undefined);
   if (axCredentialExclusion) {
     assert(observedAxHoldingCredential);
+  }
+  if (observeIssuePlanWorkspace) {
+    step = "verify-plan-route-and-report";
+    assert.equal(initial.reportStatus, "REPORTED");
+    assert.equal(savedRunnerRoute(initial) === "ax", Boolean(ax));
+    step = "verify-plan-persisted-workspace-observation";
+    const observation = extractLatestIssuePlanWorkspaceChanges(await store.getLogs(initial.id));
+    const fileName = ISSUE_PLAN_WORKSPACE_OBSERVATION.fileName;
+    assert(observation);
+    assert.equal(observation.preparedHeadSha, initial.headSha);
+    assert.equal(observation.currentHeadSha, initial.headSha);
+    assert(!observation.headChanged && observation.entries.some(entry => entry.path === fileName && entry.status === "??"));
+    step = "verify-plan-gitlab-workspace-observation";
+    const note = git.notes.find(note => String(note.id) === initial.statusNoteId);
+    assert(note?.body.includes(initial.id) && note.body.includes("计划阶段工作区变更") && note.body.includes(fileName));
+    if (ax) {
+      step = "verify-plan-guest-workspace-discard";
+      const ref = taskAxSandboxRef(initial);
+      await assert.rejects(async () => {
+        const file = ax.backend.worker.guest.readFile(ref, join(initial.workspacePath!, fileName));
+        await file[Symbol.asyncIterator]().next();
+      }, isAxReadFileNotFoundError);
+    }
+    console.log(`Ordinary ${ax ? "AX" : "Docker"} Issue plan observed the pinned workspace, reported its change and discarded the workspace`);
   }
   const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
   assert(initialArtifact);

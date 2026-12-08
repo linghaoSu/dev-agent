@@ -24,6 +24,7 @@ import {
   REVIEW_NO_ISSUES_MARKER,
   REVIEW_NO_ISSUES_JSON,
   PLAN_MARKDOWN,
+  ISSUE_PLAN_WORKSPACE_OBSERVATION,
   IMPLEMENTATION_FILE_NAME,
   IMPLEMENTATION_FILE_CONTENT,
   IMPLEMENTATION_DONE_MESSAGE,
@@ -195,6 +196,9 @@ function main() {
     });
   } else if (matches(PROMPT_MARKERS.plan)) {
     debug("scenario matched: plan");
+    if (workspace && matches(ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker)) {
+      writeFileSync(path.join(workspace, ISSUE_PLAN_WORKSPACE_OBSERVATION.fileName), "Synthetic untracked plan workspace change.\n");
+    }
     if (matches("e2e issue retry scenario")) {
       const previousTask = /^- Previous task: ([a-f0-9-]{36})$/m.exec(prompt)?.[1];
       if (previousTask && /^- Previous artifact: /m.test(prompt)) {
