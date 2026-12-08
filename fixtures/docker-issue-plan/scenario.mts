@@ -1680,13 +1680,29 @@ try {
         if (!browserProxy) return;
         browserProxy.closeAllConnections();
         return new Promise<void>(resolve => browserProxy.close(() => resolve()));
-      }, () => {
+      }, async () => {
         if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
         if (dockerRebase && existsSync(config.workspaceRoot)) {
           // Git can create .git directories as root inside the bind mount.
           execFileSync("sudo", ["chown", "--no-dereference", "-R", fixtureUid, config.workspaceRoot]);
         }
-        return rm(root, { recursive: true, force: true });
+        try {
+          await rm(root, { recursive: true, force: true });
+        } catch (error) {
+          if (!oauthWire) throw error;
+          const { code, path } = error as NodeJS.ErrnoException;
+          const isWithin = (directory: string) => path === directory || path?.startsWith(directory + "/");
+          if (code === "EACCES" && isWithin(codexAuth)) {
+            // Stock Codex can create private directories as the Runner UID in the mounted fixture home.
+            execFileSync("sudo", ["chown", "--no-dereference", "-R", fixtureUid, codexAuth], { stdio: "ignore", timeout: 5_000 });
+            console.log("Fixture cleanup recovered host ownership in the synthetic native OAuth home");
+            return await rm(root, { recursive: true, force: true });
+          }
+          const area = isWithin(codexAuth) ? "native-oauth" : isWithin(browserRoot) ? "browser" :
+            isWithin(config.workspaceRoot) ? "workspace" : "staging";
+          if (!failedScenario) writeSync(1, `issue-plan-fixture shutdown_area=${area}\n`);
+          throw error;
+        }
       }];
     for (const close of alwaysClose) {
       try {
