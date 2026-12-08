@@ -5,6 +5,7 @@ import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 
 const FRAME_BYTES = 24 * 1024;
 const MAX_LINE = Math.ceil(FRAME_BYTES / 3) * 4 + 8;
+const GIT_IDLE_TIMEOUT_MS = 60_000;
 const PORT = 42021;
 export const AX_OWNED_GIT_URL = `http://127.0.0.1:${PORT}`;
 
@@ -47,8 +48,9 @@ export async function startAxOwnedGit(input: {
   startupSignal: AbortSignal;
 }) {
   const { guest, task, startupSignal } = input;
-  const timeoutMs = Math.ceil(input.deadline - Date.now()) + 15_000;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 15_000) throw new Error("AX Git Session expired");
+  const remainingMs = Math.ceil(input.deadline - Date.now());
+  const timeoutMs = remainingMs + 15_000;
+  if (!Number.isSafeInteger(timeoutMs) || remainingMs <= 0) throw new Error("AX Git Session expired");
   const origin = new URL(input.gitlabUrl);
   if (!["http:", "https:"].includes(origin.protocol) || origin.username || origin.password || origin.search || origin.hash) {
     throw new Error("AX Git requires an approved GitLab HTTP origin");
@@ -56,10 +58,12 @@ export async function startAxOwnedGit(input: {
   const request = origin.protocol === "https:" ? httpsRequest : httpRequest;
   const cancelled = new AbortController();
   const lifetime = AbortSignal.any([cancelled.signal, AbortSignal.timeout(timeoutMs)]);
+  const expiry = AbortSignal.timeout(remainingMs);
+  const exchangeSignal = AbortSignal.any([lifetime, expiry]);
   const opening = AbortSignal.any([startupSignal, AbortSignal.timeout(10_000)]);
   const process = await guest.startProcess(task, { command: ["node", "/opt/ci-agent/ax-codex-session-relay.mjs", "workspace-git", String(PORT)],
     cwd: "/workspace", stdin: true, timeoutMs }, opening);
-  type Exchange = { request: ClientRequest; response: Promise<IncomingMessage>; contentType: string; writeFailed?: boolean };
+  type Exchange = { request: ClientRequest; response: Promise<IncomingMessage>; contentType: string; idle: NodeJS.Timeout; writeFailed?: boolean };
   let exchange: Exchange | null | undefined;
   let pending = "";
   let ready = false;
@@ -90,9 +94,16 @@ export async function startAxOwnedGit(input: {
           void upstream.promise.catch(() => {});
           const outbound = request(url, { method: target.method,
             headers: { ...target.headers, authorization: "Basic " + Buffer.from("oauth2:" + token).toString("base64") },
-            signal: AbortSignal.any([lifetime, AbortSignal.timeout(Math.min(60_000, Math.max(0, input.deadline - Date.now())))]) }, upstream.resolve);
+            signal: exchangeSignal }, reply => {
+              idle.refresh();
+              upstream.resolve(reply);
+            });
+          // A healthy pack can span many round trips to the Guest. Bound
+          // stalls here and keep the absolute Session expiry independent.
+          const idle = setTimeout(() => outbound.destroy(), GIT_IDLE_TIMEOUT_MS);
+          idle.unref();
           outbound.once("error", upstream.reject);
-          exchange = { request: outbound, response: upstream.promise, contentType: target.contentType };
+          exchange = { request: outbound, response: upstream.promise, contentType: target.contentType, idle };
         } else if (exchange !== undefined && line.startsWith("data ")) {
           const encoded = line.slice(5);
           const data = Buffer.from(encoded, "base64");
@@ -101,6 +112,7 @@ export async function startAxOwnedGit(input: {
             const outbound = exchange.request;
             exchange.writeFailed = !await new Promise<boolean>(resolve => outbound.write(data, error => resolve(!error)));
             if (exchange.writeFailed) outbound.destroy();
+            else exchange.idle.refresh();
           }
         } else if (exchange !== undefined && line === "end") {
           let completion = "end";
@@ -109,24 +121,28 @@ export async function startAxOwnedGit(input: {
           } else {
             if (!exchange.writeFailed) exchange.request.end();
             const reply = exchange.writeFailed ? undefined : await exchange.response.catch(() => undefined);
-            if (!reply || reply.statusCode !== 200 || reply.headers["content-type"] !== exchange.contentType) {
+            if (!reply || expiry.aborted || reply.statusCode !== 200 || reply.headers["content-type"] !== exchange.contentType) {
               reply?.destroy();
               await send('response {"status":502}');
             } else {
               await send("response " + JSON.stringify({ status: 200, contentType: exchange.contentType }));
               const chunks = reply[Symbol.asyncIterator]();
-              for (;;) {
+              while (!expiry.aborted) {
                 const chunk = await chunks.next().catch(() => undefined);
                 if (!chunk || chunk.done) {
                   if (!chunk || !reply.complete) completion = "abort";
                   break;
                 }
                 const body = chunk.value;
-                for (let offset = 0; offset < body.length; offset += FRAME_BYTES) {
+                exchange.idle.refresh();
+                for (let offset = 0; offset < body.length && !expiry.aborted; offset += FRAME_BYTES) {
                   await send("data " + body.subarray(offset, offset + FRAME_BYTES).toString("base64"));
+                  exchange.idle.refresh();
                 }
               }
+              if (expiry.aborted) completion = "abort";
             }
+            clearTimeout(exchange.idle);
           }
           exchange = undefined;
           await send(completion);
@@ -136,7 +152,12 @@ export async function startAxOwnedGit(input: {
       }
       if (pending.length > MAX_LINE) throw new Error("AX Git request exceeded its line limit");
     },
-  }).finally(() => { exchange?.request.destroy(); });
+  }).finally(() => {
+    if (exchange) {
+      clearTimeout(exchange.idle);
+      exchange.request.destroy();
+    }
+  });
   void following.then(() => readiness.reject(new Error("AX Git relay stopped before readiness")), readiness.reject);
   const close = () => closing ??= (async () => {
     const deadline = setTimeout(() => cancelled.abort(new Error("AX Git relay did not confirm shutdown")), 5_000);
