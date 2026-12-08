@@ -19,10 +19,10 @@ address="$(docker port "$registry" 5000/tcp)"
 curl -fsS --retry 5 --retry-connrefused --max-time 2 "http://$address/v2/" >/dev/null
 printf '[registry."%s"]\n  http = true\n' "$address" > "$work/buildkit.toml"
 
-repo="$address/claude/layer-proof"
+repository=claude/layer-proof
 accept='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
 manifest() {
-  curl -fsS --max-time 10 -H "Accept: $accept" "http://$repo/manifests/$1"
+  curl -fsS --max-time 10 -H "Accept: $accept" "http://$address/v2/$repository/manifests/$1"
 }
 
 verify() {
@@ -30,7 +30,7 @@ verify() {
   builder="claude-layer-$backend-$suffix"
   docker buildx create --name "$builder" --driver docker-container \
     --driver-opt network=host --buildkitd-config "$work/buildkit.toml" >/dev/null
-  BUILDX_BUILDER="$builder" bash scripts/build-nightly-claude-addon.sh "$tag" "$backend" "$repo" "$work/$backend.json"
+  BUILDX_BUILDER="$builder" bash scripts/build-nightly-claude-addon.sh "$tag" "$backend" "$address/$repository" "$work/$backend.json"
   base="$(jq -er .base "$work/$backend.json")"
   image="$(jq -er .image "$work/$backend.json")"
   index="$(docker image inspect --format '{{len .RootFS.Layers}}' "$base")"
@@ -47,6 +47,8 @@ verify() {
   binary_hash="$(docker run --rm --network none --entrypoint sha256sum "$image" \
     /opt/dev-agent/claude-cli/node_modules/@anthropic-ai/claude-code/bin/claude.exe)"
   [[ "${binary_hash%% *}" == 5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da ]]
+  printf '%s %s preserved CLI %s and produced layer %s\n' \
+    "$backend" "$tag" "${binary_hash%% *}" "$(jq -er .digest "$work/$backend.layer")"
   docker buildx rm "$builder" >/dev/null
   builder=
 }
