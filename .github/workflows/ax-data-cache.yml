@@ -338,6 +338,10 @@ jobs:
               public_ask=$(path_changed "${public_ask_inputs[@]}")
               ordinary_stop=$(path_changed fixtures/ax-controlled-rollout/ordinary-backend-stop.mts packages/runner/src/ax/ax.proto \
                 scripts/ax-patches/0013-record-original-task-actor.patch scripts/ax-patches/0014-stop-original-ordinary-task-backend.patch)
+              provider_writer_stop=$(path_changed fixtures/ax-controlled-rollout/scoped-copilot-session.mts \
+                apps/server/src/runtime/ax/task/ax-ordinary-writer-stop.ts apps/server/src/runtime/ax/execution/checkpoint.ts \
+                apps/server/src/runtime/ax/execution/ax-task-agent.ts apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts \
+                packages/runner/src/ax/client.ts scripts/ax-patches/0014-stop-original-ordinary-task-backend.patch)
               ;;
             workflow_dispatch)
               if [[ "$RUN_NATIVE_WEBTTY" == true ]]; then
@@ -353,12 +357,13 @@ jobs:
               scoped_copilot=false
               public_ask=$RUN_AX_PUBLIC_ASK
               ordinary_stop=false
+              provider_writer_stop=false
               ;;
             *) exit 1 ;;
           esac
           ordinary=data
           if [[ "$controlled" == true ]]; then ordinary=controlled; fi
-          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson rebase "$rebase" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" --argjson scoped_copilot "$scoped_copilot" --argjson ordinary_stop "$ordinary_stop" '
+          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson rebase "$rebase" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" --argjson scoped_copilot "$scoped_copilot" --argjson ordinary_stop "$ordinary_stop" --argjson provider_writer_stop "$provider_writer_stop" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $rebase then . + [
@@ -378,6 +383,7 @@ jobs:
               ] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $ordinary_stop then . + [{name: "isolated-ax-ordinary-backend-stop", scenario: "ordinary-stop", artifact: "ax-ordinary-backend-stop-evidence"}] else . end
+            | if $provider_writer_stop then . + [{name: "isolated-ax-provider-writer-stop", scenario: "provider-writer-stop", artifact: "ax-provider-writer-stop-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
             | if $scoped_copilot then . + [
                 {name: "isolated-ax-scoped-copilot", scenario: "scoped-copilot", artifact: "ax-scoped-copilot-evidence"},
@@ -415,7 +421,7 @@ jobs:
           printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
           git -C substrate init --quiet
-          if [[ "${{ matrix.scenario }}" == webtty || "${{ matrix.scenario }}" == ordinary-stop ]]; then
+          if [[ "${{ matrix.scenario }}" == webtty || "${{ matrix.scenario }}" == ordinary-stop || "${{ matrix.scenario }}" == provider-writer-stop ]]; then
             for patch in 0001-terminate-never-started-actor 0004-strict-backend-stop 0009-pin-actor-template-uid; do
               file="$GITHUB_WORKSPACE/scripts/substrate-patches/$patch.patch"
               git -C substrate apply --check "$file"
@@ -576,7 +582,7 @@ jobs:
                 tee "$receipt/ordinary-backend-stop.log"
               grep -Fx 'Ordinary AX strict stop verified the original Task and gVisor assignment, rejected a foreign generation, and retired the stopped sandbox' "$receipt/ordinary-backend-stop.log"
               ;;
-            scoped-copilot|scoped-copilot-stock-review)
+            scoped-copilot|scoped-copilot-stock-review|provider-writer-stop)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
               AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
               test -n "$AX_ISSUE_PLAN_HOST"
@@ -588,6 +594,9 @@ jobs:
                 export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/claude-runner-addon@sha256:ab4e8feea04c8200f750841d490184506160f7a492e001fc0c732ae410cefb58
                 scoped_args=(--stock-review)
                 expected='Stock Claude published one ordinary AX GitLab review status note and one inline finding at the pinned revision.'
+              elif [[ "$AX_VERIFICATION_SCENARIO" == provider-writer-stop ]]; then
+                scoped_args=(--provider-writer-stop)
+                expected='Ordinary AX provider review recovered a real Control stop after ACK loss, released only the original writer, and reported its successor'
               fi
               FIXTURE_AX_SCOPED_COPILOT=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
                 pnpm exec tsx fixtures/ax-controlled-rollout/scoped-copilot-session.mts "${scoped_args[@]}" | tee "$receipt/scoped-copilot.log"

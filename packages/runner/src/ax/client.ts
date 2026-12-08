@@ -84,7 +84,7 @@ export interface AxTask {
     phase?: string;
     actor?: string;
     conditions?: Array<{ type: string; status: string; reason?: string; message?: string }>;
-    strictStop?: { identity?: AxBackendStopIdentity; completed?: boolean };
+    strictStop?: { identity?: AxBackendStopIdentity; completed?: boolean; templateRef?: AxTaskRef & { uid: string } };
     /** Server-owned acknowledgment after validating the actual template selector. */
     workerOptIn?: string;
     pinnedActorUid?: string;
@@ -396,6 +396,14 @@ export class AxClient {
   /** One dispatch; callers reconcile an unknown reply using GetTask only. */
   async stopTaskBackend(ref: AxTaskRef, identity: AxBackendStopIdentity): Promise<AxBackendStopReceipt> {
     return this.backendStopRpc("StopTaskBackend", ref, identity);
+  }
+
+  /** The Control Task owns the physical comparison and durable stop receipt. */
+  async stopOrdinaryTaskBackend(ref: AxTaskRef, incarnation: AxTaskIncarnation, operationId: string, signal?: AbortSignal): Promise<void> {
+    validateAxTaskRef(ref);
+    if (!isAxTaskIncarnation(incarnation) || !isNonZeroAxUuid(operationId)) throw new Error("Invalid ordinary AX backend stop identity");
+    await unaryRpc(this.client, this.service.StopOrdinaryTaskBackend!, { ...ref, taskId: incarnation.id,
+      taskCreatedAt: incarnation.created, operationId }, { timeoutMs: 90_000, signal });
   }
 
   /** Retires only the original stopped Task; no ref-only DeleteTask fallback. */
