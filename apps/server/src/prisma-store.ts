@@ -5500,12 +5500,11 @@ export class PrismaTaskStore implements TaskStore {
       const replay = await this.lookupGitLabReviewNote(tx, input, reviewNoteId);
       if (replay) return { task: replay, created: false };
     }
-    const publicQuestion = isAxPublicMrQuestionNoteInput(input);
-    if (publicQuestion || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
+    const replayFirst = input.dedupeAcrossStatuses || isAxPublicMrQuestionNoteInput(input);
+    if (replayFirst || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
       const replay = await tx.task.findFirst({
         where: { dedupeKey },
-        // Existing installations may already have duplicate questions. Reuse the first one.
-        orderBy: publicQuestion ? [{ createdAt: "asc" }, { id: "asc" }] : undefined,
+        orderBy: replayFirst ? [{ createdAt: "asc" }, { id: "asc" }] : undefined,
       });
       if (replay) {
         return { task: taskFromRow(replay), created: false };

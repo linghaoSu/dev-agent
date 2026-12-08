@@ -125,6 +125,8 @@ export interface CreateTaskInput {
   triggerActor?: ActorIdentity;
   approvalActor?: ActorIdentity;
   dedupeSuffix?: string;
+  /** Reuse a retained task with the same key even after it reaches a terminal state. */
+  dedupeAcrossStatuses?: boolean;
   headSha?: string;
   lastReviewedSha?: string;
   processAfter?: string;
@@ -2831,7 +2833,8 @@ export class InMemoryStore implements TaskStore {
       const replay = this.lookupGitLabReviewNote(input, reviewNoteId);
       if (replay) return { task: replay, created: false };
     }
-    if (isAxPublicMrQuestionNoteInput(input) || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
+    if (input.dedupeAcrossStatuses || isAxPublicMrQuestionNoteInput(input) ||
+        (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
       const replay = Array.from(this.tasks.values()).find((task) => task.dedupeKey === dedupeKey);
       if (replay) {
         return { task: replay, created: false };

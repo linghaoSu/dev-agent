@@ -39,6 +39,7 @@ function createTaskInputOf(request: ModuleTaskRequest): CreateTaskInput {
     ...(request.lastReviewedSha !== undefined ? { lastReviewedSha: request.lastReviewedSha } : {}),
     ...(request.generation !== undefined ? { generation: request.generation } : {}),
     dedupeSuffix: request.dedupeKey,
+    ...(request.dedupeAcrossStatuses ? { dedupeAcrossStatuses: true } : {}),
     ...(request.processAfter !== undefined ? { processAfter: request.processAfter } : {}),
     ...(request.triggerActor ? { triggerActor: request.triggerActor } : {}),
   };

@@ -29,6 +29,8 @@ export interface ModuleTaskRequest {
   payload: unknown;
   /** 去重后缀，与 CreateTaskInput.dedupeSuffix 同义。 */
   dedupeKey: string;
+  /** 有记录保留时复用同一键的任务，包含终态。默认只复用活跃任务。 */
+  dedupeAcrossStatuses?: boolean;
   /** 不早于此时刻处理（ISO 时间）。 */
   processAfter?: string;
 }
