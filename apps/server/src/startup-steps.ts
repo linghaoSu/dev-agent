@@ -131,7 +131,7 @@ type AxBackend = Awaited<ReturnType<typeof import("./runtime/ax/ax-backend.ts")[
 export async function loadAxBackend(
   config: AppConfig,
   store: TaskStore,
-  deps: { credentialDelivery: CredentialDelivery },
+  deps: { credentialDelivery: CredentialDelivery; userAuth?: import("./http/gitlab-user-auth.ts").GitLabUserAuth },
 ): Promise<AxBackend | undefined> {
   if (!config.ax) return undefined;
   const [{ createAxBackend }, { loadAxProjectReferenceRuntime }] = await Promise.all([
@@ -139,5 +139,5 @@ export async function loadAxBackend(
     import("./runtime/ax/workspace/ax-project-reference-runtime.ts"),
   ]);
   const projectReference = await loadAxProjectReferenceRuntime(config.ax);
-  return createAxBackend(config, store, { credentialDelivery: deps.credentialDelivery, ...projectReference });
+  return createAxBackend(config, store, { ...deps, ...projectReference });
 }
