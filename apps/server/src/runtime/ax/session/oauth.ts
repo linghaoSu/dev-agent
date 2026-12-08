@@ -309,6 +309,11 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           const task = { name, atespace };
           const nativeId = placement.status?.id;
           if (!creationTimestamp || !nativeId) throw new Error("AX Workspace Git requires a current native Task identity");
+          const checkpoint = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
+          if (!await measure("app_server_image", () => supportsAxSessionPairedAppServer(guest, checkpoint, signal))) {
+            throw new Error("AX Workspace Git requires the pinned paired terminal image");
+          }
+          await ownedAxSessionRuntime(db, claim, true);
           const repositories = sessionGitRepositories(input.task);
           const mergeRequest = input.task.mergeRequest!;
           const checkpointAllowsGit = async (write: boolean) => {
@@ -361,7 +366,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       let previous = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
       const usePaired = !!ownedGit || transport !== undefined;
       if (usePaired) {
-        if (!await measure("app_server_image", () => supportsAxSessionPairedAppServer(guest, previous, startupSignal))) {
+        if (!ownedGit && !await measure("app_server_image", () => supportsAxSessionPairedAppServer(guest, previous, startupSignal))) {
           throw new Error("AX scoped Git workspace requires the pinned paired terminal image");
         }
         if (pairedSessionDeadline === undefined) {
