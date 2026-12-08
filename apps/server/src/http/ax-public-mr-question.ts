@@ -1,5 +1,5 @@
 import { GitLabRequestError, mergeRequestFromPayload, projectFromPayload, type WebhookDecisionConfig } from "@ci-agent/gitlab";
-import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
+import type { GitLabWebhookPayload, SlashCommand, Task } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../review-question/published-review.ts";
@@ -7,6 +7,7 @@ import { axPublicMrQuestionDedupeSuffix, isReportedAxPublicAnswer, type AxPublic
 import { providerResolvedFromTask } from "../provider-config.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
+import type { OpenMergeRequestSession } from "../store.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
 import type { GitLabWebhookRouteDeps } from "./gitlab-webhook.ts";
 import { hasReadScope } from "./gitlab-user-auth.ts";
@@ -19,8 +20,14 @@ function missingGitLabEvidence(error: unknown): undefined {
   throw error;
 }
 
+export type ContinueAxLiveQuestion = (input: {
+  source: OpenMergeRequestSession;
+  task: Task;
+  assertAuthorization: () => Promise<void>;
+}) => void;
+
 export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps,
-  "config" | "store" | "gitlabClient" | "userAuth" | "gitlabUserClientFactory" | "launchGate" | "queue" | "statusReporter"> & {
+  "config" | "store" | "gitlabClient" | "userAuth" | "gitlabUserClientFactory" | "launchGate" | "queue" | "statusReporter" | "continueAxLiveQuestion"> & {
   payload: GitLabWebhookPayload;
   command: Extract<SlashCommand, { kind: "ask" }>;
   webhookAuthenticated: boolean;
@@ -82,15 +89,19 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     return refuse("question_too_long", `AX /ask 最多支持 ${REVIEW_QUESTION_MAX_LENGTH} 个字符，请缩短问题后重新发送。`);
   }
   const generation = lifecycle.generation;
-  const [tasks, view] = await Promise.all([
+  const [tasks, view, active] = await Promise.all([
     store.listTaskGroupTasks(`mr:${projectId}:${mergeRequestIid}`),
     store.getLatestReviewView(projectId, mergeRequestIid, generation),
+    store.listOpenMergeRequestSessions(projectId, mergeRequestIid),
   ]);
+  const owned = active.find(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && savedRunnerRoute(task) === "ax");
+  const approved = owned && input.continueAxLiveQuestion && /^approved-terminal-turn=[a-f0-9-]{36}\n[^\s]/.test(command.message) ? owned : undefined;
   const scope = { projectId, iid: mergeRequestIid, generation, headSha };
   let botIdentity: ReturnType<NonNullable<typeof gitlabClient.getCurrentUser>> | undefined;
   let review: { taskId: string; credentialId: string } | undefined;
   for (const task of tasks) {
     if (task.triggerActor?.gitlabUserId !== userId || !isReportedCodexReview(task, scope)) continue;
+    if (approved && approved.task.id !== task.id) continue;
     const discussions = task.publishedReviewDiscussions ??
       (view?.headSha === headSha && view.reviewTaskId === task.id ? view.findingDiscussions : undefined);
     const provider = providerResolvedFromTask(task);
@@ -98,7 +109,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     const credential = await store.getCredential(provider.credentialId);
     if (credential?.agent !== "codex" || credential.method !== "oauth" ||
         credential.ownerGitlabUserId !== userId || credential.disabledReason) continue;
-    if (!discussions?.length) {
+    if (!approved && !discussions?.length) {
       const emptyNoteId = emptyPublishedReviewNoteId(task);
       if (!emptyNoteId || !mr.id || !gitlabClient.getCurrentUser) continue;
       botIdentity ??= gitlabClient.getCurrentUser();
@@ -115,12 +126,11 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   if (!review) {
     return refuse("published_review_required", "请先用本人绑定的 Codex OAuth 在当前提交完成一次公开评审。AX /ask 读取已公开的意见和当前差异。");
   }
-  const active = await store.listOpenMergeRequestSessions(projectId, mergeRequestIid);
-  if (active.some(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && savedRunnerRoute(task) === "ax")) {
+  if (owned && !approved) {
     return refuse("ax_session_active", "请先在控制台关闭当前 AX 终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
   }
   const pin: AxPublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId };
-  const previous = tasks.find(task => isReportedAxPublicAnswer(task, scope, pin));
+  const previous = approved ? undefined : tasks.find(task => isReportedAxPublicAnswer(task, scope, pin));
   if (previous) pin.previousAnswerTaskId = previous.id;
   const triggerActor = actorIdentityFromOAuth(user, input.config.gitlabUrl);
   const explicit = { credentialId: review.credentialId };
@@ -133,10 +143,34 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
       preflight.payload.providerPreResolved.method !== "oauth") {
     return refuse("credential_scope_changed", "当前项目无法使用此前评审时本人绑定的 Codex OAuth。请检查凭证绑定后重新发送 /ask。");
   }
-  const { task } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
+  const { task, created } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
     command, triggerActor, dedupeSuffix: axPublicMrQuestionDedupeSuffix(noteId),
     payload: { ...route, ...buildProviderRequest(explicit), ...preflight.payload },
   });
+  if (approved && input.continueAxLiveQuestion) {
+    if (created) input.continueAxLiveQuestion({ source: approved, task, async assertAuthorization() {
+      const currentUser = await userAuth.authenticateUserId(userId);
+      if (!currentUser || currentUser.id !== userId || !hasReadScope(currentUser) || Date.parse(currentUser.accessTokenExpiresAt) <= Date.now()) {
+        throw new Error("AX question owner authorization changed");
+      }
+      const currentClient = input.gitlabUserClientFactory(currentUser.accessToken);
+      const [currentAccess, currentMr, currentSession, currentLifecycle, currentNote, currentCredential] = await Promise.all([
+        userAuth.projectAccessLevel(currentUser, projectId), currentClient.getMergeRequest?.(projectId, mergeRequestIid),
+        store.getSession(approved.task.id), store.getMergeRequestLifecycle(projectId, mergeRequestIid),
+        gitlabClient.getMergeRequestNote!(projectId, mergeRequestIid, noteId), store.getCredential(pin.credentialId),
+      ]);
+      if (currentAccess === "unavailable" || currentAccess < REPORTER_ACCESS || currentMr?.state !== "opened" ||
+          currentMr.iid !== mergeRequestIid || currentMr.project_id !== projectId || currentMr.sha !== headSha ||
+          currentLifecycle?.status !== "OPEN" || currentLifecycle.generation !== generation || currentLifecycle.headSha !== headSha ||
+          currentSession?.status !== "OPEN" || currentSession.id !== approved.session.id || currentSession.gitlabUserId !== userId ||
+          Date.parse(currentSession.expiresAt) <= Date.now() || !currentCredential || currentCredential.ownerGitlabUserId !== userId ||
+          currentCredential.agent !== "codex" || currentCredential.method !== "oauth" || currentCredential.disabledReason ||
+          String(currentNote.id) !== String(noteId) || currentNote.author?.id !== userId || currentNote.body !== note.body ||
+          currentNote.system !== false || currentNote.internal === true || currentNote.confidential === true ||
+          (currentNote.internal !== false && currentNote.confidential !== false)) throw new Error("AX question authority changed");
+    } });
+    return { status: "queued", taskId: task.id };
+  }
   // Both queue adapters deduplicate by task ID. A pending row can survive a failed
   // enqueue, so redelivery resubmits it without updating a note already in use.
   if (task.status === "PENDING") {

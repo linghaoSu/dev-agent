@@ -10,6 +10,7 @@ type Options = {
   executorId: string;
   threadId?: string;
   allowWorkspaceTrust?: true;
+  onCompletedTurn?: (threadId: string, turnId: string) => void;
   assertOwner(): Promise<void>;
   projectTrust(): Promise<"trusted" | "untrusted" | undefined>;
   requirements(): Promise<RecordValue | null>;
@@ -53,8 +54,12 @@ export function createAxCodexSessionPolicy(options: Options) {
     assertOwner: options.assertOwner,
     async canDeliverEvent(method: string, params: unknown) {
       await options.assertOwner();
-      return !!threadId && threadEvents.has(method) && record(params) &&
-        (params.threadId === threadId || (method === "thread/started" && record(params.thread) && params.thread.id === threadId));
+      if (!threadId || !threadEvents.has(method) || !record(params) ||
+          (params.threadId !== threadId && !(method === "thread/started" && record(params.thread) && params.thread.id === threadId))) return false;
+      if (method === "turn/completed" && record(params.turn) && params.turn.status === "completed" && isNonZeroAxUuid(params.turn.id)) {
+        options.onCompletedTurn?.(threadId, params.turn.id);
+      }
+      return true;
     },
     async authorize(value: unknown): Promise<Decision> {
       await options.assertOwner();

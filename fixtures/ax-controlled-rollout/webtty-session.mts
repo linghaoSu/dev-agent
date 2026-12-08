@@ -6,6 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
+import { hostedLiveMrQuestions } from "./live-mr-question.mts";
 import { AxOAuthSessions } from "../../apps/server/src/runtime/ax/session/oauth.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { GIT_CREDENTIAL_PATH, SESSION_GIT_CREDENTIAL_GRANT_PREFIX, SESSION_GIT_TRANSPORT_GRANT_PREFIX } from "../../apps/server/src/git-credential-grant.ts";
@@ -40,7 +42,8 @@ const composer = "Ask Codex to do anything";
 // Codex 0.174.0 treats Enter as pasted text for 120 ms after a raw paste burst.
 const pasteEnterWindowMs = 125;
 const wireCounters = ["connect", "tls", "tlsErrors", "postResponses", "unauthorized", "webttyRequests",
-  "deniedExpectedModel", "deniedAlternateModel", "deniedOtherHostname"] as const;
+  "deniedExpectedModel", "deniedAlternateModel", "deniedOtherHostname",
+  "canonicalAskRequests", "canonicalAskApprovedOnly", "canonicalAskExecutionTools"] as const;
 const startupPhases = [
   "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
   "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
@@ -240,21 +243,24 @@ export async function verifyHostedWebtty(input: {
   assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
   const bridgeHost = process.env.FIXTURE_SESSION_BRIDGE_HOST;
   assert(bridgeHost && /^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])[0-9.]+$/.test(bridgeHost));
-  const config = { ...input.config, publicBaseUrl: "http://127.0.0.1", gitlabUrl: input.hostGitLab,
+  const config = { ...input.config, publicBaseUrl: "http://127.0.0.1", gitlabUrl: input.hostGitLab, taskControl: undefined,
     gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
     claudeExecutable: "/fixture-claude-not-installed",
     codegraphInitEnabled: true };
   const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
+  const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
+  const liveQuestions = hostedLiveMrQuestions(store, reporter);
   const userAuth = new GitLabUserAuth(config, store);
   const key = requireEncryptionKey(parseEncryptionKey(config.gitlabUserTokenEncryptionKey));
   const gitTransportBaseUrl = new URL(pairedGitPrefix, input.config.gitlabUrl).href;
   const runtime = new AxOAuthSessions({ db, store, delivery, config: input.config, substrate: input.substrate,
-    guest: backend.worker.guest, client: backend.worker.client, gitTransportBaseUrl });
+    guest: backend.worker.guest, client: backend.worker.client, gitTransportBaseUrl, observeOwnedQuestionSession: liveQuestions.observe });
   const gates = { config, gitlab, store, cache: createCredentialResolverCache() };
   const sessions = new SessionManager(store, config, runner, input.workspace,
     createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, runtime);
   const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, sessions, userAuth,
-    credentialDelivery: delivery, launchGate: createTaskLaunchGate(gates) });
+    credentialDelivery: delivery, launchGate: createTaskLaunchGate(gates), statusReporter: reporter,
+    continueAxLiveQuestion: liveQuestions.continueQuestion });
   app.log.level = "silent"; // OAuth callback query parameters never enter hosted job output.
   const sockets: ReturnType<typeof openSocket>[] = [];
   let gitTransport: Awaited<ReturnType<typeof startPairedGitTransport>> | undefined;
@@ -631,6 +637,62 @@ export async function verifyHostedWebtty(input: {
     assert.equal(liveProcess.state, "PROCESS_STATE_RUNNING");
     assert.equal(liveProcess.processId, before.processId);
     assert.equal((await store.getSession(taskId))?.status, "OPEN");
+    const activeQuestion = liveQuestions.sources.get(row.id);
+    assert(activeQuestion && activeQuestion.taskId === taskId && activeQuestion.gitlabUserId === row.gitlabUserId);
+    await until("initial completed turn on the bound original thread", () => activeQuestion.latestCompletedTurn(), 25_000);
+    async function terminalTurn(text: string) {
+      const previous = activeQuestion!.latestCompletedTurn();
+      await submitPrompt(text);
+      return until("exact completed native turn receipt", () => {
+        const current = activeQuestion!.latestCompletedTurn();
+        return current && current !== previous ? current : undefined;
+      }, 25_000);
+    }
+    const approvedTurn = await terminalTurn("WEBTTY_FIXTURE_REQUEST_EXPLICIT_APPROVAL");
+    assert(await until("approved native turn with distinct answer", () => next.hasReply("WEBTTY_FIXTURE_APPROVED_RESULT") || undefined, 25_000));
+    assert.notEqual(await terminalTurn("WEBTTY_FIXTURE_REQUEST_ADJACENT_PRIVATE"), approvedTurn);
+
+    const text = `/ask approved-terminal-turn=${approvedTurn}\nWEBTTY_FIXTURE_CANONICAL_ASK`;
+    const canonicalNote = async (gitlabUserId: number) => {
+      const user = await userAuth.authenticateUserId(gitlabUserId);
+      assert(user && user.id === gitlabUserId);
+      const client = new GitLabClient({ baseUrl: config.gitlabUrl, token: user.accessToken, authType: "bearer" });
+      const note = await client.createMergeRequestNote({ projectId: source.project.id, mergeRequestIid: source.mergeRequest!.iid, body: text });
+      assert(note?.id);
+      return { id: note.id, user: { id: user.id, username: user.username } };
+    };
+    async function deliver(note: Awaited<ReturnType<typeof canonicalNote>>, head = source.headSha, body = text) {
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload: {
+        object_kind: "note", event_type: "note", user: note.user,
+        project: { id: source.project.id, path_with_namespace: source.project.pathWithNamespace, default_branch: "main" },
+        merge_request: { iid: source.mergeRequest!.iid, title: source.mergeRequest!.title, source_branch: source.mergeRequest!.sourceBranch,
+          target_branch: source.mergeRequest!.targetBranch, last_commit: { id: head } },
+        object_attributes: { id: note.id, note: body, action: "create", noteable_type: "MergeRequest" },
+      } });
+      assert.equal(response.statusCode, 200);
+      return response.json<{ status: string; taskId?: string; reason?: string }>();
+    }
+    const ownerNote = await canonicalNote(1);
+    const otherNote = await canonicalNote(2);
+    assert.equal((await deliver(otherNote)).reason, "published_review_required");
+    assert.equal((await deliver(ownerNote, "af".repeat(20))).reason, "merge_request_changed");
+    assert.equal((await deliver(ownerNote, source.headSha, `${text} changed`)).reason, "public_note_unverified");
+    const askBefore = await inspectModelWire();
+    const [queued, redelivery] = await Promise.all([deliver(ownerNote), deliver(ownerNote)]);
+    assert.equal(queued.status, "queued");
+    assert(queued.taskId);
+    assert.deepEqual(redelivery, queued);
+    await liveQuestions.jobs.get(queued.taskId);
+    assert.equal((await store.getTask(queued.taskId))?.reportStatus, "REPORTED");
+    assert.deepEqual(await deliver(ownerNote), queued);
+    const written = await get(`${input.hostGitLab}/fixture/ask-note`);
+    assert.deepEqual(await written.json(), { created: 1, updated: 1, answer: "WEBTTY_FIXTURE_CANONICAL_ANSWER_FROM_APPROVED_TURN" });
+    const askAfter = await inspectModelWire();
+    assert.equal(askAfter.canonicalAskRequests, (askBefore.canonicalAskRequests ?? 0) + 1);
+    assert.equal(askAfter.canonicalAskApprovedOnly, (askBefore.canonicalAskApprovedOnly ?? 0) + 1);
+    assert.equal(askAfter.canonicalAskExecutionTools, askBefore.canonicalAskExecutionTools);
+    assert.equal((await backend.worker.guest.getProcess(after.execution.task, after.processId)).processId, before.processId);
+    console.log("WebTTY fixture: canonical owner note used one approved completed native turn, read-only model context and one deduplicated GitLab answer");
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_AFTER_LIVE_READ");
     const gitBefore = liveGit.evidence();
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_GIT");

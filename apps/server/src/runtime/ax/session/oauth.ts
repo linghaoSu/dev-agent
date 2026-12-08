@@ -27,6 +27,7 @@ import { assertAxCredentialGuestActor, assertAxCredentialGuestTask, prepareAxCre
 import { startAxCodexGuestRelay, startAxCodexWorkspaceExecutorRelay } from "./codex-guest-relay.ts";
 import { createAxCodexSessionPolicy } from "./codex-session-policy.ts";
 import { startAxCodexSessionWebSocketBridge } from "./codex-session-websocket.ts";
+import { answerAxApprovedTurn, type AxOwnedQuestionSession } from "./codex-approved-turn.ts";
 import { recoverClosedAxSessionHistory } from "./cleanup-recovery.ts";
 import { createAxSessionOutput } from "./output.ts";
 import { startOrRecoverAxSession } from "./execution.ts";
@@ -110,6 +111,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     db: PrismaClient; client: AxClient; guest: AxGuestClient; config: AppConfig; store: TaskStore;
     substrate?: Pick<AxSubstrateReader, "getActor">;
     gitTransportBaseUrl?: string;
+    observeOwnedQuestionSession?: (question: AxOwnedQuestionSession) => void;
     /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
     delivery: Pick<CredentialDelivery, "revoke">;
   }) {}
@@ -204,6 +206,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     let pairedSessionDeadline: number | undefined;
     let closePairedTransport: (() => Promise<void>) | undefined;
     let pairedTransportConnected: Promise<void> | undefined;
+    let registerPairedQuestion: ((credentialId: string, allowText: (text: string) => boolean) => void) | undefined;
     let metadata: Metadata;
     if (saved && readAxSessionCheckpoint(saved.checkpointJson).execution.executionId === agentId) {
       const row = await claimAxSessionRuntime(db, identity);
@@ -436,6 +439,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           credentialExecution = pair.execution;
           closePairedTransport = pair.close;
           pairedTransportConnected = pair.connected;
+          registerPairedQuestion = pair.registerQuestion;
         }
       } finally { clearInterval(heartbeat); await Promise.all([...renewals]); }
     }
@@ -495,6 +499,9 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       try { await pairedTransportConnected; }
       catch (error) { await process.terminate().catch(() => {}); throw error; }
     }
+    if (registerPairedQuestion && metadata.injection?.credentialId && metadata.nativeMethod === "oauth" && !input.signal.aborted) {
+      registerPairedQuestion(metadata.injection.credentialId, text => redactor.redact(text) === text);
+    }
     if (input.signal.aborted) await process.terminate();
     return { process, redactor, logsPersisted: true, detach: async () => {
       await process.detach();
@@ -535,6 +542,8 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     relays.push(credential.close);
     const terminal = await startAxCodexGuestRelay({ ...options, role: "workspace" });
     relays.push(terminal.close);
+    const observeQuestion = this.deps.observeOwnedQuestionSession;
+    const recentTurns = new Map<string, string>();
     const policy = createAxCodexSessionPolicy({ workspace: input.workspace, executorId: "remote", threadId: input.threadId,
       assertOwner: async () => {
         signal.throwIfAborted();
@@ -542,6 +551,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         if (Date.now() >= input.pairedSessionDeadline) throw new Error("AX Session is closed or expired");
       },
       allowWorkspaceTrust: true, projectTrust: async () => undefined, requirements: async () => null,
+      ...(observeQuestion ? { onCompletedTurn: (threadId: string, turnId: string) => {
+        recentTurns.set(turnId, threadId);
+        if (recentTurns.size > 8) recentTurns.delete(recentTurns.keys().next().value!);
+      } } : {}),
     });
     const bridge = await startAxCodexSessionWebSocketBridge({ workspace: terminal.stream, credential: credential.stream, policy, signal });
     // A failure before the native terminal connects must leave the saved
@@ -549,7 +562,24 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     const startup = setTimeout(() => { void close(); }, 30_000);
     startup.unref();
     void bridge.connected.finally(() => clearTimeout(startup)).catch(() => {});
-    return { execution: server.execution, connected: bridge.connected, close };
+    const registerQuestion = observeQuestion && ((credentialId: string, allowText: (text: string) => boolean) => {
+      observeQuestion({ sessionId: input.claim.sessionId, taskId: input.claim.taskId, gitlabUserId: input.claim.gitlabUserId, credentialId,
+        assertOwned: policy.assertOwner,
+        latestCompletedTurn: () => signal.aborted ? undefined : [...recentTurns.keys()].at(-1),
+        async answer(turnId, question, assertAuthorization) {
+          const threadId = recentTurns.get(turnId);
+          if (!threadId || signal.aborted) return;
+          const authorized = async () => { await assertAuthorization(); await policy.assertOwner(); };
+          await authorized();
+          const askSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+          const peer = await startAxCodexGuestRelay({ ...options, signal: askSignal, timeoutMs: 30_000, role: "app-server" });
+          try { return await answerAxApprovedTurn({ stream: peer.stream, signal: askSignal, threadId, turnId, question,
+            assertAuthorization: authorized, allowText }); }
+          finally { await peer.close(); }
+        },
+      });
+    });
+    return { execution: server.execution, connected: bridge.connected, close, registerQuestion };
   }
 
   /** Cleanup retries use only the original ledger; they never reacquire credentials

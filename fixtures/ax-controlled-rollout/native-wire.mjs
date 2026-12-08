@@ -123,6 +123,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     rebaseToolCalls: 0, rebaseToolResults: 0,
     selectedTurnRequests: 0, selectedTurnMatches: 0, selectedTurnParentContinuations: 0,
     selectedTurnTuiModelMatches: 0, selectedTurnTuiPromptRequests: 0,
+    canonicalAskRequests: 0, canonicalAskApprovedOnly: 0, canonicalAskExecutionTools: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -182,6 +183,19 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
             !requestText.includes("FIXTURE_PRIVATE_BEFORE") && !requestText.includes("FIXTURE_PRIVATE_AFTER")) {
           wire.selectedTurnMatches++;
         }
+      }
+      if (requestText.includes("WEBTTY_FIXTURE_CANONICAL_ASK")) {
+        wire.canonicalAskRequests++;
+        const tools = Array.isArray(parsed?.tools) ? parsed.tools : [];
+        const execution = tools.some(tool => /exec|shell|terminal|patch|mcp|web_search|image/i.test(`${tool?.name ?? ""} ${tool?.type ?? ""}`));
+        if (execution) wire.canonicalAskExecutionTools++;
+        if (requestText.includes("WEBTTY_FIXTURE_REQUEST_EXPLICIT_APPROVAL") && requestText.includes("WEBTTY_FIXTURE_APPROVED_RESULT") &&
+            !requestText.includes("WEBTTY_FIXTURE_REQUEST_ADJACENT_PRIVATE") && !requestText.includes("WEBTTY_FIXTURE_REQUEST_GIT")) {
+          wire.canonicalAskApprovedOnly++;
+          replyText = "WEBTTY_FIXTURE_CANONICAL_ANSWER_FROM_APPROVED_TURN";
+        }
+      } else if (parsed?.input?.findLast(item => item?.role === "user")?.content?.some(part => part.text === "WEBTTY_FIXTURE_REQUEST_EXPLICIT_APPROVAL")) {
+        replyText = "WEBTTY_FIXTURE_APPROVED_RESULT";
       }
       if (requestText.includes("FIXTURE_PARENT_STILL_WRITABLE") &&
           requestText.includes("FIXTURE_PRIVATE_BEFORE") && requestText.includes("FIXTURE_PRIVATE_AFTER") &&

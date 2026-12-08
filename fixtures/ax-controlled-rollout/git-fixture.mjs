@@ -41,7 +41,7 @@ const file = "example.ts";
 const diff = git(working, "diff", base, head, "--", file);
 const project = { id: 123, name: basename(projectPath), path_with_namespace: projectPath, web_url: `${origin}/${projectPath}`,
   http_url_to_repo: `${origin}${route}`, default_branch: "main" };
-const mr = { iid: 1, project_id: 123, source_project_id: 123, target_project_id: 123, state: "opened",
+const mr = { id: 1001, iid: 1, project_id: 123, source_project_id: 123, target_project_id: 123, state: "opened",
   title: "Synthetic controlled rollout", description: "Synthetic one-turn fixture", source_branch: "fixture-change", target_branch: "main",
   sha: head, diff_refs: { base_sha: base, start_sha: base, head_sha: head }, web_url: `${project.web_url}/-/merge_requests/1` };
 const changes = [{ old_path: file, new_path: file, new_file: false, renamed_file: false, deleted_file: false, diff }];
@@ -83,6 +83,11 @@ const fixtureOauthUsers = new Map([
 ]);
 const fixtureOauthCodes = new Map();
 const reviewNoteReceipt = { count: 0, taskLink: null, completed: false };
+const diffVersion = { id: 1, merge_request_id: mr.id, head_commit_sha: head, created_at: new Date().toISOString() };
+const bot = { id: 3, username: "dev-agent-bot", state: "active" };
+const canonicalNotes = new Map();
+let lastNoteId = 12346;
+const askReceipt = { created: 0, updated: 0, answer: "" };
 const oauthJson = (reply, status, value) =>
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 
@@ -118,8 +123,16 @@ createServer(async (request, reply) => {
       try { published = git(bare, "rev-parse", "refs/heads/paired-session-git-proof") === head; } catch { /* No published ref yet. */ }
       return oauthJson(reply, 200, { published });
     }
-    if (request.method === "POST" && /^\/api\/v4\/projects\/123\/merge_requests\/[12]\/notes$/.test(url.pathname)) {
-      if (request.headers["private-token"] !== "synthetic-gitlab-key") return reply.writeHead(403).end();
+    const noteRoute = /^\/api\/v4\/projects\/123\/merge_requests\/([12])\/notes(?:\/([1-9]\d*))?$/.exec(url.pathname);
+    if (noteRoute && request.method === "GET" && noteRoute[2]) {
+      const note = canonicalNotes.get(Number(noteRoute[2]));
+      return note?.noteable_iid === Number(noteRoute[1]) ? oauthJson(reply, 200, note) : reply.writeHead(404).end();
+    }
+    if (noteRoute && (request.method === "POST" || request.method === "PUT")) {
+      const actingBot = request.headers["private-token"] === "synthetic-gitlab-key";
+      const actorKey = /^Bearer fixture-oauth-(owner|other)$/.exec(request.headers.authorization ?? "")?.[1];
+      const actor = actingBot ? bot : fixtureOauthUsers.get(actorKey);
+      if (!actor) return reply.writeHead(403).end();
       let bytes = 0;
       const fragments = [];
       for await (const fragment of request) {
@@ -131,12 +144,30 @@ createServer(async (request, reply) => {
       try { body = JSON.parse(Buffer.concat(fragments).toString("utf8")).body; }
       catch { return reply.writeHead(400).end(); }
       if (typeof body !== "string") return reply.writeHead(400).end();
+      if (request.method === "PUT") {
+        const note = canonicalNotes.get(Number(noteRoute[2]));
+        if (!actingBot || note?.author.id !== bot.id || note.noteable_iid !== Number(noteRoute[1])) return reply.writeHead(403).end();
+        if (note.kind === "ask") { askReceipt.updated++; askReceipt.answer = body; }
+        note.body = body;
+        return oauthJson(reply, 200, note);
+      }
       if (url.pathname.endsWith("/2/notes")) return oauthJson(reply, 201, { id: 12346, body: "Synthetic Claude review note" });
+      const shape = { body, author: actor, system: false, internal: false, project_id: 123,
+        noteable_iid: mr.iid, noteable_id: mr.id, noteable_type: "MergeRequest", created_at: new Date().toISOString() };
+      if (!actingBot || body.includes("trigger=SESSION_ASK")) {
+        const note = { ...shape, id: ++lastNoteId, kind: actingBot ? "ask" : "owner" };
+        canonicalNotes.set(note.id, note);
+        if (actingBot) askReceipt.created++;
+        return oauthJson(reply, 201, note);
+      }
       reviewNoteReceipt.count++;
       reviewNoteReceipt.taskLink = /http:\/\/127[.]0[.]0[.]1\/\?task=([a-f0-9-]{36})/.exec(body)?.[1] ?? null;
       reviewNoteReceipt.completed = body.includes("CI Agent 任务已完成");
-      return oauthJson(reply, 201, { id: 12345, body: "Synthetic completed note" });
+      if (reviewNoteReceipt.count === 1) canonicalNotes.set(12345, { ...shape, id: 12345 });
+      return oauthJson(reply, 201, { id: reviewNoteReceipt.count === 1 ? 12345 : ++lastNoteId, body });
     }
+    if (request.method === "GET" && url.pathname === "/api/v4/projects/123/merge_requests/1/versions") return oauthJson(reply, 200, [diffVersion]);
+    if (request.method === "GET" && url.pathname === "/fixture/ask-note") return oauthJson(reply, 200, askReceipt);
     if (request.method === "GET" && url.pathname === "/fixture/review-note") {
       return oauthJson(reply, 200, reviewNoteReceipt);
     }
@@ -174,6 +205,7 @@ createServer(async (request, reply) => {
         refresh_token: `fixture-refresh-${receipt.username}`, expires_in: 1800, scope: "api write_repository" });
     }
     if (request.method === "GET" && url.pathname === "/api/v4/user") {
+      if (request.headers["private-token"] === "synthetic-gitlab-key") return oauthJson(reply, 200, bot);
       const match = /^Bearer fixture-oauth-(owner|other)$/.exec(request.headers.authorization ?? "");
       if (!match) return oauthJson(reply, 401, { error: "fixture identity required" });
       return oauthJson(reply, 200, fixtureOauthUsers.get(match[1]));
