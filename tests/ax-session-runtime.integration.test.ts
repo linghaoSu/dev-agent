@@ -11,6 +11,7 @@ import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, chec
   axSessionGitFingerprints, recordAxSessionGitFingerprint, type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireAxBorrowedSessionGuest, type AxBorrowedRetirement } from "../apps/server/src/runtime/ax/session/borrowed-retirement.ts";
+import { prepareAxCredentialGuest, startAxCredentialAppServer } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
@@ -1133,7 +1134,7 @@ integration("AX Session durable ownership", () => {
     expect(await first.agentLog.count({ where: { taskId: h.f.task.id } })).toBe(1);
   });
 
-  it("seals owned Git and the exact borrowed Actor before Workspace checkout", async () => {
+  it("seals the Workspace and Credential Guest under their exact separate Actors", async () => {
     const h = await workspaceHarness(true);
     const template = { name: "approved-review-template", atespace: h.input.atespace, uid: "10000000-0000-4000-8000-000000000001" };
     const actorUid = "10000000-0000-4000-8000-000000000002";
@@ -1170,7 +1171,7 @@ integration("AX Session durable ownership", () => {
       expect(saved.borrowedWorkspace).toEqual({ template, createIntent: true, actorUid });
       expect(h.writes.has(saved.execution.requestPath)).toBe(false);
     });
-    await expect(prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumePinnedTask,
+    const workspace = await prepareAxSessionWorkspace({ ...h.input, image, client: { ...h.client, resumePinnedTask,
       verifyRunningPinnedActor: async () => true },
       beforeEnsure: async (runOwner) => {
         provisional = await h.saved();
@@ -1181,13 +1182,102 @@ integration("AX Session durable ownership", () => {
         return undefined;
       },
       selectBorrowedWorkspace: () => template, startBorrowedWorkspaceGit,
-    })).resolves.toMatchObject({ borrowedWorkspace: { template, actorUid } });
+    });
+    expect(workspace).toMatchObject({ borrowedWorkspace: { template, actorUid } });
     expect(h.client.resumeTask).not.toHaveBeenCalled();
     expect(startBorrowedWorkspaceGit).toHaveBeenCalledOnce();
     const sealed = [...h.writes.entries()].find(([path]) => path.endsWith("/prompt.txt"))?.[1].toString();
     expect(sealed).toBeDefined();
     expect(JSON.parse(sealed!).config).toMatchObject({ gitlabUrl: "http://127.0.0.1:42021", gitlabToken: "" });
     expect(sealed).not.toContain("private-oauth-token");
+
+    const initial = { ...h.f.identity, runOwner: workspace.runOwner };
+    const credentialActorUid = "10000000-0000-4000-8000-000000000003";
+    let credentialNative: typeof native;
+    const credentialClient = {
+      ensureTask: vi.fn<AxClient["ensureTask"]>().mockImplementation(async spec => {
+        expect((await h.saved()).credentialGuest).toMatchObject({ phase: "creating", template });
+        expect(spec.metadata.name).not.toBe(workspace.taskRef.name);
+        if (credentialNative) {
+          expect(spec.metadata).toEqual({ name: credentialNative.metadata.name, atespace: credentialNative.metadata.atespace });
+          expect(spec.spec).toEqual(credentialNative.spec);
+          return credentialNative;
+        }
+        credentialNative = { ...spec, metadata: { ...spec.metadata, creationTimestamp: { seconds: "2", nanos: 0 } },
+          status: { id: "credential-task", pinnedActorUid: credentialActorUid, phase: "Suspended" } };
+        throw new Error("lost credential Guest creation response");
+      }),
+      getTask: vi.fn(async () => credentialNative),
+      waitForReady: vi.fn(async () => credentialNative!),
+      verifyRunningPinnedActor: vi.fn(async () => credentialNative?.status?.phase === "Running"),
+      resumePinnedTask: vi.fn<AxClient["resumePinnedTask"]>().mockImplementation(async ref => {
+        expect((await h.saved()).credentialGuest).toMatchObject({ phase: "bound", actorUid: credentialActorUid, generation: { id: "credential-task" } });
+        return credentialNative = { ...ref, status: { ...ref.status, phase: "Running" } };
+      }),
+    };
+    const context = { client: credentialClient, signal: new AbortController().signal, timeoutMs: 10_000 };
+    await expect(prepareAxCredentialGuest({ ...context, db: first, claim: initial, guest: h.input.guest }))
+      .rejects.toThrow("lost credential Guest creation response");
+    expect((await h.saved()).credentialGuest).toMatchObject({ phase: "creating" });
+    expect(credentialClient.resumePinnedTask).not.toHaveBeenCalled();
+    await first.axSessionRuntime.update({ where: { sessionId: initial.sessionId }, data: { runClaimUntil: new Date(0) } });
+    const replacement = await claimAxSessionRuntime(second, h.f.identity);
+    expect(replacement?.runOwner).not.toBe(initial.runOwner);
+    const claim = { ...h.f.identity, runOwner: replacement!.runOwner };
+    const options = { ...context, db: second, claim };
+    const credential = await prepareAxCredentialGuest({ ...options, guest: h.input.guest });
+    expect(credentialClient.ensureTask).toHaveBeenCalledTimes(2);
+    expect(credentialClient.resumePinnedTask).toHaveBeenCalledOnce();
+    const attemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "app-server");
+    const agentAttemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "agent");
+    const reservation = await acquireAxCredentialReservation(first, { ...claim, attemptId,
+      key: axNativeCredentialKey("codex", "fixture-native-credential"), session: h.f.identity });
+    expect(reservation).toBeDefined();
+    const plan = (task: typeof credential.task, executionId: string) => planAxExecution(task, {
+      executionId, workspace: "/workspace", cwd: "/workspace", command: ["fixture"], privateFiles: [],
+    });
+    const current = await h.saved();
+    const { processId, exitCode, stagedSourceHistory, ...prepared } = current;
+    await checkpointAxSessionRuntime(first, { ...claim, checkpoint: { ...prepared, revision: current.revision + 1,
+      execution: plan(workspace.taskRef, agentAttemptId).execution, phase: "prepared", offsets: { stdout: 0, stderr: 0 } } });
+    const start = vi.fn<AxGuestClient["startProcess"]>().mockImplementation(async task => {
+      expect(task).toEqual(credential.task);
+      const state = await h.saved();
+      expect(state.phase).toBe("prepared");
+      expect(state.credentialGuest?.appServer).toMatchObject({ phase: "starting", execution: { executionId: attemptId, task } });
+      const bound = await first.axCredentialReservation.findUnique({ where: { key: reservation!.key } });
+      expect(bound?.executionJson).toEqual(state.credentialGuest?.appServer?.execution);
+      return { processId: "credential-app-server", state: "PROCESS_STATE_RUNNING", exitCode: 0 };
+    });
+    await expect(startAxCredentialAppServer({ ...options, upload: plan(credential.task, attemptId),
+      reservation: reservation!, guest: { writeFile: h.input.guest.writeFile, startProcess: start } })).resolves.toMatchObject({
+      phase: "running", processId: "credential-app-server",
+    });
+    expect(start).toHaveBeenCalledOnce();
+
+    // Close after starting the credential process but before starting the Workspace agent.
+    const beforeClose = await h.saved();
+    expect(beforeClose.phase).toBe("prepared");
+    await h.f.store.closeSession(h.f.task.id, claim.sessionId, claim.gitlabUserId);
+    const pair = beforeClose.credentialGuest!;
+    const exited = { ...pair.appServer!, phase: "exited" as const, exitCode: 0, revision: pair.appServer!.revision + 1 };
+    const recordExit = { ...beforeClose, revision: beforeClose.revision + 1,
+      credentialGuest: { ...pair, appServer: exited } };
+    await expect(checkpointAxSessionRuntime(second, { ...claim, checkpoint: {
+      ...recordExit, phase: "starting",
+    } })).rejects.toThrow("AX Session startup is closed or expired");
+    await checkpointAxSessionRuntime(second, { ...claim, checkpoint: recordExit });
+    const identity = { actorUid: credentialActorUid, actorTemplateUid: template.uid,
+      operationId: "10000000-0000-4000-8000-000000000004", workerUid: "10000000-0000-4000-8000-000000000005",
+      workerPodUid: "10000000-0000-4000-8000-000000000006" };
+    let revision = recordExit.revision;
+    for (const phase of ["dispatched", "stopped", "retired"] as const) {
+      revision += 1;
+      await checkpointAxSessionRuntime(second, { ...claim, checkpoint: { ...recordExit, revision,
+        credentialGuest: { ...recordExit.credentialGuest, retirement: { phase, identity } } } });
+    }
+    expect(await h.saved()).toMatchObject({ phase: "prepared",
+      credentialGuest: { appServer: exited, retirement: { phase: "retired", identity } } });
   });
 
   it("reconciles an exact borrowed Workspace closed before checkout without reopening startup", async () => {
