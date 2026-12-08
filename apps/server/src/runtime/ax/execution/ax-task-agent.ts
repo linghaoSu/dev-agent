@@ -31,12 +31,13 @@ import {
   acquireAxWorkspaceWriter, axAgentStageWriterClaim, axWorkspaceWriterClaim, axWorkspaceWriterFlag, axWorkspaceWriterKey,
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
 } from "../workspace/ax-workspace-writer.ts";
-import { runAxExecution, sameAxExecution, withAxCheckpointGuest, type WithAxProjectPreparerGuest } from "./checkpoint.ts";
+import { AxCleanupMissingExecutionReceiptError, runAxExecution, sameAxExecution, withAxCheckpointGuest, type WithAxProjectPreparerGuest } from "./checkpoint.ts";
 import { importAxBrowserScreenshot } from "../browser-artifact.ts";
 import { AxRoundOutput } from "./round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "../../../proxy-task-token.ts";
 import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
+import { hasAxOrdinaryWriterStopIntent, settleAxOrdinaryWriterStop } from "../task/ax-ordinary-writer-stop.ts";
 import { TaskExecutionPendingError } from "../../task-execution-pending.ts";
 import { assertLaunchWithholdsSecrets } from "../../launch-secrets.ts";
 
@@ -592,7 +593,7 @@ function isSuspendedAxTask(task: AxTask | undefined, ref: AxTaskRef): task is Ax
 export async function cleanupTaskAxNativeAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskId: string; timeoutMs: number; redactor: SecretRedactor;
-  client?: Pick<AxClient, "getTask" | "observeTaskBackend">;
+  client?: Pick<AxClient, "getTask" | "observeTaskBackend"> & Partial<Pick<AxClient, "stopOrdinaryTaskBackend">>;
   backendStop?: AxControlledBackendStopAdapter;
   withProjectPreparerGuest?: WithAxProjectPreparerGuest;
 }): Promise<"not-claimed" | "no-reservation" | "released"> {
@@ -691,6 +692,16 @@ export async function cleanupTaskAxNativeAgent(input: {
     if (!provider && (resolved.actual !== "default" || !["oauth", "apiKey"].includes(resolved.nativeMethod ?? ""))) throw new Error("AX terminal cleanup differs from the native provider");
     const { client } = input;
     const ref = execution.task;
+    const stopOrdinaryTaskBackend = client?.stopOrdinaryTaskBackend?.bind(client);
+    const settleWriterStop = client && stopOrdinaryTaskBackend && provider && writerRow && task.mergeRequest && !controlled
+      ? () => settleAxOrdinaryWriterStop({ db: input.db, store: input.store, signal, redactor: input.redactor,
+        claim: { ...owned(writerRow), mrWriter: true },
+        client: { getTask: client.getTask.bind(client), stopOrdinaryTaskBackend } })
+      : undefined;
+    if (settleWriterStop && hasAxOrdinaryWriterStopIntent(task)) {
+      if (!await settleWriterStop()) throw new Error("AX writer stop lost its original Task");
+      return "released";
+    }
     if (client && provider && writerRow && task.mergeRequest && !controlled && task.runnerExecution!.phase === "unconfirmed") {
       const sandbox = await client.getTask(ref, signal);
       // Even a Guest read attempts to resume this route. A fresh crash observation
@@ -721,6 +732,7 @@ export async function cleanupTaskAxNativeAgent(input: {
     try {
       await runAxExecution({ ...input, runOwner, cleanupStatus, onCleanupExit: readRedactor, signal });
     } catch (error) {
+      if (settleWriterStop && error instanceof AxCleanupMissingExecutionReceiptError && await settleWriterStop()) return "released";
       if (provider && writerRow && client && isAxGuestActorCrashReport(error, ref)) {
         if (isSuspendedAxTask(await client.getTask(ref, signal).catch(() => undefined), ref)) {
           throw new Error("AX Control reports Suspended, but the Guest router reports a crashed Actor. The workspace writer requires a matching execution exit receipt", { cause: error });

@@ -26,6 +26,8 @@ interface ReservationClaim { key: string; taskId: string; runOwner: string; atte
   session?: { sessionId: string; gitlabUserId: number } }
 interface OwnedReservation extends ReservationClaim { token: string }
 
+export type AxTerminalMrWriterClaim = OwnedReservation & { cleanupStatus: AxTerminalCleanupStatus; mrWriter: true };
+
 export class AxCredentialBusyError extends Error {
   readonly statusCode = 409;
   readonly code = "credential_in_use";
@@ -576,6 +578,23 @@ export async function releaseAxWorkspaceWriter(db: PrismaClient, input: OwnedRes
     await confirmedBootstrapFailure(tx, task, input.session);
     await tx.axCredentialReservation.delete({ where: { key: input.key, backend: "ax" } });
   }, controlledMr ? { isolationLevel: "Serializable" } : undefined);
+}
+
+/** The terminal provider fallback uses a physical stop receipt and never alters the execution exit record. */
+export async function withAxTerminalMrWriterClaim<T>(db: PrismaClient, input: AxTerminalMrWriterClaim,
+  operation: (tx: Prisma.TransactionClient, task: Task) => Promise<T>): Promise<T> {
+  return db.$transaction(async tx => {
+    const task = await lockedTask(tx, input);
+    const row = await owned(tx, input);
+    const state = task.runnerExecution;
+    if (input.session || state?.phase !== "unconfirmed" || !state.processId || state.execution.executionId !== input.attemptId ||
+      !row.executionJson || !sameAxExecution(boundExecution(row.executionJson), state.execution) || row.syncOperationToken || row.syncComplete ||
+      await tx.axCredentialReservation.count({ where: { taskId: task.id, backend: "ax" } }) !== 1 ||
+      await tx.agentSession.count({ where: { taskId: task.id, status: "OPEN" } }) !== 0) {
+      throw new Error("AX physical stop requires the original terminal MR writer alone");
+    }
+    return operation(tx, task);
+  });
 }
 
 /** Release only preparation proven not to have started: unbound, or a terminal
