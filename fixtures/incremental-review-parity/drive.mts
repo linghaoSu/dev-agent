@@ -35,7 +35,7 @@ interface IncrementalFixtureInput {
   runtime: PreparedRuntime;
   index?: Pick<IndexInputs, "checkout" | "exec">;
   assertFirstRun?: (task: Task, recoveredExecution?: NonNullable<Task["runnerExecution"]>["execution"]) => Promise<void>;
-  suspendCompletedReview?: (task: Task) => Promise<void>;
+  suspendCompletedReview?: (task: Task, reviewSignal: AbortSignal) => Promise<void>;
   history: ReviewUpdate["history"];
   scenario: ReviewUpdate["scenario"];
   assertObservedRun: ReviewUpdate["assertObservedRun"];
@@ -295,12 +295,13 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     await verifyConsoleReviewComparison({ app, headers, from: previousReview, to: reviewed, fromId, toId,
       implementation: input.history.implementation });
     if (input.scenario === "missing-head") {
+      const reviewSignal = AbortSignal.timeout(150_000);
       assert(reviewed.mergeRequest?.iid);
       assert.equal((await store.getMergeRequestLifecycle(project.id, reviewed.mergeRequest.iid))?.lastReviewedSha, reviewed.headSha);
       const viewTaskId = (await store.getReviewView(toId))?.viewTaskId;
       const viewTask = viewTaskId ? await store.getTask(viewTaskId) : undefined;
-      if (viewTask?.runnerExecution?.phase === "exited") await input.suspendCompletedReview?.(viewTask);
-      await input.suspendCompletedReview?.(reviewed);
+      if (viewTask?.runnerExecution?.phase === "exited") await input.suspendCompletedReview?.(viewTask, reviewSignal);
+      await input.suspendCompletedReview?.(reviewed, reviewSignal);
       const verifyReview = async (submit: ReviewUpdate["submitWebhook"], note: Awaited<ReturnType<typeof gitlabFixture.newReviewNote>>,
         ingress: "signed" | "unsigned") => {
         const response = await submit(note);
@@ -310,7 +311,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
         let completedReview: Task;
         let progress: string | undefined;
         for (;;) {
-          signal.throwIfAborted();
+          reviewSignal.throwIfAborted();
           const task = await store.getTask(manual.taskId);
           if (task?.status === "CANCELLED" && task.errorMessage === "Head SHA already reviewed") {
             assert.fail(`Distinct authorized ${ingress} GitLab /review was cancelled: Head SHA already reviewed`);
@@ -329,14 +330,14 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
             completedReview = task;
             break;
           }
-          await delay(250, undefined, { signal });
+          await delay(250, undefined, { signal: reviewSignal });
         }
         const replay = await submit(note);
         assert.equal(replay.statusCode, 200);
         assert.deepEqual(replay.json(), { status: "completed", taskId: manual.taskId, deduped: true });
         await gitlabFixture.assertReportedTask(completedReview);
         assert.equal(gitlabFixture.countCompletedReports(manual.taskId), 1);
-        await input.suspendCompletedReview?.(completedReview);
+        await input.suspendCompletedReview?.(completedReview, reviewSignal);
         console.log(`Ordinary ${runtime.kind} GitLab review completed on the same head and reused its ${ingress} note replay`);
       };
       await verifyReview(submitWebhook, await gitlabFixture.newReviewNote(), "signed");
@@ -352,14 +353,14 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
           const id = (response.json() as { taskId?: string }).taskId;
           assert(id);
           for (;;) {
-            signal.throwIfAborted();
+            reviewSignal.throwIfAborted();
             const task = await store.getTask(id);
             if (task?.status === "CANCELLED") {
               assert.equal(task.errorMessage, "Head SHA already reviewed");
               return;
             }
             assert(task?.status === "PENDING" || task?.status === "RUNNING");
-            await delay(250, undefined, { signal });
+            await delay(250, undefined, { signal: reviewSignal });
           }
         };
         await assertLegacyCancellation({ ...note, object_attributes: { ...note.object_attributes, note: "/review different focus" } });

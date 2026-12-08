@@ -68,27 +68,27 @@ try {
   const ax = backend.worker;
   const signal = AbortSignal.timeout(240_000);
 
-  async function suspendCompletedReview(task: Task) {
+  async function suspendCompletedReview(task: Task, releaseSignal = signal) {
     const ref = taskAxSandboxRef(task);
-    const before = await substrate.getActor(ref, signal);
+    const before = await substrate.getActor(ref, releaseSignal);
     if (!before?.status.workerAssignment?.workerPodUid) return;
     assert(before.metadata.uid && task.runnerExecution?.phase === "exited");
     for (;;) {
-      signal.throwIfAborted();
+      releaseSignal.throwIfAborted();
       const claim = await claimAxSandboxIdleSuspend(ax.db, task.id, await databaseClock(ax.db));
       if (!claim) {
-        await delay(250, undefined, { signal });
+        await delay(250, undefined, { signal: releaseSignal });
         continue;
       }
       try {
         assert.deepEqual(taskAxSandboxRef(claim.task), ref);
-        assert.equal((await substrate.getActor(ref, signal))?.metadata.uid, before.metadata.uid);
-        const suspended = await ax.client.suspendTask(ref, { timeoutMs: 30_000, signal });
+        assert.equal((await substrate.getActor(ref, releaseSignal))?.metadata.uid, before.metadata.uid);
+        const suspended = await ax.client.suspendTask(ref, { timeoutMs: 30_000, signal: releaseSignal });
         assert.equal(suspended.status?.phase, "Suspended");
       } finally {
         await releaseAxSandboxIdleSuspend(ax.db, claim);
       }
-      const retired = await substrate.getActor(ref, signal);
+      const retired = await substrate.getActor(ref, releaseSignal);
       assert.equal(retired?.metadata.uid, before.metadata.uid);
       assert(!retired?.status.workerAssignment?.workerPodUid);
       console.log(`AX released the exact completed ${task.trigger} Actor before starting another review`);
