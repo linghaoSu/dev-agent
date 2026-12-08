@@ -41,9 +41,9 @@ const image = process.env.SCOPED_COPILOT_FIXTURE_IMAGE;
 assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
 assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
 const stockCodex = process.argv.includes("--stock-codex");
-const stockReview = process.argv.includes("--stock-review");
+const stockReview = stockCodex || process.argv.includes("--stock-review");
 const stockTerminal = process.argv.includes("--stock-terminal");
-const stockCli = stockReview || stockTerminal || stockCodex;
+const stockCli = stockReview || stockTerminal;
 const scopedAgent = stockCodex ? "codex" : "claude";
 const codexModel = "gpt-5.2-codex";
 const appHost = stockCli ? process.env.SCOPED_COPILOT_STOCK_GATEWAY : "127.0.0.1";
@@ -217,7 +217,7 @@ const modelFetch: typeof fetch = async (input, init) => {
     assert.equal(body.stream, true);
     assert(Array.isArray(body.input));
     modelCalls.push("task");
-    const answer = JSON.stringify({ changeSummary: fixtureAnswer, comments: [] });
+    const answer = JSON.stringify({ changeSummary: fixtureAnswer, comments: [finding] });
     return new Response(responseStream(answer, body.model), { headers: { "content-type": "text/event-stream" } });
   }
   assert.equal(url.pathname, "/v1/messages");
@@ -444,9 +444,9 @@ async function verify() {
       assert(token?.revokedAt, "Finishing the stock Codex task must revoke its scoped token");
       assert.equal(terminalStarts, 0);
       console.log("Stock Codex completed an ordinary Docker review with its bound Responses model and revoked its scoped token on exit.");
-      return;
+    } else {
+      console.log("Stock Claude completed an ordinary Docker review through scoped Copilot with legacy auth disabled.");
     }
-    console.log("Stock Claude completed an ordinary Docker review through scoped Copilot with legacy auth disabled.");
     if (stockReview) {
       assert.equal(completed.headSha, fixtureGit.head);
       const selectedLine = fixtureGit.show("feature", finding.path);
@@ -468,7 +468,7 @@ async function verify() {
       assert.deepEqual(inline.position, { position_type: "text", base_sha: fixtureGit.targetHead,
         start_sha: fixtureGit.targetHead, head_sha: fixtureGit.head, old_path: finding.path, new_path: finding.path, new_line: finding.line });
       assert.deepEqual(completed.publishedReviewDiscussions?.map(item => item.discussionId), [discussion.id]);
-      console.log("Stock Claude published one ordinary Docker GitLab review status note and one inline finding at the pinned revision.");
+      console.log(`Stock ${stockCodex ? "Codex" : "Claude"} published one ordinary Docker GitLab review status note and one inline finding at the pinned revision.`);
       return;
     }
   } else assert.deepEqual(modelCalls, ["task"]);
