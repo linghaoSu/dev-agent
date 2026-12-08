@@ -1191,15 +1191,21 @@ integration("AX Session durable ownership", () => {
     expect(JSON.parse(sealed!).config).toMatchObject({ gitlabUrl: "http://127.0.0.1:42021", gitlabToken: "" });
     expect(sealed).not.toContain("private-oauth-token");
 
-    const claim = { ...h.f.identity, runOwner: workspace.runOwner };
+    const initial = { ...h.f.identity, runOwner: workspace.runOwner };
     const credentialActorUid = "10000000-0000-4000-8000-000000000003";
     let credentialNative: typeof native;
     const credentialClient = {
       ensureTask: vi.fn<AxClient["ensureTask"]>().mockImplementation(async spec => {
         expect((await h.saved()).credentialGuest).toMatchObject({ phase: "creating", template });
         expect(spec.metadata.name).not.toBe(workspace.taskRef.name);
-        return credentialNative = { ...spec, metadata: { ...spec.metadata, creationTimestamp: { seconds: "2", nanos: 0 } },
+        if (credentialNative) {
+          expect(spec.metadata).toEqual({ name: credentialNative.metadata.name, atespace: credentialNative.metadata.atespace });
+          expect(spec.spec).toEqual(credentialNative.spec);
+          return credentialNative;
+        }
+        credentialNative = { ...spec, metadata: { ...spec.metadata, creationTimestamp: { seconds: "2", nanos: 0 } },
           status: { id: "credential-task", pinnedActorUid: credentialActorUid, phase: "Suspended" } };
+        throw new Error("lost credential Guest creation response");
       }),
       getTask: vi.fn(async () => credentialNative),
       waitForReady: vi.fn(async () => credentialNative!),
@@ -1209,8 +1215,19 @@ integration("AX Session durable ownership", () => {
         return credentialNative = { ...ref, status: { ...ref.status, phase: "Running" } };
       }),
     };
-    const options = { db: first, claim, client: credentialClient, signal: new AbortController().signal, timeoutMs: 10_000 };
+    const context = { client: credentialClient, signal: new AbortController().signal, timeoutMs: 10_000 };
+    await expect(prepareAxCredentialGuest({ ...context, db: first, claim: initial, guest: h.input.guest }))
+      .rejects.toThrow("lost credential Guest creation response");
+    expect((await h.saved()).credentialGuest).toMatchObject({ phase: "creating" });
+    expect(credentialClient.resumePinnedTask).not.toHaveBeenCalled();
+    await first.axSessionRuntime.update({ where: { sessionId: initial.sessionId }, data: { runClaimUntil: new Date(0) } });
+    const replacement = await claimAxSessionRuntime(second, h.f.identity);
+    expect(replacement?.runOwner).not.toBe(initial.runOwner);
+    const claim = { ...h.f.identity, runOwner: replacement!.runOwner };
+    const options = { ...context, db: second, claim };
     const credential = await prepareAxCredentialGuest({ ...options, guest: h.input.guest });
+    expect(credentialClient.ensureTask).toHaveBeenCalledTimes(2);
+    expect(credentialClient.resumePinnedTask).toHaveBeenCalledOnce();
     const attemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "app-server");
     const agentAttemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "agent");
     const reservation = await acquireAxCredentialReservation(first, { ...claim, attemptId,
