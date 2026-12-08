@@ -10,6 +10,7 @@ import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { hostedLiveMrQuestions } from "./live-mr-question.mts";
 import { GIT_CREDENTIAL_PATH, SESSION_GIT_CREDENTIAL_GRANT_PREFIX, SESSION_GIT_TRANSPORT_GRANT_PREFIX } from "../../apps/server/src/git-credential-grant.ts";
 import { pairedGitPrefix, startPairedGitTransport } from "./paired-git-transport.mts";
+import { guestGitPort, startGuestGitPipe } from "./guest-git-pipe.mts";
 import { axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
@@ -787,6 +788,34 @@ export async function verifyHostedWebtty(input: {
     console.log("WebTTY fixture: AX Control verified the exact running pinned credential Actor for the approved turn");
     assert.equal((await backend.worker.guest.getProcess(after.execution.task, after.processId)).processId, before.processId);
     console.log("WebTTY fixture: canonical owner note used one approved completed native turn, read-only model context and one deduplicated GitLab answer");
+    const scope = workspaceGrants.get(row.id);
+    assert(scope);
+    const gitPipeSignal = AbortSignal.timeout(40_000);
+    const pipe = await startGuestGitPipe({ guest: backend.worker.guest, task: after.execution.task,
+      authorizedAdapter: new URL("http://" + host + ":" + liveGit.port), prefix: pairedGitPrefix, signal: gitPipeSignal });
+    try {
+      const proof = await backend.worker.guest.startProcess(after.execution.task, { cwd: workspacePath, timeoutMs: 30_000,
+        command: ["sh", "-ec", 'git -c protocol.version=2 -c "http.extraHeader=Authorization: Basic $PIPED_GIT_AUTH" ls-remote "$PIPED_GIT_URL" HEAD && git -c protocol.version=2 -c "http.extraHeader=Authorization: Basic $PIPED_GIT_AUTH" fetch --no-tags "$PIPED_GIT_URL" HEAD'],
+        env: { PIPED_GIT_AUTH: Buffer.from("oauth2:" + scope).toString("base64"),
+          PIPED_GIT_URL: "http://127.0.0.1:" + guestGitPort + pairedGitPrefix + "/" + source.project.pathWithNamespace + ".git" },
+      }, gitPipeSignal);
+      let listing = "";
+      const followed = await backend.worker.guest.followProcess(after.execution.task, proof.processId, {
+        signal: gitPipeSignal, timeoutMs: 30_000,
+        onOutput(kind, bytes) {
+          if (kind === "stdout") {
+            listing += bytes.toString("utf8");
+            assert(listing.length <= 4096);
+          }
+        },
+      });
+      assert(followed.process.processId === proof.processId && followed.process.exitCode === 0 &&
+        source.headSha && listing.split("\n").some(line => line === source.headSha + "\tHEAD"));
+      assert(pipe.requests() >= 3, "Stock Git did not make multiple requests through the same owned Guest stream");
+    } finally {
+      await pipe.close();
+    }
+    console.log("WebTTY fixture: stock Git ls-remote and fetch used multiple requests and closed the original Guest pipe");
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_AFTER_LIVE_READ");
     const gitBefore = liveGit.evidence();
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_GIT");

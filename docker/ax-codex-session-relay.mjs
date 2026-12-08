@@ -3,6 +3,8 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { lstat, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createInterface } from "node:readline";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -44,6 +46,76 @@ async function sendToController(socket) {
     }
   }
   await write(process.stdout, "end\n");
+}
+
+async function gitHttpListener(portText, signal) {
+  if (!/^[1-9][0-9]{3,4}$/.test(portText ?? "") || Number(portText) > 65_535) throw new Error("Invalid AX Git relay port");
+  let response;
+  let transmitting;
+  const server = createHttpServer({ maxHeaderSize: 8192 }, (request, reply) => {
+    reply.shouldKeepAlive = false;
+    if (response || signal.aborted) {
+      reply.writeHead(503).end();
+      return;
+    }
+    response = reply;
+    transmitting = (async () => {
+      const headers = {};
+      for (const name of ["authorization", "git-protocol", "content-type", "content-length"]) {
+        const value = request.headers[name];
+        if (typeof value === "string") headers[name] = value;
+      }
+      await write(process.stdout, "request " + JSON.stringify({ method: request.method, path: request.url, headers }) + "\n");
+      for await (const chunk of request) {
+        for (let offset = 0; offset < chunk.length; offset += frameBytes) {
+          await write(process.stdout, "data " + chunk.subarray(offset, offset + frameBytes).toString("base64") + "\n");
+        }
+      }
+      await write(process.stdout, "end\n");
+    })().catch(() => {
+      reply.destroy();
+      stop();
+    });
+  });
+  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const close = () => {
+    lines.close();
+    response?.destroy();
+    server.closeAllConnections();
+    server.close();
+  };
+  signal.addEventListener("abort", close, { once: true });
+  server.on("error", stop);
+  try {
+    await once(server.listen(Number(portText), "127.0.0.1"), "listening", { signal });
+    await write(process.stdout, "ready " + portText + "\n");
+    for await (const line of lines) {
+      if (line.length > maxLine || !response) throw new Error("Invalid AX Git response frame");
+      if (line.startsWith("response ") && !response.headersSent) {
+        const { status, contentType, challenge } = JSON.parse(line.slice(9));
+        if (!Number.isInteger(status) || status < 200 || status > 599) throw new Error("Invalid AX Git response status");
+        const headers = {};
+        if (typeof contentType === "string") headers["content-type"] = contentType;
+        if (typeof challenge === "string") headers["www-authenticate"] = challenge;
+        response.writeHead(status, headers);
+      } else if (line.startsWith("data ") && response.headersSent) {
+        const encoded = line.slice(5);
+        const bytes = Buffer.from(encoded, "base64");
+        if (!bytes.length || bytes.length > frameBytes || bytes.toString("base64") !== encoded) throw new Error("Invalid AX Git response data");
+        if (!response.destroyed) await write(response, bytes);
+      } else if (line === "end" && response.headersSent) {
+        await transmitting;
+        response.end();
+        response = undefined;
+      } else {
+        throw new Error("Unexpected AX Git response frame");
+      }
+    }
+    if (response && !signal.aborted) throw new Error("AX Git relay closed during a request");
+  } finally {
+    signal.removeEventListener("abort", close);
+    close();
+  }
 }
 
 async function listenerSocket(portText) {
@@ -155,7 +227,11 @@ const stop = () => {
 try {
   const [role, target] = process.argv.slice(2);
   if (process.argv.length !== 4) throw new Error("Invalid AX relay arguments");
-  if (role === "workspace" || role === "executor-listener") socket = await listenerSocket(target);
+  if (role === "workspace-git") {
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+    await gitHttpListener(target, lifecycle.signal);
+  } else if (role === "workspace" || role === "executor-listener") socket = await listenerSocket(target);
   else if (role === "app-server") socket = await appServerSocket(target);
   else if (role === "workspace-executor") {
     process.once("SIGTERM", stop);
@@ -164,7 +240,7 @@ try {
     await write(process.stdout, "ready connected\n");
   }
   else throw new Error("Invalid AX relay role");
-  await Promise.all([sendToSocket(socket), sendToController(socket)]);
+  if (socket) await Promise.all([sendToSocket(socket), sendToController(socket)]);
 } catch {
   // Neither app-server frames nor descriptor values belong in process logs.
   console.error("AX Codex session relay failed");
