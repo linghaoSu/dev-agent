@@ -31,7 +31,7 @@ it("preserves the gateway's retry advice in a throttled Docker Responses relay r
     const address = gateway.address();
     if (!address || typeof address === "string") throw new Error("Cannot bind the synthetic model gateway");
     relay = await startCodexResponsesRelay({
-      root, port: address.port, credentialId: "fixture", token: "fixture-relay-token", stillCurrent: async () => true,
+      root, port: address.port, target: { kind: "api-key", credentialId: "fixture" }, token: "fixture-relay-token", stillCurrent: async () => true,
     });
     const { socketPath } = relay;
     const response = await new Promise<{ status: number | undefined; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {

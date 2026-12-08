@@ -7,7 +7,7 @@ import type { AppConfig } from "../../config.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
 import type { RetainedReviewExecutionRecovery, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
-import { providerResolvedFromTask } from "../../provider-config.ts";
+import { providerResolvedFromTask, type CopilotResponsesPath } from "../../provider-config.ts";
 import type { TaskStore } from "../../store.ts";
 import { startCodexResponsesRelay } from "./codex-responses-relay.ts";
 import { RUNNER_PROXY_TOKEN_FILE_LABEL } from "../../proxy-token-file.ts";
@@ -15,12 +15,20 @@ import { readApprovedIssuePlanMarkdown } from "../../worker-support/issue-plan-t
 
 export const dockerApprovedIssuePlanPath = "/run/ci-agent-approved-issue-plan.md";
 
-export function isolatedCodexIssueBinding(task: Task, options: Pick<ExecutePromptOptions, "dockerNetwork" | "playwrightBrowser" | "env">) {
+type ScopedCopilotResponses = { path: CopilotResponsesPath; token: string };
+
+export function isolatedCodexIssueBinding(
+  task: Task, options: Pick<ExecutePromptOptions, "dockerNetwork" | "playwrightBrowser" | "env">, copilot?: ScopedCopilotResponses,
+) {
   const provider = providerResolvedFromTask(task);
+  if (task.agent !== "codex" || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
+      !options.playwrightBrowser || options.dockerNetwork !== "none" || !provider?.credentialId) return;
+  if (provider.actual === "copilot" && copilot) {
+    return { target: { kind: "copilot" as const, path: copilot.path }, token: copilot.token };
+  }
   const token = options.env?.CODEX_API_KEY;
-  if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && options.playwrightBrowser &&
-      options.dockerNetwork === "none" && provider?.actual === "custom" && provider.gateway === "codex-apikey" && provider.credentialId && token) {
-    return { credentialId: provider.credentialId, token };
+  if (provider.actual === "custom" && provider.gateway === "codex-apikey" && token) {
+    return { target: { kind: "api-key" as const, credentialId: provider.credentialId }, token };
   }
 }
 
@@ -28,6 +36,7 @@ export interface DockerTaskExecutionStartInput extends TaskExecutionStartInput {
   events: RunnerEvents;
   retained?: RetainedContainerExecution;
   reserveCredential?: ExecutePromptOptions["reserveDisposableCredential"];
+  copilotResponses?: ScopedCopilotResponses;
 }
 
 type ReserveRetainedCredential = NonNullable<AuthCheckOptions["reserveDisposableCredential"]>;
@@ -101,12 +110,12 @@ export function createDockerTaskRuntime(
         return false;
       }
     },
-    async startTask({ task, runOwner, options, events, retained, reserveCredential }) {
+    async startTask({ task, runOwner, options, events, retained, reserveCredential, copilotResponses }) {
       if (retained) return runner.executePromptInContainer({ ...options, ...retained }, events);
 
       const launchOptions = reserveCredential ? { ...options, reserveDisposableCredential: reserveCredential } : options;
       const generation = task.generation ?? 1;
-      const binding = isolatedCodexIssueBinding(task, options);
+      const binding = isolatedCodexIssueBinding(task, options, copilotResponses);
       const relay = binding ? await startCodexResponsesRelay({
         root: config.workspaceRoot, port: config.port, ...binding, signal: options.abortSignal,
         async stillCurrent() {

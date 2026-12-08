@@ -388,6 +388,8 @@ export function providerFor(selection: ProviderSelection, agent: string): Provid
   return isProviderConfigurableAgent(agent) ? selection[agent] : "default";
 }
 
+export type CopilotResponsesPath = "/responses" | "/v1/responses";
+
 /**
  * What a runner launch must carry for `agent` under the current selection.
  * Resolved fresh per task/session start, so a console switch applies to the
@@ -405,6 +407,7 @@ export interface ProviderInjection {
    * 但调用方需要它来做 retained 的 `-e` 与写文件失败后的回退。
    */
   proxyTokenEnvKey?: string;
+  copilotResponsesPath?: CopilotResponsesPath;
 }
 
 /**
@@ -943,12 +946,13 @@ const copilotGatewayProfile: GatewayProfile<CopilotGatewayInput, ProviderLaunchR
     const endpoints = input.catalog?.find(model => model.id === codexModel)?.supportedEndpoints
       ?.map(endpoint => endpoint.replace(/\/+$/, ""));
     // A model without endpoint metadata in a loaded catalog can be a legacy Chat model.
-    const responsesBase = input.catalog === undefined || endpoints?.includes("/responses") ? proxyUrl
-      : endpoints?.includes("/v1/responses") ? `${proxyUrl}/v1` : undefined;
-    if (!responsesBase) {
+    const responsesPath: CopilotResponsesPath | undefined = input.catalog === undefined || endpoints?.includes("/responses") ? "/responses"
+      : endpoints?.includes("/v1/responses") ? "/v1/responses" : undefined;
+    if (!responsesPath) {
       throw new ProviderAuthError(400,
         `Copilot 模型 ${codexModel} 不提供 Responses 接口，当前 Codex 无法使用。请在设置页「模型映射」中选择支持 Responses 的模型。`);
     }
+    const responsesBase = responsesPath === "/responses" ? proxyUrl : `${proxyUrl}/v1`;
     return {
       resolved: input.resolved,
       model: codexModel,
@@ -970,6 +974,7 @@ const copilotGatewayProfile: GatewayProfile<CopilotGatewayInput, ProviderLaunchR
         ],
         extraArgs: [],
         proxyTokenEnvKey: "OPENAI_API_KEY",
+        copilotResponsesPath: responsesPath,
       },
     };
   },

@@ -80,7 +80,9 @@ const fixtureAnswer = "The synthetic Codex gateway connection is ready.";
 const copilotModel = "gpt-5.4";
 const copilotIdentity = "synthetic-playwright-github-identity";
 const copilotBearer = randomUUID();
-const copilotEndpoint = process.argv.includes("--copilot-v1") ? "/v1/responses" : "/responses";
+const copilotV1 = process.argv.includes("--copilot-v1");
+assert(!copilotV1 || copilotRelay);
+const copilotEndpoint = copilotV1 ? "/v1/responses" : "/responses";
 const encryptionKey = Buffer.alloc(32, 1);
 let modelRequests = 0;
 let acceptedModelRequests = 0;
@@ -148,7 +150,7 @@ if (browserProxy) {
 }
 
 const mixedAxBrowser = axBrowser && cancelPlaywright;
-const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || codexRelay ? "bridge" : "none";
+const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || codexRelay || copilotV1 ? "bridge" : "none";
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost || dockerRebase ? {
@@ -241,6 +243,15 @@ const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies(
 const proxyTaskTokens = createProxyTaskTokenService(store);
 const codexDelivery = createCodexApiKeyCredentialDelivery({ config, tokens: proxyTaskTokens });
 const copilotDelivery = createCopilotCredentialDelivery({ config, tokens: proxyTaskTokens });
+const issuedCopilotTokens = new Map<string, string>();
+if (copilotRelay) {
+  const issueCopilotToken = copilotDelivery.issue;
+  copilotDelivery.issue = async input => {
+    const issued = await issueCopilotToken(input);
+    issuedCopilotTokens.set(input.taskId, issued.token);
+    return issued;
+  };
+}
 const networkFetch = globalThis.fetch;
 const copilotFetch: typeof fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -275,6 +286,7 @@ const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
   ...(codexRelay ? { credentialDeliveries: createCredentialDeliveryRegistry([codexDelivery]) } : {}),
   ...(copilotAuth ? {
     ...workerCredentialHooks({ ...gateDeps, copilotRoute: createCopilotRouteProbe(copilotAuth) }),
+    credentialDelivery: copilotDelivery,
     credentialDeliveries: createCredentialDeliveryRegistry([copilotDelivery]),
   } : {}),
   enqueueTask, enqueueReportRetry,
@@ -746,7 +758,7 @@ async function command(note: string, id: number, status: TaskStatus) {
             const network = execFileSync("docker", ["inspect", "--format", "{{.HostConfig.NetworkMode}}", id], { encoding: "utf8" }).trim();
             assert.equal(network, "none");
             recordedCopilotContainer = true;
-            console.log("Docker Issue Worker selected the scoped Copilot model in an actual network-none container");
+            console.log(`Docker Issue Worker selected the scoped Copilot model in an actual network-none container (default=${runnerDockerNetwork})`);
           }
         }
       }
@@ -792,6 +804,12 @@ async function command(note: string, id: number, status: TaskStatus) {
           assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" ||
             mount.Destination === "/run/ci-agent-approved-issue-plan.md"));
         }
+        if (copilotRelay) {
+          assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent/proxy-token" && !mount.RW));
+          const scopedToken = issuedCopilotTokens.get(taskId);
+          assert(scopedToken);
+          assert.equal((await proxyTaskTokens.resolve(scopedToken))?.taskId, taskId);
+        }
         if (status === "CANCELLED") {
           step = "cancel-active-browser-task";
           const cancelled = await cancelAsOwner();
@@ -835,6 +853,14 @@ async function command(note: string, id: number, status: TaskStatus) {
       assert(task.workspacePath);
       if (modelRelay && issueImplementation) {
         assert(!(await readdir(config.workspaceRoot)).some(name => name.startsWith(".responses-")));
+        if (copilotRelay) {
+          const scopedToken = issuedCopilotTokens.get(taskId);
+          assert(scopedToken);
+          const replay = await app.inject({ method: "POST", url: `/proxy/copilot${copilotEndpoint}`,
+            headers: { authorization: `Bearer ${scopedToken}` } });
+          assert.equal(replay.statusCode, 401);
+          console.log(`Docker Issue Worker revoked the scoped Copilot token after ${status}`);
+        }
       }
       if (ax && expectAxPreview) {
         if (!finishedTasks.has(taskId)) {
