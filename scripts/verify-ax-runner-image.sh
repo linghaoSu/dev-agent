@@ -10,7 +10,34 @@ docker run --rm --entrypoint sh "$AX_RUNNER_BUILD_IMAGE" -lc 'node --version && 
 docker run --rm --entrypoint node "$AX_RUNNER_BUILD_IMAGE" --input-type=module -e 'import { snapshotAxSessionHistory } from "/opt/ci-agent/ax-session-history.mjs"; if (typeof snapshotAxSessionHistory !== "function") process.exit(1); console.log("AX Session history module loaded");'
 # Read back the content pins manifest from the final image and re-hash every
 # pinned file; the Guest-based attestation test only runs with a live Guest.
-docker run --rm --entrypoint node "$AX_RUNNER_BUILD_IMAGE" -e 'const fs=require("node:fs"),{createHash}=require("node:crypto");const m=JSON.parse(fs.readFileSync("/opt/ci-agent/codex-controlled-image-pins.json","utf8"));if(m.version!==1||m.backend!=="ax")throw Error("unexpected pins manifest");const h={bridgeModuleHash:"codex-controlled-bridge.mjs",censusModuleHash:"codex-controlled-quiescence.mjs",environmentModuleHash:"codex-controlled-environment.mjs",executeModuleHash:"ax-execute.mjs"};const files=[...Object.values(m.executables),...Object.entries(h).map(([k,f])=>({path:"/opt/ci-agent/"+f,sha256:m.helpers[k]})),{path:"/opt/ci-agent/ax-workspace.mjs",sha256:m.gitProof.workspaceModuleHash},{path:"/usr/bin/git",sha256:m.gitProof.gitExecutableHash}];for(const f of files){const d=createHash("sha256").update(fs.readFileSync(fs.realpathSync(f.path))).digest("hex");if(d!==f.sha256)throw Error("pin mismatch: "+f.path);}console.log("AX image pins verified: "+files.length+" files");'
+app_server_digest=$(sha256sum docker/ax-codex-session-server.mjs)
+executor_relay_digest=$(sha256sum docker/ax-codex-session-relay.mjs)
+docker run --rm --entrypoint node "$AX_RUNNER_BUILD_IMAGE" -e '
+  const fs = require("node:fs"), { createHash } = require("node:crypto");
+  const manifest = JSON.parse(fs.readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
+  if (manifest.version !== 1 || manifest.backend !== "ax") throw Error("unexpected pins manifest");
+  const helperNames = { bridgeModuleHash: "codex-controlled-bridge.mjs", censusModuleHash: "codex-controlled-quiescence.mjs",
+    environmentModuleHash: "codex-controlled-environment.mjs", executeModuleHash: "ax-execute.mjs" };
+  const files = [
+    ...Object.values(manifest.executables),
+    ...Object.entries(helperNames).map(([key, name]) => ({ path: "/opt/ci-agent/" + name, sha256: manifest.helpers[key] })),
+    { path: "/opt/ci-agent/ax-workspace.mjs", sha256: manifest.gitProof.workspaceModuleHash },
+    { path: "/usr/bin/git", sha256: manifest.gitProof.gitExecutableHash },
+  ];
+  const paired = [
+    ["ax-codex-session-server.mjs", manifest.sessionAppServer, process.argv[1]],
+    ["ax-codex-session-relay.mjs", manifest.sessionExecutorRelay, process.argv[2]],
+  ];
+  for (const [name, pin, source] of paired) {
+    if (pin !== source) throw Error("source pin mismatch: " + name);
+    files.push({ path: "/opt/ci-agent/" + name, sha256: pin });
+  }
+  for (const file of files) {
+    const digest = createHash("sha256").update(fs.readFileSync(fs.realpathSync(file.path))).digest("hex");
+    if (digest !== file.sha256) throw Error("pin mismatch: " + file.path);
+  }
+  console.log("AX image pins verified: " + files.length + " files");
+' "${app_server_digest%% *}" "${executor_relay_digest%% *}"
 # Mandatory source-build proof against this exact local image, before push.
 # Dependencies and test scripts exist only in the unpushed derivative.
 # Capture each status explicitly: under errexit a bare failing step would
