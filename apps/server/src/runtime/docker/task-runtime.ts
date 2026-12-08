@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import path from "node:path";
 import type { Task } from "@ci-agent/shared";
-import { TaskExecutionUnconfirmedError, type AgentRunner, type AuthCheckOptions, type ExecutePromptOptions,
+import { TaskExecutionUnconfirmedError, type AgentRunner, type AuthCheckOptions, type DockerAgentRunner, type ExecutePromptOptions,
   type PersistentContainerOptions, type RunnerEvents } from "@ci-agent/runner";
 import type { RetainedContainerExecution } from "@ci-agent/runner/src/agent-runner.ts";
 import { startDockerCodexOAuthEgress } from "@ci-agent/runner/src/docker-codex-oauth-egress.ts";
@@ -76,7 +76,7 @@ type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & Tas
 };
 
 export function createDockerTaskRuntime(
-  runner: Pick<AgentRunner, "executePrompt" | "executePromptInContainer" | "ensurePersistentContainer" |
+  runner: Pick<DockerAgentRunner, "executePrompt"> & Pick<AgentRunner, "executePromptInContainer" | "ensurePersistentContainer" |
     "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer" |
     "cancelTask" | "checkAuth" | "imageId" | "imageLabels">,
   config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port" | "serverEgressProxy">,
@@ -202,13 +202,14 @@ export function createDockerTaskRuntime(
           },
         }) : undefined;
       try {
-        let isolatedOptions = launchOptions;
+        let isolatedOptions: ExecutePromptOptions = launchOptions;
         if (relay) {
           const markdown = await readApprovedIssuePlanMarkdown(store, task);
           const source = path.join(path.dirname(relay.socketPath), "approved-issue-plan.md");
           await writeFile(source, markdown, { mode: 0o600, flag: "wx" });
           isolatedOptions = {
-            ...launchOptions, ...(nativeOAuth ? { codexOAuthProxySocket: relay.socketPath } : { codexResponsesSocket: relay.socketPath }),
+            ...launchOptions,
+            providerTransport: { kind: nativeOAuth ? "codex-oauth-connect" : "codex-responses", socketPath: relay.socketPath },
             volumeMounts: [...(launchOptions.volumeMounts ?? []), { source, destination: dockerApprovedIssuePlanPath, readOnly: true }],
           };
         }
