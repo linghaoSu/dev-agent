@@ -535,7 +535,8 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
     const activeUserAuth = new GitLabUserAuth(durableConfig, durableStore);
     const reporter = new GitLabReporter(bot, durableConfig.publicBaseUrl);
     const workerDependencies = { store: durableStore, config: durableConfig, runner: durableRunner, reporter,
-      queue: activeQueue, credentialScopeGate: gate.credentialScopeGate, resolveCredentialAttribution: gate.resolveCredentialAttribution };
+      queue: activeQueue, ownDockerMrWorkspace: createDockerMrWorkspaceFence(db),
+      credentialScopeGate: gate.credentialScopeGate, resolveCredentialAttribution: gate.resolveCredentialAttribution };
     const readDependencies = { db, store: durableStore, config: durableConfig, userAuth: activeUserAuth,
       resolveCredentialAttribution: gate.resolveCredentialAttribution, connect: wire.connect };
     const ownerWorker = createWorkerForQueue({ ...workerDependencies,
