@@ -13,7 +13,10 @@ const liveOwner = Prisma.sql`
 `;
 
 /** Startup rechecks this after locking an opening it is about to close. */
-export async function hasLiveDockerSessionOwner(tx: Pick<Prisma.TransactionClient, "$queryRaw">, opening: DockerOpening): Promise<boolean> {
+export async function hasLiveDockerSessionOwner(
+  tx: { $queryRaw<T>(query: TemplateStringsArray, ...values: unknown[]): Promise<T> },
+  opening: DockerOpening,
+): Promise<boolean> {
   const [row] = await tx.$queryRaw<Array<{ live: boolean }>>`
     SELECT EXISTS (SELECT 1 FROM "AgentSession" s WHERE s.id = ${opening.id}
       AND s."taskId" = ${opening.taskId} AND s."createdAt" = ${opening.createdAt} AND s.status = 'OPEN'
