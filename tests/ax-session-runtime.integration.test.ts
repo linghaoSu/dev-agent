@@ -1227,8 +1227,10 @@ integration("AX Session durable ownership", () => {
       expect(client.stopTaskBackend).toHaveBeenCalledTimes(interruption === "before dispatch" ? 0 : 1);
       client.readBackendStopReceipt.mockResolvedValue({ identity, completed: true });
       await retireAxBorrowedSessionGuest({ ...input, retirement });
-      expect(client.stopTaskBackend).toHaveBeenCalledExactlyOnceWith(task, identity);
-      expect(client.retireStoppedTask).toHaveBeenCalledExactlyOnceWith(task, identity);
+      expect(client.stopTaskBackend).toHaveBeenCalledOnce();
+      expect(client.stopTaskBackend).toHaveBeenCalledWith(task, identity);
+      expect(client.retireStoppedTask).toHaveBeenCalledOnce();
+      expect(client.retireStoppedTask).toHaveBeenCalledWith(task, identity);
       expect(retirement).toEqual({ phase: "retired", identity });
     },
   );
