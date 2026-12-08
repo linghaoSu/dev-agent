@@ -68,8 +68,10 @@ export function createDockerSessionCredentialOwner(db: PrismaClient) {
         const updated = await db.$executeRaw`
           WITH live AS MATERIALIZED (SELECT s."taskId" ${boundSession(container)} FOR UPDATE OF s, r, c)
           UPDATE "Task" t SET "payloadJson" = jsonb_set(COALESCE(t."payloadJson", '{}'::jsonb), ARRAY[${DOCKER_LIVE_TURN_APPROVAL_KEY}::text],
-            ${record}::jsonb || jsonb_build_object('projectId', t."projectId", 'mergeRequestIid', t."mergeRequestIid",
-              'generation', t.generation, 'headSha', m."headSha"), true)
+            CASE WHEN t."payloadJson"->(${DOCKER_LIVE_TURN_APPROVAL_KEY}::text) ->> 'approvalId' = ${approvalId}
+              THEN t."payloadJson"->(${DOCKER_LIVE_TURN_APPROVAL_KEY}::text)
+              ELSE ${record}::jsonb || jsonb_build_object('projectId', t."projectId", 'mergeRequestIid', t."mergeRequestIid",
+                'generation', t.generation, 'headSha', m."headSha") END, true)
           FROM live, "MergeRequestLifecycle" m
           WHERE t.id = live."taskId" AND t.agent = 'codex' AND t.trigger = 'SESSION_OPEN'
             AND m."projectId" = t."projectId" AND m."mergeRequestIid" = t."mergeRequestIid"
