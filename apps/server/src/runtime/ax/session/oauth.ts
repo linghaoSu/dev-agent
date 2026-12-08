@@ -213,11 +213,14 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       if (!row) throw new Error("AX Session is observed by another worker");
       runOwner = row.runOwner;
       const checkpoint = readAxSessionCheckpoint(row.checkpointJson);
-      onOwned(runOwner);
-      if (checkpoint.borrowedWorkspace) throw new Error("AX paired Session requires its original transport owner");
+      if (checkpoint.borrowedWorkspace) {
+        onOwned(runOwner);
+        throw new Error("AX paired Session requires its original transport owner");
+      }
       execution = checkpoint.execution;
       await measure("native_ensure", async () => assertAxSessionSandbox(await client.getTask(execution.task), checkpoint,
         axSessionSandboxImages(config)));
+      onOwned(runOwner);
       metadata = (await measure("recovery_validation", () => this.readRequest(execution, identity))).metadata;
     } else {
       startupSignal.throwIfAborted();
@@ -694,7 +697,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
 
   private async cleanupExited(task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
     metadata: Metadata, execution: AxExecution) {
-    const { db, store, guest, config, client } = this.deps;
+    const { db, client } = this.deps;
     const runtime = await ownedAxSessionCleanupRuntime(db, claim);
     if (readAxSessionCheckpoint(runtime.checkpointJson).borrowedWorkspace) throw new Error("AX Session borrowed Workspace requires strict retirement");
     if (task.agent === "codex") await this.archiveExited(task, claim, metadata, execution);

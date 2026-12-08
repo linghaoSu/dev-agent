@@ -8,6 +8,13 @@ const MAX_LINE = Math.ceil(FRAME_BYTES / 3) * 4 + 8;
 const PORT = 42021;
 export const AX_OWNED_GIT_URL = `http://127.0.0.1:${PORT}`;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((success, failure) => { resolve = success; reject = failure; });
+  return { promise, resolve, reject };
+}
+
 function parseRequest(line: string, repositories: readonly string[]) {
   const { path, method, headers } = JSON.parse(line.slice(8)) as { path?: unknown; method?: unknown; headers?: Record<string, unknown> };
   for (const repository of repositories) {
@@ -56,7 +63,7 @@ export async function startAxOwnedGit(input: {
   let pending = "";
   let ready = false;
   let closing: Promise<void> | undefined;
-  const readiness = Promise.withResolvers<void>();
+  const readiness = deferred<void>();
   const send = (line: string) => guest.writeProcessInput(task, process.processId, line + "\n", { signal: lifetime });
   const following = guest.followProcess(task, process.processId, { timeoutMs, signal: lifetime,
     async onOutput(stream, bytes) {
@@ -69,7 +76,7 @@ export async function startAxOwnedGit(input: {
         if (line.length > MAX_LINE) throw new Error("AX Git request frame exceeded its limit");
         if (!ready && line === "ready " + PORT) {
           ready = true;
-          readiness.resolve();
+          readiness.resolve(undefined);
         } else if (ready && exchange === undefined && line.startsWith("request ")) {
           const target = parseRequest(line, input.repositories);
           const token = target && await input.accessToken(target.write);
@@ -78,7 +85,7 @@ export async function startAxOwnedGit(input: {
             continue;
           }
           const url = new URL(origin.href.replace(/\/$/, "") + target.path);
-          const upstream = Promise.withResolvers<IncomingMessage>();
+          const upstream = deferred<IncomingMessage>();
           void upstream.promise.catch(() => {});
           const outbound = request(url, { method: target.method,
             headers: { ...target.headers, authorization: "Basic " + Buffer.from("oauth2:" + token).toString("base64") },
