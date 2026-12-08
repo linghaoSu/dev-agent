@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AxGuestClient, AxProcess } from "../packages/runner/src/ax/guest.ts";
 import { AX_INTERACTIVE_HANDOFF } from "../packages/runner/src/ax/execution.ts";
 import type { AxSessionCheckpoint } from "../apps/server/src/runtime/ax/session/runtime.ts";
-import { createAxSessionTerminal, recoverAxSessionTerminalResize } from "../apps/server/src/runtime/ax/session/terminal.ts";
+import { createAxSessionTerminal, recoverAxSessionTerminalResize, supportsAxSessionPairedAppServer } from "../apps/server/src/runtime/ax/session/terminal.ts";
 import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "../apps/server/src/runtime/ax/session/terminal-state.ts";
 
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
@@ -63,6 +63,27 @@ function fixture() {
     onPreparationFailure,
     checkpoint: () => cp, setCheckpoint: (value: AxSessionCheckpoint) => { cp = value; }, setReadback: (size: typeof readback) => { readback = size; } };
 }
+
+it("requires both pinned native helpers before selecting the paired app-server", async () => {
+  const f = fixture();
+  const pins = JSON.parse(f.files.get(f.manifest)!.toString());
+  const appServer = Buffer.from("synthetic-app-server");
+  const relay = Buffer.from("synthetic-relay");
+  const signal = new AbortController().signal;
+  const select = () => supportsAxSessionPairedAppServer(f.guest, f.checkpoint(), signal);
+  const read = vi.spyOn(f.guest, "readFile");
+  f.files.set(f.manifest, Buffer.from(JSON.stringify({ ...pins, sessionAppServer: sha(appServer) })));
+  await expect(select()).resolves.toBe(false);
+  expect(read.mock.calls.map(([, filename]) => filename)).toEqual([f.manifest]);
+
+  f.files.set(f.manifest, Buffer.from(JSON.stringify({ ...pins, sessionAppServer: sha(appServer), sessionExecutorRelay: sha(relay) })));
+  f.files.set("/opt/ci-agent/ax-codex-session-server.mjs", appServer);
+  f.files.set("/opt/ci-agent/ax-codex-session-relay.mjs", Buffer.from("changed-relay"));
+  await expect(select()).rejects.toThrow("executor relay image does not match its pin");
+  f.files.set("/opt/ci-agent/ax-codex-session-relay.mjs", relay);
+  await expect(select()).resolves.toBe(true);
+});
+
 describe("AX Session image-pinned terminal geometry", () => {
   it("waits for the sealed handoff before invoking the first native proof", async () => {
     const f = fixture();

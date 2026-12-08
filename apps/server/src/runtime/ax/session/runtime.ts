@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
-import { validateAxWorkerOptIn, type AxTask } from "@ci-agent/runner/src/ax/client.ts";
+import { isNonZeroAxUuid, validateAxTaskRef, validateAxWorkerOptIn, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { assertRunnerExecutionCheckpoint, sessionExpiryAudit, type CheckpointRunnerExecutionInput } from "../../../store.ts";
 import type { AxSessionNativeObservation } from "./types.ts";
 import { MAX_AX_SESSION_GIT_FINGERPRINTS, readAxGitFingerprints, type AxGitFingerprint } from "./git-redaction.ts";
@@ -36,7 +36,18 @@ export interface AxSessionCleanupRecovery {
   /** Missing is an observation, not an exit receipt. Append only on a source upgrade. */
   maintenanceAttempts?: AxSessionCleanupAttempt[];
 }
+interface AxSessionCredentialGuest {
+  task: AxTaskRef;
+  image: string;
+  pinnedTemplate?: AxTaskRef & { uid: string };
+  phase: "planned" | "ready" | "retired";
+  actorUid?: string;
+  appServer?: RunnerExecutionCheckpoint;
+}
+
 export type AxSessionCheckpoint = RunnerExecutionCheckpoint & {
+  /** The separate app-server Guest. Absence denotes the existing single-Guest route. */
+  credentialGuest?: AxSessionCredentialGuest;
   /** No destination sandbox RPC has been issued. Safe to reclaim and re-plan. */
   sourceReadPending?: true;
   sourceCleanupHash?: string;
@@ -108,12 +119,19 @@ export function axSessionSandboxName(sessionId: string, gitlabUserId: number): s
   return `ci-agent-session-${createHash("sha256").update(JSON.stringify([sessionId, gitlabUserId])).digest("hex").slice(0, 32)}`;
 }
 
+export function axSessionCredentialGuestName(sessionId: string, gitlabUserId: number): string {
+  validateIdentity({ taskId: "name", sessionId, gitlabUserId });
+  // AX Control appends "-tmpl-" and eight hex digits for a custom image.
+  // This Task name leaves room for that suffix within the native 63-byte limit.
+  return `ci-agent-session-${createHash("sha256").update(JSON.stringify([sessionId, gitlabUserId, "credential-guest"])).digest("hex").slice(0, 32)}`;
+}
+
 /** Every Session execution id (and so every Session reservation's attemptId) starts with this; no business execution does. */
 export const AX_SESSION_EXECUTION_PREFIX = "session-";
 
-export function axSessionExecutionId(sessionId: string, gitlabUserId: number, stage: "workspace" | "agent"): string {
+export function axSessionExecutionId(sessionId: string, gitlabUserId: number, stage: "workspace" | "agent" | "app-server"): string {
   validateIdentity({ taskId: "stage", sessionId, gitlabUserId });
-  if (!["workspace", "agent"].includes(stage)) throw new Error("Invalid AX Session stage");
+  if (!["workspace", "agent", "app-server"].includes(stage)) throw new Error("Invalid AX Session stage");
   return `${AX_SESSION_EXECUTION_PREFIX}${stage}-${createHash("sha256").update(JSON.stringify([sessionId, gitlabUserId])).digest("hex")}`;
 }
 
@@ -121,6 +139,11 @@ export function isPreparedAxSessionWorkspace(checkpoint: AxSessionCheckpoint, id
   return checkpoint.phase === "prepared" && !checkpoint.processId && checkpoint.exitCode === undefined &&
     checkpoint.offsets?.stdout === 0 && checkpoint.offsets.stderr === 0 &&
     !checkpoint.sourceReadPending && !checkpoint.terminalPty && !checkpoint.cleanupRecovery &&
+    checkpoint.execution.executionId === axSessionExecutionId(identity.sessionId, identity.gitlabUserId, "workspace");
+}
+
+export function isCompletedAxSessionWorkspace(checkpoint: AxSessionCheckpoint, identity: SessionIdentity): boolean {
+  return checkpoint.phase === "exited" && checkpoint.exitCode === 0 && !checkpoint.sourceReadPending &&
     checkpoint.execution.executionId === axSessionExecutionId(identity.sessionId, identity.gitlabUserId, "workspace");
 }
 
@@ -211,6 +234,9 @@ export async function claimAxSessionRuntime(
     readCheckpoint(input.prepared as unknown as Prisma.JsonValue);
     assertRunnerExecutionCheckpoint(undefined, input.prepared);
     assertSessionRoute(input, input.prepared);
+    if (input.prepared.credentialGuest) {
+      throw new Error("AX Session must claim the primary workspace before planning a credential Guest");
+    }
     return tx.axSessionRuntime.create({ data: {
       sessionId: input.sessionId, gitlabUserId: input.gitlabUserId,
       runOwner: `ax-session-${randomUUID()}`, runClaimUntil: new Date(now.getTime() + 60_000),
@@ -265,6 +291,14 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
     assertSessionRoute(input, input.checkpoint);
     if (previous.execution.task.atespace !== input.checkpoint.execution.task.atespace) throw new Error("AX Session cannot move to another atespace");
     assertRunnerExecutionCheckpoint(previous, input.checkpoint);
+    const credentialGuest = input.checkpoint.credentialGuest;
+    if (!isDeepStrictEqual(previous.credentialGuest, credentialGuest)) {
+      assertCredentialGuestTransition(previous.credentialGuest, credentialGuest, {
+        canPrepare: session.agent === "codex" && session.status === "OPEN" && session.expiresAt > await databaseNow(tx) &&
+          (input.checkpoint.phase === "prepared" || isCompletedAxSessionWorkspace(input.checkpoint, input)) && !input.checkpoint.sourceReadPending,
+        canRetire: session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx) || input.checkpoint.phase === "exited",
+      });
+    }
     if (previous.workspaceDeleteIntent && !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision }, previous)) {
       throw new Error("AX Session workspace deletion intent cannot be replaced");
     }
@@ -341,7 +375,17 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
           input.checkpoint.execution.executionId === axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent"))) {
       throw new Error("AX Session cannot replace its saved execution");
     }
-    if (!recordsWorkspaceDeletion && ["prepared", "starting"].includes(input.checkpoint.phase) &&
+    // A closed, unstarted Session may record only the retirement of its
+    // companion Guest. The primary launch checkpoint remains frozen.
+    const recordsCredentialGuestRetirement = previous.credentialGuest &&
+      previous.credentialGuest.phase !== "retired" && credentialGuest?.phase === "retired" &&
+      !input.logs?.length &&
+      isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, credentialGuest: previous.credentialGuest }, previous);
+    const recordsAppServerExit = previous.credentialGuest?.appServer && credentialGuest?.appServer?.phase === "exited" &&
+      previous.credentialGuest.appServer.phase !== "exited" && !input.logs?.length &&
+      isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, credentialGuest: previous.credentialGuest }, previous);
+    if (!recordsWorkspaceDeletion && !recordsCredentialGuestRetirement && !recordsAppServerExit &&
+        ["prepared", "starting"].includes(input.checkpoint.phase) &&
         (session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx))) throw new Error("AX Session startup is closed or expired");
     // Other replicas can record a redeemed Git credential without advancing
     // the native execution revision. Preserve that append-only evidence when
@@ -431,6 +475,9 @@ async function finishSessionCleanup(db: PrismaClient, input: SessionClaim & { ch
     const saved = readCheckpoint(row.checkpointJson);
     assertSessionRoute(input, saved);
     await assertAxSessionResizeCleanup(tx, session, saved);
+    if (saved.credentialGuest && saved.credentialGuest.phase !== "retired") {
+      throw new Error("AX Session cleanup requires confirmed credential Guest retirement");
+    }
     const safePrepared = unstarted && saved.phase === "prepared" &&
       ((saved.sourceReadPending && !saved.sourceCleanupHash) ||
         saved.execution.executionId === axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent") ||
@@ -440,7 +487,8 @@ async function finishSessionCleanup(db: PrismaClient, input: SessionClaim & { ch
       throw new Error("AX Session cleanup requires its exact confirmed exit checkpoint");
     }
     if (await tx.axCredentialReservation.count({ where: { taskId: input.taskId, attemptId: { in: [saved.execution.executionId,
-      axSessionExecutionId(input.sessionId, input.gitlabUserId, "workspace"), axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent")] } } })) {
+      axSessionExecutionId(input.sessionId, input.gitlabUserId, "workspace"), axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent"),
+      axSessionExecutionId(input.sessionId, input.gitlabUserId, "app-server")] } } })) {
       throw new Error("AX Session credential cleanup is incomplete");
     }
     // Session creation takes these same Task/Session locks. Publish CLOSED and
@@ -471,6 +519,34 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
   if (!Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
       !["prepared", "starting", "running", "unconfirmed", "exited"].includes(checkpoint.phase)) throw new Error("Invalid saved AX Session checkpoint");
   assertSandboxLaunch(checkpoint);
+  const credentialGuest = checkpoint.credentialGuest;
+  if (credentialGuest !== undefined) {
+    if (!credentialGuest?.task || !immutableImage(credentialGuest.image) || checkpoint.sourceReadPending ||
+        !["planned", "ready", "retired"].includes(credentialGuest.phase) ||
+        (credentialGuest.phase === "planned" && checkpoint.phase !== "prepared" && !(checkpoint.phase === "exited" &&
+          checkpoint.exitCode === 0 && checkpoint.execution?.executionId.startsWith("session-workspace-"))) ||
+        (credentialGuest.phase === "ready" && !credentialGuest.actorUid) ||
+        (credentialGuest.phase === "planned" && credentialGuest.actorUid !== undefined) ||
+        (credentialGuest.actorUid !== undefined && !isNonZeroAxUuid(credentialGuest.actorUid))) {
+      throw new Error("Invalid saved AX Session credential Guest");
+    }
+    validateAxTaskRef(credentialGuest.task);
+    const template = credentialGuest.pinnedTemplate;
+    if (template) {
+      validateAxTaskRef(template);
+      if (template.atespace !== credentialGuest.task.atespace || !isNonZeroAxUuid(template.uid) || checkpoint.sandboxWorkerOptIn) {
+        throw new Error("Invalid AX credential Guest template binding");
+      }
+    }
+    if (credentialGuest.appServer) {
+      if (credentialGuest.phase === "planned" ||
+          !isDeepStrictEqual(credentialGuest.appServer.execution?.task, credentialGuest.task) ||
+          (credentialGuest.phase === "retired" && !["prepared", "exited"].includes(credentialGuest.appServer.phase))) {
+        throw new Error("Invalid saved AX Session app-server execution");
+      }
+      assertStoredExecution(credentialGuest.appServer);
+    }
+  }
   const staged = checkpoint.stagedSourceHistory;
   if (checkpoint.sourceCleanupHash !== undefined && (!checkpoint.sourceReadPending || !/^[a-f0-9]{64}$/.test(checkpoint.sourceCleanupHash))) {
     throw new Error("Invalid AX Session source cleanup identity");
@@ -499,16 +575,7 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
     assertAxSessionTerminalState(checkpoint.terminalPty, checkpoint.execution, checkpoint.processId);
     if (checkpoint.terminalPty.image !== checkpoint.sandboxImage) throw new Error("AX Session terminal image differs from its saved sandbox");
   }
-  const prepared = { ...checkpoint, phase: "prepared" as const, revision: 0, processId: undefined, exitCode: undefined, offsets: { stdout: 0, stderr: 0 } };
-  assertRunnerExecutionCheckpoint(undefined, prepared);
-  // starting intentionally has no self-transition: validate it from prepared.
-  if (checkpoint.phase === "starting") {
-    if (checkpoint.revision < 1) throw new Error("Invalid saved AX Session starting revision");
-    assertRunnerExecutionCheckpoint({ ...prepared, revision: checkpoint.revision - 1 }, checkpoint);
-  } else {
-    // Other self-transitions check process identity, exit receipt and byte offsets.
-    assertRunnerExecutionCheckpoint(checkpoint, { ...checkpoint, revision: checkpoint.revision + 1 });
-  }
+  assertStoredExecution(checkpoint);
   const recovery = checkpoint.cleanupRecovery;
   if (recovery) {
     const hash = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -566,8 +633,56 @@ function validateIdentity(input: SessionIdentity) {
   if (!input.taskId || !input.sessionId || !Number.isSafeInteger(input.gitlabUserId) || input.gitlabUserId <= 0) throw new Error("Invalid AX Session identity");
 }
 
-function assertSessionRoute(input: SessionIdentity, checkpoint: RunnerExecutionCheckpoint) {
-  if (checkpoint.execution.task.name !== axSessionSandboxName(input.sessionId, input.gitlabUserId)) throw new Error("AX Session requires its user-isolated sandbox route");
+function assertStoredExecution(checkpoint: RunnerExecutionCheckpoint): void {
+  if (!["prepared", "starting", "running", "unconfirmed", "exited"].includes(checkpoint.phase)) {
+    throw new Error("Invalid saved AX Session execution phase");
+  }
+  const prepared = { ...checkpoint, phase: "prepared" as const, revision: 0, processId: undefined, exitCode: undefined, offsets: { stdout: 0, stderr: 0 } };
+  assertRunnerExecutionCheckpoint(undefined, prepared);
+  // starting intentionally has no self-transition: validate it from prepared.
+  if (checkpoint.phase === "starting") {
+    if (checkpoint.revision < 1) throw new Error("Invalid saved AX Session starting revision");
+    assertRunnerExecutionCheckpoint({ ...prepared, revision: checkpoint.revision - 1 }, checkpoint);
+  } else {
+    // Other self-transitions check process identity, exit receipt and byte offsets.
+    assertRunnerExecutionCheckpoint(checkpoint, { ...checkpoint, revision: checkpoint.revision + 1 });
+  }
+}
+
+function assertSessionRoute(input: SessionIdentity, checkpoint: AxSessionCheckpoint) {
+  const primary = checkpoint.execution.task;
+  if (primary.name !== axSessionSandboxName(input.sessionId, input.gitlabUserId)) throw new Error("AX Session requires its user-isolated sandbox route");
+  const credentialGuest = checkpoint.credentialGuest;
+  if (credentialGuest && (credentialGuest.task.atespace !== primary.atespace ||
+      ![axSessionCredentialGuestName(input.sessionId, input.gitlabUserId), `${primary.name}-auth`].includes(credentialGuest.task.name))) {
+    throw new Error("AX Session credential Guest route does not match the owner");
+  }
+  if (credentialGuest?.appServer &&
+      credentialGuest.appServer.execution.executionId !== axSessionExecutionId(input.sessionId, input.gitlabUserId, "app-server")) {
+    throw new Error("AX Session app-server execution does not match the owner");
+  }
+}
+
+function assertCredentialGuestTransition(
+  previous: AxSessionCredentialGuest | undefined,
+  next: AxSessionCredentialGuest | undefined,
+  access: { canPrepare: boolean; canRetire: boolean },
+) {
+  if (!previous && next?.phase === "planned" && access.canPrepare) return;
+  if (!previous || !next || !isDeepStrictEqual(previous.task, next.task) || previous.image !== next.image ||
+      !isDeepStrictEqual(previous.pinnedTemplate, next.pinnedTemplate)) {
+    throw new Error("AX Session credential Guest launch cannot be replaced");
+  }
+  if (previous.phase === "planned" && next.phase === "ready" && access.canPrepare && !next.appServer) return;
+  if (previous.phase === "ready" && next.phase === "ready" && previous.actorUid === next.actorUid &&
+      next.appServer && !isDeepStrictEqual(previous.appServer, next.appServer) &&
+      (access.canPrepare || (access.canRetire && next.appServer.phase === "exited"))) {
+    assertRunnerExecutionCheckpoint(previous.appServer, next.appServer);
+    return;
+  }
+  if (previous.phase !== "retired" && next.phase === "retired" && access.canRetire &&
+      previous.actorUid === next.actorUid && isDeepStrictEqual(previous.appServer, next.appServer)) return;
+  throw new Error("Invalid AX Session credential Guest transition");
 }
 
 async function databaseNow(tx: Prisma.TransactionClient): Promise<Date> {

@@ -20,6 +20,7 @@ import { decrypt, encrypt } from "./token-cipher.ts";
  */
 export const GIT_CREDENTIAL_GRANT_PREFIX = "ci-agent-git-";
 export const SESSION_GIT_CREDENTIAL_GRANT_PREFIX = "ci-agent-session-git-";
+export const SESSION_GIT_TRANSPORT_GRANT_PREFIX = "ci-agent-session-transport-";
 export const GIT_CREDENTIAL_PATH = "/proxy/git-credential";
 /** Upper bound only; the RUNNING check is what actually ends a grant. */
 export const GIT_CREDENTIAL_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -48,17 +49,33 @@ export function sessionGitRepositories(task: Pick<Task, "project" | "mergeReques
 }
 
 export function issueSessionGitCredentialGrant(input: SessionGitCredentialGrant & { expiresAt: string }, key: Buffer): string {
+  return issueBoundSessionGitGrant(input, key, SESSION_GIT_CREDENTIAL_GRANT_PREFIX, 1);
+}
+
+export function issueSessionGitTransportGrant(input: SessionGitCredentialGrant & { expiresAt: string }, key: Buffer): string {
+  return issueBoundSessionGitGrant(input, key, SESSION_GIT_TRANSPORT_GRANT_PREFIX, 2);
+}
+
+function issueBoundSessionGitGrant(input: SessionGitCredentialGrant & { expiresAt: string }, key: Buffer, prefix: string, version: number): string {
   const { taskId, sessionId, gitlabUserId, projectId, repositories, expiresAt } = input;
-  return `${SESSION_GIT_CREDENTIAL_GRANT_PREFIX}${encrypt(JSON.stringify({ v: 1, exp: Date.parse(expiresAt),
+  return `${prefix}${encrypt(JSON.stringify({ v: version, exp: Date.parse(expiresAt),
     taskId, sessionId, gitlabUserId, projectId, repositories }), key)}`;
 }
 
 export function readSessionGitCredentialGrant(candidate: string | undefined, key: Buffer, now: Date): SessionGitCredentialGrant | undefined {
-  if (!candidate?.startsWith(SESSION_GIT_CREDENTIAL_GRANT_PREFIX) || candidate.length > 4096) return;
+  return readBoundSessionGitGrant(candidate, key, now, SESSION_GIT_CREDENTIAL_GRANT_PREFIX, 1);
+}
+
+export function readSessionGitTransportGrant(candidate: string | undefined, key: Buffer, now: Date): SessionGitCredentialGrant | undefined {
+  return readBoundSessionGitGrant(candidate, key, now, SESSION_GIT_TRANSPORT_GRANT_PREFIX, 2);
+}
+
+function readBoundSessionGitGrant(candidate: string | undefined, key: Buffer, now: Date, prefix: string, version: number): SessionGitCredentialGrant | undefined {
+  if (!candidate?.startsWith(prefix) || candidate.length > 4096) return;
   let saved: Partial<SessionGitCredentialGrant> & { v?: number; exp?: number };
-  try { saved = JSON.parse(decrypt(candidate.slice(SESSION_GIT_CREDENTIAL_GRANT_PREFIX.length), key)); }
+  try { saved = JSON.parse(decrypt(candidate.slice(prefix.length), key)); }
   catch { return; }
-  if (!saved || typeof saved !== "object" || saved.v !== 1 || !Number.isSafeInteger(saved.exp) || saved.exp! <= now.getTime() ||
+  if (!saved || typeof saved !== "object" || saved.v !== version || !Number.isSafeInteger(saved.exp) || saved.exp! <= now.getTime() ||
       typeof saved.taskId !== "string" || !saved.taskId || typeof saved.sessionId !== "string" || !saved.sessionId ||
       !Number.isSafeInteger(saved.gitlabUserId) || saved.gitlabUserId! <= 0 || !Number.isSafeInteger(saved.projectId) || saved.projectId! <= 0 ||
       !Array.isArray(saved.repositories) || saved.repositories.length < 1 || saved.repositories.length > 2 ||

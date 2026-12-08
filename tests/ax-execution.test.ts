@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TaskExecutionUnconfirmedError } from "../packages/runner/src/agent-runner.ts";
 import { AxGuestClient, loadAxGuestServiceDefinition, type AxProcess } from "../packages/runner/src/ax/guest.ts";
-import { prepareAxExecution, prepareAxAgentExecution, planAxInteractiveExecution } from "../packages/runner/src/ax/execution.ts";
+import { AX_CODEX_WORKSPACE_RELAY_PORT, prepareAxExecution, prepareAxAgentExecution, planAxInteractiveExecution, planAxRemoteCodexTerminal, planAxCredentialCodexServer } from "../packages/runner/src/ax/execution.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
 import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -29,8 +29,54 @@ it.each([
   });
   const request = JSON.parse(upload.request);
   expect(request.stdinMode).toBe("interactive");
+  expect(request.command[2]).toContain("script -q /dev/null -c");
   expect(request.command[2]).toContain(`exec /opt/bin/custom-codex --no-daemon --yolo ${argv}`);
+  expect(request.command.join(" ")).not.toContain("ax-codex-session-server.mjs");
   if ("codexInteractiveFresh" in continuation) expect(request.command[2]).not.toContain("verified-history");
+});
+
+it("seals a workspace-side Codex terminal with only the local relay and native thread", () => {
+  const task = { atespace: "fixture", name: "review" };
+  const threadId = "019b3b86-58ab-73b8-b673-561f888b09dd";
+  const input = { workspace: "/workspace/review", executionRoot: "/workspace/state", projectPath: "fixture/repo",
+    executionId: "workspace-terminal", terminalHandoff: "1".repeat(32), threadId };
+  const upload = planAxRemoteCodexTerminal(task, input);
+  const request = JSON.parse(upload.request);
+  expect(request.stdinMode).toBe("interactive");
+  const command = request.command.join(" ");
+  expect(command).toContain("script -qe /dev/null -c");
+  expect(command).toContain(`codex --remote ws://127.0.0.1:${AX_CODEX_WORKSPACE_RELAY_PORT}`);
+  expect(command).toContain(`resume ${threadId}`);
+  expect(command).not.toMatch(/ax-codex-session-server|--yolo|--no-daemon/);
+  expect(Object.keys(request.env).sort()).toEqual(["CI_AGENT_RUNNER_AGENT", "GITLAB_PROJECT", "HOME"]);
+  expect(request.files).toHaveLength(1);
+  expect(upload.socksProxy).toBeUndefined();
+  expect(request.pairedSessionDeadline).toBeUndefined();
+  const fresh = JSON.parse(planAxRemoteCodexTerminal(task, { ...input, threadId: undefined }).request);
+  expect(fresh.command.join(" ")).not.toContain("resume");
+  const paired = JSON.parse(planAxRemoteCodexTerminal(task, { ...input, pairedSessionDeadline: 1_800_000_000_000 }).request);
+  expect(paired.pairedSessionDeadline).toBe(1_800_000_000_000);
+  expect(paired.command.join(" ")).toContain("exec script -qe");
+});
+
+it("seals credential files and the executor relay into the separate app-server request", () => {
+  const task = { atespace: "fixture", name: "review-auth" };
+  const input = { executionRoot: "/workspace", workspace: "/workspace/.ci-agent-runtime/repositories/review",
+    executionId: `session-app-server-${"a".repeat(64)}`, env: { OPENAI_API_KEY: "synthetic-fixture" },
+    privateFiles: [{ path: ".codex/auth.json", content: "{}" }], configOverrides: ["model=fixture"] };
+  const upload = planAxCredentialCodexServer(task, input);
+  const request = JSON.parse(upload.request);
+  expect(upload.execution.task).toEqual(task);
+  expect(request.command).toEqual(["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server", '["model=fixture"]']);
+  expect(request.cwd).toBe(input.workspace);
+  expect(request.env.CODEX_EXEC_SERVER_URL).toBe("ws://127.0.0.1:42020");
+  expect(request.env.CODEX_HOME).toBe(`${upload.execution.directory}/private/.codex`);
+  expect(request.stdinMode).toBeUndefined();
+  expect(request.pairedSessionDeadline).toBeUndefined();
+  expect(request.files[0].path).toBe(".codex/auth.json");
+  const paired = JSON.parse(planAxCredentialCodexServer(task, { ...input, pairedSessionDeadline: 1_800_000_000_000 }).request);
+  expect(paired.pairedSessionDeadline).toBe(1_800_000_000_000);
+  expect(() => planAxCredentialCodexServer(task, { ...input, workspace: "/workspace" })).toThrow("app-server scope");
 });
 
 describe("AX execution checkpoint coordinator", () => {

@@ -16,6 +16,7 @@ import type { TaskControlAxMrWriteScope } from "../../../task-control.ts";
 
 export interface AxWorkspaceInput {
   config: Omit<WorkspaceProviderConfig, "workspaceRoot">;
+  gitTransport?: true;
   project: ProjectRef;
   expectedHeadSha?: string;
   identity?: GitIdentity;

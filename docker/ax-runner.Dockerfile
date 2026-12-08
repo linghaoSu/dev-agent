@@ -76,7 +76,7 @@ RUN node -e 'const fs=require("node:fs"),path=require("node:path"); \
 COPY --link --from=ax-build /out/ax-task-runner /usr/local/bin/ax-task-runner
 COPY --link docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs docker/ax-browser-screenshot.mjs /opt/ci-agent/
 COPY --link docker/codex-controlled-bridge.mjs docker/codex-controlled-quiescence.mjs docker/codex-controlled-environment.mjs docker/codex-controlled-image-pins.mjs /opt/ci-agent/
-COPY --link docker/ax-session-pty.mjs /opt/ci-agent/
+COPY --link docker/ax-session-pty.mjs docker/ax-codex-session-server.mjs docker/ax-codex-session-relay.mjs /opt/ci-agent/
 COPY --link docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
 COPY --link docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs
 COPY --link --from=workspace-build /out/ax-workspace.mjs /opt/ci-agent/ax-workspace.mjs

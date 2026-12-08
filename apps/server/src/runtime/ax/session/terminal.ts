@@ -12,6 +12,40 @@ const NODE = "/usr/local/bin/node";
 const NODE_ATTESTATION_TIMEOUT_MS = 60_000;
 const TERMINAL_HANDOFF_TIMEOUT_MS = 30_000;
 const digest = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+const APP_SERVER_MODULE = "/opt/ci-agent/ax-codex-session-server.mjs";
+const EXECUTOR_RELAY_MODULE = "/opt/ci-agent/ax-codex-session-relay.mjs";
+
+/** Both pinned helpers are required for the separated Codex launch. */
+export async function supportsAxSessionPairedAppServer(guest: AxGuestClient, checkpoint: AxSessionCheckpoint,
+  signal: AbortSignal): Promise<boolean> {
+  if (!checkpoint.sandboxImage?.includes("@sha256:")) return false;
+  const task = checkpoint.execution.task;
+  const readImageFile = async (filename: string) => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for await (const chunk of guest.readFile(task, filename, signal)) {
+      bytes += chunk.length;
+      if (bytes > 64 * 1024) throw new Error("AX Codex Session image evidence is too large");
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  };
+  let raw;
+  try { raw = await readImageFile(MANIFEST); }
+  catch (error) { if (isAxReadFileNotFoundError(error)) return false; throw error; }
+  const manifest = JSON.parse(raw.toString("utf8"));
+  if (manifest.sessionAppServer === undefined || manifest.sessionExecutorRelay === undefined) return false;
+  if (manifest.version !== 1 || manifest.backend !== "ax" || !digest(manifest.sessionAppServer)
+      || createHash("sha256").update(await readImageFile(APP_SERVER_MODULE)).digest("hex") !== manifest.sessionAppServer) {
+    throw new Error("AX Codex Session app-server image does not match its pin");
+  }
+  if (!digest(manifest.sessionExecutorRelay) ||
+      createHash("sha256").update(await readImageFile(EXECUTOR_RELAY_MODULE)).digest("hex") !== manifest.sessionExecutorRelay) {
+    throw new Error("AX Codex Session executor relay image does not match its pin");
+  }
+  return true;
+}
+
 type Pins = { moduleHash: string; sttyHash: string; nodeHash: string; nativeHash: string; nativePath: string };
 type PreparationStage = "ownership" | "pending-readback" | "manifest" | "image-pins" | "wrapper" | "native-handoff" | "probe-launch" | "probe-result" | "binding";
 const ptyProcessKinds = ["shell", "script", "node", "native", "other"] as const;

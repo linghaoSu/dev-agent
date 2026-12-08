@@ -30,7 +30,7 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
   bridgeModuleHash: "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e",
-  executeModuleHash: "dd38e4212c76d9da1d99383145940791e92aef1704f5f83228c100306e1978db",
+  executeModuleHash: "661db36f54d384ecf0b76278e4d6c2274e1e94213668b560f0a4b08cc6e1d331",
   environmentModuleHash: "fca526237d929fbe3ba0502cefe0e94331327b227d06496c009c2d1e778872e4",
 } as const;
 // A retained execution continues to verify against the exact audited runner
@@ -38,6 +38,8 @@ export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
 function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
   const auditedExecutors = [
     CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash,
+    "9ab533e42bc0688a2a554865c60b470838398196e8f3a473e87c47b64933c2af",
+    "dd38e4212c76d9da1d99383145940791e92aef1704f5f83228c100306e1978db",
     "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
     "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
   ];

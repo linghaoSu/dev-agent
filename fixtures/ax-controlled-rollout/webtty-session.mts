@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
+import { hostedLiveMrQuestions } from "./live-mr-question.mts";
+import { GIT_CREDENTIAL_PATH, SESSION_GIT_CREDENTIAL_GRANT_PREFIX, SESSION_GIT_TRANSPORT_GRANT_PREFIX } from "../../apps/server/src/git-credential-grant.ts";
+import { pairedGitPrefix, startPairedGitTransport } from "./paired-git-transport.mts";
 import { axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
@@ -27,6 +32,9 @@ import type { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import type { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { isAxReadFileNotFoundError, readAxExecutionReceipt, type AxExecution } from "../../packages/runner/src/ax/execution.ts";
+import type { RunnerExecutionCheckpoint } from "../../packages/shared/src/types.ts";
+import type { AxSubstrateReader } from "../../packages/runner/src/ax/substrate-read.ts";
 
 type Backend = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>;
 type WireFrame = { type: string; data?: string; resize?: boolean; cols?: number; rows?: number; sequence?: number };
@@ -38,13 +46,17 @@ const composer = "Ask Codex to do anything";
 // Codex 0.174.0 treats Enter as pasted text for 120 ms after a raw paste burst.
 const pasteEnterWindowMs = 125;
 const wireCounters = ["connect", "tls", "tlsErrors", "postResponses", "unauthorized", "webttyRequests",
-  "deniedExpectedModel", "deniedAlternateModel", "deniedOtherHostname"] as const;
+  "deniedExpectedModel", "deniedAlternateModel", "deniedOtherHostname",
+  "canonicalAskRequests", "canonicalAskApprovedOnly", "canonicalAskExecutionTools"] as const;
 const startupPhases = [
   "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
   "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
-  "history", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
+  "history", "app_server_image", "credential_guest_plan", "credential_guest_ensure", "credential_guest_resume", "credential_guest_ready",
+  "credential_guest_actor", "credential_guest_bind", "credential_guest", "paired_transport", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
 ] as const;
 const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "native-handoff", "probe-launch", "probe-result", "binding"] as const;
+const supervisorPhases = ["setup", "app-server-listen", "descriptor", "terminal-launch", "terminal-exit", "running"] as const;
+const processStates = ["PROCESS_STATE_RUNNING", "PROCESS_STATE_EXITED"] as const;
 const terminalProbeFailures = ["follow", "output-limit", "exit", "parse", "binding-receipt"] as const;
 const terminalHelperCodes = [
   "EACCES", "EPERM", "ENOENT", "pty_metadata_limit", "pty_invalid_stat", "pty_native_not_live",
@@ -225,6 +237,7 @@ function openSocket(origin: string, pathname: string, cookies: string) {
 export async function verifyHostedWebtty(input: {
   config: AppConfig; taskId: string; hostGitLab: string; fixtureWire: string; backend: Backend; db: PrismaClient;
   store: PrismaTaskStore; queue: ReturnType<typeof createTaskQueue>; runner: DockerAgentRunner;
+  substrate: Pick<AxSubstrateReader, "getActor" | "getActorTemplate">;
   workspace: WorkspaceProvider; workerFinished: () => boolean;
   prepareClaudeSource: () => Promise<string>;
 }) {
@@ -234,7 +247,7 @@ export async function verifyHostedWebtty(input: {
   assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
   const host = process.env.FIXTURE_SESSION_BRIDGE_HOST;
   assert(host && /^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])[0-9.]+$/.test(host));
-  const config = { ...input.config, publicBaseUrl: `http://${host}`, gitlabUrl: input.hostGitLab,
+  const config = { ...input.config, publicBaseUrl: `http://${host}`, gitlabUrl: input.hostGitLab, taskControl: undefined,
     gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
     providerProxyLegacyToken: false, providerProxyToken: undefined,
     claudeExecutable: "/fixture-claude-not-installed",
@@ -251,14 +264,36 @@ export async function verifyHostedWebtty(input: {
   }) });
   const runtimeConfig = { ...config, gitlabUrl: input.config.gitlabUrl, publicBaseUrl: input.config.gitlabUrl };
   const runtimeDeps = { db, client: backend.worker.client, guest: backend.worker.guest, store, delivery };
-  const runtime = new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig });
+  const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
+  const liveQuestions = hostedLiveMrQuestions(store, reporter);
+  const gitTransportBaseUrl = new URL(pairedGitPrefix, input.config.gitlabUrl).href;
+  const runtime = new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig, substrate: input.substrate,
+    gitTransportBaseUrl, observeOwnedQuestionSession: liveQuestions.observe,
+    async credentialGuestTemplate(workspace, image, signal) {
+      const native = await backend.worker.client.getTask(workspace, signal);
+      assert(native?.spec.image === image && native.spec.env?.length === 0 && native.spec.workspaces?.length === 0);
+      const actor = await input.substrate.getActor(workspace, signal);
+      assert(actor && !actor.sourceTag?.name && !actor.sourceTag?.atespace && actor.actorTemplate.atespace === workspace.atespace);
+      const template = await input.substrate.getActorTemplate(actor.actorTemplate, signal);
+      assert(template && template.metadata.uid === actor.status.currentActorTemplateUid && template.containers.length === 1 && template.volumes?.length === 1);
+      const [guest] = template.containers;
+      const [volume] = template.volumes;
+      assert(guest?.name === "guest" && guest.image === image && volume?.name === "workspace" && volume.durableDir &&
+        !volume.externalVolumeTemplate && !volume.image && !volume.systemInfo);
+      assert.deepEqual(guest.command, ["/usr/local/bin/ax-task-runner"]);
+      assert.equal(guest.args.length, 0);
+      assert.equal(guest.volumeMounts.length, 1);
+      assert.equal(guest.volumeMounts[0]?.name, "workspace");
+      assert.equal(guest.volumeMounts[0]?.mountPath, "/workspace");
+      return { name: template.metadata.name, atespace: template.metadata.atespace, uid: template.metadata.uid };
+    } });
   const sessions = new SessionManager(store, runtimeConfig, runner, input.workspace,
     createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, runtime);
   const replica = new SessionManager(store, runtimeConfig, runner, input.workspace,
     undefined, undefined, delivery, new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig }));
   const launchGate = createTaskLaunchGate(gates);
   const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, userAuth, sessions, copilotAuth,
-    credentialDelivery: delivery, launchGate, modelUpstream: { fetch: model.fetcher, redactionSecrets: [] } });
+    credentialDelivery: delivery, launchGate, statusReporter: reporter, continueAxLiveQuestion: liveQuestions.continueQuestion, modelUpstream: { fetch: model.fetcher, redactionSecrets: [] } });
   const gitReplica = await createServerApp({ config: runtimeConfig, store, queue, runner, gitlabClient: gitlab,
     userAuth: new GitLabUserAuth(config, store), sessions: replica, credentialDelivery: delivery, launchGate });
   app.log.level = "silent";
@@ -270,8 +305,26 @@ export async function verifyHostedWebtty(input: {
       ? model.fetcher(input, init) : fetchNetwork(input, init);
   };
   const sockets: ReturnType<typeof openSocket>[] = [];
-  let opened: { id: string; createdAt: Date } | undefined;
+  let gitTransport: Awaited<ReturnType<typeof startPairedGitTransport>> | undefined;
+  let opened: { id: string; gitlabUserId: number; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
+  let expiringExecutions: Array<{ execution: AxExecution; processId?: string }> = [];
+  const sealedExpiryResults = new Set<string>();
+  const credentialOwners = new Map<string, NonNullable<NonNullable<ReturnType<typeof readAxSessionCheckpoint>["credentialGuest"]>["appServer"]>>();
+  const credentialExits = new Set<string>();
+  const workspaceGrants = new Map<string, string>();
+  const verifiedPreparationFences = new Set<string>();
+  const verifiedRunningActors = new Map<string, string>();
+  const verifyRunningActor = backend.worker.client.verifyRunningPinnedActor.bind(backend.worker.client);
+  backend.worker.client.verifyRunningPinnedActor = async (...args: Parameters<typeof verifyRunningActor>) => {
+    const verified = await verifyRunningActor(...args);
+    if (verified && args[0].status?.pinnedActorUid) verifiedRunningActors.set(args[0].metadata.name, args[0].status.pinnedActorUid);
+    return verified;
+  };
+  const requestGit = (grant: string, repo: string, service = "git-upload-pack") =>
+    fetch(`${input.hostGitLab}${pairedGitPrefix}/${repo}.git/info/refs?service=${service}`, {
+      headers: { authorization: `Basic ${Buffer.from(`oauth2:${grant}`).toString("base64")}` }, signal: AbortSignal.timeout(5_000),
+    });
   let wireBeforeInput: Partial<Record<(typeof wireCounters)[number], number>> | undefined;
   async function inspectModelWire() {
     const response = await fetch(`${input.fixtureWire}/diagnostics`, { signal: AbortSignal.timeout(3_000) });
@@ -287,17 +340,21 @@ export async function verifyHostedWebtty(input: {
   let exitedBeforeDelete = false;
   let expirySweep: Awaited<ReturnType<Backend["sessions"]["reconcile"]>> | undefined;
   let cleanupState: { nativeExited: boolean; sessionClosed: boolean; sandboxAbsent: boolean; runtimeReleased: boolean; reservations: number } | undefined;
-  const stopReceipts: Array<{ state: "pending" | "exited" | "other" | "failed"; elapsedMs?: number }> = [];
+  const stopReceipts: Array<{ role: "workspace" | "credential"; state: "pending" | "exited" | "other" | "failed";
+    elapsedMs?: number; exitCode?: number }> = [];
   const stopProcess = backend.worker.guest.stopProcess.bind(backend.worker.guest);
   backend.worker.guest.stopProcess = async (...args: Parameters<typeof stopProcess>) => {
-    const bound = expectedExit;
-    if (!bound || !isDeepStrictEqual(args[0], bound.task) || args[1] !== bound.processId) return stopProcess(...args);
-    const receipt: (typeof stopReceipts)[number] = { state: "pending" };
+    const credential = opened && credentialOwners.get(opened.id);
+    const isCredential = credential?.processId === args[1] && isDeepStrictEqual(credential.execution.task, args[0]);
+    const isWorkspace = expectedExit?.processId === args[1] && isDeepStrictEqual(expectedExit.task, args[0]);
+    if (!isCredential && !isWorkspace) return stopProcess(...args);
+    const receipt: (typeof stopReceipts)[number] = { role: isCredential ? "credential" : "workspace", state: "pending" };
     stopReceipts.push(receipt);
     const startedAt = performance.now();
     try {
       const result = await stopProcess(...args);
-      receipt.state = result.processId === bound.processId && result.state === "PROCESS_STATE_EXITED" ? "exited" : "other";
+      receipt.state = result.processId === args[1] && result.state === "PROCESS_STATE_EXITED" ? "exited" : "other";
+      if (receipt.state === "exited") receipt.exitCode = result.exitCode;
       return result;
     } catch (error) {
       receipt.state = "failed";
@@ -309,6 +366,39 @@ export async function verifyHostedWebtty(input: {
   let terminalInput: { processId: string; task: { name: string; atespace: string } } | undefined;
   const inputWrites: Array<{ bytes: number; state: "sent" | "confirmed" | "failed" }> = [];
   const writeProcessInput = backend.worker.guest.writeProcessInput.bind(backend.worker.guest);
+  const writeFile = backend.worker.guest.writeFile.bind(backend.worker.guest);
+  backend.worker.guest.writeFile = async (...args: Parameters<typeof writeFile>) => {
+    if (opened && args[0].name === axSessionSandboxName(opened.id, opened.gitlabUserId) &&
+        args[1].includes(`/${axSessionExecutionId(opened.id, opened.gitlabUserId, "workspace")}/`) && args[1].endsWith("/prompt.txt")) {
+      const raw = Buffer.from(args[2]).toString("utf8");
+      const setup = JSON.parse(raw);
+      if (setup.gitTransport === true) {
+        const owner = await store.getGitLabUserCredential(opened.gitlabUserId);
+        assert(owner && !raw.includes(decrypt(owner.encryptedAccessToken, key)), "Workspace preparation received raw GitLab OAuth");
+        const grant = setup.config?.gitlabToken;
+        assert(typeof grant === "string" && grant.startsWith(SESSION_GIT_TRANSPORT_GRANT_PREFIX) &&
+          setup.config?.gitlabUrl === gitTransportBaseUrl, "Paired workspace preparation did not receive its fixed transport grant");
+        workspaceGrants.set(opened.id, grant);
+      }
+    }
+    return writeFile(...args);
+  };
+  const startProcess = backend.worker.guest.startProcess.bind(backend.worker.guest);
+  backend.worker.guest.startProcess = async (...args: Parameters<typeof startProcess>) => {
+    const session = opened;
+    const grant = session && workspaceGrants.get(session.id);
+    if (session && grant && args[0].name === axSessionSandboxName(session.id, session.gitlabUserId) &&
+        args[1].command[1] === "/opt/ci-agent/ax-execute.mjs" &&
+        args[1].command[3]?.endsWith(`/${axSessionExecutionId(session.id, session.gitlabUserId, "workspace")}`)) {
+      const read = await requestGit(grant, "synthetic/project");
+      assert.equal(read.status, 200, "The exact prepared workspace could not discover upload-pack");
+      await read.body?.cancel();
+      const write = await requestGit(grant, "synthetic/project", "git-receive-pack");
+      assert.equal(write.status, 403, "Workspace preparation accepted Git receive-pack");
+      verifiedPreparationFences.add(session.id);
+    }
+    return startProcess(...args);
+  };
   backend.worker.guest.writeProcessInput = async (...args: Parameters<typeof writeProcessInput>) => {
     if (args[1] !== terminalInput?.processId || !isDeepStrictEqual(args[0], terminalInput.task)) {
       return writeProcessInput(...args);
@@ -322,6 +412,33 @@ export async function verifyHostedWebtty(input: {
       write.state = "failed";
       throw error;
     }
+  };
+  const getProcess = backend.worker.guest.getProcess.bind(backend.worker.guest);
+  type WrapperExit = { exitCode?: number; supervisorPhase?: string; hasStderr: boolean };
+  let wrapperExit: WrapperExit | undefined;
+  backend.worker.guest.getProcess = async (...args: Parameters<typeof getProcess>) => {
+    const result = await getProcess(...args);
+    const [ref] = args;
+    const command = result.command;
+    if (wrapperExit || !opened || ref.name !== axSessionSandboxName(opened.id, opened.gitlabUserId)
+      || result.state !== "PROCESS_STATE_EXITED" || command?.[1] !== "/opt/ci-agent/ax-execute.mjs"
+      || !command[3]?.endsWith("/" + axSessionExecutionId(opened.id, opened.gitlabUserId, "agent"))) return result;
+
+    // The product may delete the Actor after this read. Capture only the
+    // fixed supervisor phase from the exact sealed wrapper before that happens.
+    const receipt: WrapperExit = { exitCode: result.exitCode, hasStderr: false };
+    wrapperExit = receipt;
+    try {
+      let stderr = "";
+      for await (const chunk of backend.worker.guest.readFile(ref, command[3] + "/stderr.log", AbortSignal.timeout(2_000))) {
+        receipt.hasStderr ||= chunk.length > 0;
+        stderr += chunk.toString("utf8");
+        if (stderr.length > 8192) break;
+      }
+      const phase = /^AX Codex session supervisor failed phase=([a-z-]+)$/m.exec(stderr)?.[1];
+      if (phase) receipt.supervisorPhase = pickPhase(phase, supervisorPhases);
+    } catch { /* An unavailable receipt does not change the wrapper result. */ }
+    return result;
   };
   const deleteTask = backend.worker.client.deleteTask.bind(backend.worker.client);
   const suspendTask = backend.worker.client.suspendTask.bind(backend.worker.client);
@@ -352,12 +469,30 @@ export async function verifyHostedWebtty(input: {
     }
   };
   backend.worker.client.deleteTask = async (...args: Parameters<typeof deleteTask>) => {
+    for (const { execution, processId } of expiringExecutions) {
+      if (!processId || !isDeepStrictEqual(args[0], execution.task)) continue;
+      try {
+        const signal = AbortSignal.timeout(2_000);
+        const [native, result] = await Promise.all([getProcess(execution.task, processId, signal),
+          readAxExecutionReceipt(backend.worker.guest, execution, signal)]);
+        if (result && native.processId === processId && native.state === "PROCESS_STATE_EXITED" && result.exitCode === native.exitCode) {
+          sealedExpiryResults.add(execution.executionId);
+        }
+      } catch { /* Leave the proof missing without altering product cleanup. */ }
+    }
     const bound = expectedExit;
     if (bound && isDeepStrictEqual(args[0], bound.task)) {
       try {
         const process = await backend.worker.guest.getProcess(bound.task, bound.processId, AbortSignal.timeout(2_000));
         exitedBeforeDelete ||= process.processId === bound.processId && process.state === "PROCESS_STATE_EXITED";
       } catch { /* Leave the fixture proof missing without altering product cleanup. */ }
+    }
+    for (const [sessionId, owner] of credentialOwners) {
+      if (!owner.processId || !isDeepStrictEqual(args[0], owner.execution.task)) continue;
+      try {
+        const process = await backend.worker.guest.getProcess(owner.execution.task, owner.processId, AbortSignal.timeout(2_000));
+        if (process.processId === owner.processId && process.state === "PROCESS_STATE_EXITED") credentialExits.add(sessionId);
+      } catch { /* Require an independently observed exit before deletion. */ }
     }
     return deleteTask(...args);
   };
@@ -369,6 +504,11 @@ export async function verifyHostedWebtty(input: {
       body: JSON.stringify({ git: Number(new URL(gitOrigin).port), model: Number(new URL(origin).port) }),
       signal: AbortSignal.timeout(5_000) });
     assert.equal(registered.status, 204);
+    const liveGit = gitTransport = await startPairedGitTransport({ host, hostGitLab: input.hostGitLab,
+      key, store, auth: userAuth, runtime });
+    const pairedRegistered = await fetch(`${input.hostGitLab}/fixture/paired-git-port`, { method: "POST",
+      body: String(liveGit.port), signal: AbortSignal.timeout(5_000) });
+    assert.equal(pairedRegistered.status, 204);
     const headers = { Origin: origin };
     const get = (url: string, cookie?: string) => fetch(new URL(url, origin), {
       redirect: "manual", headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) }, signal: AbortSignal.timeout(10_000),
@@ -447,7 +587,11 @@ export async function verifyHostedWebtty(input: {
       const runtime = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: row.id } });
       const observed = readAxSessionCheckpoint(runtime.checkpointJson);
       assert(observed.processId && observed.terminalPty, "Native AX process has no pinned PTY binding");
-      return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty };
+      const credential = observed.credentialGuest?.appServer;
+      assert(credential?.phase === "running" && credential.processId, "Signed-in AX WebTTY did not launch a separate credential Guest");
+      assert.notDeepEqual(credential.execution.task, observed.execution.task);
+      credentialOwners.set(row.id, credential);
+      return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty, credential };
     }
     async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number) {
       const ready = await until("native terminal readiness", () => {
@@ -468,6 +612,15 @@ export async function verifyHostedWebtty(input: {
 
     const first = attach(owner);
     const before = await resize(first, 112, 37);
+    const transportGrant = workspaceGrants.get(row.id);
+    assert(transportGrant && verifiedPreparationFences.has(row.id) && liveGit.evidence().reads > 1,
+      "Original workspace preparation did not use the read-only Git transport");
+    const wrongGrant = SESSION_GIT_CREDENTIAL_GRANT_PREFIX + transportGrant.slice(SESSION_GIT_TRANSPORT_GRANT_PREFIX.length);
+    for (const candidate of [transportGrant, wrongGrant]) {
+      const raw = await app.inject({ method: "GET", url: GIT_CREDENTIAL_PATH, headers: { authorization: `Bearer ${candidate}` } });
+      assert.equal(raw.statusCode, 401);
+    }
+    assert.equal((await requestGit(transportGrant, "synthetic/outside-session")).status, 403);
     const unauthorized = attach(other);
     assert.equal(await until("another developer refused", unauthorized.closeCode), 4403);
     first.close();
@@ -475,6 +628,7 @@ export async function verifyHostedWebtty(input: {
     const next = attach(owner);
     const after = await resize(next, 94, 31);
     assert.equal(after.processId, before.processId);
+    assert.equal(after.credential.processId, before.credential.processId);
     assert.deepEqual(after.execution, before.execution);
     assert.deepEqual(after.pty.binding, before.pty.binding);
     assert.equal((await store.getSession(taskId))?.id, row.id);
@@ -519,13 +673,100 @@ export async function verifyHostedWebtty(input: {
     await submitPrompt(prompt);
     assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
 
-    const liveReceipt = await readLiveTurnReceipt(backend.worker.guest, after.execution, prompt);
+    const descriptorPath = `${after.credential.execution.directory}/private/native-app-server.json`;
+    let descriptorPresent = false;
+    for await (const chunk of backend.worker.guest.readFile(after.credential.execution.task, descriptorPath)) {
+      if (chunk.length) descriptorPresent = true;
+    }
+    assert(descriptorPresent, "Pinned AX WebTTY did not start the scoped native app-server");
+    const credentialTask = await backend.worker.client.getTask(after.credential.execution.task);
+    assert(credentialTask?.status?.pinnedActorUid && credentialTask.spec.pinnedActorTemplateUid);
+    const workspacePath = (await store.getSession(taskId))?.workspacePath;
+    assert(workspacePath);
+    await assert.rejects(async () => {
+      for await (const _chunk of backend.worker.guest.readFile(after.credential.execution.task, `${workspacePath}/example.ts`)) {
+        throw new Error("The pinned credential Guest inherited workspace files");
+      }
+    }, isAxReadFileNotFoundError);
+    const credentialFile = `${after.credential.execution.directory}/private/.codex/auth.json`;
+    await assert.rejects(async () => {
+      for await (const _chunk of backend.worker.guest.readFile(after.execution.task, credentialFile)) {
+        throw new Error("AX workspace Guest could read credential-side auth material");
+      }
+    }, isAxReadFileNotFoundError);
+    const liveReceipt = await readLiveTurnReceipt(backend.worker.guest, after.credential.execution, prompt);
     assert.deepEqual(liveReceipt, { completed: true });
     const liveProcess = await backend.worker.guest.getProcess(after.execution.task, after.processId);
     assert.equal(liveProcess.state, "PROCESS_STATE_RUNNING");
     assert.equal(liveProcess.processId, before.processId);
     assert.equal((await store.getSession(taskId))?.status, "OPEN");
+    const activeQuestion = liveQuestions.sources.get(row.id);
+    assert(activeQuestion && activeQuestion.taskId === taskId && activeQuestion.gitlabUserId === row.gitlabUserId);
+    await until("initial completed turn on the bound original thread", () => activeQuestion.latestCompletedTurn(), 25_000);
+    async function terminalTurn(text: string) {
+      const previous = activeQuestion!.latestCompletedTurn();
+      await submitPrompt(text);
+      return until("exact completed native turn receipt", () => {
+        const current = activeQuestion!.latestCompletedTurn();
+        return current && current !== previous ? current : undefined;
+      }, 25_000);
+    }
+    const approvedTurn = await terminalTurn("WEBTTY_FIXTURE_REQUEST_EXPLICIT_APPROVAL");
+    assert(await until("approved native turn with distinct answer", () => next.hasReply("WEBTTY_FIXTURE_APPROVED_RESULT") || undefined, 25_000));
+    assert.notEqual(await terminalTurn("WEBTTY_FIXTURE_REQUEST_ADJACENT_PRIVATE"), approvedTurn);
+
+    const text = `/ask approved-terminal-turn=${approvedTurn}\nWEBTTY_FIXTURE_CANONICAL_ASK`;
+    const canonicalNote = async (gitlabUserId: number) => {
+      const user = await userAuth.authenticateUserId(gitlabUserId);
+      assert(user && user.id === gitlabUserId);
+      const client = new GitLabClient({ baseUrl: config.gitlabUrl, token: user.accessToken, authType: "bearer" });
+      const note = await client.createMergeRequestNote({ projectId: source.project.id, mergeRequestIid: source.mergeRequest!.iid, body: text });
+      assert(note?.id);
+      return { id: note.id, user: { id: user.id, username: user.username } };
+    };
+    async function deliver(note: Awaited<ReturnType<typeof canonicalNote>>, head = source.headSha, body = text) {
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload: {
+        object_kind: "note", event_type: "note", user: note.user,
+        project: { id: source.project.id, path_with_namespace: source.project.pathWithNamespace, default_branch: "main" },
+        merge_request: { iid: source.mergeRequest!.iid, title: source.mergeRequest!.title, source_branch: source.mergeRequest!.sourceBranch,
+          target_branch: source.mergeRequest!.targetBranch, last_commit: { id: head } },
+        object_attributes: { id: note.id, note: body, action: "create", noteable_type: "MergeRequest" },
+      } });
+      assert.equal(response.statusCode, 200);
+      return response.json<{ status: string; taskId?: string; reason?: string }>();
+    }
+    const ownerNote = await canonicalNote(1);
+    const otherNote = await canonicalNote(2);
+    assert.equal((await deliver(otherNote)).reason, "published_review_required");
+    assert.equal((await deliver(ownerNote, "af".repeat(20))).reason, "merge_request_changed");
+    assert.equal((await deliver(ownerNote, source.headSha, `${text} changed`)).reason, "public_note_unverified");
+    const askBefore = await inspectModelWire();
+    verifiedRunningActors.clear();
+    const [queued, redelivery] = await Promise.all([deliver(ownerNote), deliver(ownerNote)]);
+    assert.equal(queued.status, "queued");
+    assert(queued.taskId);
+    assert.deepEqual(redelivery, queued);
+    await liveQuestions.jobs.get(queued.taskId);
+    assert.equal((await store.getTask(queued.taskId))?.reportStatus, "REPORTED");
+    assert.deepEqual(await deliver(ownerNote), queued);
+    const written = await get(`${input.hostGitLab}/fixture/ask-note`);
+    assert.deepEqual(await written.json(), { created: 1, updated: 1, answer: "WEBTTY_FIXTURE_CANONICAL_ANSWER_FROM_APPROVED_TURN" });
+    const askAfter = await inspectModelWire();
+    assert.equal(askAfter.canonicalAskRequests, (askBefore.canonicalAskRequests ?? 0) + 1);
+    assert.equal(askAfter.canonicalAskApprovedOnly, (askBefore.canonicalAskApprovedOnly ?? 0) + 1);
+    assert.equal(askAfter.canonicalAskExecutionTools, askBefore.canonicalAskExecutionTools);
+    assert.equal(verifiedRunningActors.get(after.credential.execution.task.name), credentialTask.status.pinnedActorUid);
+    console.log("WebTTY fixture: AX Control verified the exact running pinned credential Actor for the approved turn");
+    assert.equal((await backend.worker.guest.getProcess(after.execution.task, after.processId)).processId, before.processId);
+    console.log("WebTTY fixture: canonical owner note used one approved completed native turn, read-only model context and one deduplicated GitLab answer");
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_AFTER_LIVE_READ");
+    const gitBefore = liveGit.evidence();
+    await submitPrompt("WEBTTY_FIXTURE_REQUEST_GIT");
+    await until("stock Codex completed Git inside the original workspace", () => next.hasReply("WEBTTY_FIXTURE_GIT_SUCCESS") || undefined, 45_000);
+    assert(liveGit.evidence().reads > gitBefore.reads && liveGit.evidence().writes === gitBefore.writes + 1);
+    const gitReceipt = await fetch(`${input.hostGitLab}/fixture/paired-git-result`, { signal: AbortSignal.timeout(5_000) }).then(response => response.json());
+    assert.deepEqual(gitReceipt, { published: true });
+    console.log("WebTTY fixture: original paired Workspace used scoped Git for initial checkout, stock fetch and one push");
     console.log("WebTTY fixture: native rollout contained a completed synthetic turn while the same terminal remained writable");
     expectedExit = { task: after.execution.task, processId: after.processId };
     const close = await post("close", { sessionId: row.id });
@@ -540,24 +781,29 @@ export async function verifyHostedWebtty(input: {
     async function requireCleanup(sessionId: string, budgetMs?: number) {
       await until("native exit, sandbox deletion and release", async () => {
         const bound = expectedExit!;
-        const [current, sandboxAbsent, runtimeCount, reservations] = await Promise.all([
+        const credential = credentialOwners.get(sessionId);
+        assert(credential, "Owned credential process was never observed");
+        const [current, sandboxAbsent, credentialAbsent, runtimeCount, reservations] = await Promise.all([
           store.getSession(taskId),
           backend.worker.client.getTask(bound.task, AbortSignal.timeout(3_000)).then(task => !task),
+          backend.worker.client.getTask(credential.execution.task, AbortSignal.timeout(3_000)).then(task => !task),
           db.axSessionRuntime.count({ where: { sessionId } }),
           db.axCredentialReservation.count({ where: { taskId } }),
         ]);
         cleanupState = { nativeExited: exitedBeforeDelete, sessionClosed: current?.status === "CLOSED" && current.id === sessionId,
           sandboxAbsent, runtimeReleased: runtimeCount === 0, reservations };
-        return cleanupState.nativeExited && cleanupState.sessionClosed && cleanupState.sandboxAbsent &&
+        return credentialExits.has(sessionId) && credentialAbsent && cleanupState.nativeExited && cleanupState.sessionClosed && cleanupState.sandboxAbsent &&
           cleanupState.runtimeReleased && reservations === 0 || undefined;
       }, budgetMs);
     }
     await requireCleanup(row.id);
+    assert.equal((await requestGit(transportGrant, "synthetic/project")).status, 403);
+    console.log("WebTTY fixture: separate signed-in workspace and credential Guests exited and retired");
     console.log("WebTTY fixture: authenticated task, pinned native PTY changed twice, same process on reconnect, native response and close verified");
 
     const firstSession = row.id;
     const archived = await db.axSessionHistoryArchive.findFirst({
-      where: { taskId, sourceSessionId: firstSession, gitlabUserId: 1, executionId: after.execution.executionId },
+      where: { taskId, sourceSessionId: firstSession, gitlabUserId: 1, executionId: after.credential.execution.executionId },
       select: { status: true, reason: true },
     });
     assert.deepEqual(archived, { status: "resumed", reason: null }, "The stopped native session must have an enabled history archive");
@@ -631,6 +877,20 @@ export async function verifyHostedWebtty(input: {
     const expiring = attach(owner);
     const expiryProcess = await resize(expiring, 100, 33);
     assert.notEqual(expiryProcess.execution.executionId, after.execution.executionId);
+    expiringExecutions = [expiryProcess, expiryProcess.credential];
+    const deadline = (await db.agentSession.findUniqueOrThrow({ where: { id: row.id } })).expiresAt.getTime();
+    for (const { execution } of expiringExecutions) {
+      const parts: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of backend.worker.guest.readFile(execution.task, execution.requestPath, AbortSignal.timeout(3_000))) {
+        bytes += chunk.length;
+        assert(bytes <= 32 * 1024 * 1024, "Paired execution request exceeded its read limit");
+        parts.push(chunk);
+      }
+      const sealed = Buffer.concat(parts);
+      assert.equal(createHash("sha256").update(sealed).digest("hex"), execution.requestHash);
+      assert.equal(JSON.parse(sealed.toString()).pairedSessionDeadline, deadline);
+    }
     terminalInput = { processId: expiryProcess.processId, task: expiryProcess.execution.task };
     const resumedScreen = await until("resumed Codex screen", () => {
       if (showsTrust(expiring)) return "trust";
@@ -643,6 +903,7 @@ export async function verifyHostedWebtty(input: {
     cleanupState = undefined;
     stopReceipts.length = 0;
     expectedExit = { task: expiryProcess.execution.task, processId: expiryProcess.processId };
+    const beforeExpiryRequests = (await inspectModelWire()).webttyRequests;
     await until("production expiry audit", async () => {
       const events = await db.auditEvent.findMany({ where: { taskId, action: "session_close", source: "system", result: "expired" } });
       return events.some(event => {
@@ -650,11 +911,18 @@ export async function verifyHostedWebtty(input: {
         return detail?.sessionId === row.id && ["timer", "ax_heartbeat"].includes(detail.via);
       }) || undefined;
     }, 120_000);
+    const beforeExpiredInput = inputWrites.length;
+    expiring.send({ type: "input", data: "WEBTTY_FIXTURE_REQUEST_AFTER_EXPIRY\r" });
     // This fixture embeds createServerApp without the production index.ts scheduler.
     // Reconcile once after the original owner finishes or its durable claim lapses.
     await waitForReleasedClaim(row.id);
     expirySweep = await runtime.reconcile();
     await requireCleanup(row.id);
+    assert.equal(inputWrites.length, beforeExpiredInput, "Expired terminal submitted input to the original Guest");
+    assert.equal((await inspectModelWire()).webttyRequests, beforeExpiryRequests, "Expired terminal submitted a model request");
+    assert.equal(sealedExpiryResults.size, 2, "Both original Guests must publish their matching sealed result before retirement");
+    assert(await db.axSessionHistoryArchive.findFirst({ where: { taskId, sourceSessionId: row.id,
+      executionId: expiryProcess.credential.execution.executionId } }), "Credential Guest retirement must preserve its history archive");
     const reconnect = attach(owner);
     assert.equal(await until("expired Session refuses reconnect", reconnect.closeCode), 4404);
     console.log("WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified");
@@ -844,6 +1112,27 @@ export async function verifyHostedWebtty(input: {
       try {
         const runtime = await db.axSessionRuntime.findUnique({ where: { sessionId } });
         const checkpoint = runtime ? readAxSessionCheckpoint(runtime.checkpointJson) : undefined;
+        const observeExecution = async (saved: RunnerExecutionCheckpoint | undefined) => {
+          if (!saved) return;
+          const signal = AbortSignal.timeout(3_000);
+          const { execution, processId } = saved;
+          const [native, result, task] = await Promise.all([
+            processId ? getProcess(execution.task, processId, signal).then(value => ({
+              state: pickPhase(value.state, processStates), exact: value.processId === processId,
+              exitCode: value.state === "PROCESS_STATE_EXITED" ? value.exitCode : undefined,
+            }), () => ({ state: "unavailable" })) : undefined,
+            readAxExecutionReceipt(backend.worker.guest, execution, signal).then(value => value ?
+              { state: "present", exitCode: value.exitCode } : { state: "absent" }, () => ({ state: "unavailable" })),
+            backend.worker.client.getTask(execution.task, signal).then(value => Boolean(value), () => "unavailable"),
+          ]);
+          return { phase: saved.phase, native, result, task };
+        };
+        const credential = checkpoint?.credentialGuest;
+        const pairedCleanup = credential && await Promise.all([
+          observeExecution(checkpoint), observeExecution(credential.appServer),
+          credential.appServer ? db.axSessionHistoryArchive.count({ where: { taskId, sourceSessionId: sessionId,
+            executionId: credential.appServer.execution.executionId } }).then(count => count > 0) : false,
+        ]).then(([workspace, appServer, archived]) => ({ guestPhase: credential.phase, workspace, appServer, archived }));
         const evidence = await db.agentLog.findMany({
           where: { taskId, stream: "system", OR: [
             { message: { startsWith: "AX Session startup timings " } },
@@ -852,6 +1141,14 @@ export async function verifyHostedWebtty(input: {
           ] },
           orderBy: { sequence: "desc" }, take: 8,
         });
+        const supervisor = await db.agentLog.findFirst({
+          where: { taskId, stream: "stderr", timestamp: { gte: opened.createdAt },
+            message: { startsWith: "AX Codex session supervisor failed phase=" } },
+          orderBy: { sequence: "desc" },
+        });
+        const supervisorPhase = supervisor
+          ? pickPhase(supervisor.message.split("=")[1]?.trim(), supervisorPhases)
+          : undefined;
         const projected = evidence.flatMap(record => {
           if (record.message.length > 8192) return [];
           const prefix = `AX source sandbox of task ${taskId} `;
@@ -871,9 +1168,13 @@ export async function verifyHostedWebtty(input: {
             const data = JSON.parse(record.message.slice(begin));
             if (data?.sessionId !== sessionId) return [];
             if (record.message.startsWith("AX Session startup timings ") && Array.isArray(data.phases)) {
-              return [{ kind: "startup", phases: data.phases.slice(0, 16).map((item: { phase: unknown; outcome: unknown }) => ({
+              return [{ kind: "startup", phases: data.phases.slice(0, 24).map((item: { phase: unknown; outcome: unknown; grpcCode?: number; durationMs?: number }) => ({
                 phase: pickPhase(item.phase, startupPhases),
                 outcome: item.outcome === "completed" || item.outcome === "failed" ? item.outcome : "unclassified",
+                grpcCode: typeof item.grpcCode === "number" && Number.isInteger(item.grpcCode) && item.grpcCode >= 0 && item.grpcCode <= 16
+                  ? item.grpcCode : undefined,
+                durationMs: typeof item.durationMs === "number" && Number.isInteger(item.durationMs) &&
+                  item.durationMs >= 0 && item.durationMs <= 120_000 ? item.durationMs : undefined,
               })) }];
             }
             const helperCode = typeof data.helperCode === "string" ? pickPhase(data.helperCode, terminalHelperCodes) : undefined;
@@ -898,6 +1199,7 @@ export async function verifyHostedWebtty(input: {
           stopReceipts,
           cleanupState,
           expirySweep,
+          pairedCleanup,
           phase: checkpoint?.phase ?? "none",
           sourceReadPending: checkpoint?.sourceReadPending === true,
           sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
@@ -909,6 +1211,8 @@ export async function verifyHostedWebtty(input: {
           processBound: Boolean(checkpoint?.processId),
           nativePidBound: Boolean(checkpoint?.terminalPty?.binding.native.pid),
           geometryConfirmed: checkpoint?.terminalPty?.resize?.phase === "confirmed",
+          supervisorPhase,
+          wrapperExit,
           projected,
         }));
       } catch {
@@ -917,16 +1221,20 @@ export async function verifyHostedWebtty(input: {
     }
     throw error;
   } finally {
+    backend.worker.client.verifyRunningPinnedActor = verifyRunningActor;
     backend.worker.client.deleteTask = deleteTask;
+    backend.worker.guest.getProcess = getProcess;
     backend.worker.guest.stopProcess = stopProcess;
     backend.worker.guest.writeProcessInput = writeProcessInput;
+    backend.worker.guest.writeFile = writeFile;
+    backend.worker.guest.startProcess = startProcess;
     backend.worker.client.suspendTask = suspendTask;
     for (const socket of sockets) socket.terminate();
     try {
       if (opened && (await store.getSession(taskId))?.status === "OPEN") await sessions.close(taskId);
     } finally {
       globalThis.fetch = fetchNetwork;
-      await Promise.all([app.close(), gitReplica.close()]);
+      await Promise.all([app.close(), gitReplica.close(), gitTransport?.close()]);
     }
   }
 }

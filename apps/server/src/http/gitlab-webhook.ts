@@ -26,7 +26,7 @@ import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
 import { createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand } from "./ax-mr-session.ts";
-import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
+import { queueAxPublicMrQuestion, type ContinueAxLiveQuestion } from "./ax-public-mr-question.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
 import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
 
@@ -61,6 +61,7 @@ export interface GitLabWebhookRouteDeps {
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
+  continueAxLiveQuestion?: ContinueAxLiveQuestion;
   userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"]
     & Pick<NonNullable<ServerAppDependencies["userAuth"]>, "projectAccessLevel">;
   gitlabUserClientFactory: Parameters<typeof handleAxMrSessionCommand>[0]["gitlabUserClientFactory"];
@@ -86,6 +87,7 @@ export interface GitLabWebhookRouteDeps {
 
 export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
   config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory,
+  continueAxLiveQuestion,
   revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed, onHeadMoved, onMerged,
 }: GitLabWebhookRouteDeps): void {
   /**
@@ -558,7 +560,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           try {
             return commandReply.send(await queueAxPublicMrQuestion({
               payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
-              launchGate, queue, statusReporter,
+              launchGate, queue, statusReporter, continueAxLiveQuestion,
             }));
           } finally {
             release?.();

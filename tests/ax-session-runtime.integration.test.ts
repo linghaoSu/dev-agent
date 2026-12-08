@@ -1,13 +1,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { EventEmitter } from "node:events";
-import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
+import { EventEmitter, once } from "node:events";
+import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, confirmedAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
 import { readFile, mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
-import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
+import { axSessionCredentialGuestName, axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, completeAxUnstartedSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
   axSessionGitFingerprints, recordAxSessionGitFingerprint, type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
@@ -23,15 +23,17 @@ import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { startAxCodexGuestRelay, startAxCodexWorkspaceExecutorRelay } from "../apps/server/src/runtime/ax/session/codex-guest-relay.ts";
+import { prepareAxCredentialGuest, startOrRecoverAxCredentialAppServer } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
 import { AxOAuthSessions } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
-import type { AxClient } from "../packages/runner/src/ax/client.ts";
+import type { AxClient, AxTask } from "../packages/runner/src/ax/client.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 import { syntheticAxSessionTerminal } from "./helpers/ax-session-terminal.ts";
-import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
+import { AX_CODEX_WORKSPACE_RELAY_PORT, planAxExecution, planAxRemoteCodexTerminal } from "../packages/runner/src/ax/execution.ts";
 
 /** The production Copilot delivery over the store's token table: the AX OAuth Sessions revoke through it (1.6 C3). */
 const copilotDelivery = (store: Parameters<typeof createProxyTaskTokenService>[0]) =>
@@ -109,6 +111,427 @@ integration("AX Session durable ownership", () => {
     const claim = async () => (await claimAxSessionRuntime(first, { ...identity, prepared }))!;
     return { store, task, session, identity, prepared, claim };
   }
+
+  it.each(["prepared", "running"] as const)("retires the credential Guest before cleaning up a %s workspace", async (workspacePhase) => {
+    const f = await fixture(true);
+    const workspace = "/workspace/.ci-agent-runtime/repositories/paired-session";
+    await first.agentSession.update({ where: { id: f.session.id }, data: { workspacePath: workspace } });
+    const terminal = planAxRemoteCodexTerminal(f.prepared.execution.task, { workspace, executionRoot: "/workspace",
+      projectPath: f.task.project.pathWithNamespace, executionId: axSessionExecutionId(f.session.id, 7, "agent"), terminalHandoff: "1".repeat(32) });
+    const prepared: AxSessionCheckpoint = { ...f.prepared, execution: terminal.execution };
+    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!;
+    const owner = { ...f.identity, runOwner: row.runOwner };
+    const credentialGuest = {
+      task: { name: axSessionCredentialGuestName(f.session.id, 7), atespace: prepared.execution.task.atespace },
+      image: `fixture/runner@sha256:${"a".repeat(64)}`,
+      phase: "planned" as const,
+    };
+    expect(credentialGuest.task.name).not.toBe(prepared.execution.task.name);
+    expect(`${credentialGuest.task.name}-tmpl-01234567`.length).toBeLessThanOrEqual(63);
+    const planned: AxSessionCheckpoint = { ...prepared, revision: 1, credentialGuest };
+    await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
+      ...planned, credentialGuest: { ...credentialGuest, task: prepared.execution.task },
+    } })).rejects.toThrow("credential Guest route");
+    const actorUid = "eb80b80a-b452-4c84-9ac4-5c228e480bd7";
+    const ensureTask = vi.fn(async (spec: AxTask) => {
+      expect(spec.metadata).toEqual(credentialGuest.task);
+      expect(spec.spec.env).toBeUndefined();
+      expect(spec.spec.workspaces).toBeUndefined();
+      const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+      expect(readAxSessionCheckpoint(runtime.checkpointJson)).toEqual(planned);
+      return { ...spec, status: { phase: "Suspended" } };
+    });
+    const getExisting = vi.fn(async () => ensureTask.mock.calls[0]?.[0]);
+    const resumeTask = vi.fn(async () => ({ ...ensureTask.mock.calls[0]![0], status: { phase: "Running" } }));
+    const waitReady = vi.fn(async () => {
+      expect(resumeTask).toHaveBeenCalledOnce();
+      return { ...ensureTask.mock.calls[0]![0], status: { phase: "Running" } };
+    });
+    const provisionActor = vi.fn().mockResolvedValue({ metadata: { ...credentialGuest.task, uid: actorUid } });
+    const provision = { db: first, claim: owner, image: credentialGuest.image, client: {
+      ensureTask, getTask: getExisting, resumeTask, waitForReady: waitReady, resumePinnedTask: vi.fn(), verifyRunningPinnedActor: vi.fn(),
+    }, substrate: { getActor: provisionActor }, timeoutMs: 10_000, signal: new AbortController().signal };
+    const ready = await prepareAxCredentialGuest(provision);
+    const bound = ready.credentialGuest!;
+    expect(bound).toEqual({ ...credentialGuest, phase: "ready", actorUid });
+    expect(await prepareAxCredentialGuest(provision)).toEqual(ready);
+    expect(ensureTask).toHaveBeenCalledTimes(1);
+    expect(resumeTask).toHaveBeenCalledOnce();
+    expect(resumeTask).toHaveBeenCalledWith(credentialGuest.task, { timeoutMs: 10_000, signal: provision.signal });
+    provisionActor.mockResolvedValueOnce({ metadata: { ...credentialGuest.task, uid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" } });
+    await expect(prepareAxCredentialGuest(provision)).rejects.toThrow("Actor is unconfirmed");
+    const task = (await f.store.getTask(f.task.id))!;
+    const archiveKey = randomBytes(32);
+    const credential = await f.store.createCredential({ agent: "codex", method: "oauth", label: "paired session credential",
+      ownerGitlabUserId: 7, ownerUsername: "alice" });
+    const credentialsRoot = await mkdtemp(path.join(tmpdir(), "paired-ax-oauth-"));
+    directories.push(credentialsRoot);
+    const credentialHome = path.join(credentialsRoot, credential.storageDir ?? credential.id);
+    await mkdir(credentialHome);
+    const authFile = path.join(credentialHome, "auth.json");
+    const originalAuth = Buffer.from(JSON.stringify({ tokens: {
+      access_token: "fixture-original-access", refresh_token: "fixture-original-refresh",
+    } }));
+    const refreshedAuth = Buffer.from(JSON.stringify({ tokens: {
+      access_token: "fixture-refreshed-access", refresh_token: "fixture-refreshed-refresh",
+    } }));
+    await writeFile(authFile, originalAuth, { mode: 0o600 });
+    const archiveBinding: Omit<AxHistoryArchiveBinding, "execution"> = { version: 1, taskId: task.id, gitlabUserId: 7,
+      credentialId: credential.id, provider: "default", projectId: task.project.id,
+      issueIid: task.issue?.iid, headSha: task.headSha, workspaceHeadSha: task.headSha, generation: task.generation,
+      workspace, sourceSessionId: f.session.id };
+    const executionId = axSessionExecutionId(f.session.id, 7, "app-server");
+    const sealedRequest = Buffer.from(JSON.stringify({ version: 1, executionId, cwd: workspace,
+      files: [{ path: ".codex/auth.json", content: originalAuth.toString("base64") }],
+      command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs"],
+      env: { CI_AGENT_RUNNER_AGENT: "codex", CODEX_HOME: `${prepared.execution.directory}/private/.codex`,
+        CI_AGENT_AX_SESSION_METADATA: JSON.stringify({
+        sessionId: f.session.id, gitlabUserId: 7, agent: "codex", nativeMethod: "oauth", actualProvider: "default",
+          injection: { credentialId: credential.id, agent: "codex", method: "oauth", hostDir: credentialHome,
+            serverDir: credentialHome }, archive: archiveBinding,
+        }) },
+    }));
+    const appPrepared: RunnerExecutionCheckpoint = { ...prepared, execution: {
+      ...prepared.execution, task: bound.task, executionId, requestHash: createHash("sha256").update(sealedRequest).digest("hex"),
+    } };
+    const credentialClaim = { ...owner, attemptId: executionId, session: f.identity,
+      key: axNativeCredentialKey("codex", archiveBinding.credentialId) };
+    const rowReservation = (await acquireAxCredentialReservation(first, credentialClaim))!;
+    expect(rowReservation.executionJson).toBeNull();
+    const reservation = { ...credentialClaim, token: rowReservation.token };
+    await expect(bindAxCredentialExecution(first, reservation, appPrepared.execution)).rejects.toThrow("app-server stage");
+    const process = { processId: "proc-session-1", state: "PROCESS_STATE_RUNNING" as const, exitCode: 0 };
+    const writeLaunch = vi.fn<AxGuestClient["writeFile"]>(async (ref, filename, contents) => {
+      expect(ref).toEqual(bound.task);
+      expect(filename).toBe(appPrepared.execution.requestPath);
+      expect(contents).toBe(sealedRequest.toString());
+      const saved = await first.axCredentialReservation.findUniqueOrThrow({ where: { key: reservation.key } });
+      expect(saved.executionJson).toEqual(appPrepared.execution);
+    });
+    const startAppServer = vi.fn<AxGuestClient["startProcess"]>(async (ref) => {
+      expect(ref).toEqual(bound.task);
+      const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+      expect(readAxSessionCheckpoint(runtime.checkpointJson).credentialGuest?.appServer?.phase).toBe("starting");
+      return process;
+    });
+    const getAppServer = vi.fn<AxGuestClient["getProcess"]>(async () => process);
+    const launchAppServer = { ...provision, guest: { writeFile: writeLaunch, startProcess: startAppServer, getProcess: getAppServer } };
+    await expect(startOrRecoverAxCredentialAppServer({ ...launchAppServer, launch: {
+      reservation, upload: { execution: { ...appPrepared.execution, task: prepared.execution.task }, request: sealedRequest.toString() },
+    } })).rejects.toThrow("execution changed");
+    const appRunning = await startOrRecoverAxCredentialAppServer({ ...launchAppServer, launch: {
+      reservation, upload: { execution: appPrepared.execution, request: sealedRequest.toString() },
+    } });
+    expect(appRunning).toMatchObject({ phase: "running", processId: process.processId });
+    expect(await startOrRecoverAxCredentialAppServer(launchAppServer)).toEqual(appRunning);
+    expect(startAppServer).toHaveBeenCalledTimes(1);
+    expect(writeLaunch).toHaveBeenCalledTimes(1);
+    expect(getAppServer.mock.calls).toEqual([[bound.task, process.processId, provision.signal]]);
+    const startRelay = vi.fn<AxGuestClient["startProcess"]>().mockResolvedValue({ ...process, processId: "workspace-relay" });
+    const stopRelay = vi.fn<AxGuestClient["stopProcess"]>().mockResolvedValue({ ...process,
+      processId: "workspace-relay", state: "PROCESS_STATE_EXITED" });
+    const relayWrite = vi.fn<AxGuestClient["writeProcessInput"]>().mockResolvedValue(undefined);
+    const followRelay = vi.fn<AxGuestClient["followProcess"]>(async (_ref, _id, options) => {
+      await options.onOutput?.("stdout", Buffer.from(`ready ${AX_CODEX_WORKSPACE_RELAY_PORT}\ndata cmVwbHk=\nend\n`), { stdout: 0, stderr: 0 });
+      return { process: { ...process, processId: "workspace-relay", state: "PROCESS_STATE_EXITED" },
+        offsets: { stdout: 0, stderr: 0 } };
+    });
+    const relayInput = { ...provision, role: "workspace" as const,
+      guest: { startProcess: startRelay, stopProcess: stopRelay, followProcess: followRelay, writeProcessInput: relayWrite },
+    };
+    const relay = await startAxCodexGuestRelay(relayInput);
+    const received: Buffer[] = [];
+    relay.stream.on("data", (chunk: Buffer) => received.push(chunk));
+    const complete = Promise.all([once(relay.stream, "finish"), once(relay.stream, "end")]);
+    relay.stream.end("input");
+    await complete;
+    expect(relay.port).toBe(AX_CODEX_WORKSPACE_RELAY_PORT);
+    expect(terminal.request).toContain(`ws://127.0.0.1:${relay.port}`);
+    expect(Buffer.concat(received).toString()).toBe("reply");
+    expect(startRelay).toHaveBeenCalledWith(prepared.execution.task, expect.objectContaining({
+      command: ["node", "/opt/ci-agent/ax-codex-session-relay.mjs", "workspace", String(AX_CODEX_WORKSPACE_RELAY_PORT)],
+    }), expect.any(AbortSignal));
+    expect(relayWrite.mock.calls.map(([, , frame]) => frame)).toEqual(["data aW5wdXQ=\n", "end\n"]);
+    await relay.close();
+    expect(stopRelay.mock.calls).toEqual([[prepared.execution.task, "workspace-relay"]]);
+    followRelay.mockImplementationOnce(async (_ref, _id, options) => {
+      await options.onOutput?.("stdout", Buffer.from(`ready ${AX_CODEX_WORKSPACE_RELAY_PORT + 1}\n`), { stdout: 0, stderr: 0 });
+      return { process, offsets: { stdout: 0, stderr: 0 } };
+    });
+    await expect(startAxCodexGuestRelay(relayInput)).rejects.toThrow("relay could not be observed");
+    startRelay.mockClear().mockImplementation(async (_ref, launch) => ({ ...process, processId: launch.command[2]! }));
+    stopRelay.mockClear();
+    relayWrite.mockClear();
+    followRelay.mockImplementation(async (_ref, processId, options) => {
+      const listener = processId === "executor-listener";
+      const ready = listener ? "ready 42020" : "ready connected";
+      const payload = Buffer.from(listener ? "request" : "result").toString("base64");
+      await options.onOutput?.("stdout", Buffer.from(`${ready}\ndata ${payload}\n`), { stdout: 0, stderr: 0 });
+      await new Promise<void>(resolve => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { process: { ...process, processId, state: "PROCESS_STATE_EXITED" }, offsets: { stdout: 0, stderr: 0 } };
+    });
+    const executorInput = { ...relayInput, workspace };
+    await expect(startAxCodexGuestRelay({ ...executorInput, role: "workspace-executor",
+      workspace: `${workspace}-other` })).rejects.toThrow("workspace does not belong to the Session");
+    expect(startRelay).not.toHaveBeenCalled();
+    const executor = await startAxCodexWorkspaceExecutorRelay(executorInput);
+    try {
+      expect(startRelay.mock.calls.map(([ref, spec]) => [ref, spec.command.slice(2)])).toEqual([
+        [bound.task, ["executor-listener", "42020"]],
+        [prepared.execution.task, ["workspace-executor", workspace]],
+      ]);
+      await vi.waitFor(() => expect(relayWrite.mock.calls.map(([ref, processId, payload]) => [ref, processId, payload]))
+        .toEqual(expect.arrayContaining([
+          [prepared.execution.task, "workspace-executor", "data cmVxdWVzdA==\n"],
+          [bound.task, "executor-listener", "data cmVzdWx0\n"],
+        ])));
+    } finally { await executor.close(); }
+    expect(stopRelay.mock.calls).toEqual(expect.arrayContaining([
+      [bound.task, "executor-listener"], [prepared.execution.task, "workspace-executor"],
+    ]));
+    const unchanged = await ownedAxSessionRuntime(first, owner, true);
+    expect(readAxSessionCheckpoint(unchanged.checkpointJson).execution).toEqual(terminal.execution);
+    const syncCredential = vi.fn(async () => {});
+    await expect(writeAxReservedCredential(first, reservation, syncCredential)).rejects.toThrow("confirmed execution exit");
+    expect(syncCredential).not.toHaveBeenCalled();
+    let active: AxSessionCheckpoint = { ...ready, revision: 5, credentialGuest: { ...bound, appServer: appRunning } };
+    const workspaceProcessId = "proc-workspace-original";
+    if (workspacePhase === "running") {
+      await checkpointAxSessionRuntime(first, { ...owner, checkpoint: { ...active, phase: "starting", revision: 6 } });
+      active = { ...active, phase: "running", revision: 7, processId: workspaceProcessId };
+      await checkpointAxSessionRuntime(first, { ...owner, checkpoint: active });
+    }
+    const binding = { ...archiveBinding, execution: appRunning.execution };
+    const rollout = Buffer.from(JSON.stringify({ type: "session_meta", timestamp: "2026-10-02T00:00:00Z",
+      payload: { id: "paired-thread", cwd: workspace, source: "vscode" },
+    }) + "\n");
+    const history = { status: "resumed" as const, sessionId: "paired-thread", files: [{
+      path: ".codex/sessions/rollout.jsonl",
+      content: Buffer.from(rollout.toString().replace('"vscode"', '"cli"')),
+    }] };
+    const save = (execution: typeof binding.execution, runOwner: string) =>
+      saveAxHistoryArchive(first, { binding: { ...binding, execution }, history, key: archiveKey, runOwner });
+    await f.store.closeSession(f.task.id);
+    await expect(save(appRunning.execution, owner.runOwner)).rejects.toThrow("archive identity");
+    await expect(completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: active }))
+      .rejects.toThrow("confirmed credential Guest retirement");
+    await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
+      ...active, revision: active.revision + 1, credentialGuest: { ...active.credentialGuest!, phase: "retired" },
+    } })).rejects.toThrow("app-server execution");
+    const g = guestFixture(appRunning);
+    let workspaceStopped = false;
+    const stopProcess = vi.spyOn(g.guest, "stopProcess").mockImplementation(async (ref, processId) => {
+      if (ref.name === bound.task.name) {
+        expect(processId).toBe(appRunning.processId);
+        g.files.completed = true;
+        return g.exit;
+      }
+      expect(ref).toEqual(prepared.execution.task);
+      expect(processId).toBe(workspaceProcessId);
+      workspaceStopped = true;
+      return { ...g.exit, processId, exitCode: 7 };
+    });
+    const originalReadFile = g.guest.readFile.bind(g.guest);
+    const guestReadFile = vi.spyOn(g.guest, "readFile").mockImplementation(async function* (ref, file, signal) {
+      if (ref.name === prepared.execution.task.name) {
+        expect(ref).toEqual(prepared.execution.task);
+        if (!workspaceStopped) throw Object.assign(new Error("Missing workspace exit receipt"), { code: 5 });
+        if (file === `${prepared.execution.directory}/result.json`) {
+          yield Buffer.from(JSON.stringify({ version: 1, executionId: prepared.execution.executionId,
+            requestHash: prepared.execution.requestHash, exitCode: 7 }));
+        } else if (file.endsWith(".log")) yield Buffer.alloc(0);
+        else throw new Error("Unexpected workspace state read");
+        return;
+      }
+      if (ref.name !== bound.task.name || ref.atespace !== bound.task.atespace) throw new Error("Wrong history Guest");
+      if (file === appRunning.execution.requestPath) yield sealedRequest;
+      else if (file === `${appRunning.execution.directory}/session-history.json`) {
+        yield Buffer.from(JSON.stringify({ version: 1, executionId, requestHash: appRunning.execution.requestHash,
+          cwd: workspace, agent: "codex", status: "available", files: [{
+            path: ".codex/sessions/rollout.jsonl", sessionId: "paired-thread",
+            sha256: createHash("sha256").update(rollout).digest("hex"), content: rollout.toString("base64"),
+          }],
+        }));
+      } else if (file === `${appRunning.execution.directory}/private/.codex/auth.json`) yield refreshedAuth;
+      else if (file.startsWith(`${appRunning.execution.directory}/private/`)) {
+        throw Object.assign(new Error("No cached credential file"), { code: 5 });
+      } else yield* originalReadFile(ref, file, signal);
+    });
+    let taskPresent = true;
+    let actorPresent = true;
+    let workspacePresent = true;
+    const workspaceImage = "fixture/runner:workspace";
+    let remoteImage = `${bound.image}-replacement`;
+    const getTask = vi.fn(async (ref: typeof bound.task) => {
+      if (ref.name === bound.task.name && taskPresent) {
+        return { metadata: bound.task, spec: { image: remoteImage, debug: true, command: ["sleep", "infinity"] } };
+      }
+      if (ref.name === prepared.execution.task.name && workspacePresent) {
+        return { metadata: prepared.execution.task, spec: { image: workspaceImage, debug: true, command: ["sleep", "infinity"] } };
+      }
+      return undefined;
+    });
+    const getActor = vi.fn().mockImplementation(async (ref: typeof bound.task) => {
+      if (ref.name === bound.task.name && actorPresent) return { metadata: { ...bound.task, uid: bound.actorUid } };
+      return undefined;
+    });
+    const deleteTask = vi.fn(async (ref: typeof bound.task) => {
+      if (ref.name === bound.task.name) taskPresent = false;
+      else {
+        expect(ref).toEqual(prepared.execution.task);
+        const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+        const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
+        expect(checkpoint.credentialGuest?.phase).toBe("retired");
+        if (workspacePhase === "running") expect(checkpoint).toMatchObject({ phase: "exited", exitCode: 7 });
+        workspacePresent = false;
+      }
+    });
+    const service = new AxOAuthSessions({
+      db: first, store: f.store, guest: g.guest, client: { getTask, deleteTask } as unknown as AxClient,
+      substrate: { getActor },
+      config: { credentialsRoot, ax: { image: workspaceImage }, gitlabUserTokenEncryptionKey: archiveKey.toString("base64") } as AppConfig, delivery: copilotDelivery(f.store),
+    });
+    await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(stopProcess.mock.calls).toEqual([[bound.task, appRunning.processId, 15_000]]);
+    expect(deleteTask).not.toHaveBeenCalled();
+    const saved = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+    const stopped = readAxSessionCheckpoint(saved.checkpointJson);
+    expect(stopped.credentialGuest?.appServer).toMatchObject({ phase: "exited", exitCode: 9 });
+    const cleanupOwner = { ...f.identity, runOwner: saved.runOwner };
+    await expect(save(prepared.execution, cleanupOwner.runOwner)).rejects.toThrow("archive identity");
+    const archiveProof = { ...cleanupOwner, execution: appRunning.execution, key: archiveKey };
+    expect(await confirmedAxHistoryArchive(first, archiveProof)).toBe(true);
+    const archive = await first.axSessionHistoryArchive.findUnique({ where: { bindingKey: axHistoryArchiveKey(binding) } });
+    expect(archive).toMatchObject({ executionId, status: "resumed" });
+    expect(guestReadFile.mock.calls.every(([ref]) => ref.name === bound.task.name && ref.atespace === bound.task.atespace)).toBe(true);
+    const retired: AxSessionCheckpoint = { ...stopped, revision: stopped.revision + 1, credentialGuest: { ...stopped.credentialGuest!, phase: "retired" } };
+    await expect(checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: {
+      ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
+    } })).rejects.toThrow("credential Guest transition");
+    if (workspacePhase === "prepared") {
+      await expect(checkpointAxSessionRuntime(first, {
+        ...cleanupOwner, checkpoint: { ...retired, phase: "starting" },
+      })).rejects.toThrow("startup is closed or expired");
+    }
+    expect(await readFile(authFile)).toEqual(refreshedAuth);
+    expect(await first.axCredentialReservation.count({ where: { attemptId: executionId } })).toBe(0);
+    expect(syncCredential).not.toHaveBeenCalled();
+
+    const expireClaim = () => first.axSessionRuntime.update({ where: { sessionId: f.session.id },
+      data: { runClaimUntil: new Date(0) } });
+    remoteImage = bound.image;
+    await expireClaim();
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(deleteTask.mock.calls).toEqual([[bound.task]]);
+    const afterDelete = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+    expect(readAxSessionCheckpoint(afterDelete.checkpointJson).credentialGuest?.phase).toBe("ready");
+    actorPresent = false;
+    await expireClaim();
+    expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
+    expect(deleteTask.mock.calls).toEqual([[bound.task], [prepared.execution.task]]);
+    expect(workspacePresent).toBe(false);
+    expect(workspaceStopped).toBe(workspacePhase === "running");
+    if (workspacePhase === "running") expect(stopProcess.mock.calls).toEqual([
+      [bound.task, appRunning.processId, 15_000], [prepared.execution.task, workspaceProcessId],
+    ]);
+    expect(await first.axSessionRuntime.count()).toBe(0);
+  });
+
+  it.each(["unbound", "bound"] as const)("releases both prepared Guests and a %s reservation before StartProcess", async (binding) => {
+    const f = await fixture();
+    const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
+      ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
+    } };
+    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!;
+    const claim = { ...f.identity, runOwner: row.runOwner };
+    const image = `fixture/runner@sha256:${"a".repeat(64)}`;
+    const credentialRoute = { ...prepared.execution.task, name: axSessionCredentialGuestName(f.session.id, 7) };
+    const actorUid = "eb80b80a-b452-4c84-9ac4-5c228e480bd7";
+    const taskFor = (metadata: typeof credentialRoute): AxTask => ({
+      apiVersion: "ax.io/v1alpha1", kind: "Task", metadata,
+      spec: { image, command: ["sleep", "infinity"], debug: true },
+    });
+    const live = new Map([[prepared.execution.task.name, taskFor(prepared.execution.task)]]);
+    const client = {
+      ensureTask: vi.fn(async (task: AxTask) => { live.set(task.metadata.name, task); return task; }),
+      waitForReady: vi.fn(async (ref: typeof credentialRoute) => live.get(ref.name)!),
+      resumeTask: vi.fn(async (ref: typeof credentialRoute) => live.get(ref.name)!),
+      resumePinnedTask: vi.fn(), verifyRunningPinnedActor: vi.fn(),
+      getTask: vi.fn(async (ref: typeof credentialRoute) => live.get(ref.name)),
+      deleteTask: vi.fn(async (ref: typeof credentialRoute) => { live.delete(ref.name); }),
+    };
+    const substrate = { getActor: vi.fn().mockImplementation(async (ref: typeof credentialRoute) =>
+      ref.name === credentialRoute.name && live.has(ref.name) ? { metadata: { ...ref, uid: actorUid } } : undefined) };
+    const ready = await prepareAxCredentialGuest({ db: first, claim, client, substrate, image, timeoutMs: 10_000,
+      signal: new AbortController().signal });
+    const appServer: RunnerExecutionCheckpoint = { ...prepared, execution: { ...prepared.execution, task: credentialRoute,
+      executionId: axSessionExecutionId(f.session.id, 7, "app-server"),
+    } };
+    const reserve = { ...claim, session: f.identity, attemptId: appServer.execution.executionId,
+      key: axNativeCredentialKey("codex", "fixture-prepared-credential") };
+    const reservation = (await acquireAxCredentialReservation(first, reserve))!;
+    if (binding === "bound") {
+      await checkpointAxSessionRuntime(first, { ...claim, checkpoint: {
+        ...ready, revision: ready.revision + 1, credentialGuest: { ...ready.credentialGuest!, appServer },
+      } });
+      await bindAxCredentialExecution(first, { ...reserve, token: reservation.token }, appServer.execution);
+    }
+    const g = guestFixture(appServer);
+    const readGuest = vi.spyOn(g.guest, "readFile");
+    const service = new AxOAuthSessions({ db: first, store: f.store, guest: g.guest,
+      client: client as unknown as AxClient, substrate, config: { ax: { image } } as AppConfig,
+      delivery: copilotDelivery(f.store),
+    });
+    await f.store.closeSession(f.task.id);
+    await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
+
+    expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
+    expect(client.deleteTask.mock.calls).toEqual([[credentialRoute], [prepared.execution.task]]);
+    expect(g.start).not.toHaveBeenCalled();
+    expect(g.stop).not.toHaveBeenCalled();
+    expect(readGuest).not.toHaveBeenCalled();
+    expect(await first.axCredentialReservation.count({ where: { attemptId: reserve.attemptId } })).toBe(0);
+    expect(await first.axSessionRuntime.count()).toBe(0);
+  });
+
+  it.each(["current", "legacy"] as const)("reclaims a planned %s credential Guest only after both controllers confirm absence", async nameFormat => {
+    const f = await fixture();
+    const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
+      ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
+    } };
+    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!;
+    const name = nameFormat === "legacy" ? `${prepared.execution.task.name}-auth` : axSessionCredentialGuestName(f.session.id, 7);
+    const route = { name, atespace: prepared.execution.task.atespace };
+    await checkpointAxSessionRuntime(first, { ...f.identity, runOwner: row.runOwner, checkpoint: {
+      ...prepared, revision: 1, credentialGuest: {
+        task: route, image: `fixture/runner@sha256:${"a".repeat(64)}`, phase: "planned",
+      },
+    } });
+    await f.store.closeSession(f.task.id);
+    const getTask = vi.fn().mockResolvedValue(undefined);
+    const deleteTask = vi.fn().mockResolvedValue(undefined);
+    const getActor = vi.fn().mockResolvedValueOnce({ metadata: route }).mockResolvedValue(undefined);
+    const service = new AxOAuthSessions({
+      db: first, store: f.store, guest: guestFixture(prepared).guest,
+      client: { getTask, deleteTask } as unknown as AxClient, substrate: { getActor },
+      config: {} as AppConfig, delivery: copilotDelivery(f.store),
+    });
+    const expireClaim = () => first.axSessionRuntime.update({
+      where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) },
+    });
+    await expireClaim();
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(deleteTask).not.toHaveBeenCalled();
+    await expireClaim();
+    expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
+    expect(getActor.mock.calls).toEqual([[route], [route]]);
+    expect(deleteTask.mock.calls).toEqual([[prepared.execution.task]]);
+    expect(await first.axSessionRuntime.count()).toBe(0);
+  });
 
   it("redacts both rotated AX Git credentials after another replica advances the terminal checkpoint", async () => {
     const f = await fixture();
@@ -1072,6 +1495,9 @@ integration("AX Session durable ownership", () => {
       readFile: async function* (_ref: unknown, file: string) {
         const state = await saved();
         if (writes.has(file)) { yield writes.get(file)!; return; }
+        if (file === "/opt/ci-agent/codex-controlled-image-pins.json") {
+          throw Object.assign(new Error("image manifest not found"), { code: 5 });
+        }
         if (!completed) throw Object.assign(new Error("not found"), { code: 5 });
         if (file.endsWith("result.json")) yield Buffer.from(JSON.stringify({ version: 1, executionId: state.execution.executionId, requestHash: state.execution.requestHash, exitCode: 0 }));
         else if (file.endsWith("stdout.log")) yield Buffer.from("private-oauth-token\n");

@@ -32,6 +32,7 @@ export function stream(replyText = answer, responseModel = model) {
 }
 
 const rebaseCallId = "call_fixture_rebase";
+const pairedGitCallId = "call_fixture_paired_git";
 export function fixtureToolStream(command, callId, responseModel = model) {
   const item = { id: "fc_fixture_tool", type: "function_call", name: "exec_command", call_id: callId,
     arguments: JSON.stringify({ cmd: command }), status: "completed" };
@@ -122,6 +123,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     rebaseToolCalls: 0, rebaseToolResults: 0,
     selectedTurnRequests: 0, selectedTurnMatches: 0, selectedTurnParentContinuations: 0,
     selectedTurnTuiModelMatches: 0, selectedTurnTuiPromptRequests: 0,
+    canonicalAskRequests: 0, canonicalAskApprovedOnly: 0, canonicalAskExecutionTools: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -165,12 +167,35 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
         wire.webttyRequests++;
         replyText = "WEBTTY_FIXTURE_RESPONSE";
       }
+      if (Array.isArray(parsed?.input) && requestText.includes("WEBTTY_FIXTURE_REQUEST_GIT")) {
+        const toolResult = parsed.input.findLast(item => item?.type === "function_call_output" && item.call_id === pairedGitCallId);
+        const latestUser = parsed.input.findLast(item => item?.role === "user");
+        if (toolResult && JSON.stringify(toolResult.output ?? "").includes("AX_PAIRED_GIT_DONE")) {
+          replyText = "WEBTTY_FIXTURE_GIT_SUCCESS";
+        } else if (!toolResult && latestUser?.content?.some(part => part.type === "input_text" && part.text === "WEBTTY_FIXTURE_REQUEST_GIT")) {
+          replyStream = fixtureToolStream("git fetch origin HEAD && git push origin HEAD:refs/heads/paired-session-git-proof && printf 'AX_PAIRED_GIT_DONE\\n'",
+            pairedGitCallId, responseModel);
+        }
+      }
       if (requestText.includes("FIXTURE_PUBLIC_FOLLOWUP")) {
         wire.selectedTurnRequests++;
         if (requestText.includes("FIXTURE_APPROVED_TURN") && requestText.includes(answer) &&
             !requestText.includes("FIXTURE_PRIVATE_BEFORE") && !requestText.includes("FIXTURE_PRIVATE_AFTER")) {
           wire.selectedTurnMatches++;
         }
+      }
+      if (requestText.includes("WEBTTY_FIXTURE_CANONICAL_ASK")) {
+        wire.canonicalAskRequests++;
+        const tools = Array.isArray(parsed?.tools) ? parsed.tools : [];
+        const execution = tools.some(tool => /exec|shell|terminal|patch|mcp|web_search|image/i.test(`${tool?.name ?? ""} ${tool?.type ?? ""}`));
+        if (execution) wire.canonicalAskExecutionTools++;
+        if (requestText.includes("WEBTTY_FIXTURE_REQUEST_EXPLICIT_APPROVAL") && requestText.includes("WEBTTY_FIXTURE_APPROVED_RESULT") &&
+            !requestText.includes("WEBTTY_FIXTURE_REQUEST_ADJACENT_PRIVATE") && !requestText.includes("WEBTTY_FIXTURE_REQUEST_GIT")) {
+          wire.canonicalAskApprovedOnly++;
+          replyText = "WEBTTY_FIXTURE_CANONICAL_ANSWER_FROM_APPROVED_TURN";
+        }
+      } else if (parsed?.input?.findLast(item => item?.role === "user")?.content?.some(part => part.text === "WEBTTY_FIXTURE_REQUEST_EXPLICIT_APPROVAL")) {
+        replyText = "WEBTTY_FIXTURE_APPROVED_RESULT";
       }
       if (requestText.includes("FIXTURE_PARENT_STILL_WRITABLE") &&
           requestText.includes("FIXTURE_PRIVATE_BEFORE") && requestText.includes("FIXTURE_PRIVATE_AFTER") &&

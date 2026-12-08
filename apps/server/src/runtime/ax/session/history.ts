@@ -16,7 +16,7 @@ import type { ControlledRuntimeRecord } from "../../../task-control-types.ts";
 import type { PrismaClient } from "@prisma/client";
 import { ownedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
 
-interface SealedRequest { version: number; executionId: string; cwd: string; env: Record<string, string>; files: Array<{ path?: string; content: string }> }
+interface SealedRequest { version: number; executionId: string; cwd: string; command?: unknown; env: Record<string, string>; files: Array<{ path?: string; content: string }> }
 export type { AxSessionHistory } from "./types.ts";
 const MAX_FILE = 8 * 1024 * 1024;
 const MAX_TOTAL = 32 * 1024 * 1024;
@@ -239,6 +239,11 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
     return fresh(`source_history_${manifest.status}`);
   }
   if (!manifest.files.length) invalid();
+  // The pinned app-server stamps its root conversations as vscode. Only a
+  // verified user Session running our supervisor may archive that source.
+  const nativeAppServerSession = input.sessionId !== undefined && input.gitlabUserId !== undefined &&
+    Array.isArray(request.command) && request.command[0] === "node" &&
+    request.command[1] === "/opt/ci-agent/ax-codex-session-server.mjs";
   const redactor = createTaskRedactor({ secrets: [...input.currentSecrets, ...axHistorySecrets(request)] });
   const redact = (text: string) => redactor.redact(input.redactAdditional?.(text) ?? text);
   const names = new Set<string>(); let total = 0;
@@ -249,7 +254,7 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
     names.add(file.path);
     const content = Buffer.from(file.content, "base64"); total += content.length;
     if (content.toString("base64") !== file.content || content.length > MAX_FILE || total > MAX_TOTAL || hash(content) !== file.sha256) invalid();
-    const rollout = classifyCodexSessionRollout(content, { workspace: request.cwd, sessionId: file.sessionId });
+    const rollout = classifyCodexSessionRollout(content, { workspace: request.cwd, sessionId: file.sessionId, nativeAppServerSession });
     if (rollout.kind === "invalid") invalid();
     if (rollout.kind !== "main") continue;
     const redactedRecords = rollout.records.map(record => redactHistoryValue(record, redact));
