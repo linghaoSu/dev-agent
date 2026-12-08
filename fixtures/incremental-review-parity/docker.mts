@@ -71,40 +71,7 @@ try {
     config, store, gitlabFixture: gitlab, history, scenario, signal: AbortSignal.timeout(150_000),
     runtime: { kind: "docker", runner },
     ...(codegraph ? { codegraph: true as const } : {}),
-    ...(upstream ? { opencode: upstream,
-      async readOpencodeAuthFailure(task: Task) {
-        const container = task.containerId && await runner.containerLaunch(task.containerId);
-        if (!container?.running || !container.containerId) return { retainedContainerRunning: false };
-        try {
-          const mounts = JSON.parse(docker("inspect", "--format", "{{json .Mounts}}", container.containerId)) as
-            Array<{ Source: string; Destination: string }>;
-          const target = config.opencodeConfigDir!;
-          const expectedMountPresent = mounts.some(mount => mount.Destination === target &&
-            mount.Source === join(credentials, enforceCredentialId("opencode")));
-          const inspectPaths = `
-            const { accessSync, constants, realpathSync } = require('node:fs');
-            const { homedir } = require('node:os');
-            const { join } = require('node:path');
-            const selected = process.env.OPENCODE_CONFIG_DIR;
-            const mounted = selected && join(selected, 'data', 'auth.json');
-            const native = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'opencode', 'auth.json');
-            function readable(file) {
-              try { if (file) { accessSync(file, constants.R_OK); return true; } } catch {}
-              return false;
-            }
-            const selectedAuthReadable = readable(mounted);
-            const nativeAuthReadable = readable(native);
-            console.log(JSON.stringify({ selectedDirectorySet: Boolean(selected), usesXdgDataHome: Boolean(process.env.XDG_DATA_HOME),
-              selectedAuthReadable, nativeAuthReadable, sameFile: selectedAuthReadable && nativeAuthReadable && realpathSync(mounted) === realpathSync(native) }));`;
-          return { retainedContainerRunning: true, expectedMountPresent,
-            direct: JSON.parse(docker("exec", container.containerId, "node", "-e", inspectPaths)),
-            loginShell: JSON.parse(docker("exec", container.containerId, "sh", "-lc", 'exec node -e "$1"', "fixture-auth", inspectPaths)),
-          };
-        } catch {
-          return { retainedContainerRunning: true, inspectionCompleted: false };
-        }
-      },
-    } : {}),
+    ...(upstream ? { opencode: upstream } : {}),
     ...(codegraph || opencode ? {
       async assertFirstRun(task: Task) {
         assert(task.containerId && task.headSha === history.h1);
