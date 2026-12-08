@@ -6,6 +6,7 @@ import { nativeCredentialKey } from "../native-credential-key.ts";
 type Approval = {
   approvalId: string;
   digest: string;
+  turnId: string;
   taskId: string;
   sessionId: string;
   sessionCreatedAt: string;
@@ -28,7 +29,8 @@ export function rootedDockerTurn(source: OpenMergeRequestSession, approvalId: st
   if (source.task.trigger !== "SESSION_OPEN" || source.task.agent !== "codex" || !source.task.mergeRequest ||
       typeof source.session.gitlabUserId !== "number" || !Number.isSafeInteger(source.task.generation) ||
       pin?.approvalId !== approvalId || typeof pin.credentialId !== "string" || !pin.credentialId ||
-      typeof pin.digest !== "string" || !/^[0-9a-f]{64}$/.test(pin.digest) || pin.taskId !== source.task.id ||
+      typeof pin.digest !== "string" || !/^[0-9a-f]{64}$/.test(pin.digest) || typeof pin.turnId !== "string" ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(pin.turnId) || pin.taskId !== source.task.id ||
       pin.sessionId !== source.session.id || pin.sessionCreatedAt !== source.session.createdAt ||
       pin.gitlabUserId !== source.session.gitlabUserId || pin.projectId !== source.task.project.id ||
       pin.mergeRequestIid !== source.task.mergeRequest?.iid || pin.generation !== source.task.generation ||

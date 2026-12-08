@@ -17,6 +17,7 @@ import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime
 import type { AppConfig } from "./config.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
 import { captureDockerCodexAccess } from "./runtime/docker/native-reply-auth.ts";
+import { rootedDockerTurn } from "./runtime/docker/live-question-note.ts";
 import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
 import type { SessionGitCredentialGrant } from "./git-credential-grant.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
@@ -268,6 +269,33 @@ export class SessionManager {
    * the process started.
    */
   private readonly axSessionTaskIds = new Set<string>();
+
+  async readDockerLiveQuestionTurn(source: import("./store.ts").OpenMergeRequestSession, approvalId: string) {
+    const approval = rootedDockerTurn(source, approvalId);
+    const { task, session } = source;
+    if (!approval || session.status !== "OPEN" || Date.parse(session.expiresAt) <= Date.now()) return { state: "invalid" } as const;
+    const process = this.processes.get(task.id);
+    if (!process) return { state: "elsewhere" } as const;
+    const current = async () => {
+      const saved = await this.store.getSession(task.id);
+      return this.processes.get(task.id) === process && sameSessionOpening(this.processSessionOpenings.get(process), session) &&
+        saved?.status === "OPEN" && sameSessionOpening(saved, session) && saved.gitlabUserId === approval.gitlabUserId &&
+        Date.parse(saved.expiresAt) > Date.now();
+    };
+    if (!process.readOwnedDockerCodexTurn || !await current()) return { state: "invalid" } as const;
+    const turn = await process.readOwnedDockerCodexTurn(approval.turnId);
+    if (!turn?.borrowOAuth || turn.binding.engineId !== approval.engineId || turn.binding.attemptId !== approval.attemptId ||
+        turn.binding.imageId !== approval.imageId || turn.binding.containerId !== approval.containerId || !await current() || !turn.isCurrent()) {
+      return { state: "invalid" } as const;
+    }
+    const redactor = this.redactors.get(task.id);
+    const preview = { text: redactor?.redact(turn.preview.text) ?? turn.preview.text, answer: redactor?.redact(turn.preview.answer) ?? turn.preview.answer };
+    if (dockerLiveTurnDigest(turn, preview) !== approval.digest) return { state: "invalid" } as const;
+    return { state: "ready" as const, preview, binding: turn.binding,
+      async borrowOAuth() { return await current() ? turn.borrowOAuth!() : undefined; },
+      onExit(stop: () => void) { process.once("close", stop); return () => process.off("close", stop); },
+    };
+  }
 
   async liveQuestionChannel(scope: AxLiveQuestionScope, signal?: AbortSignal) {
     if (!this.axDraining) return this.axOAuthSessions?.liveQuestionChannel?.(scope, signal);

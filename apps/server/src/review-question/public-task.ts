@@ -7,6 +7,8 @@ export const AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY = "axPublicMrQuestionEvidenceHas
 export const AX_LIVE_QUESTION_DISPATCH_KEY = "axLiveQuestionDispatch";
 export const DOCKER_LIVE_TURN_APPROVAL_KEY = "dockerLiveTurnApproval";
 export const DOCKER_SESSION_OPEN_HEAD_KEY = "dockerSessionOpenHead";
+export const DOCKER_LIVE_QUESTION_KEY = "dockerLiveQuestion";
+export const DOCKER_LIVE_QUESTION_EXECUTION_KEY = "dockerLiveQuestionExecution";
 
 export function dockerLiveTurnDigest(turn: DockerNativeCodexTurn, preview: CodexCompletedTurn): string {
   return createHash("sha256").update(JSON.stringify([
