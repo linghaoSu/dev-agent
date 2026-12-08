@@ -516,6 +516,12 @@ export async function verifyHostedWebtty(input: {
     assert.equal(await control.observeRunningPinnedActorStopCoordinates(running, descriptor), undefined);
     assert.deepEqual(await observeOwnedAxSessionWorkspaceTemplate(proof), descriptor);
     console.log("WebTTY fixture: AX Control bound the pinned companion and its observed Worker to an exact strict stop");
+    await assert.rejects(control.retireStoppedTask(companion, { ...stopIdentity, operationId: randomUUID() }));
+    assert.deepEqual(await control.readBackendStopReceipt(companion, stopIdentity), stopped);
+    assert.deepEqual(await control.retireStoppedTask(companion, stopIdentity), stopped);
+    assert.equal(await control.getTask(companion), undefined);
+    assert.deepEqual(await observeOwnedAxSessionWorkspaceTemplate(proof), descriptor);
+    console.log("WebTTY fixture: strict retirement removed only the stopped companion and preserved the original Workspace template");
 
     const unauthorized = attach(other);
     assert.equal(await until("another developer refused", unauthorized.closeCode), 4403);
