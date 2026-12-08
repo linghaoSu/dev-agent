@@ -8,6 +8,7 @@ import WebSocket from "ws";
 import { createServerApp } from "../../apps/server/src/app.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { hostedLiveMrQuestions } from "./live-mr-question.mts";
+import { proveBorrowedReviewTemplate } from "./borrowed-review-template.mts";
 import { AX_OWNED_GIT_URL } from "../../apps/server/src/runtime/ax/session/owned-git.ts";
 import { axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
@@ -266,8 +267,17 @@ export async function verifyHostedWebtty(input: {
   const runtimeDeps = { db, client: backend.worker.client, guest: backend.worker.guest, store, delivery };
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
   const liveQuestions = hostedLiveMrQuestions(store, reporter);
+  let borrowedSourceVerified = false;
   const runtime = new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig, substrate: input.substrate,
     ownedGit: { gitlabUrl: input.hostGitLab, auth: userAuth }, observeOwnedQuestionSession: liveQuestions.observe,
+    async observeOrdinarySourceTemplate(source, native, template, signal) {
+      if (borrowedSourceVerified) return;
+      assert.equal(source.id, taskId);
+      assert(source.workspacePath);
+      await proveBorrowedReviewTemplate({ db, client: backend.worker.client, guest: backend.worker.guest,
+        substrate: input.substrate, reviewTaskId: source.id, reviewWorkspace: source.workspacePath, source: native, template, signal });
+      borrowedSourceVerified = true;
+    },
     async credentialGuestTemplate(workspace, image, signal) {
       const native = await backend.worker.client.getTask(workspace, signal);
       assert(native?.spec.image === image && native.spec.env?.length === 0 && native.spec.workspaces?.length === 0);
@@ -664,6 +674,7 @@ export async function verifyHostedWebtty(input: {
 
     const first = attach(owner);
     const before = await resize(first, 112, 37);
+    assert(borrowedSourceVerified, "The ordinary review source did not establish the borrowed template proof");
     const initialGit = await gitEvidence();
     assert(ownedWorkspaceGit.has(row.id) && verifiedPreparationFences.has(row.id) && initialGit.reads > 1 && initialGit.writes === 0,
       "Original workspace preparation did not use the read-only owned Guest relay");
