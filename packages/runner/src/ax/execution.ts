@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import * as grpc from "@grpc/grpc-js";
 import type { AxExecutionIdentity } from "@ci-agent/shared";
-import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
+import { isNonZeroAxUuid, validateAxTaskRef, type AxTaskRef } from "./client.ts";
 import { AxGuestClient, type AxOutputOffsets } from "./guest.ts";
 import { buildCodexEvidenceCommand, buildRunnerCommand, type RunnerCommandOptions } from "../commands.ts";
 import { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand, playwrightTaskOwnerArgs } from "../launch-command.ts";
@@ -19,6 +19,7 @@ export interface AxExecutionInput {
   executionId: string; workspace: string; command: string[]; cwd: string; prompt?: string;
   env?: Record<string, string>; privateFiles?: AxPrivateFile[]; stdinMode?: "interactive";
   playwright?: true;
+  pairedSessionDeadline?: number;
   /**
    * Upstream SOCKS proxy URL (may carry credentials). It travels as its own
    * input file next to request.json, named by `socksProxyFile` and bound by
@@ -173,6 +174,7 @@ export function planAxExecution(task: AxTaskRef, input: AxExecutionInput): AxExe
   const request = JSON.stringify({
     version: 1, executionId: input.executionId, command: input.command, cwd: input.cwd,
     ...(input.playwright ? { playwright: true } : {}),
+    pairedSessionDeadline: input.pairedSessionDeadline,
     stdinMode: input.stdinMode,
     stdinFile: input.prompt === undefined ? undefined : "prompt.txt",
     stdinSha256: input.prompt === undefined ? undefined : sha256(input.prompt),
@@ -225,13 +227,58 @@ export async function prepareAxInteractiveExecution(
 
 /** Persist Session ownership before uploading private launch inputs. */
 export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<typeof prepareAxInteractiveExecution>[2]): AxExecutionUpload {
+  return planAxTerminal(task, input);
+}
+
+/** One split terminal per dedicated Guest. Its launch is sealed before the relay starts. */
+export const AX_CODEX_WORKSPACE_RELAY_PORT = 42_019;
+export const AX_CODEX_CREDENTIAL_EXECUTOR_RELAY_PORT = 42_020;
+
+/** The split workspace only receives the address of its own local scoped relay. */
+export function planAxRemoteCodexTerminal(task: AxTaskRef, input: {
+  executionId: string; workspace: string; executionRoot: string; projectPath: string; sourceBranch?: string;
+  terminalHandoff: string; threadId?: string; pairedSessionDeadline?: number;
+}): AxExecutionUpload {
+  const { threadId, executionId, workspace, executionRoot, projectPath, sourceBranch, terminalHandoff } = input;
+  if (threadId !== undefined && !isNonZeroAxUuid(threadId)) throw new Error("Invalid AX Codex thread identity");
+  return planAxTerminal(task, {
+    agent: "codex", executionId, workspace, executionRoot, projectPath, sourceBranch, terminalHandoff,
+    ...(threadId ? { codexResumeSessionId: threadId } : { codexInteractiveFresh: true }),
+  }, `ws://127.0.0.1:${AX_CODEX_WORKSPACE_RELAY_PORT}`, input.pairedSessionDeadline);
+}
+
+/** The app-server launch belongs only to the separate credential Guest. */
+export function planAxCredentialCodexServer(task: AxTaskRef, input: {
+  executionId: string; executionRoot: string; workspace: string;
+  configOverrides?: string[]; env: Record<string, string>; privateFiles: AxPrivateFile[]; socksProxyUrl?: string;
+  pairedSessionDeadline?: number;
+}): AxExecutionUpload {
+  const { executionId, executionRoot, workspace, env, privateFiles, socksProxyUrl } = input;
+  if (executionRoot !== "/workspace" || !/^session-app-server-[a-f0-9]{64}$/.test(executionId) ||
+      !/^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(workspace) ||
+      [".", ".."].includes(path.posix.basename(workspace))) throw new Error("Invalid AX isolated Codex app-server scope");
+  const home = path.posix.join(axExecutionDirectory(executionRoot, executionId), "private");
+  return planAxExecution(task, {
+    executionId, workspace: executionRoot, cwd: workspace, privateFiles, pairedSessionDeadline: input.pairedSessionDeadline,
+    command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server", JSON.stringify(input.configOverrides ?? [])],
+    env: { ...env, CI_AGENT_RUNNER_AGENT: "codex", HOME: home, CODEX_HOME: path.posix.join(home, ".codex"),
+      CODEX_EXEC_SERVER_URL: `ws://127.0.0.1:${AX_CODEX_CREDENTIAL_EXECUTOR_RELAY_PORT}` },
+    ...(socksProxyUrl !== undefined ? { socksProxyUrl } : {}),
+  });
+}
+
+function planAxTerminal(task: AxTaskRef, input: Parameters<typeof prepareAxInteractiveExecution>[2], relayUrl?: string,
+  pairedSessionDeadline?: number): AxExecutionUpload {
   const directory = axExecutionDirectory(input.executionRoot, input.executionId);
   const repository = path.posix.resolve(input.workspace);
   if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
-  const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: true });
+  const remoteTerminal = relayUrl !== undefined;
+  const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: !remoteTerminal });
+  const nativeArgs = remoteTerminal ? nativeCommand.slice(1).filter(arg => arg !== "--yolo") : [];
+  const remoteCommand = relayUrl !== undefined ? [nativeCommand[0]!, "--remote", relayUrl, ...nativeArgs] : nativeCommand;
   const privateHome = path.posix.join(directory, "private");
   const privateFiles = [...(input.privateFiles ?? [])];
-  let launchCommand = nativeCommand;
+  let launchCommand = remoteCommand;
   if (input.terminalHandoff !== undefined) {
     if (input.agent !== "codex" || !/^[a-f0-9]{32}$/.test(input.terminalHandoff)) throw new Error("Invalid AX Session terminal handoff");
     privateFiles.push({ path: AX_INTERACTIVE_HANDOFF_PENDING, content: input.terminalHandoff });
@@ -240,12 +287,16 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
     // shell with the normal launcher. An unavailable hint does not stop Codex.
     const publishAndExec = ['/usr/bin/mv -T -- "$1" "$2" 2>/dev/null || :', "shift 2", 'exec "$@"'].join("\n");
     launchCommand = ["/bin/sh", "-c", publishAndExec, "ax-terminal-handoff",
-      path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...nativeCommand];
+      path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...remoteCommand];
   }
-  const command = withAxNodeGypCache(buildInteractiveRunnerCommand(launchCommand, input.workspace), privateHome);
+  // The managed app-server uses the TUI's real exit status to decide whether the Session started.
+  const terminalLauncher = buildInteractiveRunnerCommand(launchCommand, input.workspace, undefined, { reportChildExit: remoteTerminal });
+  // Let the paired wrapper deliver TERM directly to the managed PTY owner.
+  if (pairedSessionDeadline !== undefined) terminalLauncher[2] = `exec ${terminalLauncher[2]}`;
+  const terminalCommand = withAxNodeGypCache(terminalLauncher, privateHome);
   return planAxExecution(task, {
-    executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, command,
-    stdinMode: "interactive", privateFiles,
+    executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, command: terminalCommand,
+    stdinMode: "interactive", privateFiles, pairedSessionDeadline,
     ...(input.socksProxyUrl !== undefined ? { socksProxyUrl: input.socksProxyUrl } : {}),
     env: { GITLAB_PROJECT: input.projectPath,
       ...(input.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.sourceBranch } : {}),
