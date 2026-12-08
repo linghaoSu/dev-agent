@@ -7,12 +7,13 @@
 // - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts" in ax-task-agent.ts):
 //   prepareAxAgentExecution records its input, then refuses, so the stage stops before any run.
 // runTaskAxNativeAgent itself runs for real up to that call: the claim, stage and credential checks.
-import { describe, expect, it, vi } from "vitest";
-
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import type { TaskExecutionStartInput } from "../apps/server/src/ports/task-execution-start.ts";
 import { runTaskAxNativeAgent } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { credentialServerDir } from "../apps/server/src/credential-dirs.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
+import type { BatchExecutionOptions } from "../packages/runner/src/agent-runner.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 
 const h = vi.hoisted(() => ({ acquire: vi.fn(), unstarted: vi.fn(), credentialFiles: vi.fn(), prepare: vi.fn() }));
@@ -25,7 +26,7 @@ const WORKSPACE = `${AX_WORKSPACE_ROOT}/repositories/1-commits-view-task`;
 const config = { credentialsRoot: "/srv/credentials" } as AppConfig;
 const STOP = "prepared input recorded";
 
-async function prepareInput(extra: Record<string, unknown>) {
+async function prepareInput(extra: Partial<Parameters<typeof runTaskAxNativeAgent>[0]["options"]>) {
   vi.clearAllMocks();
   h.acquire.mockResolvedValue({ token: "reservation-token", executionJson: null });
   h.credentialFiles.mockResolvedValue({ env: {}, privateFiles: [] });
@@ -41,7 +42,8 @@ async function prepareInput(extra: Record<string, unknown>) {
     db: { $queryRaw: vi.fn(async () => [{ now: new Date() }]),
       agentCredential: { findUnique: vi.fn(async () => ({ id: "cred-1", agent: "codex", method: "oauth", disabledReason: null, storageDir: null })) } } as never,
     config, guest: {} as never, taskRef: { name: "sandbox", atespace: "space" }, taskId: task.id, runOwner: "owner", stage: "round-g1",
-    options: { taskId: task.id, agent: "codex", workspaceContainerPath: WORKSPACE, projectPath: "fe/app", prompt: "group round", ...extra } as never,
+    options: { taskId: task.id, agent: "codex", workspaceContainerPath: WORKSPACE, projectPath: "fe/app", prompt: "group round",
+      runnerImage: "test-runner", ...extra },
     injection, timeoutMs: 1000, redactor: createTaskRedactor({ secrets: [] }),
   })).rejects.toThrow(STOP);
   // The unstarted reservation is released when preparing fails.
@@ -51,6 +53,10 @@ async function prepareInput(extra: Record<string, unknown>) {
 }
 
 describe("runTaskAxNativeAgent hands a round's sessions to prepareAxAgentExecution (2.3-6b-2)", () => {
+  it("uses only the common batch options on the application task-start port", () => {
+    expectTypeOf<TaskExecutionStartInput["options"]>().toEqualTypeOf<BatchExecutionOptions>();
+  });
+
   it("normalizes the legacy fork session at the AX edge", async () => {
     const prepared = await prepareInput({ codexForkSessionId: "parent-session" });
     expect(prepared).toMatchObject({ agent: "codex", workspace: WORKSPACE, continuation: { kind: "fork", id: "parent-session" } });
