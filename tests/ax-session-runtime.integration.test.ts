@@ -1263,7 +1263,7 @@ integration("AX Session durable ownership", () => {
       config: { ax: { image, timeoutMs: 10_000 } } as AppConfig,
       client: { ...credentialClient, getTask: async (ref: typeof credential.task) =>
         ref.name === credential.task.name ? credentialNative : native, stopTaskBackend, deleteTask } as unknown as AxClient,
-      guest: { ...h.input.guest, getProcess, async *readFile() { throw Object.assign(new Error("no sealed result"), { code: 5 }); } } as AxGuestClient,
+      guest: { ...h.input.guest, getProcess, async *readFile() { throw Object.assign(new Error("no sealed result"), { code: 5 }); } } as unknown as AxGuestClient,
     });
     await h.f.store.closeSession(h.f.task.id, claim.sessionId, claim.gitlabUserId);
     await first.axSessionRuntime.update({ where: { sessionId: claim.sessionId }, data: { runClaimUntil: new Date(0) } });
