@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -18,6 +19,7 @@ import { harvestResultOf } from "../../apps/server/src/modules/project-profile/h
 import { enqueueProfileHarvest } from "../../apps/server/src/modules/project-profile/harvest-scheduler.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { projectProfileScope } from "../../apps/server/src/project-profile.ts";
+import type { AxTask } from "../../packages/runner/src/ax/client.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createAxBackend } from "../../apps/server/src/runtime/ax/ax-backend.ts";
 import { retireTaskAxSandbox } from "../../apps/server/src/runtime/ax/task/retention.ts";
@@ -193,7 +195,7 @@ try {
   assert.equal(drafts[0]?.items[0]?.changeId, "fixture:removed-label");
   console.log("Both pinned AX project results were saved");
 
-  const actors = new Map<string, string>();
+  const actors = new Map<string, AxTask>();
   for (const task of completedTasks) {
     const ref = task.runnerExecution!.execution.task;
     const before = await backend.worker.client.getTask(ref);
@@ -201,12 +203,23 @@ try {
     assert.equal(before.spec.pinnedActorTemplateUid, uid);
     const actor = await substrate.getActor(ref);
     assert.equal(actor?.metadata.uid, before.status.pinnedActorUid);
+    const control = backend.worker.client;
+    const uidExpected = before.status.pinnedActorUid;
+    assert(await control.verifyRunningPinnedActor(before), `${task.trigger} did not acknowledge its current pinned Actor through GetTask`);
+    assert.equal(await control.verifyRunningPinnedActor({ ...before, status: { ...before.status, pinnedActorUid: randomUUID() } }), false);
+    assert.equal(await control.verifyRunningPinnedActor({
+      ...before, metadata: { ...before.metadata, creationTimestamp: { seconds: "1", nanos: 0 } },
+    }), false);
+    const unchanged = await control.getTask(ref);
+    assert.equal(unchanged?.status?.pinnedActorUid, uidExpected);
+    assert.equal(unchanged?.status?.conditions?.some(condition => condition.type === "BackendActorObservation") ?? false, false);
     assert(!actors.has(ref.name));
-    actors.set(ref.name, before.status.pinnedActorUid);
+    actors.set(ref.name, before);
     assert.equal(task.runOwner, undefined, `${task.trigger} kept its completed Worker owner`);
     assert.equal(task.runClaimUntil, undefined, `${task.trigger} kept its completed Worker lease`);
   }
   console.log("Both completed AX project claims were released by the Worker");
+  console.log("AX Control verified exact running pinned Actors and their assignments without changing either Task");
   // Exercise the production idle grace on the real clock and use the same
   // sweep entry point as the background timer.
   let idleSuspensions = 0;
@@ -218,9 +231,12 @@ try {
   assert.equal(idleSuspensions, completedTasks.length);
   for (const task of completedTasks) {
     const ref = task.runnerExecution!.execution.task;
-    const actorUid = actors.get(ref.name);
+    const original = actors.get(ref.name);
+    const actorUid = original?.status?.pinnedActorUid;
+    assert(original && actorUid);
     const suspended = await backend.worker.client.getTask(ref);
     assert(suspended?.status?.phase === "Suspended" && suspended.status.pinnedActorUid === actorUid);
+    assert.equal(await backend.worker.client.verifyRunningPinnedActor(original), false);
     const observed = await backend.worker.client.observeTaskBackend(suspended);
     assert(observed?.actorIdentity === "pinned" && observed.actorUid === actorUid &&
       observed.actorState === "ACTOR_STATE_SUSPENDED" && observed.assignment === "none-observed",
@@ -231,7 +247,7 @@ try {
   const cutoff = await databaseClock(db);
   for (const task of completedTasks) {
     const ref = task.runnerExecution!.execution.task;
-    const actorUid = actors.get(ref.name);
+    const actorUid = actors.get(ref.name)?.status?.pinnedActorUid;
     assert(await retireTaskAxSandbox(db, backend.worker.client, task.id, cutoff), `${task.trigger} sandbox was not eligible for retirement`);
     assert.equal(await backend.worker.client.getTask(ref), undefined);
     const cleanupDeadline = performance.now() + 30_000;

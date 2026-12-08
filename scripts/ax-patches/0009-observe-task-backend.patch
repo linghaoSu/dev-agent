@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..874d365
 --- /dev/null
 +++ b/internal/controller/backend_observation.go
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,54 @@
 +package controller
 +
 +import (
@@ -36,7 +36,9 @@ index 0000000..874d365
 +	identity, assignment := "unknown", "unknown"
 +	if pinned != "" {
 +		identity = "pinned"
-+		assignment = r.client.ObserveActorAssignment(ctx, actor)
++		if task.GetStatus().GetPhase() != "Running" || status.GetWorkerAssignment() != nil {
++			assignment = r.client.ObserveActorAssignment(ctx, actor)
++		}
 +	}
 +	// A replacement or lifecycle race invalidates the entire projection.
 +	current, err := r.client.GetActor(ctx, ref.GetAtespace(), ref.GetName())
@@ -61,7 +63,7 @@ new file mode 100644
 index 0000000..e433ec2
 --- /dev/null
 +++ b/internal/controller/backend_observation_test.go
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,86 @@
 +package controller_test
 +
 +import (
@@ -79,6 +81,16 @@ index 0000000..e433ec2
 +	"google.golang.org/grpc/credentials/insecure"
 +)
 +
++type observationControl struct {
++	mockControlServer
++	workerScans atomic.Int32
++}
++
++func (m *observationControl) ListWorkers(context.Context, *ateapipb.ListWorkersRequest) (*ateapipb.ListWorkersResponse, error) {
++	m.workerScans.Add(1)
++	return &ateapipb.ListWorkersResponse{}, nil
++}
++
 +func TestBackendObservationValidatesActorAndWithholdsSnapshotLocation(t *testing.T) {
 +	const original = "e25d2d88-f2c8-4166-853e-3ef4ae7e42e9"
 +	const replacement = "c8945fde-855d-4e17-abf7-623e1d06b303"
@@ -89,17 +101,23 @@ index 0000000..e433ec2
 +	defer listener.Close()
 +	var count atomic.Int32
 +	service := grpc.NewServer()
-+	ateapipb.RegisterControlServer(service, &mockControlServer{getActorFunc: func(_ context.Context, req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
++	control := &observationControl{mockControlServer: mockControlServer{getActorFunc: func(_ context.Context, req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 +		uid := original
-+		if count.Add(1) == 6 {
++		call := count.Add(1)
++		state := ateapipb.ActorState_ACTOR_STATE_CRASHED
++		if call == 6 {
 +			uid = replacement
++		}
++		if call > 6 {
++			state = ateapipb.ActorState_ACTOR_STATE_RUNNING
 +		}
 +		return &ateapipb.Actor{
 +			Metadata: &ateapipb.ResourceMetadata{Name: req.GetActor().GetName(), Atespace: req.GetActor().GetAtespace(), Uid: uid},
-+			Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_CRASHED,
++			Status: &ateapipb.ActorStatus{State: state,
 +				ExternalSnapshot: &ateapipb.ExternalSnapshot{}, InProgressSnapshotUri: "gs://fixture/private"},
 +		}, nil
-+	}})
++	}}}
++	ateapipb.RegisterControlServer(service, control)
 +	go service.Serve(listener)
 +	defer service.Stop()
 +	client, err := substrate.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -124,6 +142,12 @@ index 0000000..e433ec2
 +	}
 +	if reconciler.ObserveTaskBackend(t.Context(), task) != "" {
 +		t.Fatal("a replaced Actor was returned as the original")
++	}
++	scans := control.workerScans.Load()
++	task.Status.Phase = "Running"
++	if err := json.Unmarshal([]byte(reconciler.ObserveTaskBackend(t.Context(), task)), &current); err != nil ||
++		current["actorState"] != "ACTOR_STATE_RUNNING" || current["assignment"] != "unknown" || control.workerScans.Load() != scans {
++		t.Fatalf("missing running forward assignment caused a worker scan or supplied an observation: %v", err)
 +	}
 +}
 diff --git a/internal/server/backend_observation_test.go b/internal/server/backend_observation_test.go
@@ -227,12 +251,25 @@ index bbb7ac4..afe9b45 100644
  	"google.golang.org/grpc/status"
  	"google.golang.org/protobuf/proto"
  	"google.golang.org/protobuf/types/known/timestamppb"
-@@ -127,9 +129,49 @@ func (s *Server) GetTask(ctx context.Context, req *v1alpha1.GetTaskRequest) (*v1
+@@ -127,9 +129,62 @@ func (s *Server) GetTask(ctx context.Context, req *v1alpha1.GetTaskRequest) (*v1
  		}
  		return nil, status.Errorf(codes.Internal, "getting task: %v", err)
  	}
 +	requested := metadata.ValueFromIncomingContext(ctx, "x-ci-ax-backend-observation")
-+	if len(requested) != 1 || task.GetStatus().GetPhase() != "Suspended" {
++	if len(requested) != 1 {
++		return task, nil
++	}
++	actorUID := metadata.ValueFromIncomingContext(ctx, "x-ci-ax-backend-actor-uid")
++	switch task.GetStatus().GetPhase() {
++	case "Running":
++		if len(actorUID) != 1 || actorUID[0] == "" || actorUID[0] != task.GetStatus().GetPinnedActorUid() {
++			return task, nil
++		}
++	case "Suspended":
++		if len(actorUID) != 0 {
++			return task, nil
++		}
++	default:
 +		return task, nil
 +	}
 +	expectedID := metadata.ValueFromIncomingContext(ctx, "x-ci-ax-backend-task-id")
