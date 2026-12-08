@@ -17,6 +17,7 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/s
 import { dockerLiveTurnDigest, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../apps/server/src/review-question/public-task.ts";
 import { buildDockerLiveQuestionPrompt, createDockerLiveQuestionWorker } from "../../apps/server/src/runtime/docker/live-question-worker.ts";
 import { readDockerLiveQuestionExecution } from "../../apps/server/src/runtime/docker/live-question-task.ts";
+import { startDockerLiveQuestionOwnerRecovery } from "../../apps/server/src/runtime/docker/live-question-recovery.ts";
 import { createDockerSessionCredentialOwner } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
@@ -495,24 +496,33 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     const otherWorker = createWorkerForQueue({ ...workerDependencies,
       dockerLiveQuestion: createDockerLiveQuestionWorker({ ...readDependencies, sessions: otherSessions }) });
     const activeApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,
-      sessions: durableSessions, userAuth: activeUserAuth, gitlabClient: bot, statusReporter: reporter,
+      sessions: otherSessions, userAuth: activeUserAuth, gitlabClient: bot, statusReporter: reporter,
       queue: activeQueue, dockerLiveQuestionWorker: true }, { seedCredentials: false });
     activeApp.log.level = "silent";
+    const consumedOffOwner = new Set<string>();
+    activeQueue.start({ async processTask(id) {
+      await otherWorker.processTask(id);
+      consumedOffOwner.add(id);
+    }, processReportRetry: (id, now) => otherWorker.processReportRetry(id, now) });
+    const stopNonOwnerRecovery = startDockerLiveQuestionOwnerRecovery({ db, sessions: otherSessions,
+      processTask: id => otherWorker.processTask(id) });
+    let stopOwnerRecovery: (() => Promise<void>) | undefined;
     try {
       const first = await deliver(702, noteBody, "owner", activeApp);
       assert.equal(first.status, "queued");
       assert.equal(typeof first.taskId, "string");
-      await otherWorker.processTask(first.taskId);
+      await until("the shared queue delivered the note to the replica without the Session", () => consumedOffOwner.has(first.taskId) || undefined);
       const deferred = await durableStore.getTask(first.taskId);
-      assert(deferred?.status === "PENDING" && deferred.processAfter && !deferred.workspacePath);
+      assert(deferred?.status === "PENDING" && !deferred.processAfter && !deferred.runOwner && !deferred.workspacePath);
       assert.equal(readDockerLiveQuestionExecution(deferred), undefined);
       assert.equal(wire.counts.borrowedReplies, 0);
-      activeQueue.start({ processTask: id => ownerWorker.processTask(id), processReportRetry: (id, now) => ownerWorker.processReportRetry(id, now) });
+      stopOwnerRecovery = startDockerLiveQuestionOwnerRecovery({ db, sessions: durableSessions, processTask: id => ownerWorker.processTask(id) });
       await until("the owning Worker sent the one exact no-tool model input", () => wire.counts.borrowedReplies === 1 || undefined);
       const running = await durableStore.getTask(first.taskId);
       assert(running?.status === "RUNNING" && !running.workspacePath);
       const attempt = readDockerLiveQuestionExecution(running);
       assert(attempt?.phase === "bound" && attempt.containerId);
+      assert.deepEqual(await deliver(702, noteBody, "owner", activeApp), { status: "queued", taskId: first.taskId, deduped: true });
       const [companion] = JSON.parse(execFileSync("docker", ["inspect", attempt.containerId], { encoding: "utf8", timeout: 5_000 }));
       assert.equal(companion.Config.User, "65534:65534");
       assert(companion.HostConfig.ReadonlyRootfs && companion.HostConfig.NetworkMode === "none");
@@ -541,6 +551,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
       assert.equal((await durableStore.getMergeRequestLifecycle(123, 3))?.lastReviewedSha, lastReviewedSha);
     } finally {
       releaseAnswer();
+      await Promise.all([stopOwnerRecovery?.(), stopNonOwnerRecovery()]);
       await activeQueue.close();
       await activeApp.close();
     }
@@ -560,7 +571,7 @@ async function verifyDurableOwnerTurn(): Promise<void> {
     await terminal.closed;
     assert.equal(hasContainer(identity.containerId), false);
     assert.equal(await db.axCredentialReservation.findUnique({ where: { key } }), null);
-    console.log("Normal Docker live /ask deferred off-owner, used only the approved turn in one workspace-free stock reply, and reported once");
+    console.log("Normal Docker live /ask reached the wrong replica through the queue, recovered on the owning Session process, and reported one workspace-free stock reply");
   } finally {
     screen.dispose();
     releaseAnswer();

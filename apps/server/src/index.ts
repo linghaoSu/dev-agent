@@ -2,6 +2,7 @@ import { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { GitLabClient } from "@ci-agent/gitlab";
 import { createServerApp } from "./app.ts";
 import { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
+import { startDockerLiveQuestionOwnerRecovery } from "./runtime/docker/live-question-recovery.ts";
 import { createCredentialResolverCache, resolveCredential } from "./credential-resolver.ts";
 import { createTaskLaunchGate } from "./task-launch-request.ts";
 import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-support.ts";
@@ -602,7 +603,11 @@ let stopModuleSchedulers: (() => void) | undefined;
 let stopCredentialOwnerSweep: (() => Promise<void>) | undefined;
 let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
+let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
 let stopArtifactSweep: (() => Promise<void>) | undefined;
+if (dockerLiveQuestion && !loadedAxBackend) {
+  app.addHook("onClose", async () => { await stopDockerLiveQuestionRecovery?.(); });
+}
 if (artifactService) {
   artifactService.startBackgroundSync((error) => app.log.error(error, "Artifact fetcher sweep failed"));
   stopArtifactSweep = () => artifactService.stopBackgroundSync();
@@ -642,6 +647,7 @@ const drainAxWork = () => axDrain ??= (async () => {
     withinAxShutdownBudget("retention sweep", stopRetentionSweep?.()),
     withinAxShutdownBudget("credential owner sweep", stopCredentialOwnerSweep?.()),
     withinAxShutdownBudget("process reclaim", stopProcessReclaim?.()),
+    withinAxShutdownBudget("Docker terminal reply recovery", stopDockerLiveQuestionRecovery?.()),
     withinAxShutdownBudget("artifact sweep", stopArtifactSweep?.()),
     withinAxShutdownBudget("AX Session and sandbox sweeps", stopAxBackgroundSweep?.()),
     withinAxShutdownBudget("startup reconciliation", pendingStartupReconcile),
@@ -850,3 +856,9 @@ stopProcessReclaim = axDrain ? undefined : startProcessTaskReclaim({
   reapDockerCredentialReservations: reapDockerCredentials,
   onError: (error) => app.log.error(error, "Task recovery sweep failed"),
 });
+if (dockerLiveQuestion && !axDrain) {
+  stopDockerLiveQuestionRecovery = startDockerLiveQuestionOwnerRecovery({
+    db: prisma, sessions, processTask: (taskId) => worker.processTask(taskId),
+    onError: () => app.log.warn("Docker terminal reply recovery failed"),
+  });
+}

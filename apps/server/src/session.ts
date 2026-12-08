@@ -270,6 +270,20 @@ export class SessionManager {
    */
   private readonly axSessionTaskIds = new Set<string>();
 
+  localDockerLiveQuestionOpenings(): Array<SessionOpening & { taskId: string }> {
+    const openings: Array<SessionOpening & { taskId: string }> = [];
+    for (const [taskId, process] of this.processes) {
+      const opening = this.processSessionOpenings.get(process);
+      if (process.readOwnedDockerCodexTurn && opening) openings.push({ taskId, id: opening.id, createdAt: opening.createdAt });
+    }
+    return openings;
+  }
+
+  ownsDockerLiveQuestionOpening(taskId: string, opening: SessionOpening): boolean {
+    const process = this.processes.get(taskId);
+    return Boolean(process?.readOwnedDockerCodexTurn && sameSessionOpening(this.processSessionOpenings.get(process), opening));
+  }
+
   async readDockerLiveQuestionTurn(source: import("./store.ts").OpenMergeRequestSession, approvalId: string, authorized: () => Promise<boolean>) {
     const approval = rootedDockerTurn(source, approvalId);
     const { task, session } = source;
