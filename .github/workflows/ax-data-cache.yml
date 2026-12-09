@@ -300,7 +300,8 @@ jobs:
                 fixtures/ax-controlled-rollout/controlled-cli-recovery.mts fixtures/ax-controlled-rollout/worker-turn.mts \
                 docker/ax-session-pty.mjs apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
                 packages/runner/src/agents/codex.ts packages/runner/src/commands.ts packages/runner/src/ax/execution.ts \
-                packages/runner/src/terminal-resize.ts packages/runner/src/launch-command.ts)
+                packages/runner/src/terminal-resize.ts packages/runner/src/launch-command.ts \
+                scripts/substrate-patches/0004-strict-backend-stop.patch)
               scoped_copilot=$(path_changed fixtures/ax-controlled-rollout/scoped-copilot-session.mts \
                 fixtures/ax-controlled-rollout/scoped-copilot-claude.mjs fixtures/ax-controlled-rollout/with-control-plane.sh \
                 fixtures/docker-issue-plan/gitlab.mts apps/server/src/credential-gate.ts apps/server/src/credential-delivery.ts \
@@ -508,6 +509,7 @@ jobs:
         if: matrix.scenario == 'issue-playwright-worker-publisher'
         run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Verify the selected AX fixtures
+        id: selected_fixtures
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
           AX_INCREMENTAL_CASE: ${{ matrix.reviewCase }}
@@ -738,6 +740,33 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
+      - name: Capture strict-stop witness timings before teardown
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && (matrix.scenario == 'webtty' || matrix.scenario == 'provider-writer-stop') }}
+        env:
+          AX_FIXTURE_STATUS: ${{ steps.selected_fixtures.outcome }}
+          AX_FIXTURE_SCENARIO: ${{ matrix.scenario }}
+        run: |
+          set -o pipefail
+          receipt="$RUNNER_TEMP/ax-cache-receipt"
+          kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter logs \
+            -l ate.dev/worker-pool=counter -c ateom --tail=-1 |
+            jq -Rc '
+              fromjson? |
+              select(.msg == "Strict stop witness timing" and (.ready | type == "boolean") and (.elapsedMs | type == "object")) |
+              {ready, elapsedMs: (.elapsedMs | with_entries(select(
+                (.key | IN("containerWitnesses", "reaperFence", "rootState", "rootWitness", "runtimeAssets")) and
+                (.value | type == "number" and . >= 0)
+              )))}
+            ' > "$receipt/strict-stop-witness-timings.jsonl"
+          if [[ "$AX_FIXTURE_STATUS" == success ]]; then
+            minimum=1
+            if [[ "$AX_FIXTURE_SCENARIO" == webtty ]]; then minimum=2; fi
+            jq -ces --argjson minimum "$minimum" '
+              map(select(.ready and (.elapsedMs | length == 5))) |
+              select(length >= $minimum) | {strictStopWitnesses: length}
+            ' "$receipt/strict-stop-witness-timings.jsonl"
+          fi
+
       - name: Record the failed AX cluster bootstrap
         if: failure() && steps.cluster.outcome == 'failure'
         working-directory: substrate
