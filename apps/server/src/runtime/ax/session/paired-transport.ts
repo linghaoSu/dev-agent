@@ -17,7 +17,7 @@ export type AxPairedQuestionOwner = AxOwnedQuestionSession & { runOwner: string 
 export async function startAxPairedTransport(input: {
   db: PrismaClient; client: AxClient; guest: AxGuestClient; claim: Parameters<typeof ownedAxSessionRuntime>[1];
   workspace: string; threadId?: string; credentialId: string; upload: AxExecutionUpload;
-  reservation: { key: string; token: string }; deadline: number; signal: AbortSignal;
+  reservation?: { key: string; token: string }; deadline: number; signal: AbortSignal;
 }) {
   const { db, claim, client, guest, deadline, upload } = input;
   const timeoutMs = Math.floor(deadline - Date.now());
