@@ -117,16 +117,15 @@ describe("runner commands", () => {
       }
     });
 
-    it("puts claude --model/--effort after the permission flags and before -p", () => {
-      const claudeArgs = ["--model", "X", "--effort", "Y"];
-      for (const mode of ["nonInteractive", "interactive"] as const) {
-        const command = buildRunnerCommand({ agent: "claude", mode, workspace: "/work", extraArgs: claudeArgs });
-        expect(command.join(" ")).toContain("--dangerously-skip-permissions --model X --effort Y");
-        if (mode === "nonInteractive") {
-          expect(command.indexOf("--effort")).toBeLessThan(command.indexOf("-p"));
-          expect(command.slice(-4)).toEqual(["-p", "--verbose", "--output-format", "stream-json"]);
-        }
-      }
+    it("keeps model and effort flags in both Claude launch modes", () => {
+      const options = { agent: "claude" as const, workspace: "/work", extraArgs: ["--model", "X", "--effort", "Y"] };
+      expect(buildRunnerCommand({ ...options, mode: "interactive" })).toEqual([
+        "claude", "--permission-mode", "default", "--model", "X", "--effort", "Y",
+      ]);
+      expect(buildRunnerCommand({ ...options, mode: "nonInteractive" })).toEqual([
+        "claude", "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions",
+        "--model", "X", "--effort", "Y", "-p", "--verbose", "--output-format", "stream-json",
+      ]);
     });
   });
 
@@ -345,8 +344,10 @@ describe("runner commands", () => {
     // `claude --worktree <path>` creates a NEW git worktree off the default
     // branch — the opposite of "work in this checkout". Both modes rely on the
     // wrapper's cd instead.
-    const interactive = buildRunnerCommand({ agent: "claude", mode: "interactive", workspace: "/work-123-mr-45" });
-    expect(interactive).toEqual(["claude", "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions"]);
+    const interactive = buildRunnerCommand({
+      agent: "claude", mode: "interactive", workspace: "/work-123-mr-45", extraArgs: ["--model", "mai-code-2"],
+    });
+    expect(interactive).toEqual(["claude", "--permission-mode", "default", "--model", "mai-code-2"]);
     expect(interactive).not.toContain("--worktree");
     expect(buildRunnerCommand({ agent: "claude", mode: "nonInteractive", workspace: "/work-123-mr-45" })).not.toContain("--worktree");
   });

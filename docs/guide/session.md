@@ -6,6 +6,8 @@ MR sessions for AX projects require the commenter to sign in to the console. Leg
 
 Commenting `/session open` on an MR gets you a terminal connected to the agent container. This page explains how to connect, who can connect, and what you can change inside a session. For command options see [Command reference](commands.md#session).
 
+Claude Code interactive sessions use the normal permission prompts. The selected model is available after the workspace setup.
+
 ## Opening a session
 
 Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot creates a protected WebTTY link. It does not start the process immediately or publish a shareable CLI token in the comment. An open-mode Docker deployment without OAuth starts the process during `/session open` and posts token-bearing WebTTY and CLI details. Anyone with the token can attach until the session expires or closes, so keep those details private.
