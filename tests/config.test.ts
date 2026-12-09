@@ -114,16 +114,14 @@ describe("server config", () => {
     ["CLAUDE_BIN_HOST", "CLAUDE_EXECUTABLE_HOST"],
     ["OPENCODE_BIN", "OPENCODE_EXECUTABLE"],
     ["OPENCODE_BIN_HOST", "OPENCODE_EXECUTABLE_HOST"],
-    ["CURSOR_BIN", "CURSOR_EXECUTABLE"],
-    ["CURSOR_BIN_HOST", "CURSOR_EXECUTABLE_HOST"],
   ])("refuses to start when only the removed name %s is set, naming %s", (retired, current) => {
     expect(() => loadConfig({ [retired]: "x" })).toThrow(`${retired} → set ${current} instead`);
   });
 
   it("uses the *_EXECUTABLE names when a removed *_BIN name is also set", () => {
-    const config = loadConfig({ CODEX_EXECUTABLE: "/opt/codex", CODEX_BIN: "/old/codex", CURSOR_EXECUTABLE_HOST: "/host/cursor", CURSOR_BIN_HOST: "/old/cursor" });
+    const config = loadConfig({ CODEX_EXECUTABLE: "/opt/codex", CODEX_BIN: "/old/codex", CLAUDE_EXECUTABLE_HOST: "/host/claude", CLAUDE_BIN_HOST: "/old/claude" });
     expect(config.codexExecutable).toBe("/opt/codex");
-    expect(config.cursorExecutableHost).toBe("/host/cursor");
+    expect(config.claudeExecutableHost).toBe("/host/claude");
   });
 
   it("lists every removed name that is set alone", () => {

@@ -333,9 +333,9 @@ describe("credential bindings section", () => {
       target: { kind: "project", ref: "7" }, targetLabel: "fe/alpha", heading: "当前范围",
       initialBindings: [], initialCredentials: [],
     }));
-    expect(html.match(/未配置/g)).toHaveLength(4);
+    expect(html.match(/未配置/g)).toHaveLength(3);
     expect(html).toContain("还没有可选凭证");
-    expect(html.match(/<select/g)).toHaveLength(4);
+    expect(html.match(/<select/g)).toHaveLength(3);
     expect(html).not.toContain("无法确认凭证路由");
   });
 
@@ -357,8 +357,8 @@ describe("credential bindings section", () => {
     expect(html).toContain('data-testid="runner-route-codex"');
     expect(html).toContain('data-testid="runner-route-claude"');
     expect(html).toContain('data-testid="runner-route-opencode"');
-    expect(html).toContain('data-testid="runner-route-cursor"');
-    expect(html.match(/<select/g)).toHaveLength(4);
+    expect(html).not.toContain('data-testid="runner-route-cursor"');
+    expect(html.match(/<select/g)).toHaveLength(3);
     expect(html).toContain("Claude Code");
     expect(html).toContain('class="runner-route-unbind"');
     expect(html).toContain('aria-label="解绑「Alice codex」"');

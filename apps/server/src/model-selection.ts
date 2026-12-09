@@ -41,13 +41,12 @@ const MAX_MODEL_ID_LENGTH = 128;
  * Allowed effort values per CLI. claude/codex publish fixed enums, so a typo is
  * worth a 400 rather than a container that dies at launch. opencode's `--variant`
  * is per-MODEL (each catalog entry declares its own variants), so there is no
- * enum to check against here — only a shape check. Cursor has no effort flag.
+ * enum to check against here — only a shape check.
  */
 export const AGENT_EFFORT_OPTIONS: Record<AgentName, readonly string[]> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
   codex: ["low", "medium", "high", "xhigh"],
   opencode: [],
-  cursor: [],
 };
 
 const MAX_EFFORT_LENGTH = 32;
@@ -101,9 +100,6 @@ function assertModelId(value: string): void {
 }
 
 function assertEffort(agent: AgentName, value: string): void {
-  if (agent === "cursor") {
-    throw new ProviderAuthError(400, "effort is not supported for cursor");
-  }
   const options = AGENT_EFFORT_OPTIONS[agent];
   if (options.length > 0) {
     if (!options.includes(value)) {

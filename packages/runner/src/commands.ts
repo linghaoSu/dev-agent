@@ -2,7 +2,6 @@ import type { AgentName } from "@ci-agent/shared";
 import type { BatchExecutionContinuation } from "./agent-runner.ts";
 import { buildClaudeCommand, claudeModelArgs } from "./agents/claude.ts";
 import { buildCodexCommand, codexModelOverrides } from "./agents/codex.ts";
-import { buildCursorCommand, cursorModelArgs } from "./agents/cursor.ts";
 import { buildOpencodeCommand, opencodeModelArgs } from "./agents/opencode.ts";
 
 export { buildCodexEvidenceCommand } from "./agents/codex.ts";
@@ -26,7 +25,6 @@ export function modelInjection(agent: AgentName, choice: AgentModelPreference | 
     case "codex": return { args: [], codexConfigOverrides: codexModelOverrides(choice) };
     case "claude": return { args: claudeModelArgs(choice), codexConfigOverrides: [] };
     case "opencode": return { args: opencodeModelArgs(choice), codexConfigOverrides: [] };
-    case "cursor": return { args: cursorModelArgs(choice), codexConfigOverrides: [] };
   }
 }
 
@@ -53,7 +51,7 @@ export interface RunnerCommandOptions {
    */
   codexConfigOverrides?: string[];
   /**
-   * Extra CLI flags for Claude Code / opencode / Cursor (e.g. `--model x`); Codex takes
+   * Extra CLI flags for Claude Code / opencode (e.g. `--model x`); Codex takes
    * its model through `codexConfigOverrides`. Appended after the fixed flags,
    * before any positional prompt marker.
    */
@@ -90,5 +88,5 @@ export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
   if (options.agent === "opencode") {
     return buildOpencodeCommand(options.mode, options.workspace, options.executable, options.extraArgs ?? []);
   }
-  return buildCursorCommand(options.mode, options.workspace, options.executable, options.extraArgs ?? []);
+  throw new Error("Unsupported runner agent");
 }

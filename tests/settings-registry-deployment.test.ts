@@ -39,7 +39,6 @@ const DEFAULT_NOT_COMPARED: Record<string, string> = {
   CODEX_RUNNER_IMAGE: "unset falls back to RUNNER_IMAGE where the image is picked",
   CLAUDE_RUNNER_IMAGE: "unset falls back to RUNNER_IMAGE where the image is picked",
   OPENCODE_RUNNER_IMAGE: "unset falls back to RUNNER_IMAGE where the image is picked",
-  CURSOR_RUNNER_IMAGE: "unset falls back to RUNNER_IMAGE where the image is picked",
   PLANNOTATOR_SHARE: "read outside loadConfig (plan-artifacts.ts)",
   PROVIDER_PROXY_BASE_URL: "read outside loadConfig (provider-config.ts)",
 };

@@ -66,7 +66,6 @@ async function runEntrypointWithFixture(fixture: { homeDir: string; codexHome: s
       CODEX_HOME: fixture.codexHome,
       CLAUDE_CONFIG_DIR: "",
       OPENCODE_CONFIG_DIR: "",
-      CURSOR_CONFIG_DIR: "",
       RTK_INIT_ENABLED: "0",
       CODEGRAPH_INSTALL_ENABLED: "1",
       CI_AGENT_RUNNER_AGENT: "codex",
@@ -161,7 +160,7 @@ describe("runner image release gate", () => {
     expect(dockerfile).toContain("codex --version");
     expect(dockerfile).toContain("opencode --version");
     expect(dockerfile).toContain("codegraph version");
-    expect(dockerfile).toContain("rm -rf /root/.codex /root/.claude /root/.claude.json /root/.cursor /root/.config/cursor /root/.config/opencode");
+    expect(dockerfile).toContain("rm -rf /root/.codex /root/.claude /root/.claude.json /root/.config/opencode");
     expectContainsBefore(dockerfile, "codegraph version", "rm -rf /root/.codex");
     // Upgrades come from rebuilding the image, never from a CLI updating itself.
     expect(dockerfile).toContain("ENV DISABLE_AUTOUPDATER=1");
@@ -193,11 +192,11 @@ describe("runner image release gate", () => {
     }
   });
 
-  it("installs separately pinned vendor tools while inheriting the base launcher", async () => {
+  it("installs pinned Claude Code while inheriting the base launcher", async () => {
     const addon = await readFile(path.join(rootDir, "docker/runner-agent-addons.Dockerfile"), "utf8");
     const lock = JSON.parse(await readFile(path.join(rootDir, "docker/agent-addons/package-lock.json"), "utf8"));
     expect(addon).toContain("FROM ${PUBLIC_RUNNER_IMAGE}");
-    expect(addon).toContain("sha256sum -c -");
+    expect(addon).not.toContain("agent-cli-package.tar.gz");
     expect(addon).toContain("npm ci --prefix");
     expect(addon).not.toMatch(/^(?:ENTRYPOINT|CMD|ENV HOME|WORKDIR) /m);
     expect(lock.packages["node_modules/@anthropic-ai/claude-code"].version).toBe("2.1.336");
@@ -242,7 +241,7 @@ describe("runner image release gate", () => {
     // 2818520 failed the claude smoke on exactly this. And a broken RTK must
     // not fail the task.
     expectContainsBefore(entrypoint, "\nprepare_agent_config_links\n", 'rtk_init_for_agent "${CI_AGENT_RUNNER_AGENT:-}"');
-    expect(entrypoint).toContain('mkdir -p "$home_dir/.codex" "$home_dir/.claude" "$home_dir/.cursor" "$home_dir/.config/opencode"');
+    expect(entrypoint).toContain('mkdir -p "$home_dir/.codex" "$home_dir/.claude" "$home_dir/.config/opencode"');
     expect(entrypoint).toContain("rtk init failed; continuing without RTK");
     expect(entrypoint).toContain('exec "$@"');
   });
@@ -256,14 +255,13 @@ describe("runner image release gate", () => {
         CODEX_HOME: "",
         CLAUDE_CONFIG_DIR: "",
         OPENCODE_CONFIG_DIR: "",
-        CURSOR_CONFIG_DIR: "",
         RTK_INIT_ENABLED: "0",
         CODEGRAPH_INSTALL_ENABLED: "0",
         CI_AGENT_RUNNER_AGENT: "claude",
         PATH: `${fixture.fakeBin}:${process.env.PATH ?? ""}`,
       },
     });
-    for (const dir of [".codex", ".claude", ".cursor", ".config/opencode", ".local/share/opencode"]) {
+    for (const dir of [".codex", ".claude", ".config/opencode", ".local/share/opencode"]) {
       expect((await lstat(path.join(fixture.homeDir, dir))).isDirectory()).toBe(true);
     }
   });
@@ -278,8 +276,6 @@ describe("runner image release gate", () => {
     expect(entrypoint).toContain('${CODEX_HOME:-}');
     expect(entrypoint).toContain('${CLAUDE_CONFIG_DIR:-}');
     expect(entrypoint).toContain('${OPENCODE_CONFIG_DIR:-}');
-    expect(entrypoint).toContain('${CURSOR_CONFIG_DIR:-}');
-    expect(entrypoint).toContain('export XDG_CONFIG_HOME="$CURSOR_CONFIG_DIR"');
     expect(entrypoint).toContain('"${OPENCODE_CONFIG_DIR}/data" "$home_dir/.local/share/opencode"');
     expect(entrypoint).toContain('rmdir "$target_path"');
     expect(entrypoint).toContain("ci-agent runner: codegraph is not installed");
@@ -334,7 +330,6 @@ describe("runner image release gate", () => {
         CODEX_HOME: "",
         CLAUDE_CONFIG_DIR: "",
         OPENCODE_CONFIG_DIR: "",
-        CURSOR_CONFIG_DIR: "",
         RTK_INIT_ENABLED: "1",
         CODEGRAPH_INSTALL_ENABLED: "1",
         CI_AGENT_RUNNER_AGENT: "claude",
@@ -379,10 +374,9 @@ describe("runner image release gate", () => {
     // enforce 下 credentialDirEnv 只产出该 agent 的一个变量，另两个根本不存在；
     // entrypoint 必须对空变量 no-op（普通目录而非软链）并正常退出。
     const cases = [
-      { variable: "CODEX_HOME", linked: ".codex", others: [".claude", ".cursor", ".config/opencode"] },
-      { variable: "CLAUDE_CONFIG_DIR", linked: ".claude", others: [".codex", ".cursor", ".config/opencode"] },
-      { variable: "OPENCODE_CONFIG_DIR", linked: ".config/opencode", others: [".codex", ".claude", ".cursor"] },
-      { variable: "CURSOR_CONFIG_DIR", linked: ".cursor", others: [".codex", ".claude", ".config/opencode"] },
+      { variable: "CODEX_HOME", linked: ".codex", others: [".claude", ".config/opencode"] },
+      { variable: "CLAUDE_CONFIG_DIR", linked: ".claude", others: [".codex", ".config/opencode"] },
+      { variable: "OPENCODE_CONFIG_DIR", linked: ".config/opencode", others: [".codex", ".claude"] },
     ] as const;
     for (const testCase of cases) {
       const fixture = await createEntrypointFixture();
@@ -394,7 +388,6 @@ describe("runner image release gate", () => {
           CODEX_HOME: "",
           CLAUDE_CONFIG_DIR: "",
           OPENCODE_CONFIG_DIR: "",
-          CURSOR_CONFIG_DIR: "",
           [testCase.variable]: configDir,
           RTK_INIT_ENABLED: "0",
           CODEGRAPH_INSTALL_ENABLED: "0",

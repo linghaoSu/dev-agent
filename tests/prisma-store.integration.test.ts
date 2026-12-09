@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { postgresAxBrowserSessions, reapClosedAxBrowserSessions } from "../apps/server/src/runtime/ax/browser-session-binding.ts";
@@ -72,6 +75,46 @@ async function freshPrismaClient(options: { truncate: boolean } = { truncate: tr
 
 afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
+});
+
+describePrisma("Cursor enum removal migration", () => {
+  it("rolls back on a stale preference and preserves existing supported tasks and sessions", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const task = await store.createTask({
+      trigger: "SLASH_REVIEW", agent: "claude", project: { id: 17, pathWithNamespace: "test/migration" }, payload: {},
+    });
+    const session = await store.createSession(task.id, "claude", undefined, new Date(Date.now() + 60_000).toISOString());
+    const migration = fileURLToPath(new URL(
+      "../apps/server/prisma/migrations/20261210090000_remove_cursor_agent/migration.sql", import.meta.url,
+    ));
+    const applyMigration = () => promisify(execFile)("pnpm", [
+      "--filter", "@ci-agent/server", "exec", "prisma", "db", "execute",
+      "--schema", "prisma/schema.prisma", "--file", migration,
+    ], { env: { ...process.env, DATABASE_URL: preparedDatabaseUrl } });
+    const agents = async () => (await db.$queryRawUnsafe<{ agent: string }[]>(
+      `SELECT unnest(enum_range(NULL::"AgentName"))::text AS agent`,
+    )).map(({ agent }) => agent);
+
+    // The suite starts fully migrated. Restore the preceding enum and seed one
+    // removed preference through SQL, since the new application rejects it.
+    await db.$executeRawUnsafe(`ALTER TYPE "AgentName" ADD VALUE 'cursor'`);
+    await db.$executeRawUnsafe(`INSERT INTO "RunPreference" ("id", "scopeKind", "perAgent", "updatedAt")
+      VALUES ('old-preference', 'system', '{"claude":{"model":"supported"},"cursor":{"model":"old"}}', now())`);
+    await expect(applyMigration()).rejects.toThrow("Cannot remove Cursor while Cursor");
+    expect(await agents()).toEqual(["codex", "claude", "opencode", "cursor"]);
+    expect(await db.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))
+      .toEqual([{ perAgent: { claude: { model: "supported" }, cursor: { model: "old" } } }]);
+
+    await db.$executeRawUnsafe(`UPDATE "RunPreference" SET "perAgent" = "perAgent"::jsonb - 'cursor'
+      WHERE "id" = 'old-preference'`);
+    await applyMigration();
+    expect(await agents()).toEqual(["codex", "claude", "opencode"]);
+    expect(await store.getTask(task.id)).toMatchObject({ agent: "claude" });
+    expect(await store.getSession(task.id)).toMatchObject({ id: session.id, agent: "claude" });
+    expect(await db.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))
+      .toEqual([{ perAgent: { claude: { model: "supported" } } }]);
+  }, 30_000);
 });
 
 describePrisma("AX browser session binding", () => {

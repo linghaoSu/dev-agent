@@ -3,7 +3,7 @@ import type { AgentName } from "@ci-agent/shared";
 import { axExecutionDirectory, type AxPrivateFile } from "../../../../../../packages/runner/src/ax/execution.ts";
 import type { AppConfig } from "../../../config.ts";
 import { assertInjectionUnderEnforce, type CredentialInjection } from "../../../credential-injection.ts";
-import { credentialFilesFor, CURSOR_API_KEY_FILE, OPENCODE_AUTH_FILE } from "../../../credential-storage.ts";
+import { credentialFilesFor, OPENCODE_AUTH_FILE } from "../../../credential-storage.ts";
 import { credentialContainerDir, credentialDirEnvKey } from "../../../runner-options.ts";
 import { readPrivateSourceFile as readAxPrivateSourceFile } from "../../../private-source-file.ts";
 
@@ -30,25 +30,17 @@ export async function prepareAxCredentialFiles(input: {
   const source = injection ? injection.serverDir : credentialContainerDir(agent, config);
   if (!source || !path.isAbsolute(source)) throw new Error("AX credential directory is not server-readable");
   const home = path.posix.join(axExecutionDirectory(input.executionRoot, input.executionId), "private");
-  const relativeDir = { codex: ".codex", claude: ".claude", opencode: ".config/opencode", cursor: ".cursor" }[agent];
+  const relativeDir = { codex: ".codex", claude: ".claude", opencode: ".config/opencode" }[agent];
   const env: Record<string, string> = { [credentialDirEnvKey(agent)]: `${home}/${relativeDir}` };
   if (agent === "opencode") {
     env.XDG_DATA_HOME = `${home}/.local/share`;
-    env.XDG_CONFIG_HOME = `${home}/.config`;
   }
-  if (agent === "cursor") env.XDG_CONFIG_HOME = `${home}/.cursor`;
   const privateFiles: AxPrivateFile[] = [];
   for (const file of credentialFilesFor(agent)) {
     const content = await readAxPrivateSourceFile(source, file);
     if (content === undefined) continue;
     const target = axCredentialPrivatePath(agent, file);
     privateFiles.push({ path: target, content });
-    // AX bypasses the Docker entrypoint that normally exports this file's value.
-    if (agent === "cursor" && file === CURSOR_API_KEY_FILE) {
-      const key = content.toString("utf8").replace(/\n+$/, "");
-      if (key.includes("\0")) throw new Error("Invalid AX Cursor API key");
-      if (key) env.CURSOR_API_KEY = key;
-    }
   }
   if (!privateFiles.length) throw new Error("AX native credential files are missing");
   const socksProxyUrl = await readAxSocksProxyUrl(config);
@@ -75,7 +67,7 @@ export async function readAxSocksProxyUrl(config: AppConfig): Promise<string | u
 
 export function axCredentialPrivatePath(agent: AgentName, file: string): string {
   if (!credentialFilesFor(agent).includes(file)) throw new Error("Invalid AX native credential filename");
-  const directory = { codex: ".codex", claude: ".claude", opencode: ".config/opencode", cursor: ".cursor" }[agent];
+  const directory = { codex: ".codex", claude: ".claude", opencode: ".config/opencode" }[agent];
   return agent === "opencode" && file === OPENCODE_AUTH_FILE
     ? ".local/share/opencode/auth.json" : `${directory}/${file.split(path.sep).join("/")}`;
 }

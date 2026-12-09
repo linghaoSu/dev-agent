@@ -26,14 +26,14 @@ describe("AX confirmed native credential refresh proposal", () => {
   beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "ax-refresh-")); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
   async function fixture(agent: AgentName = "codex") {
-    const filename = { codex: "auth.json", claude: ".credentials.json", opencode: "data/auth.json", cursor: "cursor/auth.json" }[agent];
+    const filename = { codex: "auth.json", claude: ".credentials.json", opencode: "data/auth.json" }[agent];
     const original = Buffer.from(JSON.stringify({ accessToken: "old-secret-token", refreshToken: "old-refresh-token" }));
     const refreshed = Buffer.from(JSON.stringify({ accessToken: "new-secret-token", refreshToken: "new-refresh-token" }));
     await mkdir(path.dirname(`${root}/${filename}`), { recursive: true });
     await writeFile(`${root}/${filename}`, original);
     // Enforce: the sealed credential is the task's resolved one, read from its
     // own server directory (`root`), never from a global home.
-    const config = { ...loadConfig({ CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, OPENCODE_CONFIG_DIR: root, CURSOR_CONFIG_DIR: root }),
+    const config = { ...loadConfig({ CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, OPENCODE_CONFIG_DIR: root }),
       credentialsRoot: root, credentialsRootHost: "/host/credentials" };
     const injection = { credentialId: "selected", agent, method: "oauth" as const, hostDir: "/host/selected", serverDir: root };
     const directory = "/workspace/.ci-agent-runtime/.ci-agent/executions/credential-1";
@@ -134,7 +134,7 @@ describe("AX confirmed native credential refresh proposal", () => {
       setResolved(value: Record<string, unknown>) { resolvedOverride = value; } };
   }
 
-  it.each(["codex", "claude", "opencode", "cursor"] as const)("extracts both sealed and refreshed %s tokens through private temporary files", async (agent) => {
+  it.each(["codex", "claude", "opencode"] as const)("extracts both sealed and refreshed %s tokens through private temporary files", async (agent) => {
     const f = await fixture(agent);
     const oldToken = "old-private-auth-token-12345678901234567890";
     const newToken = "new-private-auth-token-12345678901234567890";
@@ -156,7 +156,7 @@ describe("AX confirmed native credential refresh proposal", () => {
     await expect(readAxExecutionCredentialTokens(f.input.guest, execution, agent)).rejects.toThrow("size limit");
   });
 
-  it.each(["codex", "claude", "opencode", "cursor"] as const)("recovers %s refreshed material against the authenticated launch snapshot without writing the source", async (agent) => {
+  it.each(["codex", "claude", "opencode"] as const)("recovers %s refreshed material against the authenticated launch snapshot without writing the source", async (agent) => {
     const f = await fixture(agent);
     const fingerprint = await credentialFingerprintForDir(root, agent);
     expect(await readAxCredentialRefresh(f.input)).toEqual({ status: "refreshed", sourceDir: root, filename: f.filename,

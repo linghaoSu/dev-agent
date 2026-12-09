@@ -168,7 +168,7 @@ export function inheritOptionLabel(source: FieldSource, scopeKind: PreferenceSco
 
 function scopeDescription(scopeKind: PreferenceScope["kind"], scopeLabel: string): string {
   if (scopeKind === "system") {
-    return `设置整个部署的默认 Agent 与各 Runner 的模型 / 推理强度。Codex / Claude / Cursor 未填写时使用 Runner / CLI 默认，opencode 模型必填；群组和项目可覆盖这里。${HARD_FAIL_TEXT}`;
+    return `设置整个部署的默认 Agent 与各 Runner 的模型 / 推理强度。Codex / Claude 未填写时使用 Runner / CLI 默认，opencode 模型必填；群组和项目可覆盖这里。${HARD_FAIL_TEXT}`;
   }
   if (scopeKind === "group") {
     return `设置群组 ${scopeLabel} 的默认 Agent 与各 Runner 的模型 / 推理强度。未填写时依次使用父群组和系统默认。${HARD_FAIL_TEXT}`;

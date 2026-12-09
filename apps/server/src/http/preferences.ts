@@ -537,7 +537,7 @@ function parseBody(
     throw new PreferenceRouteError(400, "system 作用域必须显式提供 defaultAgent（null 表示恢复部署默认）", "invalid_request");
   }
   if (rawDefault !== undefined && rawDefault !== null && !isAgentName(rawDefault)) {
-    throw new PreferenceRouteError(400, "defaultAgent 必须是 codex、claude、opencode、cursor 或 null", "invalid_request");
+    throw new PreferenceRouteError(400, "defaultAgent 必须是 codex、claude、opencode 或 null", "invalid_request");
   }
   const rawPerAgent = body.perAgent;
   if (rawPerAgent !== undefined && rawPerAgent !== null

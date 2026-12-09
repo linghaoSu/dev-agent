@@ -57,7 +57,7 @@ const SECRET_KEY_PATTERN = /TOKEN|AUTH|SECRET|PASS(?:WORD|WD)?|KEY|COOKIE|CREDEN
  * override them: they carry the task's GitLab credential, the git hook
  * protection, credential dirs and the browser stack.
  */
-const RESERVED_KEY_PATTERN = /^(?:GITLAB_|GL_|GIT_|CODEX_|CLAUDE_|OPENCODE_|CURSOR_|ANTHROPIC_|OPENAI_|SELENIUM_|BROWSER_|AGENT_|CI_AGENT_|PNPM_|NPM_CONFIG_|CODEGRAPH_|RTK_|HOME$|PATH$)/;
+const RESERVED_KEY_PATTERN = /^(?:GITLAB_|GL_|GIT_|CODEX_|CLAUDE_|OPENCODE_|ANTHROPIC_|OPENAI_|SELENIUM_|BROWSER_|AGENT_|CI_AGENT_|PNPM_|NPM_CONFIG_|CODEGRAPH_|RTK_|HOME$|PATH$)/;
 
 export function isReservedRunnerEnvKey(key: string): boolean {
   return RESERVED_KEY_PATTERN.test(key);

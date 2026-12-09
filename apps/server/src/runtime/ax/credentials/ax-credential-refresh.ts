@@ -11,7 +11,7 @@ import type { AppConfig } from "../../../config.ts";
 import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../../store.ts";
 import { assertInjectionUnderEnforce, type CredentialInjection } from "../../../credential-injection.ts";
 import { axCredentialPrivatePath, readAxPrivateSourceFile } from "./ax-credential-files.ts";
-import { credentialFilesFor, readCredentialTokenFields, credentialFingerprintForFiles, CURSOR_AUTH_FILE, OPENCODE_AUTH_FILE } from "../../../credential-storage.ts";
+import { credentialFilesFor, readCredentialTokenFields, credentialFingerprintForFiles, OPENCODE_AUTH_FILE } from "../../../credential-storage.ts";
 import { credentialContainerDir, credentialDirEnvKey } from "../../../runner-options.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import { AxCredentialWritebackRefusedError, axNativeCredentialKey, writeAxReservedCredential } from "./ax-credential-reservation.ts";
@@ -70,7 +70,7 @@ export async function readAxCredentialRefresh(input: RefreshInput): Promise<{ st
   const layout = credentialLayout(request, execution, task.agent, controlled);
   const home = `${execution.directory}/private${layout.prefix ? "/home" : ""}`;
   const expectedDir = path.posix.dirname(`${home}/${axCredentialPrivatePath(task.agent, credentialFilesFor(task.agent)[0]!)}`);
-  const agentDir = task.agent === "opencode" ? `${home}/.config/opencode` : task.agent === "cursor" ? `${home}/.cursor` : expectedDir;
+  const agentDir = task.agent === "opencode" ? `${home}/.config/opencode` : expectedDir;
   const env = layout.env;
   if (request.version !== 1 || request.executionId !== execution.executionId || !Array.isArray(request.files) ||
       env?.CI_AGENT_RUNNER_AGENT !== task.agent || env?.[credentialDirEnvKey(task.agent)] !== agentDir) {
@@ -92,7 +92,7 @@ export async function readAxCredentialRefresh(input: RefreshInput): Promise<{ st
     const content = await readAxPrivateSourceFile(sourceDir, name);
     if (content !== undefined) current.set(name, content);
   }
-  const filename = { codex: "auth.json", claude: ".credentials.json", opencode: OPENCODE_AUTH_FILE, cursor: CURSOR_AUTH_FILE }[task.agent];
+  const filename = { codex: "auth.json", claude: ".credentials.json", opencode: OPENCODE_AUTH_FILE }[task.agent];
   if (!original.has(filename)) throw new Error("AX OAuth baseline file is missing");
   const content = await readGuest(`${home}/${axCredentialPrivatePath(task.agent, filename)}`, 1024 * 1024);
   parseRecord(content);

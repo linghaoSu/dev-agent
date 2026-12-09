@@ -52,15 +52,12 @@ function baseConfig(patch: Partial<AppConfig> = {}): AppConfig {
     claudeExecutableHost: "/opt/claude",
     opencodeExecutable: "/usr/local/bin/opencode",
     opencodeExecutableHost: "/opt/opencode",
-    cursorExecutable: "/usr/local/bin/agent",
-    cursorExecutableHost: "/opt/cursor-agent",
     // Everything a login container must NOT inherit.
     pnpmStoreHost: "/host/pnpm-store",
     pnpmStoreDir: "/pnpm-store",
     codexHomeHost: "/host/codex-home",
     claudeConfigHost: "/host/claude",
     opencodeConfigHost: "/host/opencode",
-    cursorConfigHost: "/host/cursor",
     artifactRoot: "/host/artifacts",
     feSkillsHost: "/host/legacy-skill-pack",
     feSkillsDir: "/run/legacy-skill-pack",
@@ -77,12 +74,11 @@ describe("interactiveLoginMounts", () => {
       { source: "/opt/codex", destination: "/usr/local/bin/codex" },
       { source: "/opt/claude", destination: "/usr/local/bin/claude" },
       { source: "/opt/opencode", destination: "/usr/local/bin/opencode" },
-      { source: "/opt/cursor-agent", destination: "/usr/local/bin/agent" },
     ]);
   });
 
   it("carries no workspace, artifact, pnpm-store or legacy-skill-pack mount for any agent", () => {
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       const sources = interactiveLoginMounts(agent, "/host/credentials/cred1", baseConfig())
         .map((mount) => mount.source);
       for (const forbidden of ["/host/pnpm-store", "/host/artifacts", "/host/legacy-skill-pack", "/tmp/workspace"]) {
@@ -124,7 +120,6 @@ describe("interactiveLoginEnv", () => {
     ["codex", "CODEX_HOME", "/run/secrets/codex-home", {}],
     ["claude", "CLAUDE_CONFIG_DIR", "/run/secrets/claude", {}],
     ["opencode", "OPENCODE_CONFIG_DIR", "/run/secrets/opencode", {}],
-    ["cursor", "CURSOR_CONFIG_DIR", "/run/secrets/cursor", { NO_OPEN_BROWSER: "1" }],
   ] as const)("gives %s its config dir variable and the image's init hooks off", (agent, key, value, extra) => {
     const env = interactiveLoginEnv(agent, baseConfig());
     // The three zeros keep the entrypoint from running
@@ -147,7 +142,6 @@ describe("credentialDirEnvKey", () => {
     expect(credentialDirEnvKey("codex")).toBe("CODEX_HOME");
     expect(credentialDirEnvKey("claude")).toBe("CLAUDE_CONFIG_DIR");
     expect(credentialDirEnvKey("opencode")).toBe("OPENCODE_CONFIG_DIR");
-    expect(credentialDirEnvKey("cursor")).toBe("CURSOR_CONFIG_DIR");
   });
 });
 
@@ -161,7 +155,6 @@ describe("loginCommandFor", () => {
     // latter is read as a prompt and the flow never completes.
     expect(loginCommandFor("claude", config)).toEqual(["/usr/local/bin/claude", "setup-token"]);
     expect(loginCommandFor("opencode", config)).toEqual(["/usr/local/bin/opencode", "auth", "login"]);
-    expect(loginCommandFor("cursor", config)).toEqual(["/usr/local/bin/agent", "login"]);
   });
 
   it("falls back to the bare agent name when no executable is configured", () => {
@@ -189,7 +182,6 @@ describe("requireLoginableAgent", () => {
       requireLoginableAgent({ method: "oauth", agent: "codex", disabledReason: "owner_blocked" } as AgentCredentialRecord))
       .toThrow(expect.objectContaining({ statusCode: 409, code: "credential_disabled" }));
     expect(requireLoginableAgent({ method: "oauth", agent: "claude" } as AgentCredentialRecord)).toBe("claude");
-    expect(requireLoginableAgent({ method: "oauth", agent: "cursor" } as AgentCredentialRecord)).toBe("cursor");
   });
 });
 

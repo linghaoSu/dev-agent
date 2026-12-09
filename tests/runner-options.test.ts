@@ -371,7 +371,6 @@ describe("credential scope mounts", () => {
     codexHomeHost: "/opt/fe-agent/secrets/codex-home",
     claudeConfigHost: "/opt/fe-agent/secrets/claude",
     opencodeConfigHost: "/opt/fe-agent/secrets/opencode",
-    cursorConfigHost: "/opt/fe-agent/secrets/cursor",
     codexExecutableHost: "/host/bin/codex",
     codexExecutable: "/usr/local/bin/codex",
     pnpmStoreHost: "/opt/fe-agent/pnpm-store",
@@ -393,20 +392,15 @@ describe("credential scope mounts", () => {
     expect(credentialMounts("opencode", "/hosts/opencode", baseConfig)).toEqual([
       { source: "/hosts/opencode", destination: "/run/secrets/opencode", readOnly: false },
     ]);
-    expect(credentialMounts("cursor", "/hosts/cursor", baseConfig)).toEqual([
-      { source: "/hosts/cursor", destination: "/run/secrets/cursor", readOnly: false },
-    ]);
     const overridden: AppConfig = {
       ...baseConfig,
       codexHome: "/custom/codex",
       claudeConfigDir: "/custom/claude",
       opencodeConfigDir: "/custom/opencode",
-      cursorConfigDir: "/custom/cursor",
     };
     expect(credentialMounts("codex", "/hosts/codex", overridden)[0]?.destination).toBe("/custom/codex");
     expect(credentialMounts("claude", "/hosts/claude", overridden)[0]?.destination).toBe("/custom/claude");
     expect(credentialMounts("opencode", "/hosts/opencode", overridden)[0]?.destination).toBe("/custom/opencode");
-    expect(credentialMounts("cursor", "/hosts/cursor", overridden)[0]?.destination).toBe("/custom/cursor");
   });
 
   it("returns no credential mount when the host dir is unset or empty", () => {
@@ -428,7 +422,7 @@ describe("credential scope mounts", () => {
   });
 
   it("adds only the selected credential for every runner", () => {
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       const hostDir = "/host/credentials/selected";
       expect(runnerVolumeMounts(baseConfig, { agent, credentialInjection: { hostDir } })).toEqual([
         { source: hostDir, destination: credentialContainerDir(agent, baseConfig), readOnly: false },
@@ -439,15 +433,14 @@ describe("credential scope mounts", () => {
 
   it("emits no credential mount when the caller is wired but has no host dir", () => {
     const config: AppConfig = { ...baseConfig };
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       const mounts = runnerVolumeMounts(config, { agent, credentialInjection: { hostDir: undefined } });
-      for (const other of ["codex", "claude", "opencode", "cursor"] as const) {
+      for (const other of ["codex", "claude", "opencode"] as const) {
         expect(mounts.map((mount) => mount.destination)).not.toContain(credentialContainerDir(other, config));
       }
       expect(mounts.map((mount) => mount.source)).not.toContain(baseConfig.codexHomeHost);
       expect(mounts.map((mount) => mount.source)).not.toContain(baseConfig.claudeConfigHost);
       expect(mounts.map((mount) => mount.source)).not.toContain(baseConfig.opencodeConfigHost);
-      expect(mounts.map((mount) => mount.source)).not.toContain(baseConfig.cursorConfigHost);
       expect(mounts).toEqual([
         { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
         { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
@@ -506,7 +499,6 @@ describe("credential scope mounts", () => {
       expect(env.CODEX_HOME).toBeUndefined();
       expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
       expect(env.OPENCODE_CONFIG_DIR).toBeUndefined();
-      expect(env.CURSOR_CONFIG_DIR).toBeUndefined();
     }
   });
 
@@ -521,7 +513,6 @@ describe("credential scope mounts", () => {
     expect(env.CLAUDE_CONFIG_DIR).toBe(credentialContainerDir("claude", config));
     expect(env.CODEX_HOME).toBeUndefined();
     expect(env.OPENCODE_CONFIG_DIR).toBeUndefined();
-    expect(env.CURSOR_CONFIG_DIR).toBeUndefined();
   });
 
   it("drops all four config dir env vars for a copilot injection", () => {
@@ -535,7 +526,7 @@ describe("credential scope mounts", () => {
   });
 
   it("mounts no deployment credentials for a runner without an injection", () => {
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       expect(runnerVolumeMounts(baseConfig, { agent })).toEqual(sharedMounts);
     }
   });
@@ -603,9 +594,8 @@ describe("credential scope mounts", () => {
       codexHome: "/custom/codex",
       claudeConfigDir: "/custom/claude",
       opencodeConfigDir: "/custom/opencode",
-      cursorConfigDir: "/custom/cursor",
     };
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       const env = runnerEnvForMergeRequest(config, {
         credentialId: "selected", agent, method: "oauth", hostDir: "/host/credentials/selected",
       });
@@ -614,7 +604,6 @@ describe("credential scope mounts", () => {
     expect(credentialContainerDir("codex", baseConfig)).toBe("/run/secrets/codex-home");
     expect(credentialContainerDir("claude", baseConfig)).toBe("/run/secrets/claude");
     expect(credentialContainerDir("opencode", baseConfig)).toBe("/run/secrets/opencode");
-    expect(credentialContainerDir("cursor", baseConfig)).toBe("/run/secrets/cursor");
   });
 
   it("adds the injected agent's credential dir to managedMountDestinations only when an injection is wired", () => {
@@ -627,7 +616,7 @@ describe("credential scope mounts", () => {
     };
     const enforce: AppConfig = { ...baseConfig, skillStoreRoot: "/opt/fe-agent/skill-store" };
     expect(managedMountDestinations(enforce)).toEqual(baseline);
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       expect(managedMountDestinations(enforce, { ...injection, agent })).toEqual([
         ...baseline,
         credentialContainerDir(agent, enforce),
@@ -648,7 +637,6 @@ describe("credential scope mounts", () => {
     });
     expect(runnerEnvForMergeRequest(enforce, injection).CODEX_HOME).toBeUndefined();
     expect(runnerEnvForMergeRequest(enforce, injection).OPENCODE_CONFIG_DIR).toBeUndefined();
-    expect(runnerEnvForMergeRequest(enforce, injection).CURSOR_CONFIG_DIR).toBeUndefined();
     // copilot 没有凭证目录：一个变量都不该给，更不能回落全局目录。
     const copilot = { credentialId: "cred-2", agent: "codex" as const, method: "copilot" as const };
     expect(runnerEnvForMergeRequest(enforce, copilot).CODEX_HOME).toBeUndefined();

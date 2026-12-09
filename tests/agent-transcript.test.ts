@@ -823,32 +823,6 @@ describe("agent transcript parsing", () => {
     ]);
   });
 
-  it("replaces Cursor assistant fragments with its complete terminal result", () => {
-    const transcript = parseAgentTranscript([
-      log("stdout", JSON.stringify({
-        type: "assistant",
-        message: { role: "assistant", content: [{ type: "text", text: "I will " }] },
-        session_id: "cursor-session",
-        timestamp_ms: 1,
-      }), 0),
-      log("stdout", JSON.stringify({
-        type: "assistant",
-        message: { role: "assistant", content: [{ type: "text", text: "review this." }] },
-        session_id: "cursor-session",
-        timestamp_ms: 2,
-      }), 1),
-      log("stdout", JSON.stringify({
-        type: "result",
-        subtype: "success",
-        request_id: "cursor-request",
-        result: "I will review this.",
-      }), 2),
-    ]);
-
-    expect(transcript.filter((item) => item.kind === "assistant")).toEqual([
-      expect.objectContaining({ message: "I will review this.", terminal: true }),
-    ]);
-  });
 
   /**
    * Observed on a live Copilot-routed review (task aab2d7e3): every Claude
@@ -902,56 +876,6 @@ describe("agent transcript parsing", () => {
     ]);
   });
 
-  it("renders Cursor stream-json messages, thinking and tool lifecycles", () => {
-    const tool = (result?: unknown) => ({
-      tool: {
-        case: "shellToolCall",
-        value: { args: { command: "pnpm test" }, ...(result ? { result } : {}) },
-      },
-    });
-    const transcript = parseAgentTranscript([
-      log("stdout", JSON.stringify({ type: "system", subtype: "init", apiKeySource: "login", model: "composer-1.5" }), 0),
-      log("stdout", JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "运行测试" }] } }), 1),
-      log("stdout", JSON.stringify({ type: "thinking", subtype: "delta", text: "先执行最小测试。" }), 2),
-      log("stdout", JSON.stringify({ type: "tool_call", subtype: "started", call_id: "call_1", tool_call: tool() }), 3),
-      log("stdout", JSON.stringify({
-        type: "tool_call",
-        subtype: "completed",
-        call_id: "call_1",
-        tool_call: tool({ case: "success", value: { stdout: "1 passed" } }),
-      }), 4),
-      log("stdout", JSON.stringify({ type: "tool_call", subtype: "started", call_id: "call_2", tool_call: tool() }), 5),
-      log("stdout", JSON.stringify({
-        type: "tool_call",
-        subtype: "completed",
-        call_id: "call_2",
-        tool_call: tool({ failure: { stderr: "test failed" } }),
-      }), 6),
-      log("stdout", JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "测试通过。" }] } }), 7),
-    ]);
-
-    expect(transcript.filter((item) => item.kind === "raw")).toEqual([]);
-    expect(transcript).toEqual([
-      expect.objectContaining({ kind: "event", message: "Agent 会话已启动 · composer-1.5" }),
-      expect.objectContaining({ kind: "user", message: "运行测试" }),
-      expect.objectContaining({ kind: "reasoning", text: "先执行最小测试。" }),
-      expect.objectContaining({
-        kind: "tool",
-        id: "call_1",
-        tool: "Bash",
-        command: "pnpm test",
-        output: expect.stringContaining("1 passed"),
-        status: "succeeded",
-      }),
-      expect.objectContaining({
-        kind: "tool",
-        id: "call_2",
-        output: expect.stringContaining("test failed"),
-        status: "failed",
-      }),
-      expect.objectContaining({ kind: "assistant", message: "测试通过。" }),
-    ]);
-  });
 
   /**
    * Same defect for opencode (task bff787fb): `run --format json` wraps every

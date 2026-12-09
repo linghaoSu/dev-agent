@@ -131,7 +131,7 @@ describe("auth source aggregation", () => {
     });
     expect(overview.readOnly).toBe(false);
     // The copilot mapping is reported on BOTH routes (the console shows it
-    // before switching); opencode and Cursor never have one.
+    // before switching); opencode never has one.
     expect(overview.agents.map((entry) => [entry.agent, entry.copilotModels?.slots.map((slot) => slot.key)]))
       .toEqual([
         ["codex", ["model"]],
@@ -142,14 +142,12 @@ describe("auth source aggregation", () => {
           "ANTHROPIC_DEFAULT_OPUS_MODEL",
         ]],
         ["opencode", undefined],
-        ["cursor", undefined],
       ]);
     expect(overview.agents.map(({ copilotModels: _slots, ...rest }) => rest)).toEqual([
       { agent: "codex", source: "none", configured: false, nativeConfigured: false, verified: null, effortOptions: ["low", "medium", "high", "xhigh"] },
       { agent: "claude", source: "none", configured: false, nativeConfigured: false, verified: null, effortOptions: ["low", "medium", "high", "xhigh", "max"] },
       // opencode's tiers belong to the selected model, and none is selected.
       { agent: "opencode", source: "none", configured: false, nativeConfigured: false, verified: null, effortOptions: [] },
-      { agent: "cursor", source: "none", configured: false, nativeConfigured: false, verified: null, effortOptions: [] },
     ]);
   });
 
@@ -276,7 +274,7 @@ describe("task auth source (D4)", () => {
       model: { value: "row-model", source: "project", ref: "123" },
       effort: { value: "high", source: "group", ref: "demo/frontend" },
     } as const;
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       expect(taskAuthSource({ agent, payload: { providerResolved: { actual: "default", preference } } })?.preference)
         .toEqual(preference);
     }
@@ -287,7 +285,7 @@ describe("task auth source (D4)", () => {
 
   it("flags a deployment that applies no layered preference, and only then", () => {
     const record = { providerResolved: { actual: "default", model: "file-model" } };
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       expect(taskAuthSource({ agent, payload: record }, { preferenceDisabled: true })?.preferenceDisabled).toBe(true);
       // An enforce deployment has nothing to explain.
       expect(taskAuthSource({ agent, payload: record }, { preferenceDisabled: false })?.preferenceDisabled)
@@ -367,7 +365,7 @@ describe("auth source HTTP routes", () => {
       expect(empty.json()).toMatchObject({
         copilot: { connected: false },
         readOnly: false,
-        agents: [{ agent: "codex", source: "none" }, { agent: "claude", source: "none" }, { agent: "opencode", source: "none" }, { agent: "cursor", source: "none" }],
+        agents: [{ agent: "codex", source: "none" }, { agent: "claude", source: "none" }, { agent: "opencode", source: "none" }],
       });
 
       const config = dirs();

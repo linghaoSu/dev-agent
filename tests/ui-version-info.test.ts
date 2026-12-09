@@ -27,7 +27,7 @@ function info(overrides: Partial<SystemVersionInfo> = {}): SystemVersionInfo {
     server: { commit: COMMIT, builtAt: "2026-11-24T01:00:00Z", node: "v22.11.0", startedAt: "2026-11-24T02:00:00Z" },
     backend: "docker",
     database: { appliedCount: 82, latestApplied: "20261120100000_project_task_groups", latestBundled: "20261120100000_project_task_groups" },
-    runners: (["codex", "claude", "opencode", "cursor"] as const).map((agent) => ({
+    runners: (["codex", "claude", "opencode"] as const).map((agent) => ({
       agent,
       image: "registry/runner:0123456",
       imageId: "sha256:feedfacecafebeef0000",
@@ -52,7 +52,6 @@ describe("versionInfoRows", () => {
     expect(rows["数据库迁移"]).toBe("已应用 82 个 · 最新 20261120100000_project_task_groups");
     expect(rows["Runner 镜像"]).toBe("registry/runner:0123456（本机 feedfacecafe）");
     expect(rows["Codex CLI"]).toBe("codex-1.0");
-    expect(rows["Cursor CLI"]).toBe("cursor-1.0");
     expect(rows["CodeGraph"]).toBe("1.1.1");
     expect(rows["GitLab"]).toBe("18.4.1-ee（1a2b3c）");
     expect(Object.keys(rows).filter((label) => label.startsWith("Runner 镜像"))).toHaveLength(1);
@@ -76,10 +75,10 @@ describe("versionInfoRows", () => {
 
   it("gives each agent its own image row when they differ", () => {
     const base = info();
-    const rows = byLabel(versionInfoRows({ ...base, runners: base.runners.map((runner) => (runner.agent === "cursor" ? { agent: "cursor" as const, image: "registry/cursor:x" } : runner)) }, ""));
-    expect(rows["Runner 镜像 · Cursor"]).toBe("registry/cursor:x");
+    const rows = byLabel(versionInfoRows({ ...base, runners: base.runners.map((runner) => (runner.agent === "claude" ? { agent: "claude" as const, image: "registry/claude:x" } : runner)) }, ""));
+    expect(rows["Runner 镜像 · Claude Code"]).toBe("registry/claude:x");
     expect(rows["Runner 镜像 · Codex"]).toBe("registry/runner:0123456（本机 feedfacecafe）");
-    expect(rows).not.toHaveProperty("Cursor CLI");
+    expect(rows).not.toHaveProperty("Claude Code CLI");
   });
 
   it("has no row at all for what the server could not read — no placeholder", () => {

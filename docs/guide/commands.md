@@ -57,7 +57,7 @@ Help can be queried across contexts and returns before Developer authorization o
 
 Bare `/help` returns the complete command index for the current Issue or MR and tells the user how to request details. `/session` details also show deployment limitations. Every help request writes exactly one note.
 
-### `--agent codex|claude|opencode|cursor`
+### `--agent codex|claude|opencode`
 
 Selects which agent to use for this task. Available on `/review`, `/fix`, `/batch`, `/ci-rebase`, `/ask`, and `/session open`.
 

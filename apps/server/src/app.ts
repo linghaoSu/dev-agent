@@ -113,7 +113,7 @@ export interface ServerAppDependencies {
   axCredentialLockDb?: PrismaClient;
   dockerCredentialProbeOwner?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerCredentialProbeOwner>;
   axConfirmLoginStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
-  axNativeCredentialAgents?: readonly ("codex" | "claude" | "opencode" | "cursor")[];
+  axNativeCredentialAgents?: readonly ("codex" | "claude" | "opencode")[];
   axConfirmProbeStopped?: (resourceName: string) => Promise<void>;
   artifacts?: ArtifactService;
   /** Skill package registry; absent only when SKILL_REGISTRY_ENABLED=0. */

@@ -8,7 +8,7 @@ import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 
 describe("runner status", () => {
-  it("lists all four runners with the shared image and null versions by default", () => {
+  it("lists all three runners with the shared image and null versions by default", () => {
     const { runners, defaultAgent } = getRunnerStatuses(createConfig());
 
     expect(defaultAgent).toBe("codex");
@@ -16,7 +16,6 @@ describe("runner status", () => {
       ["codex", "Codex"],
       ["claude", "Claude Code"],
       ["opencode", "opencode"],
-      ["cursor", "Cursor"],
     ]);
     // No version was injected — reported as null, never guessed from the tag.
     expect(runners.every(({ version }) => version === null)).toBe(true);
@@ -125,7 +124,7 @@ describe("runner status", () => {
       expect(response.statusCode).toBe(200);
 
       const body = response.json<{ runners: Array<{ id: string }> }>();
-      expect(body.runners.map(({ id }) => id)).toEqual(["codex", "claude", "opencode", "cursor"]);
+      expect(body.runners.map(({ id }) => id)).toEqual(["codex", "claude", "opencode"]);
       // The response must never leak deployment secrets.
       expect(response.body).not.toContain("gitlab-token");
       expect(response.body).not.toContain("webhook-secret");

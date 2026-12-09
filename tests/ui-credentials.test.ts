@@ -145,7 +145,7 @@ describe("credentialLabelError", () => {
   });
 
   it("rejects the migration-reserved labels with the server's wording", () => {
-    for (const label of ["migrated-codex", "migrated-claude", "migrated-opencode", "migrated-cursor", "migrated-copilot"]) {
+    for (const label of ["migrated-codex", "migrated-claude", "migrated-opencode", "migrated-copilot"]) {
       expect(credentialLabelError(label, [])).toBe("该名称为系统迁移保留，请换一个");
     }
     expect(credentialLabelError("migrated-other", [])).toBeNull();
@@ -479,7 +479,7 @@ describe("section rendering", () => {
   });
 
   it("exports the label tables so the admin view need not restate them", () => {
-    expect(AGENT_LABEL).toEqual({ codex: "Codex", claude: "Claude Code", opencode: "opencode", cursor: "Cursor" });
+    expect(AGENT_LABEL).toEqual({ codex: "Codex", claude: "Claude Code", opencode: "opencode" });
     expect(METHOD_LABEL).toEqual({
       apikey: "API Key",
       oauth: "登录产物 JSON",
@@ -652,7 +652,7 @@ describe("deployment-level migration rows", () => {
     // P1-4 mints `migrated-<agent>` rows and binds them to system; nothing else
     // on the row distinguishes them from a self-created credential, and deleting
     // one cascades its bindings away.
-    expect(componentSource).toMatch(/\^migrated-\(codex\|claude\|opencode\|cursor\|copilot\)\$/);
+    expect(componentSource).toMatch(/\^migrated-\(codex\|claude\|opencode\|copilot\)\$/);
     const dialog = componentSource.slice(componentSource.indexOf("cred-delete-dialog"));
     expect(dialog).toContain("默认凭证");
   });

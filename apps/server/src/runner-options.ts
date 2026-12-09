@@ -11,7 +11,6 @@ import { protectedGitHooksEnv } from "./workspace.ts";
 const DEFAULT_CODEX_HOME = "/run/secrets/codex-home";
 const DEFAULT_CLAUDE_CONFIG_DIR = "/run/secrets/claude";
 const DEFAULT_OPENCODE_CONFIG_DIR = "/run/secrets/opencode";
-const DEFAULT_CURSOR_CONFIG_DIR = "/run/secrets/cursor";
 const DEFAULT_PNPM_STORE_DIR = "/pnpm-store";
 
 export function runnerEnvForTask(
@@ -147,8 +146,6 @@ export function credentialDirEnvKey(agent: AgentName): string {
       return "CLAUDE_CONFIG_DIR";
     case "opencode":
       return "OPENCODE_CONFIG_DIR";
-    case "cursor":
-      return "CURSOR_CONFIG_DIR";
   }
 }
 
@@ -157,7 +154,6 @@ export function runnerExecutables(config: AppConfig): Partial<Record<AgentName, 
     ...(config.codexExecutable ? { codex: config.codexExecutable } : {}),
     ...(config.claudeExecutable ? { claude: config.claudeExecutable } : {}),
     ...(config.opencodeExecutable ? { opencode: config.opencodeExecutable } : {}),
-    ...(config.cursorExecutable ? { cursor: config.cursorExecutable } : {}),
   };
 }
 
@@ -317,7 +313,6 @@ export function credentialAxisDestinations(config: AppConfig): string[] {
     codexHome(config),
     claudeConfigDir(config),
     opencodeConfigDir(config),
-    cursorConfigDir(config),
     ...(config.codexHomeHost ? [config.codexHomeHost] : []),
   ])];
 }
@@ -408,8 +403,6 @@ export function credentialContainerDir(agent: AgentName, config: AppConfig): str
       return config.claudeConfigDir ?? DEFAULT_CLAUDE_CONFIG_DIR;
     case "opencode":
       return config.opencodeConfigDir ?? DEFAULT_OPENCODE_CONFIG_DIR;
-    case "cursor":
-      return config.cursorConfigDir ?? DEFAULT_CURSOR_CONFIG_DIR;
   }
 }
 
@@ -432,7 +425,6 @@ export function runnerExecutableMounts(config: AppConfig): DockerVolumeMount[] {
     optionalMount(config.codexExecutableHost, config.codexExecutable),
     optionalMount(config.claudeExecutableHost, config.claudeExecutable),
     optionalMount(config.opencodeExecutableHost, config.opencodeExecutable),
-    optionalMount(config.cursorExecutableHost, config.cursorExecutable),
   ].filter((mount): mount is DockerVolumeMount => Boolean(mount));
 }
 
@@ -468,7 +460,6 @@ export function interactiveLoginMounts(
 export function interactiveLoginEnv(agent: AgentName, config: AppConfig): Record<string, string> {
   return {
     [credentialDirEnvKey(agent)]: credentialContainerDir(agent, config),
-    ...(agent === "cursor" ? { NO_OPEN_BROWSER: "1" } : {}),
     RTK_INIT_ENABLED: "0",
     CODEGRAPH_INSTALL_ENABLED: "0",
     CODEGRAPH_INIT_ENABLED: "0",
@@ -500,10 +491,6 @@ function claudeConfigDir(config: AppConfig): string {
 
 function opencodeConfigDir(config: AppConfig): string {
   return credentialContainerDir("opencode", config);
-}
-
-function cursorConfigDir(config: AppConfig): string {
-  return credentialContainerDir("cursor", config);
 }
 
 export function pnpmStoreDir(config: AppConfig): string {

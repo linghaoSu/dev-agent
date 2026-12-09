@@ -30,7 +30,7 @@ export type ProviderConfigurableAgent = "codex" | "claude";
 
 /**
  * Only Codex and Claude Code can be routed through the Copilot proxy. opencode
- * and Cursor manage their own credentials and always run "default".
+ * manages its own credentials and always runs "default".
  */
 export function isProviderConfigurableAgent(agent: string): agent is ProviderConfigurableAgent {
   return agent === "codex" || agent === "claude";

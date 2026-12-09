@@ -75,7 +75,6 @@ prepare_agent_config_links() {
   link_agent_config_dir "${CODEX_HOME:-}" "$home_dir/.codex" "Codex"
   link_agent_config_dir "${CLAUDE_CONFIG_DIR:-}" "$home_dir/.claude" "Claude"
   link_agent_config_dir "${OPENCODE_CONFIG_DIR:-}" "$home_dir/.config/opencode" "opencode"
-  link_agent_config_dir "${CURSOR_CONFIG_DIR:-}" "$home_dir/.cursor" "Cursor"
   # opencode keeps credentials under XDG_DATA_HOME (~/.local/share/opencode/
   # auth.json), not in its config dir. Park that data dir inside the single
   # mounted OPENCODE_CONFIG_DIR so one host mount carries both config and
@@ -86,13 +85,7 @@ prepare_agent_config_links() {
   # The image build wipes /root/.claude etc. so no build-time state leaks into
   # runtime. Without a mounted dir (CI smoke, ad-hoc `docker run`) the CLIs and
   # `rtk init -g` still expect the home paths to exist.
-  mkdir -p "$home_dir/.codex" "$home_dir/.claude" "$home_dir/.cursor" "$home_dir/.config/opencode" "$home_dir/.local/share/opencode"
-
-  # Cursor stores browser-login tokens under XDG_CONFIG_HOME/cursor/auth.json.
-  # Keep that state inside the same single credential mount as cli-config.json.
-  if [ "$(normalize_agent "${CI_AGENT_RUNNER_AGENT:-}")" = "cursor" ] && [ -n "${CURSOR_CONFIG_DIR:-}" ]; then
-    export XDG_CONFIG_HOME="$CURSOR_CONFIG_DIR"
-  fi
+  mkdir -p "$home_dir/.codex" "$home_dir/.claude" "$home_dir/.config/opencode" "$home_dir/.local/share/opencode"
 }
 
 rtk_init_for_agent() {
@@ -107,7 +100,7 @@ rtk_init_for_agent() {
     gemini | gemini-cli)
       rtk init -g --gemini
       ;;
-    cursor | windsurf | pi)
+    windsurf | pi)
       rtk init -g --agent "$agent"
       ;;
     cline | roo | roo-code)
@@ -235,22 +228,5 @@ export_proxy_token() {
   unset __proxy_token_xtrace
 }
 export_proxy_token
-
-export_cursor_api_key() {
-  [ "$(normalize_agent "${CI_AGENT_RUNNER_AGENT:-}")" = "cursor" ] || return 0
-  file="${CURSOR_CONFIG_DIR:-}/api-key"
-  [ -n "${CURSOR_CONFIG_DIR:-}" ] && [ -r "$file" ] || return 0
-  __cursor_key_xtrace="$-"
-  set +x
-  value="$(cat "$file" 2>/dev/null)"
-  if [ -n "$value" ]; then
-    export CURSOR_API_KEY="$value"
-  fi
-  value=""
-  unset value
-  case "$__cursor_key_xtrace" in *x*) set -x ;; esac
-  unset __cursor_key_xtrace
-}
-export_cursor_api_key
 
 exec "$@"

@@ -18,7 +18,6 @@ const CLI_AGENTS = [
   { agent: "codex", configEnv: "CODEX_HOME", configDefault: "/run/secrets/codex-home" },
   { agent: "claude", configEnv: "CLAUDE_CONFIG_DIR", configDefault: "/run/secrets/claude" },
   { agent: "opencode", configEnv: "OPENCODE_CONFIG_DIR", configDefault: "/run/secrets/opencode" },
-  { agent: "cursor", configEnv: "CURSOR_CONFIG_DIR", configDefault: "/run/secrets/cursor" },
 ] as const;
 
 function agentCliSettings(): SettingDefinition[] {

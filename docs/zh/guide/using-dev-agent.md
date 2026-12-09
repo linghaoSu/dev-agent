@@ -42,7 +42,7 @@ ci-agent attach <task-id> --server https://agent.example.com
 
 ## 部署限制
 
-建议用 Docker、Codex 和一次性 GitLab 项目起步。标准 Runner 也包含 OpenCode。Claude Code 和 Cursor 需要[部署者自建镜像](../operations/agent-addons.md)。AX 需要独立集群与配置，浏览器工具和批注也各有部署前置条件。
+建议用 Docker、Codex 和一次性 GitLab 项目起步。标准 Runner 也包含 OpenCode。Claude Code 需要[部署者自建镜像](../operations/agent-addons.md)。AX 需要独立集群与配置，浏览器工具和批注也各有部署前置条件。
 
 GitHub 用于开发和发布。应用目前通过 GitLab webhook 接收合并请求事件。
 

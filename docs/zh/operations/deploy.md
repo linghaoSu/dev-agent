@@ -27,6 +27,8 @@ done
 
 使用[源码部署的数据库、迁移和健康检查步骤](../guide/getting-started.md#启动并检查服务)。升级前备份 PostgreSQL、凭证和持久化目录，留好原镜像引用并验证迁移兼容性。更换应用镜像并不会撤销数据库迁移。
 
+从曾支持 Cursor 的版本升级前，在控制台或部署配置中选择受支持的默认 Agent。如果数据库仍有 Cursor 任务、会话、用量、凭证、绑定或偏好，迁移会报错并回滚。请先备份并单独处理这些数据，再重试迁移。
+
 `docker-capture` 服务复用 Server 镜像，在 `server` 容器重启时继续捕获符合条件的 Docker 审查执行。单独重启 API 时，只重启 `server` 服务，让捕获端继续运行并写完私有回执。两个服务共用已有的工作区挂载。
 
 ### 每次合入的 Dev 版本
@@ -68,6 +70,6 @@ bash scripts/build-server-with-plannotator.sh "$base" "$derived" &&
 2. 在第二个计划通过批注界面批准。核对仅批准正确计划一次。刷新两个页面确认结果已持久化。
 3. 记录构建 SHA、镜像摘要、浏览器结果和两个决策的回执，保留测试环境至复核完成。私有链接和报告应留在内部。
 
-AX 是可选运行环境，需要独立验证的 AX 镜像摘要、AX 服务端点和 Guest 端点、AteSpace、TLS 配置与明确的项目范围。切换镜像时，新任务使用新建 Actor。部署侧可以在 GitHub 仓之外验证并消费发布 manifest。选择 Claude Code 或 Cursor 前，请阅读[部署者自建 Agent 镜像](agent-addons.md)。
+AX 是可选运行环境，需要独立验证的 AX 镜像摘要、AX 服务端点和 Guest 端点、AteSpace、TLS 配置与明确的项目范围。切换镜像时，新任务使用新建 Actor。部署侧可以在 GitHub 仓之外验证并消费发布 manifest。选择 Claude Code 前，请阅读[部署者自建 Agent 镜像](agent-addons.md)。
 
 业务集成测试使用一次性 GitLab 项目，并同时配置数字 `E2E_GITLAB_PROJECT_ID` 和完整 `E2E_GITLAB_PROJECT_PATH`。测试更改分支、合并请求或议题前会核对实际项目路径。默认工作流无需连接真实 GitLab 项目即可检查应用与浏览器契约。

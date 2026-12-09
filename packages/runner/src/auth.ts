@@ -3,7 +3,6 @@ import path from "node:path";
 import type { AgentName } from "@ci-agent/shared";
 import { buildClaudeAuthCheckCommand } from "./agents/claude.ts";
 import { buildCodexAuthCheckCommand, buildCodexLiveAuthCheckCommand } from "./agents/codex.ts";
-import { buildCursorAuthCheckCommand } from "./agents/cursor.ts";
 import { buildOpencodeAuthCheckCommand, buildOpencodeModelCatalogCommand } from "./agents/opencode.ts";
 
 export {
@@ -57,7 +56,6 @@ export function buildAuthCheckCommand(agent: AgentName, executable?: string): st
     case "codex": return buildCodexAuthCheckCommand(executable);
     case "claude": return buildClaudeAuthCheckCommand(executable);
     case "opencode": return buildOpencodeAuthCheckCommand(executable);
-    case "cursor": return buildCursorAuthCheckCommand(executable);
   }
 }
 

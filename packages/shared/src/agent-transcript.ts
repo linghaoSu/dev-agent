@@ -1,6 +1,5 @@
 import { stripAnsi } from "./ansi.ts";
 import { claudeContentBlockItem, HIDDEN_REASONING } from "./agents/claude-transcript.ts";
-import { cursorToolCallItem, isCursorAggregateResult } from "./agents/cursor-transcript.ts";
 import { mergeOpencodeTextParts, opencodePartItem, opencodeTextItem, type UnmergedTranscriptItem } from "./agents/opencode-transcript.ts";
 import { groupTerminalLogs } from "./terminal-logs.ts";
 import { compactJsonPreview, isRecord, normalizedType, numberValue, recordValue, stringValue } from "./transcript-format.ts";
@@ -69,15 +68,13 @@ export type AgentTranscriptItem = AgentTranscriptItemIdentity & (
     message: string;
     timestamp: string;
     /**
-     * Set on Claude/Cursor stream-json's terminal `{"type":"result"}` frame,
+     * Set on Claude stream-json's terminal `{"type":"result"}` frame,
      * which repeats the preceding assistant output (a previous review review).
      * `parseAgentTranscript` drops such a frame when its paired assistant
      * frame is already in the transcript; it survives (without a pair) when
      * the runner emitted result-only output.
      */
     terminal?: true;
-    /** Cursor's terminal result aggregates the preceding assistant fragments. */
-    aggregateTerminal?: true;
   }
   | {
     kind: "user";
@@ -1036,33 +1033,10 @@ function threadIdFromLabel(item: Extract<AgentTranscriptItem, { kind: "event" }>
  * Result-only output (no paired assistant frame, e.g. a runner that only
  * forwards the terminal frame) keeps its single item, so the reply is never
  * lost.
- *
- * Cursor identifies its terminal aggregate with `request_id`; when it emitted
- * text fragments first, those fragments are replaced by the complete result.
  */
 function dropDuplicateTerminalReply(items: AgentTranscriptItem[]): AgentTranscriptItem[] {
   const kept: AgentTranscriptItem[] = [];
   for (const item of items) {
-    if (item.kind === "assistant" && item.terminal && item.aggregateTerminal) {
-      let boundary = kept.length - 1;
-      while (boundary >= 0) {
-        const candidate = kept[boundary];
-        if (candidate?.kind === "user" || (candidate?.kind === "assistant" && candidate.terminal)) break;
-        boundary -= 1;
-      }
-      const tail = kept.slice(boundary + 1);
-      const combined = tail
-        .flatMap((candidate) => candidate.kind === "assistant" && !candidate.terminal ? [candidate.message] : [])
-        .join("")
-        .replace(/\s+/g, "");
-      if (combined && combined === item.message.replace(/\s+/g, "")) {
-        // The tail runs to the end of `kept`: cut it there and append what stays, one by one (no spread of a long tail).
-        kept.length = boundary + 1;
-        for (const candidate of tail) if (candidate.kind !== "assistant" || candidate.terminal) kept.push(candidate);
-        kept.push(item);
-        continue;
-      }
-    }
     const previous = nearestDeclaration(kept);
     if (
       item.kind === "assistant" &&
@@ -1494,9 +1468,6 @@ function isNoiseFrame(event: unknown): boolean {
   if (type === "result" && event.is_error !== true && !stringValue(event.result)) {
     return true;
   }
-  if (type === "thinking" && !stringValue(event.text)) {
-    return true;
-  }
   return false;
 }
 
@@ -1531,16 +1502,6 @@ function eventToTranscriptItem(event: unknown, timestamp: string): UnmergedTrans
     return claudeBlock;
   }
 
-  const cursorToolCall = cursorToolCallItem(event, type, timestamp);
-  if (cursorToolCall) {
-    return cursorToolCall;
-  }
-
-  if (type === "thinking") {
-    const text = stringValue(event.text)?.trim();
-    return text ? { kind: "reasoning", text, timestamp } : undefined;
-  }
-
   const opencodeText = opencodeTextItem(event, timestamp);
   if (opencodeText) return opencodeText;
 
@@ -1552,7 +1513,6 @@ function eventToTranscriptItem(event: unknown, timestamp: string): UnmergedTrans
       message: directMessage.message,
       timestamp,
       ...(directMessage.terminal ? { terminal: true as const } : {}),
-      ...(directMessage.aggregateTerminal ? { aggregateTerminal: true as const } : {}),
     };
   }
   const opencodePart = opencodePartItem(event, type, timestamp);
@@ -1574,8 +1534,7 @@ function eventToTranscriptItem(event: unknown, timestamp: string): UnmergedTrans
       ? { kind: "event", label: CODEX_FORK_FRAME_TYPE, message: `会话分叉自 ${from}`, stream: "stdout", timestamp }
       : undefined;
   }
-  // Claude and Cursor emit the same stream-json session banner shape. The
-  // transcript has no task-agent context, so do not guess from shared fields.
+  // Claude stream-json initialization frame.
   if (type === "system" && stringValue(event.subtype) === "init") {
     const model = stringValue(event.model);
     return {
@@ -1750,7 +1709,6 @@ function conversationalText(value: Record<string, unknown>): {
   role: "assistant" | "user";
   message: string;
   terminal?: true;
-  aggregateTerminal?: true;
 } | undefined {
   const role = stringValue(value.role);
   const type = normalizedType(value.type);
@@ -1776,7 +1734,6 @@ function conversationalText(value: Record<string, unknown>): {
         role: "assistant",
         message: resultText,
         terminal: true,
-        ...(isCursorAggregateResult(value) ? { aggregateTerminal: true as const } : {}),
       };
     }
   }

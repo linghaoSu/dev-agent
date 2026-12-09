@@ -1,18 +1,18 @@
 # 接入凭证（使用者）
 
-机器人跑任务时要以某个 agent（Codex / Claude Code / opencode / Cursor）的身份调用模型，这需要**凭证**。凭证由每个人自己录入、自己管理，别人看不到密钥内容；要让任务用上它，必须把它**绑定**到项目、group 或系统层。
+机器人跑任务时要以某个 agent（Codex / Claude Code / opencode）的身份调用模型，这需要**凭证**。凭证由每个人自己录入、自己管理，别人看不到密钥内容；要让任务用上它，必须把它**绑定**到项目、group 或系统层。
 
 这一页讲：怎么录一条凭证、三种录入方式（含界面上直接登录）、以及凭证是怎么被任务选中的。
 
 ## 第一步：录入凭证
 
-进入 **个人设置 → 我的凭证 → 新建凭证**，先选凭证来源。Codex、Claude Code、opencode、Cursor、GitHub Copilot 和自定义 Provider 是同一层级；选择原生 Runner 后再选择凭证类型：
+进入 **个人设置 → 我的凭证 → 新建凭证**，先选凭证来源。Codex、Claude Code、opencode、GitHub Copilot 和自定义 Provider 是同一层级；选择原生 Runner 后再选择凭证类型：
 
 | 类型 | 适用 | 你要做的 |
 | --- | --- | --- |
-| **API Key** | Codex、Claude、Cursor | 粘贴 key。不能含空格、引号、换行 |
-| **登录产物 JSON** | 已经在本机登录过 CLI 的人 | 粘贴 Codex、Claude 或 opencode 的凭证文件；Cursor 不支持粘贴登录产物 |
-| **交互式登录** | Codex、opencode、Cursor | 只填名称，点「保存并登录」后在浏览器里完成登录（见下） |
+| **API Key** | Codex、Claude | 粘贴 key。不能含空格、引号、换行 |
+| **登录产物 JSON** | 已经在本机登录过 CLI 的人 | 粘贴 Codex、Claude 或 opencode 的凭证文件 |
+| **交互式登录** | Codex、opencode | 只填名称，点「保存并登录」后在浏览器里完成登录（见下） |
 | **GitHub Copilot** | 用 Copilot 订阅驱动 Codex / Claude | 在同一个「新建凭证」弹窗选择 Copilot，按提示到 GitHub 输入设备码 |
 | **自定义 Provider** | 接入兼容模型网关 | 选择 OpenAI Responses、OpenAI Chat Completions 或 Anthropic Messages，填写含版本路径（通常为 `/v1`）的端点和 API Key；可先点「测试并获取模型」 |
 
@@ -21,7 +21,7 @@
 不想在本机装 CLI、也不想复制 JSON，可以直接在控制台登录：
 
 1. 新建凭证时选 **交互式登录**，点「保存并登录」。这条凭证先以空目录创建，然后立刻进入登录。
-2. 之后想续期，在凭证行点「交互登录」。两种入口都一样：控制台会起一个**只挂这条凭证目录**的临时容器，在里面运行该 agent 自己的登录命令（Codex 是 `codex login --device-auth`，opencode 是 `opencode auth login`，Cursor 是 `agent login`），并把终端输出显示在弹窗里。
+2. 之后想续期，在凭证行点「交互登录」。两种入口都一样：控制台会起一个**只挂这条凭证目录**的临时容器，在里面运行该 agent 自己的登录命令（Codex 是 `codex login --device-auth`，opencode 是 `opencode auth login`），并把终端输出显示在弹窗里。
 3. 按终端提示完成登录——通常是打开一个链接、输入设备码。可以在手机上完成；会话最长 10 分钟，浏览器标签关掉 30 秒内还能重新连上。
 4. 登录成功后点「完成并关闭」。控制台会**自动验证**这条凭证是否可用，结果显示在凭证行上（「已验证可用」/「上次验证未通过」）。
 
@@ -103,7 +103,7 @@ Anthropic Messages 的端点仍填写完整版本路径，例如 `https://gatewa
 
 ## 第二步：绑定到目标
 
-录入之后凭证还不会被任何任务使用。到 **项目设置**，在「作用域」选一个项目或 group，然后在 **Runner 凭证路由** 中分别为 Codex、Claude Code、opencode、Cursor 选择凭证。系统管理员也可以在「系统管理」配置同样的四个部署级兜底条目。
+录入之后凭证还不会被任何任务使用。到 **项目设置**，在「作用域」选一个项目或 group，然后在 **Runner 凭证路由** 中分别为 Codex、Claude Code、opencode 选择凭证。系统管理员也可以在「系统管理」配置同样的三个部署级兜底条目。
 
 - 下拉框会列出当前已绑定的凭证，以及你自己的可绑定凭证；选择后立即成为该 Runner 在这一层的第一顺位。
 - 需要在目标项目或 group 拥有 **Developer 及以上**权限；只能新增自己的凭证，并默认只能解绑自己创建的绑定。该项目或 group 的 Maintainer / Owner 还可以解绑别人的绑定。

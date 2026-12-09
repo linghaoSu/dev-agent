@@ -344,7 +344,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           if (process.exitCode !== 0) throw new Error("AX could not confirm the Claude Code executable");
         }
         const env = { ...launch.env };
-        for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[key];
+        for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[key];
         const gitKey = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
         if (paired) delete env.GITLAB_TOKEN;
         else if (gitKey) {

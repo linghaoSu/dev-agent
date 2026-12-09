@@ -57,7 +57,7 @@ AX 项目的 MR 交互会话要求评论者登录控制台。详见 [AX 部署�
 
 裸 `/help` 按当前 Issue 或 MR 返回完整可用命令索引，并提示如何查看详情。`/session` 的详情会同时显示当前部署限制。所有帮助只回写一条 note。
 
-### `--agent codex|claude|opencode|cursor`
+### `--agent codex|claude|opencode`
 
 指定本次任务用哪个 agent。可用于 `/review`、`/fix`、`/batch`、`/ci-rebase`、`/ask`、`/session open`。
 

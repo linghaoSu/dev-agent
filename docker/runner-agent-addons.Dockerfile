@@ -26,24 +26,3 @@ RUN --network=none set -eu; \
   claude --version
 
 LABEL io.dev-agent.claude-cli.version="2.1.336"
-
-FROM claude AS full
-RUN set -eu; \
-  tmp="$(mktemp -d)"; \
-  trap 'rm -rf "$tmp"' EXIT; \
-  curl --fail --location --silent --show-error --retry 2 --max-time 600 \
-    https://downloads.cursor.com/lab/2026.09.18-9a7762b/linux/x64/agent-cli-package.tar.gz \
-    -o "$tmp/cursor.tar.gz"; \
-  printf '%s  %s\n' b1308f5a2fc05458b9d8966752986bb23a971bbcc67c842c1df94c4b8132bad9 "$tmp/cursor.tar.gz" | sha256sum -c -; \
-  if tar -tzf "$tmp/cursor.tar.gz" | grep -qE '^/|(^|/)\.\.(/|$)'; then \
-    echo 'Cursor archive contains unsafe paths' >&2; exit 1; \
-  fi; \
-  mkdir /opt/cursor-agent; \
-  tar -xzf "$tmp/cursor.tar.gz" --strip-components=1 -C /opt/cursor-agent; \
-  ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/agent; \
-  ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent; \
-  mkdir -m 0700 "$tmp/home"; \
-  export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" XDG_CACHE_HOME="$tmp/home/cache" XDG_DATA_HOME="$tmp/home/data"; \
-  agent --version
-
-LABEL io.dev-agent.cursor-cli.version="2026.09.18-9a7762b"

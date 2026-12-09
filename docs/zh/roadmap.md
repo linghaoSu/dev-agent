@@ -6,7 +6,7 @@
 
 - Docker Compose 部署包含 PostgreSQL、Redis、浏览器控制台，并由服务端按任务启动容器。
 - 支持 GitLab 项目接入、MR 审查及审查视图，并为支持的任务提供计划审批。CLI 可以经 GitLab 授权跟踪任务输出。
-- 标准 Runner 提供 Codex 和 OpenCode。AX 镜像、Plannotator、Claude Code 和 Cursor 各有独立部署要求。
+- 标准 Runner 提供 Codex 和 OpenCode。AX 镜像、Plannotator、Claude Code 各有独立部署要求。
 
 ## 阶段跟踪 Issue
 

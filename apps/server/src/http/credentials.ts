@@ -763,7 +763,7 @@ function parseCreateBody(body: Record<string, unknown>): CreateCredentialBody {
   }
   const agent = body.agent;
   if (typeof agent !== "string" || !AUTH_CONFIGURABLE_AGENTS.includes(agent as AuthConfigurableAgent)) {
-    throw new CredentialRouteError(400, "agent 必须是 codex、claude、opencode 或 cursor", "invalid_agent");
+    throw new CredentialRouteError(400, "agent 必须是 codex、claude 或 opencode", "invalid_agent");
   }
   const source = body.source === "interactive" ? "interactive" : "pasted";
   if (source === "interactive" && method !== "oauth") {

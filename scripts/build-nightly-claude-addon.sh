@@ -4,19 +4,14 @@ set -euo pipefail
 umask 077
 
 usage() {
-  printf 'Usage: %s RELEASE_TAG docker|ax DESTINATION_REPOSITORY RECEIPT_FILE\n       %s --verify-only RELEASE_TAG docker|ax [cursor]\n' "$0" "$0" >&2
+  printf 'Usage: %s RELEASE_TAG docker|ax DESTINATION_REPOSITORY RECEIPT_FILE\n       %s --verify-only RELEASE_TAG docker|ax\n' "$0" "$0" >&2
   exit 2
 }
 verify_only=false
-target=claude
 if [[ "${1:-}" == --verify-only ]]; then
   verify_only=true
   shift
-  if [[ $# == 3 && $3 == cursor ]]; then
-    target=full
-  elif [[ $# != 2 ]]; then
-    usage
-  fi
+  [[ $# == 2 ]] || usage
 else
   [[ $# == 4 ]] || usage
 fi
@@ -79,7 +74,7 @@ verify_cli_version() {
   [[ "$reported" == "$version" || "$reported" == "$version "* ]]
 }
 
-build_args=(--platform linux/amd64 --target "$target"
+build_args=(--platform linux/amd64 --target claude
   --build-arg "PUBLIC_RUNNER_IMAGE=$base"
   --label "io.dev-agent.claude-addon.recipe-revision=$recipe"
   --label "org.opencontainers.image.base.name=${base%@*}"
@@ -88,30 +83,11 @@ build_args=(--platform linux/amd64 --target "$target"
 )
 
 if [[ "$verify_only" == true ]]; then
-  local_image="dev-agent-$target-addon-smoke:$tag-$backend"
+  local_image="dev-agent-claude-addon-smoke:$tag-$backend"
   docker buildx build "${build_args[@]}" --load --tag "$local_image" .
   version="$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.claude-cli.version" }}' "$local_image")"
   verify_cli_version "$local_image" "$version"
   printf 'Claude add-on smoke passed: backend=%s base=%s version=%s\n' "$backend" "$base" "$version"
-  if [[ "$target" == full ]]; then
-    cursor_version="$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.cursor-cli.version" }}' "$local_image")"
-    entrypoint=()
-    if [[ "$backend" == ax ]]; then entrypoint=(--entrypoint /usr/local/bin/ci-agent-runner-entrypoint); fi
-    docker run --rm --network none "${entrypoint[@]}" \
-      --env CI_AGENT_RUNNER_AGENT=cursor --env "CI_AGENT_CURSOR_SMOKE_VERSION=$cursor_version" \
-      "$local_image" sh -ec '
-        test -n "$CI_AGENT_CURSOR_SMOKE_VERSION"
-        test "$(readlink -f "$(command -v agent)")" = "$(readlink -f "$(command -v cursor-agent)")"
-        test "$(agent --disable-auto-update --version)" = "$CI_AGENT_CURSOR_SMOKE_VERSION"
-        help="$(agent --disable-auto-update --help)"
-        for option in --workspace --print --force --trust --sandbox --output-format stream-json; do
-          printf "%s\n" "$help" | grep -Fq -- "$option"
-        done
-        git --version
-        rg --version
-      '
-    printf 'Cursor add-on smoke passed: backend=%s base=%s version=%s\n' "$backend" "$base" "$cursor_version"
-  fi
   exit 0
 fi
 

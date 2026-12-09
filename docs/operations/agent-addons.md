@@ -1,7 +1,7 @@
 # Operator-built agent images
 
 The public runner includes Codex and OpenCode. The public AX runner inherits the
-same agent set. Deployments that select Claude Code or Cursor must supply a
+same agent set. Deployments that select Claude Code must supply a
 compatible operator-managed image before switching their runner configuration.
 
 When the selected executable is missing, ordinary Docker and AX tasks record the cause in the task's run log. Use a Runner image containing the selected CLI before retrying.
@@ -14,12 +14,10 @@ intended users. Keep user credentials out of the image and give authorized users
 the vendor's own authentication flow. The recipe retains the original binaries.
 
 - [Claude Code license and conditions for preinstallation](https://code.claude.com/docs/en/legal-and-compliance)
-- [Cursor software terms](https://cursor.com/terms-of-service)
 
 For Linux amd64, use `docker/runner-agent-addons.Dockerfile` with a full digest
-reference. It installs Claude Code 2.1.336 from the official npm lock, uses the
-official Cursor Linux archive for the pinned release, checks its SHA-256, and
-runs both version probes with a temporary home. It inherits the base entrypoint,
+reference. It installs Claude Code 2.1.336 from the official npm lock and checks
+the CLI version with a temporary home. It inherits the base entrypoint,
 PTY helpers, configured account directories, and build caches.
 
 ```bash
@@ -32,11 +30,11 @@ docker buildx build --platform linux/amd64 \
 
 Use the digest from the finished, verified push to configure your deployment.
 The base for a Docker deployment is the `runner` digest in the release manifest.
-Point `CLAUDE_RUNNER_IMAGE` and `CURSOR_RUNNER_IMAGE` to the compatible derived
+Point `CLAUDE_RUNNER_IMAGE` to the compatible derived
 digest, or keep an operator-built image as the default if selected agents rely on
 that default. The AX base is the independently verified `ax-runner` digest. Set
-`AX_RUNNER_IMAGE` to its AX-specific derivative if that cluster needs the
-additional agents.
+`AX_RUNNER_IMAGE` to its AX-specific derivative if that cluster needs
+Claude Code.
 
 Before switching, verify the selected agent starts through its normal entrypoint,
 its authorization and PTY work, and its existing home and caches remain
@@ -56,56 +54,6 @@ The manual **Nightly add-on provenance** workflow can build both Claude variants
 in disposable GitHub Actions runners and check the CLI version with networking
 disabled. It uses the selected published Nightly, with no package upload or
 deployment receipt.
-
-When authorized to run the original Cursor CLI, select `verify-cursor` to build
-the full add-on on the same bases. The offline check verifies the pinned Cursor
-version, the CLI options used for reviews, and the inherited Git and ripgrep
-executables.
-
-### Verify an authenticated Cursor review
-
-On an authorized disposable GitHub runner, use the Docker full add-on built from
-the verified Runner digest. Select a model available to an existing approved
-Cursor API key and supply the path to that key from the runner's private secret
-store. Use the isolated PostgreSQL and Redis setup from the Docker incremental
-review job, with dependencies installed, Prisma generated and migrations applied.
-Pull or build the add-on before running this command. Keep the key file outside
-the checkout and the published artifacts.
-
-```bash
-INCREMENTAL_FIXTURE_IMAGE="$(docker image inspect --format '{{.Id}}' "$CURSOR_REVIEW_IMAGE")" \
-  pnpm exec tsx fixtures/incremental-review-parity/docker.mts cursor \
-    "$CURSOR_REVIEW_MODEL" "$CURSOR_REVIEW_KEY_FILE"
-```
-
-The command makes a real model request using a synthetic repository. The normal
-signed `/review` webhook sends the report to an isolated GitLab fixture.
-Success verifies the pinned CLI, a model tool that reads a value from the exact
-checkout, one structured inline finding delivered by Reporter at the fixed head,
-and removal of the original container on MR close. The isolated runner removes
-its temporary workspace and credential copy on exit.
-
-For AX, reuse the disposable Kind setup in the AX lifecycle job, including the
-loopback Guest Router and PostgreSQL, and the normal Kind teardown. Supply
-`AX_ROLLOUT_NATIVE_BASE` as the digest of an authorized full add-on built from
-the published AX Runner base and available in the job's registry. Use an
-existing approved SOCKS relay at the Kind gateway already admitted by the
-fixture. Use a relay restricted to the Cursor vendor endpoints for the
-approved account, with vendor TLS preserved through CONNECT. Keep the relay
-URL in a private file outside the checkout.
-
-```bash
-FIXTURE_AX_INCREMENTAL_REVIEW=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
-  env -u AX_HTTP_PROXY AX_SOCKS_PROXY_FILE="$CURSOR_REVIEW_PROXY_FILE" \
-  pnpm exec tsx fixtures/incremental-review-parity/ax.mts cursor \
-    "$CURSOR_REVIEW_MODEL" "$CURSOR_REVIEW_KEY_FILE"
-```
-
-The AX command uses the same synthetic repository and report assertions. It
-also checks the original sealed Guest preparation, the selected Actor image,
-credential reservation release, and retirement of the Actor and Task. The
-command is available for a disposable runner that already has the approved
-relay and binding. The default hosted matrix keeps its synthetic upstreams.
 
 In Dev Agent, maintainers can manually run **Operator Claude add-on** from
 `main` with the full release tag. It publishes both variants to the separate
