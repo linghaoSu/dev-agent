@@ -68,6 +68,14 @@ export function createChatGptOAuthAccess(store: GrantStore, fetcher: typeof fetc
       body: new URLSearchParams({ grant_type: "refresh_token", client_id: grant.clientId,
         refresh_token: grant.refreshToken, resource: "https://api.openai.com/v1" }),
     }).catch(() => undefined);
+    if (response?.status === 429) {
+      const delay = Number(response.headers.get("retry-after"));
+      const retrySeconds = Number.isFinite(delay) && delay > 0 ? delay : 60;
+      await store.updateCredential(credential.id, { fingerprint: randomUUID(),
+        encryptedMaterial: encodeChatGptOAuthGrant({ ...grant, earliestRefreshAt: Date.now() / 1000 + retrySeconds }, encryptionKey),
+      }, claimed);
+      return;
+    }
     // A lost response may already have rotated the token. Preserve the claim
     // so an old generation is never submitted a second time.
     if (!response?.ok) return;

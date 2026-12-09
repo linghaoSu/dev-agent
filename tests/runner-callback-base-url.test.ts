@@ -190,9 +190,9 @@ describe("2.9 callback base through the production wiring", () => {
     const file = await parse("session.ts");
     const [base] = find(file, property("proxyBaseUrl"));
     expectOAuthCallbackBase(base, "task");
-    // Both launch routes (an allowed credential, or none) hand providerInput the Session's task.
+    // The shared launch input receives the Session's task before credential routing.
     const calls = find(file, (node): node is ts.CallExpression => ts.isCallExpression(node) && node.expression.getText() === "this.providerInput");
-    expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["task", "task"]);
+    expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["task"]);
   });
 
   it("a Docker write task under the rollout gets its git askpass URL from the deployment's address, at the use point", async () => {
