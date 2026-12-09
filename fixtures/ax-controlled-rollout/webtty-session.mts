@@ -42,6 +42,7 @@ type WireFrame = { type: string; data?: string; resize?: boolean; cols?: number;
   turnId?: string | null; selectCompletedTurn?: boolean };
 const protocol = "ci-agent-terminal.v2";
 const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
+const slowCodeGraphProbe = "/workspace/.ci-agent-runtime/fixture-codegraph-delay";
 const trustPrompt = "Trust this folder?";
 const trustOption = "Trust and continue";
 const composer = "Ask Codex to do anything";
@@ -431,6 +432,7 @@ export async function verifyHostedWebtty(input: {
     return writeFile(...args);
   };
   const startProcess = backend.worker.guest.startProcess.bind(backend.worker.guest);
+  let slowCodeGraphOpening: string | undefined;
   backend.worker.guest.startProcess = async (...args: Parameters<typeof startProcess>) => {
     const session = opened;
     if (session && ownedWorkspaceGit.has(session.id) && args[0].name === axSessionSandboxName(session.id, session.gitlabUserId) &&
@@ -448,6 +450,7 @@ export async function verifyHostedWebtty(input: {
       assert.equal(denied.process.processId, probe.processId);
       assert.equal(denied.process.exitCode, 0, "Initial checkout relay accepted a write or unrelated repository");
       verifiedPreparationFences.add(session.id);
+      if (session.id === slowCodeGraphOpening) await writeFile(args[0], slowCodeGraphProbe, "armed", args[2]);
     }
     const started = await startProcess(...args);
     if (session && args[0].name === axSessionSandboxName(session.id, session.gitlabUserId) &&
@@ -713,8 +716,27 @@ export async function verifyHostedWebtty(input: {
       return result;
     }
 
+    slowCodeGraphOpening = row.id;
     const first = attach(owner);
-    const before = await resize(first, 112, 37);
+    const workspaceActor = { atespace: config.ax!.atespace, name: axSessionSandboxName(row.id, row.gitlabUserId!) };
+    const readProbe = async (file: string, expected: string) => {
+      try {
+        let result = "";
+        for await (const chunk of backend.worker.guest.readFile(workspaceActor, `${slowCodeGraphProbe}.${file}`, AbortSignal.timeout(3_000))) {
+          result += chunk.toString("utf8");
+        }
+        return result.trim() === expected || undefined;
+      } catch (error) {
+        if (isAxReadFileNotFoundError(error)) return;
+        throw error;
+      }
+    };
+    const graphStarted = until("the prepared Workspace reached slow CodeGraph init", () =>
+      verifiedPreparationFences.has(row.id) ? readProbe("started", "started") : undefined, 60_000)
+      .then(() => console.log("WebTTY fixture: cold CodeGraph init entered its 35-second delay"));
+    const [before] = await Promise.all([resize(first, 112, 37), graphStarted]);
+    assert(await readProbe("indexed", "indexed"), "Ordinary paired WebTTY skipped the delayed workspace index");
+    console.log("WebTTY fixture: paired terminal became ready after real slow CodeGraph initialization");
     const initialGit = await gitEvidence();
     assert(ownedWorkspaceGit.has(row.id) && verifiedPreparationFences.has(row.id) && initialGit.reads > 1 && initialGit.writes === 0,
       "Original workspace preparation did not use the read-only owned Guest relay");
