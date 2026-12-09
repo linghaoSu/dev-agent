@@ -37,6 +37,7 @@ import { AxRoundOutput } from "./round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "../../../proxy-task-token.ts";
 import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
+import { controlledAxExecutionKey } from "../../native-credential-key.ts";
 import { hasAxOrdinaryWriterStopIntent } from "../task/ax-ordinary-stop-evidence.ts";
 import { settleAxOrdinaryWriterStop } from "../task/ax-ordinary-writer-stop.ts";
 import { TaskExecutionPendingError } from "../../task-execution-pending.ts";
@@ -723,8 +724,11 @@ export async function cleanupTaskAxNativeAgent(input: {
     // No recorded route: the same refusal as before (it is neither native nor a provider route).
     if (!resolved) throw new Error("AX terminal cleanup differs from the native provider");
     const provider = isAxProviderRoute(resolved);
-    // A provider execution holds at most the MR writer; a native binding beside it is not one this cleanup can settle.
-    if (provider && nativeRows.length) throw new Error("AX terminal cleanup found a native credential binding for a provider execution");
+    const scopedControlledOwner = controlled && resolved.gateway === "codex-native-oauth" && resolved.credentialId &&
+      nativeRows[0]?.key === controlledAxExecutionKey(task.id, resolved.credentialId, resolved.gateway);
+    // A scoped controlled execution can hold its own stop ledger. Ordinary
+    // provider executions can only hold their workspace writer.
+    if (provider && nativeRows.length && !scopedControlledOwner) throw new Error("AX terminal cleanup found a native credential binding for a provider execution");
     if (!provider && (resolved.actual !== "default" || !["oauth", "apiKey"].includes(resolved.nativeMethod ?? ""))) throw new Error("AX terminal cleanup differs from the native provider");
     const { client } = input;
     const ref = execution.task;
@@ -746,20 +750,20 @@ export async function cleanupTaskAxNativeAgent(input: {
         throw new Error("AX Control observed a crashed Actor. The workspace writer requires a matching execution exit receipt");
       }
     }
-    const injection = nativeRows.length ? await resolveCredentialInjection({ config: input.config, agent: task.agent,
+    const nativeCredentialHeld = nativeRows.length > 0 && !scopedControlledOwner;
+    const injection = nativeCredentialHeld ? await resolveCredentialInjection({ config: input.config, agent: task.agent,
       credentialId: resolved.credentialId, getCredential: (id) => input.store.getCredential(id) }) : undefined;
     // D-72 MR-6: a credential that can no longer take the sandbox's refreshed token back (its row deleted here; disabled,
     // moved or its files changed by another writer, found at the writeback) does not keep the reservation forever: the
     // execution is still stopped, the refreshed token is discarded and the reservation released.
-    let refused: AxCredentialWritebackRefusal | undefined = nativeRows.length && !injection && resolved.credentialId ? "deleted" : undefined;
-    if (nativeRows.length) {
+    let refused: AxCredentialWritebackRefusal | undefined = nativeCredentialHeld && !injection && resolved.credentialId ? "deleted" : undefined;
+    if (nativeCredentialHeld) {
       if (!refused) assertInjectionUnderEnforce(injection, "default");
       if (row.key !== axNativeCredentialKey(task.agent, injection?.credentialId ?? resolved.credentialId)) throw new Error("AX terminal cleanup differs from the credential key");
     }
     let cleanupRedactor = input.redactor;
     const readRedactor = async () => {
-      // A provider sandbox has no native credential files to read tokens from.
-      if (provider) return cleanupRedactor;
+      if (provider && !scopedControlledOwner) return cleanupRedactor;
       const source = !nativeRows.length && writerRow ? readAxMrAgentResult(writerRow.executionJson)?.execution ?? execution : execution;
       cleanupRedactor = composeRedactors(input.redactor, createTaskRedactor({ secrets: await readAxExecutionCredentialTokens(input.guest, source, task.agent, controlled) }));
       return cleanupRedactor;
@@ -779,7 +783,7 @@ export async function cleanupTaskAxNativeAgent(input: {
     const swept = await input.store.redactStoredTaskText(task.id, { text: cleanupRedactor, snapshot: cleanupRedactor });
     if (swept.logScanTruncated) throw new Error("AX cleanup log redaction did not complete");
     signal.throwIfAborted();
-    if (nativeRows.length && !refused) {
+    if (nativeCredentialHeld && !refused) {
       try {
         // A completed sync ACK does not replace the unchanged baseline proof on
         // a later terminal retry. Verify it outside the idempotent writer callback.
@@ -796,7 +800,7 @@ export async function cleanupTaskAxNativeAgent(input: {
       }
     }
     // Nothing is written back: this only records that the reservation's writeback is settled, so it can be released.
-    if (refused) await writeAxReservedCredential(input.db, reservation, async () => {});
+    if (refused || scopedControlledOwner) await writeAxReservedCredential(input.db, reservation, async () => {});
     signal.throwIfAborted();
     if (nativeRows.length) await releaseAxCredentialReservation(input.db, reservation);
     if (writerRow) await releaseAxWorkspaceWriter(input.db, owned(writerRow));

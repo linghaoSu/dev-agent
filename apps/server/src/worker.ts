@@ -1624,7 +1624,8 @@ export class Worker {
               nativeMethod,
               // A controlled Codex launch on the default provider records the
               // model it is pinned to (runnerControlledBackend is AX-only).
-              model: providerLaunch.model ?? (this.config.taskControl && executionTask.agent === "codex" && providerLaunch.resolved.provider === "default"
+              model: providerLaunch.model ?? (this.config.taskControl && executionTask.agent === "codex"
+                && (providerLaunch.resolved.provider === "default" || providerLaunch.resolved.gateway === "codex-native-oauth")
                 && (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend ? this.config.taskControl.codexModel : undefined),
               credential,
               preference: preferenceRecordFromLaunch(providerLaunch),
@@ -2075,12 +2076,13 @@ export class Worker {
             this.enterAxExecution(runnerAbortController);
             const existingControl = (executionTask.runnerExecution as (NonNullable<Task["runnerExecution"]> & {
               controlledRuntime?: import("./task-control-types.ts").ControlledRuntimeRecord }) | undefined)?.controlledRuntime;
-            // Controlled launch: a saved controlled runtime, or a fresh Codex task
-            // whose controlled sandbox prepareAxTask created, on the default
-            // provider with a native OAuth / API-key credential.
+            const resolved = providerResolvedFromTask(executionTask);
+            const controlledOAuth = resolved?.gateway === "codex-native-oauth";
+            // Keep the controlled sandbox selected by prepareAxTask when its
+            // OAuth credential is delivered through the task gateway.
             const controlledLaunch = existingControl || (this.config.taskControl && executionTask.agent === "codex"
               && (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend
-              && providerResolvedFromTask(executionTask)?.actual === "default" && injection && ["oauth", "apikey"].includes(injection.method));
+              && (resolved?.actual === "default" || controlledOAuth) && injection && ["oauth", "apikey"].includes(injection.method));
             if (controlledLaunch) {
               const { AxAgentExecutionPendingError } = await import("./runtime/ax/execution/ax-task-agent.ts");
               // A controlled launch is one frozen execution; a handler's extra rounds never run through it.
@@ -2090,7 +2092,8 @@ export class Worker {
               const savedLaunch = existingControl?.plan.launch ?? ((executionTask.payload as { runnerControlledStop?: unknown } | undefined)?.runnerControlledStop
                 ? (await ax.controlled.store.get(executionTask.id))?.launch : undefined);
               const modelBinding = resolveControlledCodexBinding({
-                savedLaunch, selectedModel: providerResolvedFromTask(executionTask)?.model, configuredModel: this.config.taskControl?.codexModel,
+                savedLaunch, selectedModel: resolved?.model, configuredModel: this.config.taskControl?.codexModel,
+                oauthGateway: controlledOAuth,
               });
               if (!modelBinding) throw new AxAgentExecutionPendingError(new Error("Controlled native model binding is missing"));
               const { taskControlHash, assertTaskControlTaskSnapshot } = await import("./task-control.ts");
@@ -7394,8 +7397,12 @@ export class Worker {
    * userMessage（会经终态备注外泄给项目 REPORTER+）。
    */
   private usesCodexNativeOAuthGateway(task: Task): boolean {
-    return isOrdinaryCodexGatewayTask(task) &&
-      (providerResolvedFromTask(task)?.gateway === "codex-native-oauth" ||
+    const recorded = providerResolvedFromTask(task);
+    const controlled = task.agent === "codex" &&
+      (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined;
+    if (controlled && recorded) return recorded.gateway === "codex-native-oauth";
+    return (controlled || isOrdinaryCodexGatewayTask(task)) &&
+      (recorded?.gateway === "codex-native-oauth" ||
         Boolean(this.preparation.credentialDeliveries?.forMethod("codex-native-oauth")));
   }
 

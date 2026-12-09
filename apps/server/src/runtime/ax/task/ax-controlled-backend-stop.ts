@@ -7,7 +7,7 @@ import type { AppConfig } from "../../../config.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { credentialFingerprintForFiles } from "../../../credential-storage.ts";
 import { readAxPrivateSourceFile } from "../credentials/ax-credential-files.ts";
-import { nativeCredentialKey as axNativeCredentialKey } from "../../native-credential-key.ts";
+import { controlledAxExecutionKey } from "../../native-credential-key.ts";
 import { axMergeRequestWriterKey } from "../workspace/writer-keys.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "../../../credential-system-fallback.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
@@ -31,10 +31,11 @@ export interface AxControlledBackendStopAdapter {
   terminate(ref: AxTaskRef, identity: AxBackendStopIdentity): Promise<AxBackendStopReceipt>;
   readReceipt(ref: AxTaskRef, identity: AxBackendStopIdentity): Promise<AxBackendStopReceipt | undefined>;
 }
-interface CredentialIdentity {
+interface NativeCredentialIdentity {
   id: string; ownerGitlabUserId: number; agent: "codex"; method: "oauth" | "apikey";
   storageDir: string | null; fingerprint: string | null; sourceFingerprint: string;
 }
+type CredentialIdentity = NativeCredentialIdentity | { id: string; gateway: "codex-native-oauth" };
 interface ReservationIdentity { key: string; token: string; taskId: string; attemptId: string; executionHash: string }
 export interface AxControlledBackendStop {
   version: 1; taskId: string; reason: "backend_stopped_before_initial_dispatch";
@@ -43,7 +44,7 @@ export interface AxControlledBackendStop {
   checkpoint: RunnerExecutionCheckpoint; checkpointHash: string;
   record: ControlledRuntimeRecord; bindingHash: string; controlStateHash: string; controlRevision: number;
   backendReceiptHash: string; credential: CredentialIdentity; reservations: ReservationIdentity[];
-  receipt?: AxBackendStopReceipt; authRefresh?: "discarded_without_writeback"; hash: string;
+  receipt?: AxBackendStopReceipt; authRefresh?: "discarded_without_writeback" | "server_owned"; hash: string;
 }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
@@ -99,7 +100,9 @@ export function assertAxCancelledPristineBootstrap(task: Task, row: TaskControll
     || !equal(record.plan.launch, state.launch) || !equal(state, createTaskControl(state.launch, state.taskBindingHash))) fail();
   assertTaskControlTaskSnapshot(task, state, record.plan.execution);
   const provider = providerResolvedFromTask(task);
-  if (provider?.actual !== "default" || !["oauth", "apiKey"].includes(provider.nativeMethod ?? "") || provider.credentialId !== state.launch.credentialId) fail();
+  if (!provider || provider.credentialId !== state.launch.credentialId ||
+    (provider.gateway === "codex-native-oauth" ? provider.actual !== "custom"
+      : provider.actual !== "default" || !["oauth", "apiKey"].includes(provider.nativeMethod ?? ""))) fail();
   return { record, state, creation: creation(task, record) };
 }
 
@@ -127,19 +130,23 @@ export function assertAxControlledBackendStop(task: Task, row: TaskControlledRet
     || marker.identity.actorTemplateUid !== facts.creation.actorTemplateUid) fail();
   assertIdentity(marker.identity);
   const credential = marker.credential;
-  if (!object(credential) || !equal(Object.keys(credential).sort(), ["id", "ownerGitlabUserId", "agent", "method", "storageDir", "fingerprint", "sourceFingerprint"].sort())
-    || credential.id !== facts.state.launch.credentialId || credential.agent !== "codex" || !["oauth", "apikey"].includes(credential.method)
-    || !Number.isSafeInteger(credential.ownerGitlabUserId) || credential.ownerGitlabUserId <= 0 || !digest(credential.sourceFingerprint)
-    || !(credential.fingerprint === null || digest(credential.fingerprint)) || !(credential.storageDir === null || typeof credential.storageDir === "string")) fail();
   const provider = providerResolvedFromTask(task)!;
-  if (credential.method !== (provider.nativeMethod === "apiKey" ? "apikey" : provider.nativeMethod)) fail();
-  const keys = [axNativeCredentialKey("codex", credential.id), axMergeRequestWriterKey(task.project.id, task.mergeRequest!.iid)].sort();
+  if (!object(credential) || credential.id !== facts.state.launch.credentialId) fail();
+  if (provider.gateway === "codex-native-oauth") {
+    if (!equal(credential, { id: credential.id, gateway: provider.gateway })) fail();
+  } else {
+    if ("gateway" in credential || !equal(Object.keys(credential).sort(), ["id", "ownerGitlabUserId", "agent", "method", "storageDir", "fingerprint", "sourceFingerprint"].sort())
+      || credential.agent !== "codex" || credential.method !== (provider.nativeMethod === "apiKey" ? "apikey" : provider.nativeMethod)
+      || !Number.isSafeInteger(credential.ownerGitlabUserId) || credential.ownerGitlabUserId <= 0 || !digest(credential.sourceFingerprint)
+      || !(credential.fingerprint === null || digest(credential.fingerprint)) || !(credential.storageDir === null || typeof credential.storageDir === "string")) fail();
+  }
+  const keys = [controlledAxExecutionKey(task.id, credential.id, provider.gateway), axMergeRequestWriterKey(task.project.id, task.mergeRequest!.iid)].sort();
   if (!Array.isArray(marker.reservations) || marker.reservations.length !== 2 || !equal(marker.reservations.map(value => value.key).sort(), keys)
     || marker.reservations.some(value => !object(value) || !equal(Object.keys(value).sort(), ["key", "token", "taskId", "attemptId", "executionHash"].sort())
       || !uuid(value.token) || value.taskId !== task.id || value.attemptId !== marker.checkpoint.execution.executionId
       || value.executionHash !== taskControlHash(marker.checkpoint.execution))) fail();
   if (marker.state === "ACKNOWLEDGED") {
-    if (marker.authRefresh !== "discarded_without_writeback" || !marker.receipt) fail();
+    if (marker.authRefresh !== ("gateway" in credential ? "server_owned" : "discarded_without_writeback") || !marker.receipt) fail();
     assertReceipt(marker.receipt, marker.identity);
   } else if (acknowledged || marker.receipt !== undefined || marker.authRefresh !== undefined) fail();
   return marker;
@@ -219,12 +226,15 @@ export async function stopAxCancelledPristineBootstrap(input: StopInput): Promis
   await input.db.$transaction(async tx => {
     const snapshot = await unchanged(tx, input, dispatch.marker);
     const { hash: _hash, ...body } = dispatch.marker;
-    const acknowledged = seal({ ...body, state: "ACKNOWLEDGED", receipt, authRefresh: "discarded_without_writeback" });
+    const authRefresh = "gateway" in body.credential ? "server_owned" : "discarded_without_writeback";
+    const acknowledged = seal({ ...body, state: "ACKNOWLEDGED", receipt, authRefresh });
     assertAxControlledBackendStop({ ...snapshot.task, payload: { ...snapshot.task.payload as object, [AX_CONTROLLED_BACKEND_STOP_FIELD]: acknowledged } }, snapshot.control);
-    const changed = await tx.agentCredential.updateMany({ where: { id: body.credential.id, ownerGitlabUserId: body.credential.ownerGitlabUserId,
-      agent: body.credential.agent, method: body.credential.method, storageDir: body.credential.storageDir, fingerprint: body.credential.fingerprint, disabledReason: null },
-      data: { disabledReason: AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC, verifiedOk: null, verifiedAt: null, verificationCode: null } });
-    if (changed.count !== 1) fail();
+    if (!("gateway" in body.credential)) {
+      const changed = await tx.agentCredential.updateMany({ where: { id: body.credential.id, ownerGitlabUserId: body.credential.ownerGitlabUserId,
+        agent: body.credential.agent, method: body.credential.method, storageDir: body.credential.storageDir, fingerprint: body.credential.fingerprint, disabledReason: null },
+        data: { disabledReason: AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC, verifiedOk: null, verifiedAt: null, verificationCode: null } });
+      if (changed.count !== 1) fail();
+    }
     for (const row of body.reservations) {
       const deleted = await tx.axCredentialReservation.deleteMany({ where: { key: row.key, backend: "ax", token: row.token, taskId: input.taskId,
         attemptId: row.attemptId, syncOperationToken: null, syncComplete: false } });
@@ -264,6 +274,7 @@ async function credentialSnapshot(tx: Prisma.TransactionClient, task: Task, conf
   const provider = providerResolvedFromTask(task)!;
   const id = provider.credentialId;
   if (!id) fail();
+  if (provider.gateway === "codex-native-oauth") return { id, gateway: provider.gateway };
   // Same locking order as manual native writes: Task/reservations first, then
   // the credential row. The source is read under its original reservation.
   await tx.$queryRaw(Prisma.sql`SELECT "key" FROM "AxCredentialReservation" WHERE "taskId" = ${task.id} AND backend = 'ax' ORDER BY "key" FOR UPDATE`);
@@ -280,7 +291,7 @@ async function credentialSnapshot(tx: Prisma.TransactionClient, task: Task, conf
 async function reservationSnapshot(tx: Prisma.TransactionClient, task: Task, credentialId: string): Promise<ReservationIdentity[]> {
   const rows = await tx.axCredentialReservation.findMany({ where: { taskId: task.id, backend: "ax" }, orderBy: { key: "asc" } });
   const execution = task.runnerExecution!.execution;
-  const keys = [axNativeCredentialKey("codex", credentialId), axMergeRequestWriterKey(task.project.id, task.mergeRequest!.iid)].sort();
+  const keys = [controlledAxExecutionKey(task.id, credentialId, providerResolvedFromTask(task)?.gateway), axMergeRequestWriterKey(task.project.id, task.mergeRequest!.iid)].sort();
   if (rows.length !== 2 || !equal(rows.map(row => row.key), keys) || rows.some(row => row.attemptId !== execution.executionId
     || !row.executionJson || !equal(row.executionJson, execution) || row.syncOperationToken !== null || row.syncComplete)) fail();
   return rows.map(row => ({ key: row.key, token: row.token, taskId: task.id, attemptId: row.attemptId, executionHash: taskControlHash(row.executionJson) }));
