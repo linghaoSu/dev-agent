@@ -5,11 +5,13 @@
  */
 import { createTaskRedactor } from "@ci-agent/shared";
 import type { FastifyInstance } from "fastify";
+import type { PrismaClient } from "@prisma/client";
 
 import type { ServerAppDependencies } from "../app.ts";
+import { createNativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import { patternRedactionEnabled } from "../credential-redaction.ts";
 import { CopilotAuthManager, ensureProviderProxyToken } from "../provider-auth.ts";
-import { legacyCopilotProxyToken } from "../provider-config.ts";
+import { legacyCopilotProxyToken, providerResolvedFromTask } from "../provider-config.ts";
 import { createCredentialDeliveryAudit, type CredentialDelivery } from "../credential-delivery.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
@@ -26,9 +28,10 @@ export interface ProviderAssemblyDeps {
   injectedCopilotAuth: CopilotAuthManager | undefined;
   /** 2.8 N1：模型上游出站（outbound-http.ts）；不传时用全局 fetch，与以前相同。 */
   modelUpstream?: ModelUpstream;
+  nativeCodexRefreshDb?: PrismaClient;
 }
 
-export async function createProviderAssembly({ fastify, config, store, credentialDelivery, injectedCopilotAuth, modelUpstream }: ProviderAssemblyDeps) {
+export async function createProviderAssembly({ fastify, config, store, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb }: ProviderAssemblyDeps) {
   // The legacy proxy token is persisted next to the provider credentials only
   // when the deployment still accepts it.
   if (config.providerProxyLegacyToken !== false) {
@@ -84,11 +87,20 @@ export async function createProviderAssembly({ fastify, config, store, credentia
     taskTokens: credentialDelivery,
   });
 
+  const nativeCodexAuthorization = createNativeCodexModelAuthorization({ config, store, db: nativeCodexRefreshDb,
+    fetcher: modelUpstream?.fetch ?? fetch });
   await registerCodexApiKeyGateway(fastify, {
     store,
     config,
     taskTokens: credentialDelivery,
     modelUpstream: modelUpstream ?? { fetch },
+    async getNativeCodexOAuth(credential, scope) {
+      if (scope.sessionId) return;
+      const task = await store.getTask(scope.taskId);
+      const provider = task && providerResolvedFromTask(task);
+      if (provider?.gateway !== "codex-native-oauth" || provider.credentialId !== credential.id) return;
+      return nativeCodexAuthorization(credential);
+    },
   });
 
   return { operatorLogRedactor, credentialEncryptionKey, copilotAuth };

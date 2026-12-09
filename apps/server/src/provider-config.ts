@@ -441,7 +441,7 @@ export type { ProviderDegradedReason };
  */
 export interface ResolvedLaunchProvider {
   provider: ProviderName;
-  gateway?: "codex-apikey";
+  gateway?: "codex-apikey" | "codex-native-oauth";
   requested?: Exclude<ProviderName, "custom">;
   degradedReason?: ProviderDegradedReason;
 }
@@ -1181,7 +1181,7 @@ function copilotCatalogMissModelMessage(model: string, catalogIds: string[]): st
  */
 export interface ProviderResolvedRecord {
   actual: ProviderName;
-  gateway?: "codex-apikey";
+  gateway?: "codex-apikey" | "codex-native-oauth";
   requested?: Exclude<ProviderName, "custom">;
   degradedReason?: ProviderDegradedReason;
   /**
@@ -1413,7 +1413,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
   const preferenceRecord = preferenceFromRaw(preference);
   return {
     actual,
-    ...(gateway === "codex-apikey" ? { gateway } : {}),
+    ...(gateway === "codex-apikey" || gateway === "codex-native-oauth" ? { gateway } : {}),
     ...(requested === "copilot" || requested === "default" ? { requested } : {}),
     ...(degradedReason === "copilot_not_connected" || degradedReason === "proxy_token_unavailable"
       || degradedReason === "copilot_token_invalid" || degradedReason === "copilot_unreachable"
