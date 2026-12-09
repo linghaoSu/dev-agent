@@ -77,9 +77,16 @@ try {
     for await (const chunk of guest.readFile(target, sample)) saved.push(chunk);
     assert.equal(Buffer.concat(saved).toString(), "fixture snapshot retained\n");
     console.log(`Controlled rollout preflight: same-name Actor observation, identity=${observation.actorIdentity}, assignment=${observation.assignment}, external=${observation.externalSnapshot}, local=${observation.localSnapshot}, and snapshot file restored after read`);
+    // Release the live worker through the normal AX lifecycle before retiring the fixture.
+    assert.equal((await client.suspendTask(target, options)).status?.phase, "Suspended");
+    const stopped = await substrate.getActor(target);
+    assert.equal(stopped?.metadata.uid, live.metadata.uid);
+    assert(!stopped?.status.workerAssignment?.workerPodUid, "Restored fixture Actor still owns a worker");
   } finally {
     await client.deleteTask(target);
   }
+  assert.equal(await client.getTask(target), undefined);
+  assert.equal(await substrate.getActor(target), undefined);
 
   const receiptAddress = process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS;
   assert(receiptAddress && /^127[.]0[.]0[.]1:[0-9]+$/.test(receiptAddress));
