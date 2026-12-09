@@ -3,7 +3,7 @@ import type { DisposableCredentialReservation } from "@ci-agent/runner/src/agent
 import { removeDisposableDockerCredentialContainer } from "@ci-agent/runner/src/docker-runner.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../review-question/public-task.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
-import { hasDockerMrWorkspaceWriter, lockDockerMrWorkspace } from "./mr-workspace-fence.ts";
+import { dockerSessionWorkspaceKey, hasDockerMrWorkspaceWriter, lockDockerMrWorkspace } from "./mr-workspace-fence.ts";
 import { closeAbandonedDockerSessions } from "./session-owner-lease.ts";
 
 interface DockerCredentialResource {
@@ -242,10 +242,6 @@ async function withLockedDockerCredential(db: PrismaClient, key: string, token: 
     `;
     return row ? finish(tx) : false;
   }, { timeout: 60_000 });
-}
-
-export function dockerSessionWorkspaceKey(attemptId: string): string {
-  return `docker-mr-session:${attemptId}`;
 }
 
 function dockerWriterReservationKey(claim: DockerWriterClaim | DockerProbeClaim): string {

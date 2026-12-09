@@ -1,7 +1,7 @@
 import type { PrismaTaskStoreClient } from "../../prisma-store.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../review-question/public-task.ts";
 import type { OpenMergeRequestSession } from "../../store.ts";
-import { dockerSessionWorkspaceKey } from "./credential-reservation.ts";
+import { dockerSessionWorkspaceKey } from "./mr-workspace-fence.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
 
 type Approval = {

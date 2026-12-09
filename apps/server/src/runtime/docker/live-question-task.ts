@@ -1,7 +1,7 @@
 import type { Task } from "@ci-agent/shared";
 import type { PrismaClient } from "@prisma/client";
 import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, readAxLiveQuestionRequest } from "../../review-question/public-task.ts";
-import { dockerSessionWorkspaceKey } from "./credential-reservation.ts";
+import { dockerSessionWorkspaceKey } from "./mr-workspace-fence.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
 import type { rootedDockerTurn } from "./live-question-note.ts";
 
