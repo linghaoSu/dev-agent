@@ -1392,7 +1392,7 @@ integration("AX Session durable ownership", () => {
     const runtime = new AxOAuthSessions({ db: second, store: f.store, guest: {} as AxGuestClient, client,
       config: { ax: { image, timeoutMs: 10_000 } } as AppConfig, delivery: copilotDelivery(f.store) });
     await expect(runtime.reconcile()).resolves.toEqual({ cleaned: 1, retained: 0 });
-    expect(retirePristineBorrowedTask).toHaveBeenCalledExactlyOnceWith(task, generation, actorUid, template, false);
+    expect(retirePristineBorrowedTask.mock.calls).toEqual([[task, generation, actorUid, template, false]]);
     expect(stopTaskBackend).toHaveBeenCalledOnce();
     expect(retireStoppedTask).toHaveBeenCalledWith(task, stopTaskBackend.mock.calls[0]![1]);
     expect(deleteTask).not.toHaveBeenCalled();
