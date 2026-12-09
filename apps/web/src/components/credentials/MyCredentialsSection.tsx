@@ -1,3 +1,4 @@
+import { reportIssueUrl } from "../../task-diagnostics.ts";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
 import { InlineNotice } from "../ui/inline-notice.tsx";
 
@@ -955,6 +956,9 @@ export function CredentialRow({
           role={notice.tone === "err" ? "alert" : undefined}
         >
           {notice.text}
+          {notice.tone === "err" ? (
+            <> <a href={reportIssueUrl} rel="noreferrer" target="_blank">提交 GitHub Issue</a></>
+          ) : null}
         </p>
       ) : null}
       {detail ? (
@@ -1239,7 +1243,14 @@ export function CredentialDialog({
             >
               测试并获取模型
             </button>
-            {state.providerTest ? <span className={`cred-note ${state.providerTest.state === "error" ? "err" : state.providerTest.state === "ok" ? "ok" : ""}`}>{state.providerTest.text}</span> : null}
+            {state.providerTest ? (
+              <span className={`cred-note ${state.providerTest.state === "error" ? "err" : state.providerTest.state === "ok" ? "ok" : ""}`}>
+                {state.providerTest.text}
+                {state.providerTest.state === "error" ? (
+                  <> <a href={reportIssueUrl} rel="noreferrer" target="_blank">提交 GitHub Issue</a></>
+                ) : null}
+              </span>
+            ) : null}
           </div>
           <p className="cred-note">OpenAI Responses 支持 Codex；Chat Completions 支持 Codex / opencode；Anthropic Messages 与桥接协议支持 Claude Code / opencode。</p>
           {state.providerProtocol !== "openai_responses" ? (
