@@ -43,6 +43,7 @@ function buildsFor(trigger: Parameters<typeof goldenCases>[0]): Build[] {
     // The worker hands a profile block only to MR triggers; the builder places it wherever it is given.
     options: {
       integrationParamPrefixes: ["VUE_APP_"],
+      projectPrompt: "See the project migration guide for changes to APIs.",
       projectProfile: "Project review preferences:\n\n[P-1][MUST][src/**] 金额用 Decimal\n  接口层金额用 string",
       upstreamImpact: "API changes in this merge request that other projects use:\n- Users.ListUsers · constraint · live — 2 frontend + 0 Go projects, 9 references",
       upstreamNotice: "Upstream change notices for APIs this change uses:\n[@acme-proto/account 0.52.0] User.email 删除\n- User.email (removed, live): 改读 contacts",
