@@ -1,0 +1,264 @@
+diff --git a/cmd/ateapi/internal/controlapi/paired_worker_binding.go b/cmd/ateapi/internal/controlapi/paired_worker_binding.go
+new file mode 100644
+index 0000000..3aa52f9
+--- /dev/null
++++ b/cmd/ateapi/internal/controlapi/paired_worker_binding.go
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package controlapi
++
++import (
++	"context"
++
++	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++)
++
++type pinnedActorWorkerStore interface {
++	BindPinnedActorToWorker(context.Context, string, *ateapipb.ActorAssignment, store.Precondition, func(*ateapipb.Worker) error) error
++}
++
++func (s *ServiceImpl) BindPinnedActorToWorker(ctx context.Context, workerName string, assignment *ateapipb.ActorAssignment, actor store.Precondition, admit func(*ateapipb.Worker) error) error {
++	binder, ok := s.store.(pinnedActorWorkerStore)
++	if !ok {
++		return status.Error(codes.Unimplemented, "paired Actor claim fencing is unavailable")
++	}
++	return binder.BindPinnedActorToWorker(ctx, workerName, assignment, actor, admit)
++}
+diff --git a/cmd/ateapi/internal/controlapi/workflow_resume.go b/cmd/ateapi/internal/controlapi/workflow_resume.go
+index ff3c5f4..dc72c2f 100644
+--- a/cmd/ateapi/internal/controlapi/workflow_resume.go
++++ b/cmd/ateapi/internal/controlapi/workflow_resume.go
+@@ -606,7 +606,17 @@ func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resour
+ 		}
+ 		return nil
+ 	}
+-	if err := w.store.BindActorToWorker(ctx, assignedWorker.GetMetadata().GetName(), assignment, admit); err != nil {
++	workerName := assignedWorker.GetMetadata().GetName()
++	if strict == nil {
++		err = w.store.BindActorToWorker(ctx, workerName, assignment, admit)
++	} else {
++		binder, ok := w.store.(pinnedActorWorkerStore)
++		if !ok {
++			return nil, nil, status.Error(codes.Unimplemented, "paired Actor claim fencing is unavailable")
++		}
++		err = binder.BindPinnedActorToWorker(ctx, workerName, assignment, store.PreconditionFrom(actor), admit)
++	}
++	if err != nil {
+ 		if errors.Is(err, store.ErrNotFound) {
+ 			w.workerCache.Forget(assignedWorker.GetMetadata().GetName())
+ 			return nil, nil, fmt.Errorf("selected worker disappeared before claim: %w", store.ErrVersionConflict)
+diff --git a/cmd/ateapi/internal/controlapi/workflow_strict_worker_test.go b/cmd/ateapi/internal/controlapi/workflow_strict_worker_test.go
+index 1993da3..c6a92fa 100644
+--- a/cmd/ateapi/internal/controlapi/workflow_strict_worker_test.go
++++ b/cmd/ateapi/internal/controlapi/workflow_strict_worker_test.go
+@@ -24,10 +24,24 @@ func (workers orderedStrictWorkers) Workers() ([]*ateapipb.Worker, error) {
+ 	return workers, nil
+ }
+ 
+-type replacementStrictWorkerStore struct{ store.Interface }
++type observedStrictWorkerStore struct {
++	store.Interface
++	replace  bool
++	ordinary int
++	pinned   []store.Precondition
++}
++
++func (s *observedStrictWorkerStore) BindActorToWorker(ctx context.Context, name string, assignment *ateapipb.ActorAssignment, admit func(*ateapipb.Worker) error) error {
++	s.ordinary++
++	return s.Interface.BindActorToWorker(ctx, name, assignment, admit)
++}
+ 
+-func (s replacementStrictWorkerStore) BindActorToWorker(ctx context.Context, name string, assignment *ateapipb.ActorAssignment, admit func(*ateapipb.Worker) error) error {
+-	return s.Interface.BindActorToWorker(ctx, name, assignment, func(fresh *ateapipb.Worker) error {
++func (s *observedStrictWorkerStore) BindPinnedActorToWorker(ctx context.Context, name string, assignment *ateapipb.ActorAssignment, actor store.Precondition, admit func(*ateapipb.Worker) error) error {
++	s.pinned = append(s.pinned, actor)
++	return s.Interface.(pinnedActorWorkerStore).BindPinnedActorToWorker(ctx, name, assignment, actor, func(fresh *ateapipb.Worker) error {
++		if !s.replace {
++			return admit(fresh)
++		}
+ 		replaced := proto.Clone(fresh).(*ateapipb.Worker)
+ 		replaced.WorkerPodUid = testWorkerUID("replacement")
+ 		return admit(replaced)
+@@ -41,11 +55,13 @@ func TestStrictWorkerPlacement(t *testing.T) {
+ 		replacement bool
+ 		ordinary    bool
+ 		success     bool
++		unfenced    bool
+ 	}{
+ 		{name: "legacy Worker leaves no assignment"},
+ 		{name: "mixed workers choose the capable Pod", mixed: true, success: true},
+ 		{name: "replacement Pod rejected by the locked bind", replacement: true},
+ 		{name: "ordinary resume still assigns the legacy worker", ordinary: true, success: true},
++		{name: "strict resume with no fenced binder cannot claim", unfenced: true},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			ctx := t.Context()
+@@ -67,9 +83,11 @@ func TestStrictWorkerPlacement(t *testing.T) {
+ 				}
+ 				workers = append(workers, current)
+ 			}
+-			var st store.Interface = db
+-			if tc.replacement {
+-				st = replacementStrictWorkerStore{db}
++			traced := &observedStrictWorkerStore{Interface: db, replace: tc.replacement}
++			var st store.Interface = traced
++			if tc.unfenced {
++				// Embedding only the existing store interface hides the fenced method.
++				st = struct{ store.Interface }{db}
+ 			}
+ 			wf := &ActorWorkflow{store: st, workerCache: cache, scheduler: scheduling.New(orderedStrictWorkers(workers), scheduling.WithIntn(func(int) int { return 0 }))}
+ 			template := &ateapipb.ActorTemplate{SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR}}
+@@ -78,7 +96,7 @@ func TestStrictWorkerPlacement(t *testing.T) {
+ 				strict = &strictWorkerPlacement{
+ 					actorUID: actor.GetMetadata().GetUid(), excludedPods: make(map[string]struct{}),
+ 					check: func(_ context.Context, worker *ateapipb.Worker) error {
+-						if tc.replacement || worker.GetWorkerPodUid() != old.GetWorkerPodUid() {
++						if tc.replacement || tc.unfenced || worker.GetWorkerPodUid() != old.GetWorkerPodUid() {
+ 							return nil
+ 						}
+ 						return status.Error(codes.Unimplemented, "legacy Worker")
+@@ -93,8 +111,12 @@ func TestStrictWorkerPlacement(t *testing.T) {
+ 					t.Fatalf("worker was not bound to the intended Pod: %v", err)
+ 				}
+ 			} else {
+-				if status.Code(err) != codes.ResourceExhausted {
+-					t.Fatalf("strict resume should report no capable Worker, got %v", err)
++				wantCode := codes.ResourceExhausted
++				if tc.unfenced {
++					wantCode = codes.Unimplemented
++				}
++				if status.Code(err) != wantCode {
++					t.Fatalf("strict resume = %v, want %v", err, wantCode)
+ 				}
+ 				current, err := db.GetActor(ctx, ref)
+ 				if err != nil || current.GetStatus().GetWorkerAssignment() != nil ||
+@@ -110,10 +132,50 @@ func TestStrictWorkerPlacement(t *testing.T) {
+ 					t.Fatalf("legacy Worker consumed a slot: %v", err)
+ 				}
+ 			}
++			wantOrdinary, wantPinned := 0, 0
++			if tc.ordinary {
++				wantOrdinary = 1
++			}
++			if tc.mixed || tc.replacement {
++				wantPinned = 1
++			}
++			if traced.ordinary != wantOrdinary || len(traced.pinned) != wantPinned {
++				t.Fatalf("ordinary/pinned binds = %d/%d, want %d/%d", traced.ordinary, len(traced.pinned), wantOrdinary, wantPinned)
++			}
++			if wantPinned == 1 && traced.pinned[0] != store.PreconditionFrom(actor) {
++				t.Fatal("fenced bind did not receive the exact Actor identity and version")
++			}
+ 		})
+ 	}
+ }
+ 
++func TestStrictWorkerBindRejectsActorVersionChangedDuringProbe(t *testing.T) {
++	ctx := t.Context()
++	db := newTestPersistence(t)
++	actor, cache := seedAssignFixture(t, ctx, db)
++	ref := resources.ActorRef{Atespace: "team-a", Name: "id1"}
++	wf := &ActorWorkflow{store: db, workerCache: cache, scheduler: scheduling.New(cache)}
++	template := &ateapipb.ActorTemplate{SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR}}
++	strict := &strictWorkerPlacement{actorUID: actor.GetMetadata().GetUid(), excludedPods: make(map[string]struct{}),
++		check: func(_ context.Context, _ *ateapipb.Worker) error {
++			changed, err := db.UpdateActor(ctx, ref, store.PreconditionFrom(actor), func(fresh *ateapipb.Actor) error {
++				fresh.WorkerSelector = &ateapipb.Selector{MatchLabels: map[string]string{"fixture": "changed-after-selection"}}
++				return nil
++			})
++			if err != nil || store.PreconditionFrom(changed) == store.PreconditionFrom(actor) {
++				t.Fatalf("fixture did not advance Actor version: %v", err)
++			}
++			return nil
++		},
++	}
++	if _, _, err := wf.assignWorkerAttempt(ctx, ref, actor, template, strict); !errors.Is(err, store.ErrVersionConflict) {
++		t.Fatalf("expected no claim using the stale Actor version, got %v", err)
++	}
++	if _, err := db.FindWorkerHostingActor(ctx, actor.GetMetadata().GetUid()); !errors.Is(err, store.ErrNotFound) {
++		t.Fatalf("stale version consumed a Worker slot: %v", err)
++	}
++}
++
+ func TestOldResumeControllerRejectsStrictPlacementBeforeHandler(t *testing.T) {
+ 	req := &ateapipb.ResumeActorRequest{
+ 		Actor: &ateapipb.ObjectRef{Atespace: "team-a", Name: "id1"}, ExpectedStrictStopActorUid: testWorkerUID("actor"),
+diff --git a/cmd/ateapi/internal/store/atepg/actor_pinned_worker.go b/cmd/ateapi/internal/store/atepg/actor_pinned_worker.go
+new file mode 100644
+index 0000000..29bf96e
+--- /dev/null
++++ b/cmd/ateapi/internal/store/atepg/actor_pinned_worker.go
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package atepg
++
++import (
++	"context"
++	"errors"
++	"fmt"
++
++	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"github.com/jackc/pgx/v5"
++)
++
++// BindPinnedActorToWorker is for the paired placement path. The Actor lock
++// precedes the Worker lock and survives until the reservation commits.
++func (p *Persistence) BindPinnedActorToWorker(ctx context.Context, workerName string, assignment *ateapipb.ActorAssignment, actor store.Precondition, admit func(*ateapipb.Worker) error) error {
++	ref := assignment.GetActor()
++	if err := actor.Validate(); err != nil {
++		return err
++	}
++	if ref.GetAtespace() == "" || ref.GetName() == "" || assignment.GetActorUid() != actor.UID {
++		return store.ErrFailedPrecondition
++	}
++	return p.bindActorToWorker(ctx, workerName, assignment, admit, &actor)
++}
++
++func lockPinnedActorForBind(ctx context.Context, tx pgx.Tx, assignment *ateapipb.ActorAssignment, expected store.Precondition) error {
++	ref := assignment.GetActor()
++	var uid string
++	var version int64
++	err := tx.QueryRow(ctx, `
++		SELECT uid, version FROM actors WHERE atespace = $1 AND name = $2 FOR UPDATE
++	`, ref.GetAtespace(), ref.GetName()).Scan(&uid, &version)
++	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (uid != expected.UID || version != expected.Version)) {
++		return store.ErrVersionConflict
++	}
++	if err != nil {
++		return fmt.Errorf("locking Actor for paired Worker claim: %w", err)
++	}
++	return nil
++}
+diff --git a/cmd/ateapi/internal/store/atepg/atepg.go b/cmd/ateapi/internal/store/atepg/atepg.go
+index e04d836..63eb0cc 100644
+--- a/cmd/ateapi/internal/store/atepg/atepg.go
++++ b/cmd/ateapi/internal/store/atepg/atepg.go
+@@ -1531,6 +1531,10 @@ func saveWorker(ctx context.Context, tx pgx.Tx, worker *ateapipb.Worker) error {
+ }
+ 
+ func (p *Persistence) BindActorToWorker(ctx context.Context, workerName string, assignment *ateapipb.ActorAssignment, admit func(*ateapipb.Worker) error) error {
++	return p.bindActorToWorker(ctx, workerName, assignment, admit, nil)
++}
++
++func (p *Persistence) bindActorToWorker(ctx context.Context, workerName string, assignment *ateapipb.ActorAssignment, admit func(*ateapipb.Worker) error, pinned *store.Precondition) error {
+ 	actorUID := assignment.GetActorUid()
+ 	if actorUID == "" {
+ 		return fmt.Errorf("binding an assignment with no actor_uid to worker %s", workerName)
+@@ -1546,6 +1550,11 @@ func (p *Persistence) BindActorToWorker(ctx context.Context, workerName string,
+ 	}
+ 
+ 	_, err = p.writeAndAppendEvent(ctx, store.WorkerEventUpdated, func(ctx context.Context, tx pgx.Tx) (*ateapipb.Worker, error) {
++		if pinned != nil {
++			if err := lockPinnedActorForBind(ctx, tx, assignment, *pinned); err != nil {
++				return nil, err
++			}
++		}
+ 		worker, err := getWorkerForUpdate(ctx, tx, workerName)
+ 		if err != nil {
+ 			return nil, err
