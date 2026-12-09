@@ -9,6 +9,11 @@ RUN --mount=type=bind,source=issue-fixture,target=/run/question-fixture \
     fi && \
     if [ -f /run/question-fixture/ax-workspace.mjs ]; then \
       install -m 0644 /run/question-fixture/ax-workspace.mjs /opt/ci-agent/ax-workspace.mjs; \
+    fi && \
+    if [ -f /run/question-fixture/codex-controlled-environment.mjs ]; then \
+      install -m 0644 /run/question-fixture/codex-controlled-environment.mjs \
+        /run/question-fixture/codex-controlled-image-pins.mjs /opt/ci-agent/ && \
+      node /opt/ci-agent/codex-controlled-image-pins.mjs --backend ax; \
     fi
 RUN --mount=type=bind,source=pty-fixture,target=/run/pty-fixture \
     if [ -f /run/pty-fixture/ax-session-pty.mjs ]; then \
