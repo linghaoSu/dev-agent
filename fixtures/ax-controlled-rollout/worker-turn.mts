@@ -40,7 +40,6 @@ const config = loadConfig({
   ...process.env, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-key",
   CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
   WORKSPACE_ROOT: path.join(appTemp, "workspaces"),
-  ...(!withNativeWebtty ? { PUBLIC_BASE_URL: "https://api.openai.com" } : {}),
 });
 assert(config.credentialsRoot && config.databaseUrl && config.ax?.substrateAddress && config.taskControl);
 assert.equal(config.credentialsRoot, credentialRoot);
@@ -462,6 +461,18 @@ try {
       completedBefore: await databaseClock(prisma), max: 4, settled: new Set(), suspendTimeoutMs: 30_000,
       onError(error) { throw error; },
     });
+    // Only the synthetic gateway uses the fixture's fixed TLS responder.
+    // Production bypasses its own public hostname because that route is directly reachable.
+    const fixtureGatewayHost = "api.openai.com";
+    config.publicBaseUrl = `https://${fixtureGatewayHost}`;
+    const runControlled = backend.worker.controlled.run;
+    backend.worker.controlled.run = (task, input) => {
+      const env = { ...input.options.env };
+      for (const key of ["NO_PROXY", "no_proxy"]) {
+        if (env[key]) env[key] = env[key].split(",").filter(host => host !== fixtureGatewayHost).join(",");
+      }
+      return runControlled(task, { ...input, options: { ...input.options, env } });
+    };
     const oauth = await store.createCredential({ method: "oauth", agent: "codex", label: "Synthetic scoped controlled OAuth",
       ownerGitlabUserId: 1, ownerUsername: "fixture", verifiedOk: true, verifiedAt: new Date().toISOString() });
     assert(await store.deleteCredentialBinding(nativeApiKeyBinding.id));
