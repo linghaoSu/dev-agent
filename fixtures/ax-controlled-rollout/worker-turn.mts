@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import type { Task } from "../../packages/shared/src/index.ts";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
-import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
@@ -35,10 +35,12 @@ import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const appTemp = await mkdtemp(path.join(tmpdir(), "controlled-rollout-worker-"));
 const credentialRoot = path.join(appTemp, "credentials");
+const withNativeWebtty = process.env.FIXTURE_NATIVE_WEBTTY === "1";
 const config = loadConfig({
   ...process.env, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-key",
   CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
   WORKSPACE_ROOT: path.join(appTemp, "workspaces"),
+  ...(!withNativeWebtty ? { PUBLIC_BASE_URL: "https://api.openai.com" } : {}),
 });
 assert(config.credentialsRoot && config.databaseUrl && config.ax?.substrateAddress && config.taskControl);
 assert.equal(config.credentialsRoot, credentialRoot);
@@ -63,14 +65,14 @@ const substrate = new AxSubstrateReadClient({
 const fixtureWire = loopback(process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS);
 const fixtureRouter = loopback(process.env.AX_GUEST_ADDRESS);
 const redis = new URL(loopback(process.env.FIXTURE_REDIS_ADDRESS));
-const queue = createTaskQueue(`redis://${redis.host}/1`, { name: "ax-controlled-rollout", concurrency: 1 });
+const queue = createTaskQueue(`redis://${redis.host}/1`, { name: "ax-controlled-rollout", concurrency: withNativeWebtty ? 1 : 2 });
 const prisma = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
 const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
 const client = new GitLabClient({ baseUrl: hostGitLab, token: config.gitlabToken });
-const withNativeWebtty = process.env.FIXTURE_NATIVE_WEBTTY === "1";
 const reporter = withNativeWebtty ? new GitLabReporter(client, "http://127.0.0.1") : undefined;
 const contextProvider = new GitLabContextProvider(client);
-const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
+const deliveryDeps = { config, tokens: createProxyTaskTokenService(store) };
+const credentialDelivery = createCopilotCredentialDelivery(deliveryDeps);
 let backend: Awaited<ReturnType<typeof loadAxBackend>>;
 let failed = false;
 
@@ -239,6 +241,9 @@ try {
   let sessionOwner: { sessions: SessionManager; auth: GitLabUserAuth } | undefined;
   const worker = createWorkerForQueue({ store, config, runner: docker, queue, axRollout: backend.worker,
     credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider, reporter,
+    ...(!withNativeWebtty ? { credentialDeliveries: createCredentialDeliveryRegistry([
+      credentialDelivery, createCodexNativeOAuthCredentialDelivery(deliveryDeps),
+    ]) } : {}),
     taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
     ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
   });
@@ -258,7 +263,7 @@ try {
     const owner = id === ordinaryReviewId || liveQuestion ? ordinaryWorker : worker;
     assert(owner);
     await owner.processTask(id);
-    if (withNativeWebtty) finished.add(id);
+    finished.add(id);
   });
 
   const project = { id: 123, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
@@ -450,6 +455,49 @@ try {
   assert.equal(await prisma.axCredentialReservation.count({ where: { taskId: unlisted.id } }), 0);
   assert.equal(await backend.worker.controlled.store.get(unlisted.id), undefined);
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
+
+  if (!withNativeWebtty) {
+    stage = "concurrent scoped controlled OAuth";
+    await suspendIdleAxTaskSandboxes(prisma, backend.worker.client, {
+      completedBefore: await databaseClock(prisma), max: 4, settled: new Set(), suspendTimeoutMs: 30_000,
+      onError(error) { throw error; },
+    });
+    const oauth = await store.createCredential({ method: "oauth", agent: "codex", label: "Synthetic scoped controlled OAuth",
+      ownerGitlabUserId: 1, ownerUsername: "fixture", verifiedOk: true, verifiedAt: new Date().toISOString() });
+    assert(await store.deleteCredentialBinding(nativeApiKeyBinding.id));
+    await store.createCredentialBinding({ credentialId: oauth.id, runnerAgent: "codex",
+      targetKind: "project", targetRef: "123", boundByUserId: 1 });
+    const pair = await Promise.all([2, 3].map(iid => store.reserveMergeRequestReviewTask({
+      trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" }, project,
+      mergeRequest: { ...mergeRequest, iid }, headSha: fixture.head,
+      triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" },
+    })));
+    await within(stage, 15_000, Promise.all(pair.map(({ task }) => queue.enqueue(task.id))));
+    const results = await Promise.all(pair.map(({ task }) => awaitTerminal(task.id)));
+    const cleanupDeadline = Date.now() + 30_000;
+    while (results.some(result => !finished.has(result.id))) {
+      assert(Date.now() < cleanupDeadline, "Controlled OAuth task cleanup did not settle");
+      await sleep(100);
+    }
+    const wireGrants = await fetch(`${fixtureWire}/scoped-controlled-receipt`).then(response => response.json());
+    assert.equal(wireGrants.length, 2);
+    for (const result of results) {
+      assert.equal(result.status, "COMPLETED", result.errorMessage);
+      assert.equal(providerResolvedFromTask(result)?.gateway, "codex-native-oauth");
+      assert.equal(providerResolvedFromTask(result)?.credentialId, oauth.id);
+      const controlled = await backend.worker.controlled.store.get(result.id);
+      assert.equal(controlled?.launch.provider, "custom");
+      assert(controlled?.completion);
+      assert((result.payload as { runnerControlledStop?: unknown }).runnerControlledStop);
+      assert.equal(await prisma.axCredentialReservation.count({ where: { taskId: result.id } }), 0);
+      const grants = await prisma.proxyTaskToken.findMany({ where: { taskId: result.id } });
+      assert.equal(grants.length, 1);
+      assert(grants[0].revokedAt, "Terminal task must revoke its model grant");
+      assert(wireGrants.some((entry: { tokenHash: string; credentialId: string; requests: number }) =>
+        entry.tokenHash === grants[0].tokenHash && entry.credentialId === oauth.id && entry.requests === 1));
+    }
+    console.log("Controlled AX OAuth verified two overlapping turns, distinct scoped grants and retirement");
+  }
 
   if (withNativeWebtty) {
     stage = "ordinary review template source";

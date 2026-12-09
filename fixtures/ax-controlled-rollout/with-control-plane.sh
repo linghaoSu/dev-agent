@@ -473,7 +473,7 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   (umask 077; printf '%s\n' 'socks5h://native-wire.ax-controlled-rollout.svc.cluster.local:8080' > "$tmp/synthetic-socks")
   export AX_SOCKS_PROXY_FILE="$tmp/synthetic-socks"
   echo "Worker fixture: starting the bounded Worker turn with the Actor-local SOCKS broker"
-  worker_timeout=6m
+  worker_timeout=9m
   # WebTTY also waits for natural expiration and starts a new session for a different owner.
   if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
     worker_timeout=11m

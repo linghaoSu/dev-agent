@@ -1,8 +1,10 @@
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { createConnection, createServer as createTcpServer } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 
@@ -119,6 +121,8 @@ function createSocksResponder(upstream, wire, connections, oauth) {
 
 export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase = false, oauth = false } = {}) {
   let responseCount = 0;
+  const scopedTurns = new Map();
+  const bothControlledTurns = Promise.withResolvers();
   const wire = {
     connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
     deniedExpectedModel: 0, deniedKnownTelemetry: 0, deniedAlternateModel: 0, deniedOtherHostname: 0,
@@ -138,6 +142,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
   }, async (request, reply) => {
     wire.requests++;
     const oauthResponse = oauth && request.url === oauthResponsePath;
+    const scopedControlled = /^\/proxy\/openai\/([0-9a-f-]{36})\/v1\/responses$/.exec(request.url ?? "");
     const token = request.headers.authorization;
     if (oauth && request.method === "GET" && request.url?.startsWith("/backend-api/wham/")) {
       if (token !== `Bearer ${oauthToken}`) return reply.writeHead(401).end();
@@ -146,11 +151,13 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
         ? { accounts: [{ id: oauthAccount, workspace_backend_origin: "https://chatgpt.com", account_routing_override: "NO_CONSTRAINT" }] }
         : {}));
     }
-    if (request.url !== "/v1/responses" && !oauthResponse) return reply.writeHead(404).end();
+    if (request.url !== "/v1/responses" && !oauthResponse && !scopedControlled) return reply.writeHead(404).end();
     if (request.method === "GET") return reply.writeHead(426).end();
     if (request.method !== "POST") return reply.writeHead(405).end();
     wire.postResponses++;
-    if (oauthResponse
+    if (scopedControlled
+      ? !/^Bearer ci-agent-task-[A-Za-z0-9_-]{43}$/.test(token ?? "")
+      : oauthResponse
       ? token !== `Bearer ${oauthToken}` || request.headers["chatgpt-account-id"] !== oauthAccount
       : token !== `Bearer ${syntheticKey}`) {
       wire.unauthorized++;
@@ -165,6 +172,15 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
       body.push(chunk);
     }
     if (!bytes) return reply.writeHead(400).end();
+    if (scopedControlled) {
+      const tokenHash = createHash("sha256").update(token.slice("Bearer ".length)).digest("hex");
+      const old = scopedTurns.get(tokenHash);
+      if (old && old.credentialId !== scopedControlled[1]) return reply.writeHead(401).end();
+      scopedTurns.set(tokenHash, { credentialId: scopedControlled[1], requests: (old?.requests ?? 0) + 1 });
+      if (scopedTurns.size === 2) bothControlledTurns.resolve();
+      await Promise.race([bothControlledTurns.promise, delay(90_000, undefined, { ref: false })]);
+      if (scopedTurns.size !== 2) return reply.writeHead(503).end();
+    }
     // The complete bounded body is inspected only for fixed comparisons.
     // The counters never contain a prompt, header, hostname or model string.
     let replyText = oauthResponse ? JSON.stringify({ changeSummary: "Synthetic ordinary review", comments: [] }) : answer;
@@ -272,6 +288,10 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     }
     if (request.method === "GET" && request.url === "/receipt") {
       return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ responseCount }));
+    }
+    if (request.method === "GET" && request.url === "/scoped-controlled-receipt") {
+      const receipt = [...scopedTurns].map(([tokenHash, value]) => ({ tokenHash, ...value }));
+      return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(receipt));
     }
     reply.writeHead(404).end();
   });
