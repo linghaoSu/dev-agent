@@ -175,6 +175,7 @@ interface SessionProxyToken {
   delivery: ProxyTokenDelivery;
   /** 供 providerConfigInput 使用：已到手的令牌明文。 */
   token?: string;
+  chatGptOAuth?: true;
 }
 
 const NO_SESSION_PROXY_TOKEN: SessionProxyToken = { delivery: "env" };
@@ -724,11 +725,13 @@ export class SessionManager {
         { store: this.store },
       ),
       ...(proxyToken?.token ? { taskProxyToken: proxyToken.token } : {}),
+      ...(proxyToken?.chatGptOAuth ? { taskProxyTokenExpected: true } : {}),
       ...(proxyToken ? { proxyTokenDeliveryCapability: proxyToken.delivery } : {}),
       loadCustomProvider: (credentialId: string) =>
         loadCustomProvider(this.store, credentialId, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey)),
       // 2.9 R5: the Session's sandbox calls back where its Task's runs did (a rollout AX Task: PUBLIC_BASE_URL), as the worker.
-      proxyBaseUrl: runnerCallbackBaseUrl(this.config, task),
+      proxyBaseUrl: proxyToken?.chatGptOAuth && this.axSessionTask(task.id)
+        ? this.config.publicBaseUrl : runnerCallbackBaseUrl(this.config, task),
     };
   }
 
@@ -750,7 +753,17 @@ export class SessionManager {
     const outcome = credential.outcome;
     if (outcome.kind !== "allowed") return NO_SESSION_PROXY_TOKEN;
 
-    const method = deliveredMethodOf(outcome.resolution.method);
+    const chatGptOAuth = outcome.resolution.method === "chatgpt_oauth";
+    if (chatGptOAuth) {
+      if (task.agent !== "codex" || !task.mergeRequest || !options.session ||
+          (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined) {
+        throw new SessionProxyTokenIssueError("custom");
+      }
+      const row = await this.store.getCredential(outcome.resolution.credentialId);
+      if (row?.method !== "chatgpt_oauth" || row.agent !== "codex" || row.disabledReason !== undefined ||
+          row.ownerGitlabUserId !== options.session.gitlabUserId) throw new SessionProxyTokenIssueError("custom");
+    }
+    const method = chatGptOAuth ? "custom" : deliveredMethodOf(outcome.resolution.method);
     if (method !== "copilot" && method !== "custom") return NO_SESSION_PROXY_TOKEN;
 
     const delivery = this.credentialDeliveries ? this.credentialDeliveries.forMethod(method)
@@ -760,6 +773,7 @@ export class SessionManager {
         await this.store.addLog(task.id, "system", "会话的 Copilot 代理令牌签发服务未配置").catch(() => undefined);
         throw new SessionProxyTokenIssueError(method);
       }
+      if (chatGptOAuth) throw new SessionProxyTokenIssueError(method);
       return NO_SESSION_PROXY_TOKEN;
     }
     let issued: IssuedProxyTaskToken;
@@ -791,6 +805,7 @@ export class SessionManager {
       issued,
       token: issued.token,
       delivery: delivery.deliveryFor({ capability, tokenAvailable: true }),
+      ...(chatGptOAuth ? { chatGptOAuth: true } : {}),
     };
   }
 
@@ -2072,7 +2087,11 @@ export class SessionManager {
       // enforce's second line of defence needs the route actually resolved for
       // this launch, not just the injection.
       // OAuth 路径永远起临时容器（不传 containerName），故 retained 恒 false。
-      const proxyToken = await this.issueSessionProxyToken(task, credential, { retained: false });
+      const proxyToken = await this.issueSessionProxyToken(task, credential, { retained: false,
+        ...(credential.injection?.method === "chatgpt_oauth" ? { session: {
+          id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt,
+        } } : {}),
+      });
       const providerLaunch = await this.providerLaunchFor(task, credential, proxyToken);
       const providerInjection = providerLaunch.injection;
       const proxyTokenDelivery = await this.deliverSessionProxyToken(task, proxyToken, {
@@ -2478,13 +2497,17 @@ export class SessionManager {
   }
 
   private async codexGatewayHistoryForSession(task: Task, injection: CredentialInjection | undefined) {
-    if (task.agent !== "codex" || injection?.method !== "apikey" || !this.codexGatewayHistory) return;
+    if (task.agent !== "codex" || !injection || !this.codexGatewayHistory) return;
+    const gateway = injection.method === "apikey" ? "codex-apikey"
+      : injection.method === "chatgpt_oauth" ? "codex-chatgpt-oauth" : undefined;
+    if (!gateway) return;
     const sourceTask = await this.codexHistorySourceTask(task);
     if (!sourceTask) return;
     const source = providerResolvedFromTask(sourceTask);
-    if (source?.gateway !== "codex-apikey" || source.credentialId !== injection.credentialId) return;
+    if (source?.gateway !== gateway || source.credentialId !== injection.credentialId) return;
     const session = await this.store.getSession(task.id);
-    if (!session || session.status !== "OPEN") return;
+    if (!session || session.status !== "OPEN" || (gateway === "codex-chatgpt-oauth" &&
+        (session.gitlabUserId === undefined || (sourceTask.approvalActor ?? sourceTask.triggerActor)?.gitlabUserId !== session.gitlabUserId))) return;
     const history = await this.codexGatewayHistory.prepare(injection.credentialId, { taskId: task.id, sessionId: session.id });
     if (!history) return;
     await this.promoteCodexSessionHistory(sourceTask, history.home);

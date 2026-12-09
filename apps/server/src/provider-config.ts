@@ -727,6 +727,7 @@ export async function providerLaunchForResolved(
       resolved: { provider: "custom", gateway: "codex-chatgpt-oauth" },
       injection: {
         ...launch.injection,
+        ...(input.taskProxyToken ? { env: { ...launch.injection.env, CODEX_API_KEY: input.taskProxyToken } } : {}),
         codexConfigOverrides: [
           ...launch.injection.codexConfigOverrides,
           ...codexChatGptOAuthGatewayOverrides(input.proxyBaseUrl, resolved.credentialId),

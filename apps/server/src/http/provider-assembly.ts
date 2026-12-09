@@ -15,12 +15,15 @@ import { createCredentialDeliveryAudit, type CredentialDelivery } from "../crede
 import type { ModelUpstream } from "../outbound-http.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
 import { registerCodexApiKeyGateway, registerGatewayProxy } from "./gateway-proxy.ts";
+import type { GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { registerProviderProxy } from "./provider-proxy.ts";
+import { authorizeChatGptSessionModel } from "./route-access.ts";
 
 export interface ProviderAssemblyDeps {
   fastify: FastifyInstance;
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
+  userAuth?: GitLabUserAuth;
   /** 转发鉴权用的凭证交付（1.6 C4）；app.ts 交来的是与吊销同一个实例。 */
   credentialDelivery: CredentialDelivery;
   /** 测试装配注入的 Copilot 认证管理器；不传时按部署配置新建。 */
@@ -29,7 +32,7 @@ export interface ProviderAssemblyDeps {
   modelUpstream?: ModelUpstream;
 }
 
-export async function createProviderAssembly({ fastify, config, store, credentialDelivery, injectedCopilotAuth, modelUpstream }: ProviderAssemblyDeps) {
+export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream }: ProviderAssemblyDeps) {
   // The legacy proxy token is persisted next to the provider credentials only
   // when the deployment still accepts it.
   if (config.providerProxyLegacyToken !== false) {
@@ -92,6 +95,7 @@ export async function createProviderAssembly({ fastify, config, store, credentia
     taskTokens: credentialDelivery,
     modelUpstream: modelUpstream ?? { fetch },
     getChatGptOAuthAccess: createChatGptOAuthAccess(store, modelUpstream?.fetch ?? fetch),
+    ...(userAuth?.enabled ? { authorizeChatGptSession: authorizeChatGptSessionModel(store, userAuth) } : {}),
   });
 
   return { operatorLogRedactor, credentialEncryptionKey, copilotAuth };

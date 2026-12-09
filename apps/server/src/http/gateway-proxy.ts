@@ -408,13 +408,14 @@ async function registerOpenAIPassthrough(fastify: FastifyInstance, deps: Gateway
   });
 }
 
-/** Codex task gateway with a fixed Responses upstream. */
+/** Codex task and authorized Session gateway with a fixed Responses upstream. */
 export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps: {
   store: Pick<AgentCredentialStore, "getCredential">;
   config: Pick<AppConfig, "credentialsRoot">;
   encryptionKey?: Buffer;
   getChatGptOAuthAccess?: (credential: AgentCredentialRecord, encryptionKey: Buffer | undefined) =>
     string | undefined | Promise<string | undefined>;
+  authorizeChatGptSession?: (scope: { taskId: string; sessionId: string; gitlabUserId: number }) => Promise<boolean>;
   taskTokens: Pick<CredentialDelivery, "resolve">;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }): Promise<void> {
@@ -443,7 +444,10 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
           if (row?.agent === "codex" && row.disabledReason === undefined) {
             if (row.method === "apikey") {
               bearer = await readNativeCodexApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
-            } else if (row.method === "chatgpt_oauth" && bound.sessionId === undefined) {
+            } else if (row.method === "chatgpt_oauth" && (bound.sessionId === undefined ||
+                (row.ownerGitlabUserId !== undefined && await deps.authorizeChatGptSession?.({
+                  taskId: bound.taskId, sessionId: bound.sessionId, gitlabUserId: row.ownerGitlabUserId,
+                })))) {
               chatGptOAuth = true;
               const getAccess = deps.getChatGptOAuthAccess ?? chatGptOAuthAccessToken;
               bearer = await getAccess(row, deps.encryptionKey);
