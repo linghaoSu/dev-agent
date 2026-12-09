@@ -360,7 +360,7 @@ try {
     const safe = (value?: string) => value && /^[a-zA-Z0-9_-]{1,50}$/.test(value) ? value : "none";
     let latest: Task | undefined;
     const deadline = Date.now() + budgetMs;
-    while (Date.now() < deadline) {
+    for (let attempt = 0; Date.now() < deadline; attempt++) {
       const current = await within("Task state read", 5_000, store.getTask(id));
       assert(current, "Queued fixture task must remain queryable");
       latest = current;
