@@ -99,26 +99,35 @@ export async function prepareAxAgentExecution(
 export function prepareAxCodexEvidenceExecution(
   guest: AxGuestClient, task: AxTaskRef, input: {
     executionId: string; executionRoot: string; workspace: string; prompt: string;
-    executable?: string; modelConfig?: string[]; codexAuth: AxPrivateFile; proxyEnv?: Record<string, string>; socksProxyUrl?: string;
-  }, signal?: AbortSignal,
+    executable?: string; modelConfig?: string[]; proxyEnv?: Record<string, string>; socksProxyUrl?: string;
+  } & (
+    | { codexAuth: AxPrivateFile; gateway?: never }
+    | { codexAuth?: never; gateway: { token: string; routingOverrides: string[] } }
+  ), signal?: AbortSignal,
 ): Promise<AxExecution> {
   const directory = axExecutionDirectory(input.executionRoot, input.executionId);
   const home = path.posix.join(directory, "private");
   if (path.posix.resolve(input.workspace) === directory || directory.startsWith(`${path.posix.resolve(input.workspace)}/`) ||
-      input.codexAuth.path !== ".codex/auth.json") throw new Error("Invalid AX question workspace or native credential");
+      (input.codexAuth && input.codexAuth.path !== ".codex/auth.json")) throw new Error("Invalid AX question workspace or native credential");
   const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"];
   const proxyEnv = Object.fromEntries(proxyKeys.flatMap(key => {
     const value = input.proxyEnv?.[key];
     return value === undefined ? [] : [[key, value]];
   }));
-  const allowed = ["HOME", "CODEX_HOME", ...proxyKeys.filter(key => input.socksProxyUrl || Object.hasOwn(proxyEnv, key))];
+  const token = input.gateway?.token;
+  const routeEnv: Record<string, string> = token ? { CODEX_API_KEY: token } : {};
+  const allowed = ["HOME", "CODEX_HOME", ...Object.keys(routeEnv),
+    ...proxyKeys.filter(key => input.socksProxyUrl || Object.hasOwn(proxyEnv, key))];
   const cleanEnv = ['exec env -i PATH=/usr/local/bin:/usr/bin:/bin DISABLE_AUTOUPDATER=1', ...allowed.map(key => key + '="$' + key + '"'), '"$@"'].join(" ");
   return prepareAxExecution(guest, task, {
     executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, prompt: input.prompt,
     command: ["/bin/sh", "-c", cleanEnv, "ax-codex-question",
-      ...buildCodexEvidenceCommand({ executable: input.executable, workspace: input.workspace, config: input.modelConfig })],
-    env: { HOME: home, CODEX_HOME: path.posix.join(home, ".codex"), CI_AGENT_RUNNER_AGENT: "codex", ...proxyEnv },
-    privateFiles: [input.codexAuth], socksProxyUrl: input.socksProxyUrl,
+      ...buildCodexEvidenceCommand({
+        executable: input.executable, workspace: input.workspace, config: input.modelConfig,
+        gatewayOverrides: input.gateway?.routingOverrides,
+      })],
+    env: { HOME: home, CODEX_HOME: path.posix.join(home, ".codex"), CI_AGENT_RUNNER_AGENT: "codex", ...proxyEnv, ...routeEnv },
+    privateFiles: input.codexAuth ? [input.codexAuth] : [], socksProxyUrl: input.socksProxyUrl,
   }, signal);
 }
 

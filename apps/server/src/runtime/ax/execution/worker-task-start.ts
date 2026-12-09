@@ -41,7 +41,7 @@ export async function startAxWorkerTask(
         ...common, injection: input.injection, evidenceOnly: input.evidenceOnly,
       });
     } else {
-      exitCode = await runTaskAxProviderAgent({ ...common, withheldSecrets: input.withheldSecrets });
+      exitCode = await runTaskAxProviderAgent({ ...common, evidenceOnly: input.evidenceOnly, withheldSecrets: input.withheldSecrets });
     }
   } catch (error) {
     await browser?.complete(false).catch((cleanupError) => {
