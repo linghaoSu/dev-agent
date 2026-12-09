@@ -92,6 +92,7 @@ mkdir -p "$tmp/image/pty-fixture"
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   install -m 0644 docker/ax-execute.mjs docker/ax-session-pty.mjs docker/ax-codex-session-server.mjs docker/ax-codex-session-relay.mjs \
     docker/codex-controlled-image-pins.mjs "$tmp/image/pty-fixture/"
+  install -m 0755 "$fixture_source/slow-codegraph.sh" "$tmp/image/pty-fixture/slow-codegraph.sh"
   node scripts/bundle-ax-workspace.mjs "$tmp/image/pty-fixture/ax-workspace.mjs"
   node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
   FIXTURE_SESSION_BRIDGE_HOST=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")

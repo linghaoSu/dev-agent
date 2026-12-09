@@ -145,7 +145,7 @@ export class WorkspaceProvider {
     const sourceRef = remoteBranchRef(sourceRemote, mergeRequest.sourceBranch);
     const workspacePath = await this.ensureProjectWorkspace(
       targetProject,
-      generation > 1 ? `mr-${mergeRequest.iid}-g${generation}` : `mr-${mergeRequest.iid}`,
+      mergeRequestWorkspaceSuffix(mergeRequest.iid, generation),
     );
     const auth = this.preparationGitAuth();
     const networkAuth = this.preparationGitAuth(true);
@@ -696,10 +696,7 @@ export class WorkspaceProvider {
   }
 
   private projectWorkspacePath(project: ProjectRef, suffix: string): string {
-    return path.join(
-      this.config.workspaceRoot,
-      `${sanitizePathPart(String(project.id))}-${sanitizePathPart(suffix)}`,
-    );
+    return projectWorkspacePath(this.config.workspaceRoot, project.id, suffix);
   }
 }
 
@@ -1258,6 +1255,18 @@ function hasConflictingProjectIdentity(left: ProjectRef, right: ProjectRef): boo
 /** Directory for an MR read snapshot owned by one task. */
 export function fixedRevisionWorkspacePath(root: string, projectId: number, ownerId: string): string {
   return path.join(root, `${sanitizePathPart(String(projectId))}-${sanitizePathPart(`commits-${ownerId}`)}`);
+}
+
+export function mergeRequestWorkspacePath(root: string, projectId: number, iid: number, generation?: number): string {
+  return projectWorkspacePath(root, projectId, mergeRequestWorkspaceSuffix(iid, generation));
+}
+
+function mergeRequestWorkspaceSuffix(iid: number, generation = 1): string {
+  return generation > 1 ? `mr-${iid}-g${generation}` : `mr-${iid}`;
+}
+
+function projectWorkspacePath(root: string, projectId: number, suffix: string): string {
+  return path.join(root, `${sanitizePathPart(String(projectId))}-${sanitizePathPart(suffix)}`);
 }
 
 function sanitizePathPart(value: string): string {
