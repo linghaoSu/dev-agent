@@ -12,7 +12,7 @@ import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { AX_OWNED_GIT_URL } from "../../apps/server/src/runtime/ax/session/owned-git.ts";
 import { axSessionCredentialGuestName, axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
-import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCopilotCredentialDelivery, createCredentialDeliveryRegistry, createCustomCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { AxOAuthSessions } from "../../apps/server/src/runtime/ax/session/oauth.ts";
 import { observeOwnedAxSessionWorkspaceTemplate } from "../../apps/server/src/runtime/ax/session/workspace.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
@@ -273,18 +273,20 @@ export async function verifyHostedWebtty(input: {
   const userAuth = new GitLabUserAuth(config, store);
   const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
   const gates = { config, gitlab, store, cache: createCredentialResolverCache(), copilotRoute: createCopilotRouteProbe(copilotAuth) };
-  const delivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store, {
+  const tokens = createProxyTaskTokenService(store, {
     authorizeAxSession: authorizeAxSessionModel(store, userAuth),
-  }) });
+  });
+  const delivery = createCopilotCredentialDelivery({ config, tokens });
+  const deliveries = createCredentialDeliveryRegistry([delivery, createCustomCredentialDelivery({ config, tokens })]);
   const runtimeConfig = { ...config, gitlabUrl: input.config.gitlabUrl, publicBaseUrl: input.config.gitlabUrl };
   const runtimeDeps = { db, client: backend.worker.client, guest: backend.worker.guest, store, delivery };
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
   const runtime = new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig, userAuth });
   const sessions = new SessionManager(store, runtimeConfig, runner, input.workspace,
-    createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, runtime);
+    createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, runtime, deliveries);
   input.bindWorker(sessions, userAuth);
   const replica = new SessionManager(store, runtimeConfig, runner, input.workspace,
-    undefined, undefined, delivery, new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig }));
+    undefined, undefined, delivery, new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig }), deliveries);
   const launchGate = createTaskLaunchGate(gates);
   const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, userAuth, sessions, copilotAuth,
     credentialDelivery: delivery, launchGate, statusReporter: reporter, modelUpstream: { fetch: model.fetcher, redactionSecrets: [] } });
@@ -1272,6 +1274,9 @@ export async function verifyHostedWebtty(input: {
           await db.axCredentialReservation.count({ where: { taskId: claudeSource } }) === 0 &&
           !await backend.worker.client.getTask(ref) || undefined;
       });
+      const revoked = await db.proxyTaskToken.findMany({ where: { taskId: claudeSource, sessionId: missingSession.id } });
+      assert.equal(revoked.length, 1);
+      assert(revoked[0]?.revokedAt, "Missing executable left the scoped Claude token active");
       console.log("WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox");
     } finally {
       if ((await store.getSession(claudeSource))?.status === "OPEN") await sessions.close(claudeSource);
