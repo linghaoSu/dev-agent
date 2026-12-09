@@ -245,6 +245,19 @@ describe("AX Codex history handoff", () => {
     expect(await prepareAxSessionHistory(launch)).toMatchObject({ status: "fresh", reason: "source_credential_or_provider_differs" });
   });
 
+  it("resumes legacy native OAuth history only through the same owner's migrated gateway", async () => {
+    const f = postflightFixture();
+    for (const provider of [(f.source.payload as any).providerResolved, f.nativeResult.agentResult.providerResolved]) {
+      provider.nativeMethod = "oauth";
+    }
+    const launch = { ...f.input, provider: "custom" as const, codexNativeOAuthGateway: true as const };
+    expect(await prepareAxSessionHistory({ ...launch, credentialId: "other" })).toMatchObject({ status: "fresh" });
+    expect(await prepareAxSessionHistory({ ...launch, gitlabUserId: 88 })).toMatchObject({ status: "fresh" });
+    expect(await prepareAxSessionHistory({ ...launch, codexNativeOAuthGateway: undefined })).toMatchObject({ status: "fresh" });
+    expect(f.reads).toEqual([]);
+    expect(await prepareAxSessionHistory(launch)).toMatchObject({ status: "resumed", sessionId: "selected" });
+  });
+
   it("does not infer a native execution's missing credential from the current binding", async () => {
     const f = postflightFixture(); delete f.nativeResult.agentResult.providerResolved.credentialId;
     expect(await prepareAxSessionHistory(f.input)).toMatchObject({ status: "fresh", reason: "source_credential_binding_unknown" });

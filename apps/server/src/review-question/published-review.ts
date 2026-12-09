@@ -1,7 +1,14 @@
 import type { GitLabMergeRequestNote } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
+import { providerResolvedFromTask } from "../provider-config.ts";
 import { zeroFindingsStatusMarker } from "../reporter.ts";
 import { REVIEW_TRIGGERS } from "../trigger-traits.ts";
+
+export function publishedReviewOAuthCredentialId(review: Pick<Task, "payload">): string | undefined {
+  const provider = providerResolvedFromTask(review);
+  if ((provider?.actual === "default" && provider.nativeMethod === "oauth") ||
+      (provider?.actual === "custom" && provider.gateway === "codex-native-oauth")) return provider.credentialId;
+}
 
 export function emptyPublishedReviewNoteId(review: Task): string | undefined {
   return review.status === "COMPLETED" && review.publishedReviewDiscussions?.length === 0 &&

@@ -11,7 +11,7 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 type Request = Parameters<typeof queueAxPublicMrQuestion>[0];
 const headSha = "a".repeat(40);
 
-async function fixture() {
+async function fixture(gateway = false) {
   const store = new InMemoryStore();
   const project = { id: 42, pathWithNamespace: "sample/project" };
   const mergeRequest = { iid: 8, sourceBranch: "topic", targetBranch: "main" };
@@ -19,7 +19,8 @@ async function fixture() {
   await store.upsertMergeRequestLifecycle({ ...scope, status: "OPEN", workspacePath: "", containerId: "" });
   const source = await store.createTask({ project, mergeRequest, headSha, generation: 1, trigger: "SLASH_REVIEW", agent: "codex",
     triggerActor: { gitlabUserId: 9, username: "sample", email: "sample@example.com" },
-    payload: { providerResolved: { actual: "default", nativeMethod: "oauth", credentialId: "owner-oauth" } } });
+    payload: { providerResolved: { credentialId: "owner-oauth", ...(gateway
+      ? { actual: "custom", gateway: "codex-native-oauth" } : { actual: "default", nativeMethod: "oauth" }) } } });
   await store.updateTask(source.id, { status: "COMPLETED", reportStatus: "REPORTED", reportableGeneration: 1, reportableHeadSha: headSha });
   const { view } = await store.createReviewView({ ...scope, baseSha: "b".repeat(40), startSha: "c".repeat(40),
     reviewTaskId: source.id, status: "GENERATING" });
@@ -140,8 +141,8 @@ describe("AX public MR question admission", () => {
     expect(await claimQueuedStatusNoteCreation(taskId, store, { reportQueued: vi.fn() })).toBeUndefined();
   });
 
-  it("pins verified author, public source, exact revision and credential across pending replays", async () => {
-    const f = await fixture();
+  it.each([false, true])("pins verified author, public source, exact revision and credential across replays (gateway: %s)", async gateway => {
+    const f = await fixture(gateway);
     const first = await queueAxPublicMrQuestion(f.request);
     expect(first.status).toBe("queued");
     const replay = await queueAxPublicMrQuestion(f.request);
@@ -150,7 +151,7 @@ describe("AX public MR question admission", () => {
     const task = await f.request.store.getTask(String(first.taskId));
     expect(task).toMatchObject({ agent: "codex", generation: 1, headSha, payload: { runnerRoute: "ax", axPublicMrQuestion: {
       reviewTaskId: f.source.id, credentialId: "owner-oauth", gitlabUserId: 9, noteId: 292,
-    } } });
+    }, providerPreResolved: { credentialId: "owner-oauth", method: "oauth" } } });
     expect(task?.payload).not.toHaveProperty("runnerContextReuse");
   });
 

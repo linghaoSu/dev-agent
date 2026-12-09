@@ -22,7 +22,7 @@ export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser"
   // Bound Codex providers with a supported model transport can use a task-private socket.
   const provider = providerResolvedFromTask(task);
   return task.agent === "codex" && Boolean(provider?.credentialId) &&
-    (provider?.actual === "copilot" || (provider?.actual === "custom" && provider.gateway === "codex-apikey") ||
+    (provider?.actual === "copilot" || (provider?.actual === "custom" && provider.gateway !== undefined) ||
       canTunnelNativeDockerCodexOAuth(config, task)) &&
     !matchesAxProject(task.project, config.axProjects ?? []);
 }

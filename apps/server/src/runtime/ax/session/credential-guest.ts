@@ -96,7 +96,7 @@ export async function startAxCredentialAppServer(input: {
   db: PrismaClient; claim: Claim; signal: AbortSignal; timeoutMs: number;
   client: Pick<AxClient, "getTask" | "verifyRunningPinnedActor">;
   guest: Pick<AxGuestClient, "startProcess" | "writeFile">;
-  upload: AxExecutionUpload; reservation: { key: string; token: string };
+  upload: AxExecutionUpload; reservation?: { key: string; token: string };
 }) {
   const { db, claim, client, guest, upload, signal } = input;
   const owned = ownerCheck(db, claim, signal);
@@ -113,7 +113,7 @@ export async function startAxCredentialAppServer(input: {
   };
   await verifyAxRunningCredentialGuest(client, pair, signal);
   const prepared = await save({ backend: "ax", revision: 0, phase: "prepared", execution, offsets: { stdout: 0, stderr: 0 } });
-  await bindAxCredentialExecution(db, { ...claim, ...input.reservation, attemptId: execution.executionId,
+  if (input.reservation) await bindAxCredentialExecution(db, { ...claim, ...input.reservation, attemptId: execution.executionId,
     session: { sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId },
   }, execution);
   await owned();

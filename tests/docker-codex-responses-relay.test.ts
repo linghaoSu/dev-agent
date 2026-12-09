@@ -7,13 +7,13 @@ import { expect, it } from "vitest";
 
 import { startCodexResponsesRelay } from "../apps/server/src/runtime/docker/codex-responses-relay.ts";
 
-it("preserves the gateway's retry advice in a throttled Docker Responses relay reply", async () => {
+it.each([undefined, "fixture-scoped-session-token"])("preserves the gateway's retry advice using upstream token %s", async upstreamToken => {
   const root = await mkdtemp(path.join(tmpdir(), "relay-"));
   const authorization = "Bearer fixture-relay-token";
   const errorBody = '{"error":{"message":"Synthetic rate limit"}}';
   const gateway = createServer((incoming, reply) => {
     incoming.resume();
-    if (incoming.url !== "/proxy/openai/fixture/v1/responses" || incoming.headers.authorization !== authorization) {
+    if (incoming.url !== "/proxy/openai/fixture/v1/responses" || incoming.headers.authorization !== (upstreamToken ? `Bearer ${upstreamToken}` : authorization)) {
       reply.writeHead(404).end();
       return;
     }
@@ -31,7 +31,7 @@ it("preserves the gateway's retry advice in a throttled Docker Responses relay r
     const address = gateway.address();
     if (!address || typeof address === "string") throw new Error("Cannot bind the synthetic model gateway");
     relay = await startCodexResponsesRelay({
-      root, port: address.port, target: { kind: "api-key", credentialId: "fixture" }, token: "fixture-relay-token", stillCurrent: async () => true,
+      root, port: address.port, target: { kind: "api-key", credentialId: "fixture" }, token: "fixture-relay-token", upstreamToken, stillCurrent: async () => true,
     });
     const { socketPath } = relay;
     const response = await new Promise<{ status: number | undefined; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {

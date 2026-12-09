@@ -3,7 +3,7 @@ import type { DisposableCredentialReservation } from "@ci-agent/runner/src/agent
 import { removeDisposableDockerCredentialContainer } from "@ci-agent/runner/src/docker-runner.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../review-question/public-task.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
-import { hasDockerMrWorkspaceWriter, lockDockerMrWorkspace } from "./mr-workspace-fence.ts";
+import { dockerSessionWorkspaceKey, hasDockerMrWorkspaceWriter, lockDockerMrWorkspace } from "./mr-workspace-fence.ts";
 import { closeAbandonedDockerSessions } from "./session-owner-lease.ts";
 
 interface DockerCredentialResource {
@@ -19,7 +19,7 @@ interface DockerContainerIdentity {
 }
 
 type DockerCredentialClaim = DockerCredentialResource & { runOwner: string };
-type DockerSessionClaim = DockerCredentialResource & { sessionId: string; sessionCreatedAt: string; gitlabUserId?: number };
+type DockerSessionClaim = DockerCredentialResource & { sessionId: string; sessionCreatedAt: string; gitlabUserId?: number; workspaceOnly?: true };
 type DockerWriterClaim = DockerCredentialClaim | DockerSessionClaim;
 type DockerProbeClaim = DockerCredentialResource & { expiresAt: number };
 export type DockerCredentialReservation = (DockerWriterClaim | DockerProbeClaim) & { token: string };
@@ -54,7 +54,7 @@ export function createDockerSessionCredentialOwner(db: PrismaClient) {
         AND r.backend = ${identity.backend} AND r."attemptId" = ${identity.attemptId}
         AND r.token = ${identity.token} AND r."executionJson" = ${JSON.stringify({ ...queuedExecution(claim), ...container })}::jsonb
         AND (r."dockerSessionOwnerLeaseUntil" IS NULL OR r."dockerSessionOwnerLeaseUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
-        AND c."ownerGitlabUserId" = ${gitlabUserId} AND c.agent = 'codex' AND c.method = 'oauth'
+        AND (${claim.workspaceOnly === true} OR c."ownerGitlabUserId" = ${gitlabUserId}) AND c.agent = 'codex' AND c.method = 'oauth'
         AND c."disabledReason" IS NULL
     `;
     return {
@@ -136,7 +136,7 @@ export async function reserveDockerCredential(db: PrismaClient, claim: DockerWri
     return await db.$transaction(async tx => {
       if (!await lockDockerCredentialWriter(tx, claim)) return undefined;
       const saved = await tx.axCredentialReservation.create({ data: {
-        key: nativeCredentialKey("codex", claim.credentialId), backend,
+        key: dockerWriterReservationKey(claim), backend,
         taskId: claim.taskId, attemptId: claim.attemptId, executionJson: queuedExecution(claim),
       }, select: { token: true } });
       return { ...claim, token: saved.token };
@@ -244,8 +244,14 @@ async function withLockedDockerCredential(db: PrismaClient, key: string, token: 
   }, { timeout: 60_000 });
 }
 
+function dockerWriterReservationKey(claim: DockerWriterClaim | DockerProbeClaim): string {
+  // A gateway terminal never mounts the credential. Its checkout fence must not block broker refresh.
+  return "workspaceOnly" in claim && claim.workspaceOnly
+    ? dockerSessionWorkspaceKey(claim.attemptId) : nativeCredentialKey("codex", claim.credentialId);
+}
+
 function reservationIdentity(claim: DockerCredentialReservation) {
-  return { key: nativeCredentialKey("codex", claim.credentialId), backend, taskId: claim.taskId, attemptId: claim.attemptId, token: claim.token };
+  return { key: dockerWriterReservationKey(claim), backend, taskId: claim.taskId, attemptId: claim.attemptId, token: claim.token };
 }
 
 function queuedExecution(claim: DockerWriterClaim | DockerProbeClaim): Prisma.InputJsonObject {

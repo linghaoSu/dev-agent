@@ -67,15 +67,16 @@ export class CodexGatewayHistory {
     return generation && this.home(generation) || undefined;
   }
 
-  async prepare(credentialId: string, owner: Owner): Promise<{
+  async prepare(credentialId: string, owner: Owner, privateOwnerId?: number): Promise<{
     home: string; sessionsHostPath: string; release: (disposition: MountDisposition) => Promise<void>;
   } | undefined> {
     const credential = digest(credentialId);
     const prepared = await this.db.$transaction(async (tx) => {
       await lock(tx, CREDENTIAL_LOCK, credential, true);
       const task = await tx.task.findUnique({ where: { id: owner.taskId } });
-      const scope = task && scopeOf(task);
-      if (!scope) return undefined;
+      const taskScope = task && scopeOf(task);
+      if (!taskScope) return undefined;
+      const scope = privateOwnerId === undefined ? taskScope : digest(JSON.stringify([taskScope, "terminal", privateOwnerId]));
       await lock(tx, SCOPE_LOCK, `${credential}/${scope}`);
       await this.assertCanPrepare(tx, credentialId, owner);
       const lastUsedAt = await this.now(tx);
@@ -183,7 +184,7 @@ export class CodexGatewayHistory {
     const [row] = await tx.$queryRaw<Array<{ agent: string | null; method: string; disabledReason: string | null }>>`
       SELECT agent, method, "disabledReason" FROM "AgentCredential" WHERE id = ${credentialId} FOR SHARE
     `;
-    if (row?.agent !== "codex" || row.method !== "apikey" || row.disabledReason !== null) {
+    if (row?.agent !== "codex" || !["apikey", "oauth"].includes(row.method) || row.disabledReason !== null) {
       throw new Error("Codex gateway history credential is unavailable");
     }
     if (!await this.active(tx, owner)) throw new Error("Codex gateway history owner is not active");

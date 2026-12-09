@@ -12,6 +12,7 @@ export async function startCodexResponsesRelay(input: {
   port: number;
   target: ResponsesTarget;
   token: string;
+  upstreamToken?: string;
   signal?: AbortSignal;
   stillCurrent(): Promise<boolean>;
 }) {
@@ -33,7 +34,7 @@ export async function startCodexResponsesRelay(input: {
     const upstream = request({
       hostname: "127.0.0.1", port: input.port, path: route, method: "POST", agent: false, signal: input.signal,
       headers: {
-        authorization: `Bearer ${input.token}`,
+        authorization: `Bearer ${input.upstreamToken ?? input.token}`,
         "content-type": incoming.headers["content-type"] ?? "application/json",
         accept: incoming.headers.accept ?? "text/event-stream",
       },

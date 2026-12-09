@@ -10,7 +10,7 @@ import {
   resolveCredentialInjection,
   type CredentialInjection,
 } from "../../credential-injection.ts";
-import { providerResolvedFromTask } from "../../provider-config.ts";
+import { providerResolvedFromTask, type ProviderResolvedRecord } from "../../provider-config.ts";
 import { credentialContainerDir } from "../../runner-options.ts";
 import type { CredentialMethod } from "../../store.ts";
 
@@ -29,6 +29,7 @@ export function codexHistoryDirForRun(injection: CredentialInjection | undefined
 export interface ResolveCodexHistoryDirInput {
   config: AppConfig;
   task: Task;
+  codexNativeOAuthGateway?: boolean;
   /** 与 stampCredentialAttribution 用的是同一个解析器，因此目录与随后盖印的 credentialId 不会分叉。 */
   resolveCredentialAttribution?: CredentialAttributionResolver;
   getCredential: (id: string) => Promise<{ method: CredentialMethod; storageDir?: string; id?: string } | undefined>;
@@ -44,7 +45,7 @@ export interface ResolvedCodexHistory {
    * 空——换绑凭证的失效分支会因「双非空才比较」被永久放过。目录与判据必须同源。
    */
   credentialId: string | undefined;
-  codexApiKey?: true;
+  gateway?: ProviderResolvedRecord["gateway"];
 }
 
 /**
@@ -65,10 +66,13 @@ export async function resolveCodexHistoryDir(
       config,
       agent: task.agent,
       credentialId,
+      ...(input.codexNativeOAuthGateway ? { codexNativeOAuthGateway: true } : {}),
       getCredential: input.getCredential,
     });
     const dir = codexHistoryDirForRun(injection);
-    return { dir, credentialId, ...(task.agent === "codex" && injection?.method === "apikey" ? { codexApiKey: true } : {}) };
+    const gateway = task.agent !== "codex" ? undefined : injection?.method === "apikey" ? "codex-apikey"
+      : input.codexNativeOAuthGateway && injection?.method === "oauth" ? "codex-native-oauth" : undefined;
+    return { dir, credentialId, ...(gateway ? { gateway } : {}) };
   } catch {
     return { dir: undefined, credentialId: undefined };
   }
@@ -84,7 +88,7 @@ export function codexHistoryDirForTask(
 ): string | undefined {
   const resolved = providerResolvedFromTask(task);
   const credentialId = resolved?.credentialId;
-  if (resolved?.gateway === "codex-apikey") return undefined;
+  if (resolved?.gateway) return undefined;
   if (!credentialId) {
     return config.codexHome;
   }

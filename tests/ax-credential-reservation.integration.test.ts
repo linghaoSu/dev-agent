@@ -26,6 +26,7 @@ import { InteractiveLoginManager, type InteractiveLoginDeps } from "../apps/serv
 import type { AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { AxOpencodeLogin } from "../apps/server/src/runtime/ax/native-credentials.ts";
 import { createDockerSessionCredentialOwner } from "../apps/server/src/runtime/docker/credential-reservation.ts";
+import { createDockerMrWorkspaceFence } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
@@ -237,6 +238,33 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     await expect(current.retire(identity, remove)).resolves.toBe(true);
     expect(remove).toHaveBeenCalledTimes(1);
     expect(remove).toHaveBeenCalledWith(claim.engineId, identity.containerId);
+  });
+
+  it("fences a gateway Docker terminal across replicas without locking its shared native OAuth refresh", async () => {
+    const { store, task } = await claimed("docker-gateway-session", 71);
+    const worker = await claimed("docker-gateway-worker", 71);
+    const credential = await store.createCredential({ agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 8, ownerUsername: "bob" });
+    const session = await store.createSession(task.id, "codex", "opening", new Date(Date.now() + 60_000).toISOString());
+    await store.bindSessionUser(task.id, 7, "alice");
+    const owner = await createDockerSessionCredentialOwner(first)({ taskId: task.id, sessionId: session.id,
+      sessionCreatedAt: session.createdAt, credentialId: credential.id, attemptId: "gateway-session", engineId: "fixture-engine",
+      gitlabUserId: 7, workspaceOnly: true });
+    const identity = { containerId: "a".repeat(64), imageId: `sha256:${"b".repeat(64)}` };
+    const fence = createDockerMrWorkspaceFence(second);
+    const firstWorker = await fence(worker.task, worker.input.runOwner);
+    expect(firstWorker).toBeDefined();
+    await expect(owner.bind(identity, true)).rejects.toThrow("Merge request is busy");
+    await firstWorker!();
+    await expect(owner.bind(identity, true)).resolves.toBe(true);
+    await expect(owner.ownsBoundSession?.(identity)).resolves.toBe(true);
+    await expect(owner.renewBoundSession?.(identity)).resolves.toBe(true);
+    await expect(fence(worker.task, worker.input.runOwner)).resolves.toBeUndefined();
+    await expect(withAxManualCredentialWrite(second, axNativeCredentialKey("codex", credential.id), async () => "refreshed"))
+      .resolves.toBe("refreshed");
+    await expect(owner.retire(identity, async () => true)).resolves.toBe(true);
+    const nextWorker = await fence(worker.task, worker.input.runOwner);
+    expect(nextWorker).toBeDefined();
+    await nextWorker!();
   });
 
   it("excludes MR writers across independent clients and releases only the exact confirmed attempt under a live claim", async () => {

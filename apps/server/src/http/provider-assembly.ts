@@ -5,30 +5,36 @@
  */
 import { createTaskRedactor } from "@ci-agent/shared";
 import type { FastifyInstance } from "fastify";
+import type { PrismaClient } from "@prisma/client";
 
 import type { ServerAppDependencies } from "../app.ts";
+import { createNativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import { patternRedactionEnabled } from "../credential-redaction.ts";
 import { CopilotAuthManager, ensureProviderProxyToken } from "../provider-auth.ts";
-import { legacyCopilotProxyToken } from "../provider-config.ts";
+import { legacyCopilotProxyToken, providerResolvedFromTask } from "../provider-config.ts";
 import { createCredentialDeliveryAudit, type CredentialDelivery } from "../credential-delivery.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
 import { registerCodexApiKeyGateway, registerGatewayProxy } from "./gateway-proxy.ts";
+import type { GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { registerProviderProxy } from "./provider-proxy.ts";
+import { authorizeChatGptSessionModel } from "./route-access.ts";
 
 export interface ProviderAssemblyDeps {
   fastify: FastifyInstance;
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
+  userAuth?: GitLabUserAuth;
   /** 转发鉴权用的凭证交付（1.6 C4）；app.ts 交来的是与吊销同一个实例。 */
   credentialDelivery: CredentialDelivery;
   /** 测试装配注入的 Copilot 认证管理器；不传时按部署配置新建。 */
   injectedCopilotAuth: CopilotAuthManager | undefined;
   /** 2.8 N1：模型上游出站（outbound-http.ts）；不传时用全局 fetch，与以前相同。 */
   modelUpstream?: ModelUpstream;
+  nativeCodexRefreshDb?: PrismaClient;
 }
 
-export async function createProviderAssembly({ fastify, config, store, credentialDelivery, injectedCopilotAuth, modelUpstream }: ProviderAssemblyDeps) {
+export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb }: ProviderAssemblyDeps) {
   // The legacy proxy token is persisted next to the provider credentials only
   // when the deployment still accepts it.
   if (config.providerProxyLegacyToken !== false) {
@@ -84,11 +90,27 @@ export async function createProviderAssembly({ fastify, config, store, credentia
     taskTokens: credentialDelivery,
   });
 
+  const nativeCodexAuthorization = createNativeCodexModelAuthorization({ config, store, db: nativeCodexRefreshDb,
+    fetcher: modelUpstream?.fetch ?? fetch });
+  const authorizeChatGptSession = userAuth?.enabled ? authorizeChatGptSessionModel(store, userAuth) : undefined;
   await registerCodexApiKeyGateway(fastify, {
     store,
     config,
     taskTokens: credentialDelivery,
     modelUpstream: modelUpstream ?? { fetch },
+    async getNativeCodexOAuth(credential, scope) {
+      if (scope.sessionId) {
+        const session = await store.getSession(scope.taskId);
+        if (session?.id !== scope.sessionId || session.gitlabUserId === undefined ||
+            !await authorizeChatGptSession?.({ taskId: scope.taskId,
+              sessionId: scope.sessionId, gitlabUserId: session.gitlabUserId })) return;
+      } else {
+        const task = await store.getTask(scope.taskId);
+        const provider = task && providerResolvedFromTask(task);
+        if (provider?.gateway !== "codex-native-oauth" || provider.credentialId !== credential.id) return;
+      }
+      return nativeCodexAuthorization(credential);
+    },
   });
 
   return { operatorLogRedactor, credentialEncryptionKey, copilotAuth };

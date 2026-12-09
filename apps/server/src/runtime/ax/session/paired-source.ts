@@ -1,8 +1,7 @@
 import type { Task } from "@ci-agent/shared";
 import { assertSameAxTaskLaunch, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { isReportedCodexReview } from "../../../review-question/published-review.ts";
-import { providerResolvedFromTask } from "../../../provider-config.ts";
+import { isReportedCodexReview, publishedReviewOAuthCredentialId } from "../../../review-question/published-review.ts";
 import type { TaskStore } from "../../../store.ts";
 import { verifyPairedAxSessionImage } from "./paired-image.ts";
 
@@ -25,8 +24,7 @@ export async function pairedAxReviewSource(input: {
       credential?.agent !== "codex" || credential.method !== "oauth" || credential.ownerGitlabUserId !== input.gitlabUserId ||
       credential.disabledReason || lifecycle?.status !== "OPEN" || lifecycle.generation !== attached.generation ||
       lifecycle.headSha !== attached.headSha) return;
-  const provider = providerResolvedFromTask(source);
-  if (provider?.actual === "default" && provider.nativeMethod === "oauth" && provider.credentialId === credential.id) return source;
+  if (publishedReviewOAuthCredentialId(source) === credential.id) return source;
 }
 
 /** Call under the existing review-source read lease, while its original Actor is ready. */

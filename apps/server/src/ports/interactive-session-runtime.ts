@@ -27,6 +27,7 @@ export interface InteractiveSessionLaunch {
   actualProvider?: "default" | "copilot" | "custom";
   proxyTokenHash?: string;
   renewableOAuth?: true;
+  codexNativeOAuthGateway?: true;
   injection?: CredentialInjection;
   nativeMethod: "apiKey" | "oauth" | "unknown";
   command: Pick<RunnerCommandOptions, "executable" | "extraArgs" | "commandConfig">;
