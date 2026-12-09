@@ -8370,6 +8370,7 @@ function nativeMethodOf(method: CredentialMethod): "apiKey" | "oauth" | "unknown
 function isOrdinaryCodexGatewayTask(task: Task): boolean {
   if (task.agent !== "codex" ||
       (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined) return false;
+  if (task.trigger === "PROFILE_HARVEST" || task.trigger === "PROFILE_CHANGE_NOTICE") return true;
   return task.mergeRequest
     ? task.trigger === "SLASH_REVIEW" || isAutomaticMergeRequestReviewTask(task) || isStandaloneMergeRequestFixTask(task)
     : Boolean(task.issue && isIssueContextTask(task));
