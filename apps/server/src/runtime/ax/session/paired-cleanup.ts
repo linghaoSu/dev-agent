@@ -33,8 +33,29 @@ export async function settleAxPairedSession(input: {
   const borrowed = saved.borrowedWorkspace;
   if (!borrowed?.actorUid || !saved.sandboxTaskGeneration) throw new Error("AX paired Session has no original Workspace binding");
   const workspace = { task: saved.execution.task, template: borrowed.template, generation: saved.sandboxTaskGeneration, actorUid: borrowed.actorUid };
-  const retire = async (role: Omit<Parameters<typeof retireAxBorrowedSessionGuest>[0], "client" | "assertOwned">) => {
-    if (!role.retirement) {
+  const retire = async (role: Omit<Parameters<typeof retireAxBorrowedSessionGuest>[0], "client" | "assertOwned">, prepared: boolean) => {
+    let retirement = role.retirement;
+    if (!retirement && prepared) {
+      await assertOwned();
+      if (await client.retirePristineBorrowedTask(role.task, role.generation, role.actorUid, role.template, false)) {
+        retirement = { pristine: true, phase: "stopped", identity: { actorUid: role.actorUid, actorTemplateUid: role.template.uid } };
+        await role.save(retirement);
+      }
+    }
+    if (retirement?.pristine) {
+      if (retirement.phase === "retired") return;
+      await assertOwned();
+      const native = await client.getTask(role.task);
+      if (native) {
+        assertAxBorrowedTask(native, role);
+        try { await client.retirePristineBorrowedTask(role.task, role.generation, role.actorUid, role.template, true); }
+        catch (error) { if (await client.getTask(role.task)) throw error; }
+        if (await client.getTask(role.task)) throw new Error("AX pristine borrowed Task retirement is unconfirmed");
+      }
+      await role.save({ ...retirement, phase: "retired" });
+      return;
+    }
+    if (!retirement) {
       const native = await client.getTask(role.task);
       assertAxBorrowedTask(native, role);
       // A closed prelaunch Guest may still be Suspended before its first assignment.
@@ -94,10 +115,11 @@ export async function settleAxPairedSession(input: {
     pair = saved.credentialGuest!;
     if (!pair.retirement) await input.settleCredential(pair.appServer);
     await retire({ task: pair.task, template: pair.template, actorUid: bound.actorUid!, generation: bound.generation!,
-      retirement: pair.retirement, save: retirement => save({ credentialGuest: { ...pair!, retirement } }) });
+      retirement: pair.retirement, save: retirement => save({ credentialGuest: { ...pair!, retirement } }) },
+    !pair.appServer || pair.appServer.phase === "prepared");
   }
   await retire({ ...workspace, retirement: borrowed.retirement,
-    save: retirement => save({ borrowedWorkspace: { ...borrowed, retirement } }) });
+    save: retirement => save({ borrowedWorkspace: { ...borrowed, retirement } }) }, saved.phase === "prepared");
   await assertOwned();
   await input.revoke();
   await input.releaseWriter(saved);

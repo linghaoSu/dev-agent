@@ -1384,13 +1384,15 @@ integration("AX Session durable ownership", () => {
       return { identity, completed: true };
     });
     const deleteTask = vi.fn();
-    const client = { getTask: async () => native, stopTaskBackend, retireStoppedTask, deleteTask,
+    const retirePristineBorrowedTask = vi.fn<AxClient["retirePristineBorrowedTask"]>().mockResolvedValue(false);
+    const client = { getTask: async () => native, retirePristineBorrowedTask, stopTaskBackend, retireStoppedTask, deleteTask,
       observeRunningPinnedActorStopCoordinates: async () => ({ actorUid, actorTemplateUid: template.uid,
         workerUid: "10000000-0000-4000-8000-000000000003", workerPodUid: "10000000-0000-4000-8000-000000000004" }),
     } as unknown as AxClient;
     const runtime = new AxOAuthSessions({ db: second, store: f.store, guest: {} as AxGuestClient, client,
       config: { ax: { image, timeoutMs: 10_000 } } as AppConfig, delivery: copilotDelivery(f.store) });
     await expect(runtime.reconcile()).resolves.toEqual({ cleaned: 1, retained: 0 });
+    expect(retirePristineBorrowedTask.mock.calls).toEqual([[task, generation, actorUid, template, false]]);
     expect(stopTaskBackend).toHaveBeenCalledOnce();
     expect(retireStoppedTask).toHaveBeenCalledWith(task, stopTaskBackend.mock.calls[0]![1]);
     expect(deleteTask).not.toHaveBeenCalled();
@@ -1430,7 +1432,9 @@ integration("AX Session durable ownership", () => {
       const input = { task, template, actorUid, generation, client, save, assertOwned: async () => {} };
       await expect(retireAxBorrowedSessionGuest({ ...input, save: interruptedSave })).rejects.toThrow();
       expect(retirement).toMatchObject({ phase: "dispatched", identity: coordinates });
-      const identity = retirement!.identity;
+      const savedStop = retirement!;
+      if (savedStop.pristine) throw new Error("The Worker-bound regression requires a strict stop receipt");
+      const identity = savedStop.identity;
       expect(client.stopTaskBackend).toHaveBeenCalledTimes(interruption === "before dispatch" ? 0 : 1);
       client.readBackendStopReceipt.mockResolvedValue({ identity, completed: true });
       await retireAxBorrowedSessionGuest({ ...input, retirement });

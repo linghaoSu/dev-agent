@@ -578,8 +578,11 @@ function assertCredentialGuestTransition(previous: AxSessionCheckpoint, next: Ax
       if (!open && closeSafe && before.actorUid && after.retirement &&
           isDeepStrictEqual(after, { ...before, retirement: after.retirement })) {
         const phase = before.retirement?.phase;
-        if (!phase && after.retirement.phase === "dispatched") return;
-        if (isDeepStrictEqual(before.retirement?.identity, after.retirement.identity) &&
+        if (!phase && (after.retirement.phase === "dispatched" ||
+            (after.retirement.pristine && after.retirement.phase === "stopped" &&
+              (!before.appServer || before.appServer.phase === "prepared")))) return;
+        if (before.retirement?.pristine === after.retirement.pristine &&
+            isDeepStrictEqual(before.retirement?.identity, after.retirement.identity) &&
             ((phase === "dispatched" && after.retirement.phase === "stopped") ||
              (phase === "stopped" && after.retirement.phase === "retired"))) return;
       }
@@ -601,14 +604,23 @@ function assertBorrowedWorkspaceTransition(previous: AxSessionCheckpoint, next: 
       if (isDeepStrictEqual(before, { template: before.template }) && isDeepStrictEqual(after, { ...before, neverCreated: true })) return;
       if (before.actorUid && after.retirement && isDeepStrictEqual(after, { ...before, retirement: after.retirement })) {
         const phase = before.retirement?.phase;
-        if (!phase && after.retirement.phase === "dispatched") return;
-        if (isDeepStrictEqual(before.retirement?.identity, after.retirement.identity) &&
+        if (!phase && (after.retirement.phase === "dispatched" ||
+            (after.retirement.pristine && after.retirement.phase === "stopped" && previous.phase === "prepared"))) return;
+        if (before.retirement?.pristine === after.retirement.pristine &&
+            isDeepStrictEqual(before.retirement?.identity, after.retirement.identity) &&
             ((phase === "dispatched" && after.retirement.phase === "stopped") ||
              (phase === "stopped" && after.retirement.phase === "retired"))) return;
       }
     }
   }
   throw new Error("AX Session borrowed Workspace binding or stop receipt cannot be replaced");
+}
+
+function validBorrowedRetirement(stop: AxBorrowedRetirement, actorUid: string | undefined, templateUid: string): boolean {
+  if (!actorUid || stop.identity?.actorUid !== actorUid || stop.identity?.actorTemplateUid !== templateUid) return false;
+  if (stop.pristine === true) return ["stopped", "retired"].includes(stop.phase);
+  return stop.pristine === undefined && ["dispatched", "stopped", "retired"].includes(stop.phase) &&
+    [stop.identity.operationId, stop.identity.workerUid, stop.identity.workerPodUid].every(isNonZeroAxUuid);
 }
 
 function borrowedWorkspaceRetired(checkpoint: AxSessionCheckpoint): boolean {
@@ -646,9 +658,8 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
       throw new Error("Invalid AX Session borrowed Workspace binding");
     }
     const retirement = borrowed.retirement;
-    if (retirement && (!["dispatched", "stopped", "retired"].includes(retirement.phase) || !borrowed.actorUid ||
-        retirement.identity?.actorUid !== borrowed.actorUid || retirement.identity?.actorTemplateUid !== borrowed.template.uid ||
-        ![retirement.identity.operationId, retirement.identity.workerUid, retirement.identity.workerPodUid].every(isNonZeroAxUuid))) {
+    if (retirement && (!validBorrowedRetirement(retirement, borrowed.actorUid, borrowed.template.uid) ||
+        (retirement.pristine && checkpoint.phase !== "prepared"))) {
       throw new Error("Invalid AX Session borrowed Workspace stop receipt");
     }
   }
@@ -666,10 +677,9 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
     }
     if (pair.appServer) assertStoredExecution(pair.appServer);
     const stop = pair.retirement;
-    if (stop && (!["dispatched", "stopped", "retired"].includes(stop.phase) || !pair.actorUid ||
-        stop.identity?.actorUid !== pair.actorUid || stop.identity?.actorTemplateUid !== pair.template.uid ||
-        ![stop.identity.operationId, stop.identity.workerUid, stop.identity.workerPodUid].every(isNonZeroAxUuid) ||
-        (pair.appServer && !["prepared", "exited"].includes(pair.appServer.phase)))) {
+    if (stop && (!validBorrowedRetirement(stop, pair.actorUid, pair.template.uid) ||
+        (pair.appServer && (stop.pristine ? pair.appServer.phase !== "prepared" :
+          !["prepared", "exited"].includes(pair.appServer.phase))))) {
       throw new Error("Invalid AX Session credential Guest stop receipt");
     }
   }

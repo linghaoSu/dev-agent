@@ -4,8 +4,13 @@ import type { AxBackendStopIdentity, AxClient, AxTask, AxTaskRef } from "@ci-age
 import { axSandboxTaskGeneration } from "./runtime.ts";
 
 export type AxBorrowedRetirement = {
+  pristine?: never;
   phase: "dispatched" | "stopped" | "retired";
   identity: AxBackendStopIdentity;
+} | {
+  pristine: true;
+  phase: "stopped" | "retired";
+  identity: Pick<AxBackendStopIdentity, "actorUid" | "actorTemplateUid">;
 };
 
 type BoundBorrower = {
@@ -36,6 +41,7 @@ export async function retireAxBorrowedSessionGuest(input: BoundBorrower & {
   const { task, client } = input;
   let retirement = input.retirement;
   if (retirement?.phase === "retired") return;
+  if (retirement?.pristine) throw new Error("AX pristine retirement must use its original receipt route");
   const dispatch = async (identity: AxBackendStopIdentity) => {
     await input.assertOwned();
     return client.stopTaskBackend(task, identity).catch(() => client.readBackendStopReceipt(task, identity));

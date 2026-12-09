@@ -422,6 +422,25 @@ export class AxClient {
       taskCreatedAt: incarnation.created, operationId }, { timeoutMs: 90_000, signal });
   }
 
+  async retirePristineBorrowedTask(ref: AxTaskRef, generation: AxTaskIncarnation, actorUid: string,
+    template: AxTaskRef & { uid: string }, removeTask: boolean): Promise<boolean> {
+    validateAxTaskRef(ref);
+    validateAxTaskRef(template);
+    if (!isAxTaskIncarnation(generation) || template.atespace !== ref.atespace ||
+        !isNonZeroAxUuid(actorUid) || !isNonZeroAxUuid(template.uid)) throw new Error("Invalid AX pristine retirement identity");
+    const request = { ...ref, taskId: generation.id, taskCreatedAt: generation.created, actorUid,
+      templateName: template.name, templateUid: template.uid, removeTask };
+    const receipt = await this.unary<typeof request>("RetirePristineBorrowedTask", request).catch(error => {
+      if (!removeTask && hasCode(error, grpc.status.FAILED_PRECONDITION, grpc.status.UNIMPLEMENTED)) return undefined;
+      throw error;
+    });
+    if (!receipt) return false;
+    if (!isDeepStrictEqual({ ...receipt, removeTask: receipt.removeTask ?? false }, request)) {
+      throw new Error("AX pristine retirement receipt is unconfirmed");
+    }
+    return true;
+  }
+
   /** Retires only the original stopped Task; no ref-only DeleteTask fallback. */
   async retireStoppedTask(ref: AxTaskRef, identity: AxBackendStopIdentity): Promise<AxBackendStopReceipt> {
     return this.backendStopRpc("RetireStoppedTask", ref, identity);
