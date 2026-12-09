@@ -523,6 +523,7 @@ const app = await createServerApp({
   credentialDelivery,
   copilotAuth,
   modelUpstream,
+  nativeCodexRefreshDb: prisma,
   profileOutputFilter,
   restoredFindingReporter: reporter,
   modulePorts,
