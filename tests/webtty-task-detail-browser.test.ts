@@ -408,14 +408,20 @@ const checkLayout = String.raw`
     await waitFor(() => dockerButton(copyQuestion), "offer copying after the Docker approval receipt");
     dockerButton(copyQuestion).click();
     await waitFor(() => copied.length === 1, "copy the approved comment");
+    navigator.clipboard.writeText = async () => { throw new Error("Clipboard is unavailable"); };
+    document.execCommand = () => false;
+    dockerButton(copyQuestion).click();
+    const manualCommand = () => fixture.querySelector('[aria-label="MR /ask 评论命令"]');
+    await waitFor(() => manualCommand()?.value === copied[0], "offer manual copying when the browser rejects clipboard access");
+    const manualCommandReadOnly = manualCommand().readOnly;
     dockerButton("重新连接").click();
     await paint();
     await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
-    const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn);
+    const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn) && !manualCommand();
     await fetch("/result", { method: "POST", body: JSON.stringify({
       observed, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerResizeConfirmed(), dockerUsedGitLabLogin,
-      legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, copied,
+      legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, manualCommandReadOnly, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
     }) });
@@ -578,7 +584,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
         anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true, dockerUsedGitLabLogin: true,
         legacyDockerHidesTurnSelection: true, dockerPreviewVisible: true, dockerWaitedForApproval: true,
-        dockerReconnectedWithoutSelection: true, copied: [`/ask approved-terminal-turn=${approvedTurn}\nfixture follow-up question`],
+        dockerReconnectedWithoutSelection: true, manualCommandReadOnly: true, copied: [`/ask approved-terminal-turn=${approvedTurn}\nfixture follow-up question`],
         reconnectToolbarVisible: true, fixedToolbarVisible: true, readyBeforeReplay: true,
         replayedCursorVisibleWithoutInput: true, answerAndCaretVisible: true, manualPositionPreserved: true, returnedToLiveFollow: true, preservesLaterInput: true, completionPreservesDraft: true, pastePreservesMovedDraft: true, prioritizesOffscreenCaret: true, followsAfterSubmission: true, replayHistoryPreserved: true,
       });

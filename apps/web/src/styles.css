@@ -3506,7 +3506,8 @@ a.actor-badge:hover .actor-name {
   background: transparent;
 }
 
-.terminal-toolbar input {
+.terminal-toolbar input,
+.terminal-toolbar textarea {
   min-width: 0;
   flex: 1;
   padding: 6px 11px;
@@ -3515,6 +3516,10 @@ a.actor-badge:hover .actor-name {
   background: rgba(255, 255, 255, 0.03);
   font-family: var(--mono);
   font-size: 12px;
+}
+
+.terminal-toolbar textarea {
+  resize: vertical;
 }
 
 .terminal-toolbar button {
