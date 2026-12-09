@@ -509,6 +509,7 @@ jobs:
         if: matrix.scenario == 'issue-playwright-worker-publisher'
         run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Verify the selected AX fixtures
+        id: selected_fixtures
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
           AX_INCREMENTAL_CASE: ${{ matrix.reviewCase }}
@@ -585,14 +586,6 @@ jobs:
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox' "$receipt/native-webtty.log"
-              kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter logs \
-                -l ate.dev/worker-pool=counter -c ateom --tail=-1 |
-                jq -Rc '
-                  fromjson? | select(.msg == "Strict stop witness timing" and .ready == true) |
-                  .elapsedMs | select(keys == ["containerWitnesses","reaperFence","rootState","rootWitness","runtimeAssets"]) |
-                  select(all(.[]; type == "number" and . >= 0))
-                ' > "$receipt/strict-stop-witness-timings.jsonl"
-              jq -ces 'select(length >= 2) | {strictStopWitnesses: length}' "$receipt/strict-stop-witness-timings.jsonl"
               ;;
             scoped-copilot|scoped-copilot-stock-review|provider-writer-stop)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
@@ -747,6 +740,28 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
+      - name: Capture strict-stop witness timings before teardown
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && (matrix.scenario == 'webtty' || matrix.scenario == 'provider-writer-stop') }}
+        env:
+          AX_FIXTURE_STATUS: ${{ steps.selected_fixtures.outcome }}
+          AX_FIXTURE_SCENARIO: ${{ matrix.scenario }}
+        run: |
+          set -o pipefail
+          receipt="$RUNNER_TEMP/ax-cache-receipt"
+          kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter logs \
+            -l ate.dev/worker-pool=counter -c ateom --tail=-1 |
+            jq -Rc '
+              fromjson? | select(.msg == "Strict stop witness timing" and .ready == true) |
+              .elapsedMs | select(keys == ["containerWitnesses","reaperFence","rootState","rootWitness","runtimeAssets"]) |
+              select(all(.[]; type == "number" and . >= 0))
+            ' > "$receipt/strict-stop-witness-timings.jsonl"
+          if [[ "$AX_FIXTURE_STATUS" == success ]]; then
+            minimum=1
+            if [[ "$AX_FIXTURE_SCENARIO" == webtty ]]; then minimum=2; fi
+            jq -ces --argjson minimum "$minimum" 'select(length >= $minimum) | {strictStopWitnesses: length}' \
+              "$receipt/strict-stop-witness-timings.jsonl"
+          fi
+
       - name: Record the failed AX cluster bootstrap
         if: failure() && steps.cluster.outcome == 'failure'
         working-directory: substrate
