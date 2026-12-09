@@ -131,7 +131,7 @@ export function assertAxControlledBackendStop(task: Task, row: TaskControlledRet
   assertIdentity(marker.identity);
   const credential = marker.credential;
   const provider = providerResolvedFromTask(task)!;
-  if (!object(credential) || credential.id !== facts.state.launch.credentialId) fail();
+  if (!credential || typeof credential !== "object" || credential.id !== facts.state.launch.credentialId) fail();
   if (provider.gateway === "codex-native-oauth") {
     if (!equal(credential, { id: credential.id, gateway: provider.gateway })) fail();
   } else {
