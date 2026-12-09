@@ -47,8 +47,7 @@ mkdir -p "$tmp/image/issue-fixture"
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   # The pinned base supplies stock Codex. The Worker and the Guest must
   # validate the sealed environment using the same revision of the module.
-  install -m 0644 docker/codex-controlled-environment.mjs docker/codex-controlled-image-pins.mjs \
-    "$tmp/image/issue-fixture/"
+  install -m 0644 docker/codex-controlled-environment.mjs "$tmp/image/issue-fixture/"
 fi
 if [[ "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ]]; then
   install -m 0755 "$fixture_source/../ax-public-mr-question/fake-codex.mjs" "$tmp/image/issue-fixture/public-ask-codex"
