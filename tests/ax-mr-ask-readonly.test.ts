@@ -87,4 +87,5 @@ it("passes only the scoped gateway token to the evidence-only process", async ()
   expect(request.command).toContain("read-only");
   expect(request.command).not.toContain("--yolo");
   expect(request.command[2]).toContain('CODEX_API_KEY="$CODEX_API_KEY"');
+  expect(request.command[2]).toContain('mkdir -p "$CODEX_HOME" && exec env -i');
 });
