@@ -127,9 +127,11 @@ export function createDockerLiveQuestionWorker(input: {
         const planned: DockerLiveQuestionExecution = { phase: "planned", attemptId, engineId: context.binding.engineId,
           imageId: context.binding.imageId, inputSha256: createHash("sha256").update(prompt).digest("hex") };
         const relayBearer = context.gateway ? `dq1.${randomBytes(32).toString("base64url")}` : undefined;
+        let gatewayStatus: number | undefined;
         const ownedRelay = relay = context.gateway && relayBearer
           ? await startCodexResponsesRelay({ root: config.workspaceRoot, port: config.port, signal: active, stillCurrent,
-            target: { kind: "api-key", credentialId: pin.credentialId }, token: relayBearer, upstreamToken: context.gateway.token })
+            target: { kind: "api-key", credentialId: pin.credentialId }, token: relayBearer, upstreamToken: context.gateway.token,
+            onGatewayResponse: status => { gatewayStatus = status; } })
           : await startDockerCodexOAuthEgress({ root: config.workspaceRoot, signal: active, stillCurrent,
           async connect(origin, modelSignal) {
             if (origin !== "chatgpt.com") throw missing();
@@ -170,7 +172,10 @@ export function createDockerLiveQuestionWorker(input: {
               !await checkpointDockerLiveQuestion(db, { ...checkpoint, expected: bound, next: { ...bound, phase: "answered" }, answer: result.answer })) throw missing();
           return "complete";
         } catch (error) {
-          if (error instanceof DockerPrivateEvidenceFailedError) throw missing();
+          if (error instanceof DockerPrivateEvidenceFailedError) {
+            const modelResponse = gatewayStatus === undefined ? "" : `, model gateway HTTP ${gatewayStatus}`;
+            throw new Error(`Approved Docker terminal reply is unavailable (${error.receipt.stage}${modelResponse})`);
+          }
           if (!await retire(bound ?? planned)) return "wait";
           throw missing();
         }

@@ -26,12 +26,14 @@ it.each([undefined, "fixture-scoped-session-token"])("preserves the gateway's re
     }).end(errorBody);
   });
   let relay: Awaited<ReturnType<typeof startCodexResponsesRelay>> | undefined;
+  const gatewayStatuses: number[] = [];
   try {
     await once(gateway.listen(0, "127.0.0.1"), "listening");
     const address = gateway.address();
     if (!address || typeof address === "string") throw new Error("Cannot bind the synthetic model gateway");
     relay = await startCodexResponsesRelay({
-      root, port: address.port, target: { kind: "api-key", credentialId: "fixture" }, token: "fixture-relay-token", upstreamToken, stillCurrent: async () => true,
+      root, port: address.port, target: { kind: "api-key", credentialId: "fixture" }, token: "fixture-relay-token", upstreamToken,
+      onGatewayResponse: status => { gatewayStatuses.push(status); }, stillCurrent: async () => true,
     });
     const { socketPath } = relay;
     const response = await new Promise<{ status: number | undefined; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
@@ -47,6 +49,7 @@ it.each([undefined, "fixture-scoped-session-token"])("preserves the gateway's re
     });
 
     expect(response.status).toBe(429);
+    expect(gatewayStatuses).toEqual([429]);
     expect(response.body).toBe(errorBody);
     expect(response.headers).toMatchObject({
       "content-type": "application/json", "retry-after": "7", "retry-after-ms": "7250", "cache-control": "no-store",

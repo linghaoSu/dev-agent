@@ -14,6 +14,7 @@ export async function startCodexResponsesRelay(input: {
   token: string;
   upstreamToken?: string;
   signal?: AbortSignal;
+  onGatewayResponse?(status: number): void;
   stillCurrent(): Promise<boolean>;
 }) {
   // The workspace root is visible to the local Docker daemon. No task mounts this parent.
@@ -39,9 +40,11 @@ export async function startCodexResponsesRelay(input: {
         accept: incoming.headers.accept ?? "text/event-stream",
       },
     }, response => {
+      const status = response.statusCode ?? 502;
+      input.onGatewayResponse?.(status);
       const retryAfter = response.headers["retry-after"];
       const retryAfterMs = response.headers["retry-after-ms"];
-      reply.writeHead(response.statusCode ?? 502, {
+      reply.writeHead(status, {
         "content-type": response.headers["content-type"] ?? "application/json",
         "cache-control": "no-store",
         ...(retryAfter === undefined ? {} : { "retry-after": retryAfter }),

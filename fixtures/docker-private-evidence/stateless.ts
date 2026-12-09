@@ -159,6 +159,7 @@ export async function verifyStatelessQuestions(input: {
     const refused = await database.create();
     const failure = await execute(refused, "tool.sock").then(() => undefined, error => error);
     assert(failure instanceof DockerPrivateEvidenceFailedError);
+    assert.equal(failure.receipt.stage, "execution");
     assert.equal(await database.secondary.fail(refused, failure.receipt), true);
     assert.equal((await database.questions.listForOwner(database.viewer)).find(question => question.id === refused.questionId)?.answer, null);
     assert.equal(posts, 2);

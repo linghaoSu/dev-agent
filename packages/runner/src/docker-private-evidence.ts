@@ -77,7 +77,11 @@ export interface DockerPrivateEvidenceResult {
 }
 
 export type DockerPrivateEvidenceFailureReceipt =
-  DockerPrivateEvidenceIdentity & { outcome: "failed"; removed: true };
+  DockerPrivateEvidenceIdentity & {
+    outcome: "failed";
+    removed: true;
+    stage: "authorization" | "execution" | "exit-verification" | "answer-decoding";
+  };
 
 export class DockerPrivateEvidenceFailedError extends Error {
   constructor(readonly receipt: DockerPrivateEvidenceFailureReceipt) {
@@ -230,6 +234,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   let containerId: string | undefined;
   let claimedIdentity: DockerPrivateEvidenceIdentity | undefined;
   let answer: string | undefined;
+  let failureStage: DockerPrivateEvidenceFailureReceipt["stage"] = "authorization";
   const authorization: { grant?: ExecutionGrant } = {};
   let grantUnconfirmed = false;
   try {
@@ -288,12 +293,15 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     if (!grant?.prefix) {
       throw new Error("Private Docker evidence authorization was refused");
     }
+    failureStage = "execution";
     const stdout = await runDocker(["start", "--attach", "--interactive", id], {
       stage: "evidence execution", signal, timeout: input.timeoutMs, stdin: `${grant.prefix}\n${input.prompt}`,
     });
+    failureStage = "exit-verification";
     const status = await runDocker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
       { stage: "exit inspection", signal });
     if (status !== `${id} exited 0`) throw new Error("Private Docker evidence lacks a successful exit");
+    failureStage = "answer-decoding";
     const output = runtime.stateless ? stdout : codexEvidenceAnswer(stdout);
     const safe = output && createTaskRedactor({ secrets: grant.secrets }).redact(output).trim();
     if (!safe || safe.length > 24_000) throw new Error("Private Docker evidence has no bounded answer");
@@ -325,6 +333,8 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   }
   if (grantUnconfirmed) throw new Error("Private Docker evidence grant is unconfirmed");
   if (!claimedIdentity) throw new Error("Private Docker evidence claim is unconfirmed");
-  if (!answer || signal?.aborted) throw new DockerPrivateEvidenceFailedError({ ...claimedIdentity, outcome: "failed", removed: true });
+  if (!answer || signal?.aborted) {
+    throw new DockerPrivateEvidenceFailedError({ ...claimedIdentity, outcome: "failed", removed: true, stage: failureStage });
+  }
   return { answer, receipt: { ...claimedIdentity, exitCode: 0, removed: true } };
 }
