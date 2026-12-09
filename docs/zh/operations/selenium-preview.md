@@ -14,7 +14,7 @@ PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","proj
 
 混合部署可在 `RUNNER_AX_PROJECTS` 中按数字 ID 列出策略包含的全部项目，使 Playwright 在 AX 生效，同时保留 Docker 当前的网络。在 AX 灰度项目中，已经固定为 Docker 路由的任务仅在部署的 Docker 网络为 `none` 时使用 Playwright。
 
-启用普通 AX 原生 Issue 实施时，请使用按镜像摘要固定的 AX Runner，并在 AX 出站策略中允许独立发布 Actor 访问所配置的代理。浏览器每运行一次，会在 Agent 的工位之外占用一个 AX 工位。混合部署应填写 server 与 AX 发布端都能访问的代理地址。开启任务控制的 AX 任务走独立执行路径。
+启用普通 AX 原生 Issue 实施时，请使用按镜像摘要固定的 AX Runner。设置 `AX_SOCKS_PROXY_FILE` 后，独立发布 Actor 使用该 SOCKS 入口，并按项目浏览器策略限制 HTTP 请求和 HTTPS 隧道的目标。请在 AX 出站策略中允许 Actor 访问 SOCKS 入口，并在 SOCKS 代理上放行所需前端。未设置此文件时，发布端使用 `PLAYWRIGHT_BROWSER_POLICY` 中的正向代理。浏览器每运行一次，会在 Agent 的工位之外占用一个 AX 工位。开启任务控制的 AX 任务走独立执行路径。
 
 ### 验证 Playwright 部署
 

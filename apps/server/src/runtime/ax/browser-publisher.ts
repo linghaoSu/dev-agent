@@ -103,10 +103,11 @@ export async function startAxBrowserPublisher(input: {
   lease: PlaywrightPreviewLease;
   ref: AxTaskRef;
   policy: RunnerPlaywrightPolicy;
+  socksProxyUrl?: string;
   timeoutMs: number;
   signal?: AbortSignal;
 }): Promise<{ env: Record<string, string>; close(): Promise<void> }> {
-  const { store, guest, lease, ref, policy, timeoutMs, signal } = input;
+  const { store, guest, lease, ref, policy, socksProxyUrl, timeoutMs, signal } = input;
   const task = await store.getTask(lease.taskId);
   const saved = task && publisherBinding(task);
   if (!task || savedRunnerRoute(task) !== "ax" || !sameRun(lease, activePlaywrightPreviewLease(task)) ||
@@ -116,10 +117,14 @@ export async function startAxBrowserPublisher(input: {
   const { processId } = await guest.startProcess(ref, {
     command: ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify({
       ...policy, taskId: lease.taskId, artifactRoot: "/workspace/browser-artifacts", preview: true,
+      ...(socksProxyUrl === undefined ? {} : { readSocksProxy: true }),
     }), "--ax-browser-service"],
     cwd: "/workspace", stdin: true, timeoutMs,
   }, signal);
   try {
+    if (socksProxyUrl !== undefined) {
+      await guest.writeProcessInput(ref, processId, socksProxyUrl + "\n", { signal });
+    }
     const env = await readPublisherCommandEnvironment(guest, ref, processId, lease.taskId, signal);
     if (!await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner: lease.runOwner,
       key: bindingKey, value: { ...saved, ready: true, processId } satisfies BrowserPublisherBinding })) {

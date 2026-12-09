@@ -53,9 +53,9 @@ describe("AX execution-local SOCKS adapter", () => {
     return { url: url.toString(), received };
   }
 
-  async function connect(origin: string) {
+  async function connect(origin: string, authority = "model.invalid:443") {
     const url = new URL(origin);
-    const request = http.request({ hostname: url.hostname, port: url.port, method: "CONNECT", path: "model.invalid:443" });
+    const request = http.request({ hostname: url.hostname, port: url.port, method: "CONNECT", path: authority });
     const result = once(request, "connect"); request.end();
     const [response, socket] = await result as [http.IncomingMessage, net.Socket, Buffer];
     sockets.add(socket);
@@ -81,6 +81,21 @@ describe("AX execution-local SOCKS adapter", () => {
     const relay = await startSocksProxy(upstream.url); closers.push(relay.close);
     expect((await connect(relay.url)).status).toBe(502);
     expect(upstream.received.destination).toBeUndefined();
+  });
+
+  it("authorizes HTTPS CONNECT by the browser's exact origins before calling SOCKS", async () => {
+    const upstream = await fixture();
+    const relay = await startSocksProxy(upstream.url, new Set(["https://preview.invalid", "http://other.invalid"]));
+    closers.push(relay.close);
+    expect((await connect(relay.url, "other.invalid:443")).status).toBe(403);
+    expect((await connect(relay.url, "preview.invalid:8443")).status).toBe(403);
+    expect(upstream.received).toEqual({});
+    const connection = await connect(relay.url, "preview.invalid:443");
+    expect(connection.status).toBe(200);
+    const echoed = once(connection.socket, "data");
+    connection.socket.write("synthetic browser tunnel bytes");
+    expect((await echoed)[0].toString()).toBe("synthetic browser tunnel bytes");
+    expect(upstream.received.destination).toBe("preview.invalid");
   });
 
   it("returns generic errors for malformed credential URLs", () => {

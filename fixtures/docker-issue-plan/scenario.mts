@@ -59,6 +59,7 @@ import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs"
 import { IMPLEMENTATION_FILE_NAME, ISSUE_PLAN_WORKSPACE_OBSERVATION } from "../../tests/e2e/fixtures/fake-agent/scenarios.mjs";
 import { startIssueGitLab } from "./gitlab.mts";
 import { startFixtureCodexOAuthWire } from "./codex-oauth-wire.mts";
+import { startBrowserFixtureSocks } from "./browser-socks.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
@@ -151,6 +152,8 @@ const browserProxy = dockerPreview || axBrowser ? createServer((request, respons
   );
 }) : undefined;
 let browserProxyUrl: string | undefined;
+let browserSocks: Awaited<ReturnType<typeof startBrowserFixtureSocks>> | undefined;
+let browserSocksFile: string | undefined;
 if (browserProxy) {
   const browserHost = axBrowser ? axHost : "127.0.0.1";
   assert(browserHost);
@@ -158,6 +161,11 @@ if (browserProxy) {
   const address = browserProxy.address();
   assert(address && typeof address !== "string");
   browserProxyUrl = `http://${browserHost}:${address.port}`;
+  if (axBrowser && !cancelPlaywright) {
+    browserSocks = await startBrowserFixtureSocks(browserHost, fixtureBrowserOrigin, address.port);
+    browserSocksFile = join(root, "browser-socks-url");
+    await writeFile(browserSocksFile, browserSocks.url, { mode: 0o600 });
+  }
 }
 
 const mixedAxBrowser = axBrowser && cancelPlaywright;
@@ -174,6 +182,7 @@ const config = loadConfig({
   RUNNER_AX_PROJECTS: mixedAxBrowser ? "1" : "", TASK_CONTROL_ENABLED: controlledRebase ? "true" : "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: runnerDockerNetwork, CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
+  ...(browserSocksFile ? { AX_SOCKS_PROXY_FILE: browserSocksFile } : {}),
   PLAYWRIGHT_BROWSER_POLICY: browserProxyUrl
     ? JSON.stringify({ proxyUrl: browserProxyUrl, projectOrigins: { 1: [fixtureBrowserOrigin] } }) : "",
   ...(playwright ? {
@@ -1566,6 +1575,10 @@ async function verifyIssuePlan() {
           assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
         }
       }
+      if (browserSocks) {
+        assert(browserSocks.accepted() >= 4, "The ordinary AX browser did not use the scoped SOCKS proxy for each page");
+        console.log("AX Issue Worker used authenticated SOCKS for its task-owned browser publishers");
+      }
       console.log(axBrowser ? "AX Issue Worker served preview and retained both recordings after publisher retirement" :
         "Docker task browser fixture finalized two task-owned recordings before removing their containers");
     }
@@ -1688,7 +1701,7 @@ try {
   }, 15_000);
   try {
     const alwaysClose = [() => releaseDockerHolder?.(), () => worker.shutdown(5_000), () => recoveryWorker?.shutdown(5_000), () => queue.close(), () => app.close(),
-      () => git.close(), () => ax?.close(), () => dockerDatabase?.$disconnect(), () => oauthWire?.close(), () => {
+      () => git.close(), () => ax?.close(), () => dockerDatabase?.$disconnect(), () => oauthWire?.close(), () => browserSocks?.close(), () => {
         if (!browserProxy) return;
         browserProxy.closeAllConnections();
         return new Promise<void>(resolve => browserProxy.close(() => resolve()));

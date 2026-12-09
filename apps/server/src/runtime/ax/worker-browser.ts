@@ -9,6 +9,7 @@ import { startAxBrowserCommandRelay } from "./browser-command-relay.ts";
 import { closeAxBrowserProcess, ensureAxBrowserPublisher, exposeResumedAxBrowserPublisher, finishAxBrowserPublisherProcess, recordAxBrowserRelay,
   recoverableAxBrowserPublisher, resumeAxBrowserPublisher, startAxBrowserPublisher } from "./browser-publisher.ts";
 import { importAxBrowserPublisherArtifacts } from "./browser-publisher-artifacts.ts";
+import { readAxSocksProxyUrl } from "./credentials/ax-credential-files.ts";
 
 interface WorkerBrowserInput {
   store: TaskStore;
@@ -24,14 +25,15 @@ export async function startWorkerAxBrowser(input: WorkerBrowserInput & {
   ax: WorkerAxRuntime;
   policy: RunnerPlaywrightPolicy;
 }) {
-  const { store, ax, taskId, runOwner, agent, policy, signal } = input;
+  const { store, ax, config, taskId, runOwner, agent, policy, signal } = input;
   const lease = activePlaywrightPreviewLease(await store.getTask(taskId));
   if (!lease || lease.runOwner !== runOwner) throw new Error("The AX browser requires a live task claim");
+  const socksProxyUrl = await readAxSocksProxyUrl(config);
   const publisher = await ensureAxBrowserPublisher({
     store, lease, client: ax.client, atespace: ax.atespace, image: ax.image, timeoutMs: ax.timeoutMs, signal,
   });
   const browser = await startAxBrowserPublisher({
-    store, guest: ax.guest, lease, ref: publisher, policy, timeoutMs: ax.timeoutMs, signal,
+    store, guest: ax.guest, lease, ref: publisher, policy, socksProxyUrl, timeoutMs: ax.timeoutMs, signal,
   });
   try {
     const relay = await startAxBrowserCommandRelay({
