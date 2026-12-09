@@ -329,7 +329,7 @@ export function TaskDetail({
                 isReviewTask={isReviewTask}
                 logs={logs}
                 subagentThreads={detail?.subagentThreads}
-                task={provenanceTask}
+                task={detail?.task ?? selectedTask}
                 tokenUsage={detail?.tokenUsage}
                 tokenUsageBaseline={detail?.tokenUsageBaseline}
               />
