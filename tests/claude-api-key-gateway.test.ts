@@ -65,6 +65,11 @@ it("forwards native Claude Messages and token counts with two independently revo
     expect((await post(second!.token, "/count_tokens")).json()).toEqual({ input_tokens: 20 });
     expect(modelUpstream.mock.calls.at(-1)?.[0]).toBe("https://api.anthropic.com/v1/messages/count_tokens");
 
+    await store.updateCredential(credential.id, { disabledReason: "disabled for test" });
+    expect((await post(second!.token)).statusCode).toBe(401);
+    expect(modelUpstream).toHaveBeenCalledTimes(3);
+    await store.updateCredential(credential.id, { disabledReason: null });
+
     await writeFile(path.join(dir, "settings.json"), JSON.stringify({
       env: { ANTHROPIC_API_KEY: upstreamKey, ANTHROPIC_BASE_URL: "https://different.example/v1" },
     }));
