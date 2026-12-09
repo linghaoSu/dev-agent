@@ -426,7 +426,7 @@ jobs:
             if [[ "${{ matrix.scenario }}" == webtty ]]; then patches+=(0008-volume-mount-read-only); fi
             patches+=(0009-pin-actor-template-uid)
             if [[ "${{ matrix.scenario }}" == webtty ]]; then
-              patches+=(0013-strict-stop-worker-capability 0014-require-strict-stop-worker-placement 0015-fence-paired-worker-bind)
+              patches+=(0013-strict-stop-worker-capability 0014-require-strict-stop-worker-placement 0015-fence-paired-worker-bind 0016-retire-pristine-pinned-actor)
             fi
             for patch in "${patches[@]}"; do
               file="$GITHUB_WORKSPACE/scripts/substrate-patches/$patch.patch"

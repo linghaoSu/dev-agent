@@ -1,0 +1,979 @@
+diff --git a/cmd/ateapi/internal/controlapi/workflow_retire_pristine.go b/cmd/ateapi/internal/controlapi/workflow_retire_pristine.go
+new file mode 100644
+index 0000000..5db4776
+--- /dev/null
++++ b/cmd/ateapi/internal/controlapi/workflow_retire_pristine.go
+@@ -0,0 +1,70 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package controlapi
++
++import (
++	"context"
++	"errors"
++
++	"github.com/agent-substrate/substrate/internal/resources"
++	"github.com/google/uuid"
++
++	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++)
++
++// RetirePristinePinnedActor shares the lifecycle lease used by ResumeActor.
++// The store records the exact retirement and removes the original Actor in
++// one transaction, so a lost response never turns an absence into proof.
++func (s *RPCService) RetirePristinePinnedActor(ctx context.Context, req *ateapipb.PristinePinnedActorIdentity) (*ateapipb.PristinePinnedActorIdentity, error) {
++	validUID := func(value string) bool {
++		uid, err := uuid.Parse(value)
++		return err == nil && uid != uuid.Nil && uid.String() == value
++	}
++	actor, template := req.GetActor(), req.GetTemplate()
++	if actor.GetAtespace() == "" || actor.GetName() == "" || template.GetAtespace() != actor.GetAtespace() ||
++		template.GetName() == "" || !validUID(req.GetActorUid()) || !validUID(req.GetTemplateUid()) {
++		return nil, status.Error(codes.InvalidArgument, "pristine retirement requires original Actor and template identities")
++	}
++	retirer, ok := s.persistence.(interface {
++		DeletePristinePinnedActor(context.Context, store.PristinePinnedActor) error
++	})
++	if !ok {
++		return nil, status.Error(codes.Unimplemented, "pristine Actor retirement is unavailable")
++	}
++	expected := store.PristinePinnedActor{
++		Actor: resources.ActorRefFromObjectRef(actor), ActorUID: req.GetActorUid(),
++		Template: resources.ActorTemplateRefFromObjectRef(template), TemplateUID: req.GetTemplateUid(),
++	}
++	ctx, lease, err := s.actorWorkflow.acquireActorLease(ctx, expected.Actor)
++	if err != nil {
++		return nil, err
++	}
++	defer lease.Close()
++	switch err := retirer.DeletePristinePinnedActor(ctx, expected); {
++	case errors.Is(err, store.ErrNotFound):
++		return nil, status.Error(codes.NotFound, "original Actor and pristine receipt are absent")
++	case errors.Is(err, store.ErrFailedPrecondition):
++		return nil, status.Error(codes.FailedPrecondition, "original Actor is not pristine")
++	case err != nil:
++		return nil, err
++	}
++	return &ateapipb.PristinePinnedActorIdentity{
++		Actor: expected.Actor.ToObjectRef(), ActorUid: expected.ActorUID,
++		Template: expected.Template.ToObjectRef(), TemplateUid: expected.TemplateUID,
++	}, nil
++}
+diff --git a/cmd/ateapi/internal/store/atepg/actor_pristine.go b/cmd/ateapi/internal/store/atepg/actor_pristine.go
+new file mode 100644
+index 0000000..5b9c52d
+--- /dev/null
++++ b/cmd/ateapi/internal/store/atepg/actor_pristine.go
+@@ -0,0 +1,132 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package atepg
++
++import (
++	"context"
++	"errors"
++	"fmt"
++
++	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
++	"github.com/agent-substrate/substrate/internal/resources"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"github.com/jackc/pgx/v5"
++)
++
++// DeletePristinePinnedActor must run under the existing Actor lifecycle lease.
++// Every possible Worker claim for the Actor must use BindPinnedActorToWorker.
++// It only deletes an exact birth with no live assignment or owned effects.
++// No Worker operation or ActorTemplate cleanup is needed for that birth.
++func (p *Persistence) DeletePristinePinnedActor(ctx context.Context, expected store.PristinePinnedActor) error {
++	tx, err := p.pool.Begin(ctx)
++	if err != nil {
++		return fmt.Errorf("beginning pristine Actor retirement: %w", err)
++	}
++	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
++
++	// Look up the receipt before the name, which may already refer to a
++	// different Actor. The Actor lifecycle lease serializes same-name replays.
++	var receipt store.PristinePinnedActor
++	receipt.ActorUID = expected.ActorUID
++	err = tx.QueryRow(ctx, `
++		SELECT actor_atespace, actor_name, template_atespace, template_name, template_uid
++		FROM pristine_actor_retirements WHERE actor_uid = $1
++	`, expected.ActorUID).Scan(&receipt.Actor.Atespace, &receipt.Actor.Name,
++		&receipt.Template.Atespace, &receipt.Template.Name, &receipt.TemplateUID)
++	if err == nil {
++		if receipt != expected {
++			return store.ErrFailedPrecondition
++		}
++		return nil
++	}
++	if !errors.Is(err, pgx.ErrNoRows) {
++		return fmt.Errorf("reading pristine Actor retirement: %w", err)
++	}
++
++	var uid string
++	var version int64
++	var raw []byte
++	err = tx.QueryRow(ctx, `
++		SELECT uid, version, proto FROM actors WHERE atespace = $1 AND name = $2 FOR UPDATE
++	`, expected.Actor.Atespace, expected.Actor.Name).Scan(&uid, &version, &raw)
++	if errors.Is(err, pgx.ErrNoRows) {
++		return store.ErrNotFound
++	}
++	if err != nil {
++		return fmt.Errorf("locking pristine Actor: %w", err)
++	}
++	if uid != expected.ActorUID || version != 1 {
++		return store.ErrFailedPrecondition
++	}
++	actor := &ateapipb.Actor{}
++	if err := unmarshalStored(raw, actor); err != nil {
++		return fmt.Errorf("unmarshaling pristine Actor: %w", err)
++	}
++	if err := validateProtoMetadataMatchesColumns("pristine Actor", actor.GetMetadata(), uid, version); err != nil {
++		return err
++	}
++	ref, state := actor.GetActorTemplate(), actor.GetStatus()
++	if ref.GetAtespace() != expected.Template.Atespace || ref.GetName() != expected.Template.Name ||
++		expected.TemplateUID == "" || actor.GetPinnedActorTemplateUid() != expected.TemplateUID ||
++		state.GetState() != ateapipb.ActorState_ACTOR_STATE_SUSPENDED || state.GetWorkerAssignment() != nil ||
++		len(state.GetActorVolumes()) != 0 || state.GetLocalSnapshotInfo() != nil ||
++		state.GetInProgressSnapshotUri() != "" || state.GetInProgressLocalSnapshotName() != "" {
++		return store.ErrFailedPrecondition
++	}
++	if snapshot := state.GetExternalSnapshot().GetSnapshotUri(); snapshot != "" {
++		uri, err := resources.ParseSnapshotURI(snapshot)
++		if err != nil || uri.OwnedBy(resources.ActorSnapshotOwner(expected.Actor.Atespace, uid)) {
++			return store.ErrFailedPrecondition
++		}
++	}
++
++	// A share lock preserves the exact borrowed template until deletion
++	// commits. The final predicate rules out a hidden Worker allocation.
++	// The existing foreign key removes the Actor-local egress policy with
++	// its owning Actor, with no change to the borrowed template.
++	var templateUID string
++	err = tx.QueryRow(ctx, `
++		SELECT uid FROM actor_templates WHERE atespace = $1 AND name = $2 FOR SHARE
++	`, expected.Template.Atespace, expected.Template.Name).Scan(&templateUID)
++	if errors.Is(err, pgx.ErrNoRows) || (err == nil && templateUID != expected.TemplateUID) {
++		return store.ErrFailedPrecondition
++	}
++	if err != nil {
++		return fmt.Errorf("locking borrowed ActorTemplate: %w", err)
++	}
++	deleted, err := tx.Exec(ctx, `
++		DELETE FROM actors a WHERE a.atespace = $1 AND a.name = $2 AND a.uid = $3 AND a.version = 1
++		AND NOT EXISTS (SELECT 1 FROM worker_assignments WHERE actor_uid = a.uid)
++	`, expected.Actor.Atespace, expected.Actor.Name, uid)
++	if err != nil {
++		return fmt.Errorf("deleting pristine Actor: %w", err)
++	}
++	if deleted.RowsAffected() != 1 {
++		return store.ErrFailedPrecondition
++	}
++	_, err = tx.Exec(ctx, `
++		INSERT INTO pristine_actor_retirements
++			(actor_uid, actor_atespace, actor_name, template_atespace, template_name, template_uid)
++		VALUES ($1, $2, $3, $4, $5, $6)
++	`, uid, expected.Actor.Atespace, expected.Actor.Name, expected.Template.Atespace,
++		expected.Template.Name, templateUID)
++	if err != nil {
++		return fmt.Errorf("recording pristine Actor retirement: %w", err)
++	}
++	if err := tx.Commit(ctx); err != nil {
++		return fmt.Errorf("committing pristine Actor retirement: %w", err)
++	}
++	return nil
++}
+diff --git a/cmd/ateapi/internal/store/atepg/actor_pristine_test.go b/cmd/ateapi/internal/store/atepg/actor_pristine_test.go
+new file mode 100644
+index 0000000..be96abe
+--- /dev/null
++++ b/cmd/ateapi/internal/store/atepg/actor_pristine_test.go
+@@ -0,0 +1,163 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package atepg
++
++import (
++	"errors"
++	"testing"
++
++	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
++	"github.com/agent-substrate/substrate/internal/resources"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"google.golang.org/protobuf/proto"
++)
++
++func TestPristinePinnedActorRetirement(t *testing.T) {
++	p := setupPostgresPersistence(t)
++	ctx := t.Context()
++	const atespace = "retirement"
++	const workerName = "unrelated-worker"
++	createTestAtespace(t, p, atespace)
++	createTestActorTemplate(t, p, atespace, "borrowed")
++	template := resources.ActorTemplateRef{Atespace: atespace, Name: "borrowed"}
++	originalTemplate, err := p.GetActorTemplate(ctx, template)
++	if err != nil {
++		t.Fatal(err)
++	}
++	snapshot, err := resources.NewTagSnapshotURI("gs://synthetic-bucket", atespace, "original-tag")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := p.CreateWorker(ctx, &ateapipb.Worker{Metadata: &ateapipb.ResourceMetadata{Name: workerName}}); err != nil {
++		t.Fatal(err)
++	}
++
++	createActor := func(t *testing.T, name string, state *ateapipb.ActorStatus) (*ateapipb.Actor, store.PristinePinnedActor) {
++		t.Helper()
++		actor, err := p.CreateActor(ctx, &ateapipb.Actor{
++			Metadata:               &ateapipb.ResourceMetadata{Atespace: atespace, Name: name},
++			ActorTemplate:          template.ToObjectRef(),
++			PinnedActorTemplateUid: originalTemplate.GetMetadata().GetUid(),
++			Status:                 state,
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		return actor, store.PristinePinnedActor{Actor: resources.ActorRefFromActor(actor),
++			ActorUID: actor.GetMetadata().GetUid(), Template: template, TemplateUID: originalTemplate.GetMetadata().GetUid()}
++	}
++	deleteActor := func(t *testing.T, receipt store.PristinePinnedActor) error {
++		t.Helper()
++		lease, err := p.AcquireLease(ctx, "lease:actor:"+receipt.Actor.Atespace+":"+receipt.Actor.Name)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer lease.Close()
++		return p.DeletePristinePinnedActor(lease.Context(), receipt)
++	}
++	pristine := func() *ateapipb.ActorStatus {
++		return &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED,
++			CurrentActorTemplateUid: originalTemplate.GetMetadata().GetUid(),
++			ExternalSnapshot:        &ateapipb.ExternalSnapshot{SnapshotUri: snapshot.String()}}
++	}
++
++	t.Run("hidden assignment blocks retirement and release permits an exact delete", func(t *testing.T) {
++		actor, expected := createActor(t, "paired", pristine())
++		claim := &ateapipb.ActorAssignment{Actor: expected.Actor.ToObjectRef(), ActorUid: expected.ActorUID}
++		if err := p.BindPinnedActorToWorker(ctx, workerName, claim, store.PreconditionFrom(actor), nil); err != nil {
++			t.Fatal(err)
++		}
++		if err := deleteActor(t, expected); !errors.Is(err, store.ErrFailedPrecondition) {
++			t.Fatalf("retiring an allocated Actor = %v, want failed precondition", err)
++		}
++		if _, err := p.GetWorkerAssignment(ctx, workerName, expected.ActorUID); err != nil {
++			t.Fatalf("retirement changed the Worker claim: %v", err)
++		}
++		if _, err := p.ReleaseActorFromWorker(ctx, workerName, expected.ActorUID); err != nil {
++			t.Fatal(err)
++		}
++		worker, err := p.GetWorker(ctx, workerName)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err := p.CreateEgressPolicy(ctx, expected.Actor, &ateapipb.EgressPolicy{}); err != nil {
++			t.Fatal(err)
++		}
++		if err := deleteActor(t, expected); err != nil {
++			t.Fatalf("retiring exact unstarted Actor: %v", err)
++		}
++		if _, err := p.GetEgressPolicy(ctx, expected.Actor); !errors.Is(err, store.ErrNotFound) {
++			t.Fatalf("Actor-local egress policy was not retired: %v", err)
++		}
++		if _, err := p.GetActor(ctx, expected.Actor); !errors.Is(err, store.ErrNotFound) {
++			t.Fatalf("original Actor still exists or read failed: %v", err)
++		}
++		if err := p.BindPinnedActorToWorker(ctx, workerName, claim, store.PreconditionFrom(actor), nil); !errors.Is(err, store.ErrVersionConflict) {
++			t.Fatalf("late paired claim = %v, want version conflict", err)
++		}
++		after, err := p.GetWorker(ctx, workerName)
++		if err != nil || !proto.Equal(after, worker) {
++			t.Fatalf("retirement or the refused late claim changed the Worker: %v", err)
++		}
++		replacement, _ := createActor(t, "paired", pristine())
++		if err := deleteActor(t, expected); err != nil {
++			t.Fatalf("replaying lost receipt with a same-name replacement present: %v", err)
++		}
++		actual, err := p.GetActor(ctx, expected.Actor)
++		if err != nil || !proto.Equal(replacement, actual) {
++			t.Fatalf("replaying receipt changed the replacement Actor: %v", err)
++		}
++		divergent := expected
++		divergent.Template.Name = "different-template"
++		if err := deleteActor(t, divergent); !errors.Is(err, store.ErrFailedPrecondition) {
++			t.Fatalf("replaying divergent receipt = %v, want failed precondition", err)
++		}
++		unknown := expected
++		unknown.Actor.Name = "never-seen"
++		unknown.ActorUID = expected.TemplateUID
++		if err := deleteActor(t, unknown); !errors.Is(err, store.ErrNotFound) {
++			t.Fatalf("mere absence = %v, want not found", err)
++		}
++		borrowed, err := p.GetActorTemplate(ctx, template)
++		if err != nil || !proto.Equal(borrowed, originalTemplate) {
++			t.Fatalf("retirement changed the borrowed ActorTemplate: %v", err)
++		}
++	})
++
++	t.Run("mismatched identity, changed birth, or owned volume is refused", func(t *testing.T) {
++		actor, expected := createActor(t, "advanced", pristine())
++		wrongActor := expected
++		wrongActor.ActorUID = expected.TemplateUID
++		wrongTemplate := expected
++		wrongTemplate.TemplateUID = expected.ActorUID
++		for _, stale := range []store.PristinePinnedActor{wrongActor, wrongTemplate} {
++			if err := deleteActor(t, stale); !errors.Is(err, store.ErrFailedPrecondition) {
++				t.Fatalf("retirement with mismatched identity = %v, want failed precondition", err)
++			}
++		}
++		if _, err := p.UpdateActor(ctx, expected.Actor, store.PreconditionFrom(actor), func(*ateapipb.Actor) error { return nil }); err != nil {
++			t.Fatal(err)
++		}
++		if err := deleteActor(t, expected); !errors.Is(err, store.ErrFailedPrecondition) {
++			t.Fatalf("retirement with new Actor version = %v, want failed precondition", err)
++		}
++		state := pristine()
++		state.ActorVolumes = []*ateapipb.ExternalVolume{{}}
++		_, withVolume := createActor(t, "own-volume", state)
++		if err := deleteActor(t, withVolume); !errors.Is(err, store.ErrFailedPrecondition) {
++			t.Fatalf("retirement with owned volume = %v, want failed precondition", err)
++		}
++	})
++}
+diff --git a/cmd/ateapi/internal/store/atepg/migrations/000002_pristine_actor_retirements.sql b/cmd/ateapi/internal/store/atepg/migrations/000002_pristine_actor_retirements.sql
+new file mode 100644
+index 0000000..bebc35f
+--- /dev/null
++++ b/cmd/ateapi/internal/store/atepg/migrations/000002_pristine_actor_retirements.sql
+@@ -0,0 +1,30 @@
++-- Copyright 2026 Google LLC
++--
++-- Licensed under the Apache License, Version 2.0 (the "License");
++-- you may not use this file except in compliance with the License.
++-- You may obtain a copy of the License at
++--
++--     http://www.apache.org/licenses/LICENSE-2.0
++--
++-- Unless required by applicable law or agreed to in writing, software
++-- distributed under the License is distributed on an "AS IS" BASIS,
++-- WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++-- See the License for the specific language governing permissions and
++-- limitations under the License.
++
++-- +goose Up
++
++-- Exact birth identities survive Actor deletion and name reuse. There is no
++-- Actor or ActorTemplate foreign key because either can be absent on replay.
++CREATE TABLE pristine_actor_retirements (
++    actor_uid          text PRIMARY KEY,
++    actor_atespace     text NOT NULL,
++    actor_name         text NOT NULL,
++    template_atespace  text NOT NULL,
++    template_name      text NOT NULL,
++    template_uid       text NOT NULL
++);
++
++-- +goose Down
++
++DROP TABLE pristine_actor_retirements;
+diff --git a/cmd/ateapi/internal/store/pristine_actor.go b/cmd/ateapi/internal/store/pristine_actor.go
+new file mode 100644
+index 0000000..af029f0
+--- /dev/null
++++ b/cmd/ateapi/internal/store/pristine_actor.go
+@@ -0,0 +1,25 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package store
++
++import "github.com/agent-substrate/substrate/internal/resources"
++
++// PristinePinnedActor identifies one borrowed Actor at its original birth.
++type PristinePinnedActor struct {
++	Actor       resources.ActorRef
++	ActorUID    string
++	Template    resources.ActorTemplateRef
++	TemplateUID string
++}
+diff --git a/pkg/proto/ateapipb/ateapi.pb.go b/pkg/proto/ateapipb/ateapi.pb.go
+index b4c04c3..57ee473 100644
+--- a/pkg/proto/ateapipb/ateapi.pb.go
++++ b/pkg/proto/ateapipb/ateapi.pb.go
+@@ -7161,6 +7161,75 @@ func (x *BackendStopReceipt) GetCompleted() bool {
+ 	return false
+ }
+ 
++// Identifies one original, pinned Actor birth and its borrowed template.
++type PristinePinnedActorIdentity struct {
++	state         protoimpl.MessageState `protogen:"open.v1"`
++	Actor         *ObjectRef             `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
++	ActorUid      string                 `protobuf:"bytes,2,opt,name=actor_uid,json=actorUid,proto3" json:"actor_uid,omitempty"`
++	Template      *ObjectRef             `protobuf:"bytes,3,opt,name=template,proto3" json:"template,omitempty"`
++	TemplateUid   string                 `protobuf:"bytes,4,opt,name=template_uid,json=templateUid,proto3" json:"template_uid,omitempty"`
++	unknownFields protoimpl.UnknownFields
++	sizeCache     protoimpl.SizeCache
++}
++
++func (x *PristinePinnedActorIdentity) Reset() {
++	*x = PristinePinnedActorIdentity{}
++	mi := &file_ateapi_proto_msgTypes[100]
++	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++	ms.StoreMessageInfo(mi)
++}
++
++func (x *PristinePinnedActorIdentity) String() string {
++	return protoimpl.X.MessageStringOf(x)
++}
++
++func (*PristinePinnedActorIdentity) ProtoMessage() {}
++
++func (x *PristinePinnedActorIdentity) ProtoReflect() protoreflect.Message {
++	mi := &file_ateapi_proto_msgTypes[100]
++	if x != nil {
++		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++		if ms.LoadMessageInfo() == nil {
++			ms.StoreMessageInfo(mi)
++		}
++		return ms
++	}
++	return mi.MessageOf(x)
++}
++
++// Deprecated: Use PristinePinnedActorIdentity.ProtoReflect.Descriptor instead.
++func (*PristinePinnedActorIdentity) Descriptor() ([]byte, []int) {
++	return file_ateapi_proto_rawDescGZIP(), []int{100}
++}
++
++func (x *PristinePinnedActorIdentity) GetActor() *ObjectRef {
++	if x != nil {
++		return x.Actor
++	}
++	return nil
++}
++
++func (x *PristinePinnedActorIdentity) GetActorUid() string {
++	if x != nil {
++		return x.ActorUid
++	}
++	return ""
++}
++
++func (x *PristinePinnedActorIdentity) GetTemplate() *ObjectRef {
++	if x != nil {
++		return x.Template
++	}
++	return nil
++}
++
++func (x *PristinePinnedActorIdentity) GetTemplateUid() string {
++	if x != nil {
++		return x.TemplateUid
++	}
++	return ""
++}
++
+ var File_ateapi_proto protoreflect.FileDescriptor
+ 
+ const file_ateapi_proto_rawDesc = "" +
+@@ -7536,7 +7605,12 @@ const file_ateapi_proto_rawDesc = "" +
+ 	"\x12actor_template_uid\x18\x05 \x01(\tR\x10actorTemplateUid\"k\n" +
+ 	"\x12BackendStopReceipt\x127\n" +
+ 	"\bidentity\x18\x01 \x01(\v2\x1b.ateapi.BackendStopIdentityR\bidentity\x12\x1c\n" +
+-	"\tcompleted\x18\x02 \x01(\bR\tcompleted*\x80\x01\n" +
++	"\tcompleted\x18\x02 \x01(\bR\tcompleted\"\xb5\x01\n" +
++	"\x1bPristinePinnedActorIdentity\x12'\n" +
++	"\x05actor\x18\x01 \x01(\v2\x11.ateapi.ObjectRefR\x05actor\x12\x1b\n" +
++	"\tactor_uid\x18\x02 \x01(\tR\bactorUid\x12-\n" +
++	"\btemplate\x18\x03 \x01(\v2\x11.ateapi.ObjectRefR\btemplate\x12!\n" +
++	"\ftemplate_uid\x18\x04 \x01(\tR\vtemplateUid*\x80\x01\n" +
+ 	"\x14SnapshotContentScope\x12&\n" +
+ 	"\"SNAPSHOT_CONTENT_SCOPE_UNSPECIFIED\x10\x00\x12\x1f\n" +
+ 	"\x1bSNAPSHOT_CONTENT_SCOPE_FULL\x10\x01\x12\x1f\n" +
+@@ -7576,7 +7650,7 @@ const file_ateapi_proto_rawDesc = "" +
+ 	"\vWorkerState\x12\x1c\n" +
+ 	"\x18WORKER_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
+ 	"\x13WORKER_STATE_ACTIVE\x10\x01\x12\x19\n" +
+-	"\x15WORKER_STATE_DRAINING\x10\x022\x8b\x15\n" +
++	"\x15WORKER_STATE_DRAINING\x10\x022\xf4\x15\n" +
+ 	"\aControl\x124\n" +
+ 	"\bGetActor\x12\x17.ateapi.GetActorRequest\x1a\r.ateapi.Actor\"\x00\x12:\n" +
+ 	"\vCreateActor\x12\x1a.ateapi.CreateActorRequest\x1a\r.ateapi.Actor\"\x00\x12:\n" +
+@@ -7587,7 +7661,8 @@ const file_ateapi_proto_rawDesc = "" +
+ 	"\vResumeActor\x12\x1a.ateapi.ResumeActorRequest\x1a\x1b.ateapi.ResumeActorResponse\"\x00\x12H\n" +
+ 	"\vRevertActor\x12\x1a.ateapi.RevertActorRequest\x1a\x1b.ateapi.RevertActorResponse\"\x00\x12:\n" +
+ 	"\vDeleteActor\x12\x1a.ateapi.DeleteActorRequest\x1a\r.ateapi.Actor\"\x00\x12@\n" +
+-	"\x11DeleteActorStrict\x12\x1a.ateapi.DeleteActorRequest\x1a\r.ateapi.Actor\"\x00\x12S\n" +
++	"\x11DeleteActorStrict\x12\x1a.ateapi.DeleteActorRequest\x1a\r.ateapi.Actor\"\x00\x12g\n" +
++	"\x19RetirePristinePinnedActor\x12#.ateapi.PristinePinnedActorIdentity\x1a#.ateapi.PristinePinnedActorIdentity\"\x00\x12S\n" +
+ 	"\x14GetActorEgressPolicy\x12#.ateapi.GetActorEgressPolicyRequest\x1a\x14.ateapi.EgressPolicy\"\x00\x12Y\n" +
+ 	"\x17CreateActorEgressPolicy\x12&.ateapi.CreateActorEgressPolicyRequest\x1a\x14.ateapi.EgressPolicy\"\x00\x12Y\n" +
+ 	"\x17UpdateActorEgressPolicy\x12&.ateapi.UpdateActorEgressPolicyRequest\x1a\x14.ateapi.EgressPolicy\"\x00\x12Y\n" +
+@@ -7633,7 +7708,7 @@ func file_ateapi_proto_rawDescGZIP() []byte {
+ }
+ 
+ var file_ateapi_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+-var file_ateapi_proto_msgTypes = make([]protoimpl.MessageInfo, 103)
++var file_ateapi_proto_msgTypes = make([]protoimpl.MessageInfo, 104)
+ var file_ateapi_proto_goTypes = []any{
+ 	(SnapshotContentScope)(0),                  // 0: ateapi.SnapshotContentScope
+ 	(TagScope)(0),                              // 1: ateapi.TagScope
+@@ -7744,20 +7819,21 @@ var file_ateapi_proto_goTypes = []any{
+ 	(*SetWorkerCapacityResponse)(nil),          // 106: ateapi.SetWorkerCapacityResponse
+ 	(*BackendStopIdentity)(nil),                // 107: ateapi.BackendStopIdentity
+ 	(*BackendStopReceipt)(nil),                 // 108: ateapi.BackendStopReceipt
+-	nil,                                        // 109: ateapi.Selector.MatchLabelsEntry
+-	nil,                                        // 110: ateapi.ExternalVolume.VolumeContextEntry
+-	nil,                                        // 111: ateapi.Worker.LabelsEntry
+-	(*timestamppb.Timestamp)(nil),              // 112: google.protobuf.Timestamp
+-	(*emptypb.Empty)(nil),                      // 113: google.protobuf.Empty
++	(*PristinePinnedActorIdentity)(nil),        // 109: ateapi.PristinePinnedActorIdentity
++	nil,                                        // 110: ateapi.Selector.MatchLabelsEntry
++	nil,                                        // 111: ateapi.ExternalVolume.VolumeContextEntry
++	nil,                                        // 112: ateapi.Worker.LabelsEntry
++	(*timestamppb.Timestamp)(nil),              // 113: google.protobuf.Timestamp
++	(*emptypb.Empty)(nil),                      // 114: google.protobuf.Empty
+ }
+ var file_ateapi_proto_depIdxs = []int32{
+ 	0,   // 0: ateapi.ExternalSnapshot.content_scope:type_name -> ateapi.SnapshotContentScope
+ 	0,   // 1: ateapi.LocalSnapshotInfo.content_scope:type_name -> ateapi.SnapshotContentScope
+-	109, // 2: ateapi.Selector.match_labels:type_name -> ateapi.Selector.MatchLabelsEntry
+-	112, // 3: ateapi.ResourceMetadata.create_time:type_name -> google.protobuf.Timestamp
+-	112, // 4: ateapi.ResourceMetadata.update_time:type_name -> google.protobuf.Timestamp
++	110, // 2: ateapi.Selector.match_labels:type_name -> ateapi.Selector.MatchLabelsEntry
++	113, // 3: ateapi.ResourceMetadata.create_time:type_name -> google.protobuf.Timestamp
++	113, // 4: ateapi.ResourceMetadata.update_time:type_name -> google.protobuf.Timestamp
+ 	8,   // 5: ateapi.ExternalVolume.status:type_name -> ateapi.ExternalVolume.Status
+-	110, // 6: ateapi.ExternalVolume.volume_context:type_name -> ateapi.ExternalVolume.VolumeContextEntry
++	111, // 6: ateapi.ExternalVolume.volume_context:type_name -> ateapi.ExternalVolume.VolumeContextEntry
+ 	12,  // 7: ateapi.Actor.metadata:type_name -> ateapi.ResourceMetadata
+ 	26,  // 8: ateapi.Actor.actor_template:type_name -> ateapi.ObjectRef
+ 	11,  // 9: ateapi.Actor.worker_selector:type_name -> ateapi.Selector
+@@ -7768,7 +7844,7 @@ var file_ateapi_proto_depIdxs = []int32{
+ 	16,  // 14: ateapi.EgressPolicy.rules:type_name -> ateapi.EgressRule
+ 	17,  // 15: ateapi.EgressRule.hostnames:type_name -> ateapi.HostnameRule
+ 	18,  // 16: ateapi.EgressRule.cidrs:type_name -> ateapi.CIDRRule
+-	113, // 17: ateapi.EgressRule.all:type_name -> google.protobuf.Empty
++	114, // 17: ateapi.EgressRule.all:type_name -> google.protobuf.Empty
+ 	19,  // 18: ateapi.HostnameRule.effects:type_name -> ateapi.EgressRuleEffects
+ 	20,  // 19: ateapi.EgressRuleEffects.inject_static_headers:type_name -> ateapi.CredentialHeaderInjection
+ 	2,   // 20: ateapi.ActorStatus.state:type_name -> ateapi.ActorState
+@@ -7793,7 +7869,7 @@ var file_ateapi_proto_depIdxs = []int32{
+ 	31,  // 39: ateapi.ActorTemplate.status:type_name -> ateapi.ActorTemplateStatus
+ 	29,  // 40: ateapi.Resources.limits:type_name -> ateapi.Limits
+ 	26,  // 41: ateapi.GoldenSnapshotStatus.golden_tag:type_name -> ateapi.ObjectRef
+-	112, // 42: ateapi.GoldenSnapshotStatus.take_golden_snapshot_at:type_name -> google.protobuf.Timestamp
++	113, // 42: ateapi.GoldenSnapshotStatus.take_golden_snapshot_at:type_name -> google.protobuf.Timestamp
+ 	30,  // 43: ateapi.ActorTemplateStatus.golden_snapshot_status:type_name -> ateapi.GoldenSnapshotStatus
+ 	3,   // 44: ateapi.SandboxConfig.sandbox_class:type_name -> ateapi.SandboxClass
+ 	0,   // 45: ateapi.SnapshotsConfig.on_pause:type_name -> ateapi.SnapshotContentScope
+@@ -7864,7 +7940,7 @@ var file_ateapi_proto_depIdxs = []int32{
+ 	26,  // 110: ateapi.DrainWorkerRequest.worker:type_name -> ateapi.ObjectRef
+ 	14,  // 111: ateapi.ListActorsResponse.actors:type_name -> ateapi.Actor
+ 	12,  // 112: ateapi.Worker.metadata:type_name -> ateapi.ResourceMetadata
+-	111, // 113: ateapi.Worker.labels:type_name -> ateapi.Worker.LabelsEntry
++	112, // 113: ateapi.Worker.labels:type_name -> ateapi.Worker.LabelsEntry
+ 	102, // 114: ateapi.Worker.status:type_name -> ateapi.WorkerStatus
+ 	7,   // 115: ateapi.WorkerStatus.state:type_name -> ateapi.WorkerState
+ 	103, // 116: ateapi.WorkerStatus.capacity:type_name -> ateapi.WorkerResources
+@@ -7878,87 +7954,91 @@ var file_ateapi_proto_depIdxs = []int32{
+ 	103, // 124: ateapi.SetWorkerCapacityRequest.capacity:type_name -> ateapi.WorkerResources
+ 	101, // 125: ateapi.SetWorkerCapacityResponse.worker:type_name -> ateapi.Worker
+ 	107, // 126: ateapi.BackendStopReceipt.identity:type_name -> ateapi.BackendStopIdentity
+-	61,  // 127: ateapi.Control.GetActor:input_type -> ateapi.GetActorRequest
+-	62,  // 128: ateapi.Control.CreateActor:input_type -> ateapi.CreateActorRequest
+-	63,  // 129: ateapi.Control.UpdateActor:input_type -> ateapi.UpdateActorRequest
+-	64,  // 130: ateapi.Control.SuspendActor:input_type -> ateapi.SuspendActorRequest
+-	66,  // 131: ateapi.Control.PauseActor:input_type -> ateapi.PauseActorRequest
+-	68,  // 132: ateapi.Control.ResumeActor:input_type -> ateapi.ResumeActorRequest
+-	70,  // 133: ateapi.Control.RevertActor:input_type -> ateapi.RevertActorRequest
+-	72,  // 134: ateapi.Control.DeleteActor:input_type -> ateapi.DeleteActorRequest
+-	72,  // 135: ateapi.Control.DeleteActorStrict:input_type -> ateapi.DeleteActorRequest
+-	73,  // 136: ateapi.Control.GetActorEgressPolicy:input_type -> ateapi.GetActorEgressPolicyRequest
+-	74,  // 137: ateapi.Control.CreateActorEgressPolicy:input_type -> ateapi.CreateActorEgressPolicyRequest
+-	75,  // 138: ateapi.Control.UpdateActorEgressPolicy:input_type -> ateapi.UpdateActorEgressPolicyRequest
+-	76,  // 139: ateapi.Control.DeleteActorEgressPolicy:input_type -> ateapi.DeleteActorEgressPolicyRequest
+-	78,  // 140: ateapi.Control.MintActorJWT:input_type -> ateapi.MintActorJWTRequest
+-	80,  // 141: ateapi.Control.MintActorCertificate:input_type -> ateapi.MintActorCertificateRequest
+-	86,  // 142: ateapi.Control.CreateTag:input_type -> ateapi.CreateTagRequest
+-	77,  // 143: ateapi.Control.GetTag:input_type -> ateapi.GetTagRequest
+-	84,  // 144: ateapi.Control.ListTags:input_type -> ateapi.ListTagsRequest
+-	87,  // 145: ateapi.Control.UpdateTag:input_type -> ateapi.UpdateTagRequest
+-	88,  // 146: ateapi.Control.DeleteTag:input_type -> ateapi.DeleteTagRequest
+-	92,  // 147: ateapi.Control.ListWorkers:input_type -> ateapi.ListWorkersRequest
+-	94,  // 148: ateapi.Control.GetWorker:input_type -> ateapi.GetWorkerRequest
+-	95,  // 149: ateapi.Control.CreateWorker:input_type -> ateapi.CreateWorkerRequest
+-	96,  // 150: ateapi.Control.UpdateWorker:input_type -> ateapi.UpdateWorkerRequest
+-	97,  // 151: ateapi.Control.DeleteWorker:input_type -> ateapi.DeleteWorkerRequest
+-	98,  // 152: ateapi.Control.DrainWorker:input_type -> ateapi.DrainWorkerRequest
+-	90,  // 153: ateapi.Control.ListWorkerActorAssignments:input_type -> ateapi.ListWorkerActorAssignmentsRequest
+-	99,  // 154: ateapi.Control.ListActors:input_type -> ateapi.ListActorsRequest
+-	51,  // 155: ateapi.Control.CreateAtespace:input_type -> ateapi.CreateAtespaceRequest
+-	52,  // 156: ateapi.Control.GetAtespace:input_type -> ateapi.GetAtespaceRequest
+-	53,  // 157: ateapi.Control.ListAtespaces:input_type -> ateapi.ListAtespacesRequest
+-	55,  // 158: ateapi.Control.DeleteAtespace:input_type -> ateapi.DeleteAtespaceRequest
+-	56,  // 159: ateapi.Control.CreateActorTemplate:input_type -> ateapi.CreateActorTemplateRequest
+-	57,  // 160: ateapi.Control.GetActorTemplate:input_type -> ateapi.GetActorTemplateRequest
+-	58,  // 161: ateapi.Control.ListActorTemplates:input_type -> ateapi.ListActorTemplatesRequest
+-	60,  // 162: ateapi.Control.DeleteActorTemplate:input_type -> ateapi.DeleteActorTemplateRequest
+-	60,  // 163: ateapi.Control.DeleteActorTemplateStrict:input_type -> ateapi.DeleteActorTemplateRequest
+-	105, // 164: ateapi.WorkerService.SetWorkerCapacity:input_type -> ateapi.SetWorkerCapacityRequest
+-	14,  // 165: ateapi.Control.GetActor:output_type -> ateapi.Actor
+-	14,  // 166: ateapi.Control.CreateActor:output_type -> ateapi.Actor
+-	14,  // 167: ateapi.Control.UpdateActor:output_type -> ateapi.Actor
+-	65,  // 168: ateapi.Control.SuspendActor:output_type -> ateapi.SuspendActorResponse
+-	67,  // 169: ateapi.Control.PauseActor:output_type -> ateapi.PauseActorResponse
+-	69,  // 170: ateapi.Control.ResumeActor:output_type -> ateapi.ResumeActorResponse
+-	71,  // 171: ateapi.Control.RevertActor:output_type -> ateapi.RevertActorResponse
+-	14,  // 172: ateapi.Control.DeleteActor:output_type -> ateapi.Actor
+-	14,  // 173: ateapi.Control.DeleteActorStrict:output_type -> ateapi.Actor
+-	15,  // 174: ateapi.Control.GetActorEgressPolicy:output_type -> ateapi.EgressPolicy
+-	15,  // 175: ateapi.Control.CreateActorEgressPolicy:output_type -> ateapi.EgressPolicy
+-	15,  // 176: ateapi.Control.UpdateActorEgressPolicy:output_type -> ateapi.EgressPolicy
+-	15,  // 177: ateapi.Control.DeleteActorEgressPolicy:output_type -> ateapi.EgressPolicy
+-	79,  // 178: ateapi.Control.MintActorJWT:output_type -> ateapi.MintActorJWTResponse
+-	81,  // 179: ateapi.Control.MintActorCertificate:output_type -> ateapi.MintActorCertificateResponse
+-	24,  // 180: ateapi.Control.CreateTag:output_type -> ateapi.Tag
+-	24,  // 181: ateapi.Control.GetTag:output_type -> ateapi.Tag
+-	85,  // 182: ateapi.Control.ListTags:output_type -> ateapi.ListTagsResponse
+-	24,  // 183: ateapi.Control.UpdateTag:output_type -> ateapi.Tag
+-	24,  // 184: ateapi.Control.DeleteTag:output_type -> ateapi.Tag
+-	93,  // 185: ateapi.Control.ListWorkers:output_type -> ateapi.ListWorkersResponse
+-	101, // 186: ateapi.Control.GetWorker:output_type -> ateapi.Worker
+-	101, // 187: ateapi.Control.CreateWorker:output_type -> ateapi.Worker
+-	101, // 188: ateapi.Control.UpdateWorker:output_type -> ateapi.Worker
+-	101, // 189: ateapi.Control.DeleteWorker:output_type -> ateapi.Worker
+-	101, // 190: ateapi.Control.DrainWorker:output_type -> ateapi.Worker
+-	91,  // 191: ateapi.Control.ListWorkerActorAssignments:output_type -> ateapi.ListWorkerActorAssignmentsResponse
+-	100, // 192: ateapi.Control.ListActors:output_type -> ateapi.ListActorsResponse
+-	25,  // 193: ateapi.Control.CreateAtespace:output_type -> ateapi.Atespace
+-	25,  // 194: ateapi.Control.GetAtespace:output_type -> ateapi.Atespace
+-	54,  // 195: ateapi.Control.ListAtespaces:output_type -> ateapi.ListAtespacesResponse
+-	25,  // 196: ateapi.Control.DeleteAtespace:output_type -> ateapi.Atespace
+-	27,  // 197: ateapi.Control.CreateActorTemplate:output_type -> ateapi.ActorTemplate
+-	27,  // 198: ateapi.Control.GetActorTemplate:output_type -> ateapi.ActorTemplate
+-	59,  // 199: ateapi.Control.ListActorTemplates:output_type -> ateapi.ListActorTemplatesResponse
+-	27,  // 200: ateapi.Control.DeleteActorTemplate:output_type -> ateapi.ActorTemplate
+-	27,  // 201: ateapi.Control.DeleteActorTemplateStrict:output_type -> ateapi.ActorTemplate
+-	106, // 202: ateapi.WorkerService.SetWorkerCapacity:output_type -> ateapi.SetWorkerCapacityResponse
+-	165, // [165:203] is the sub-list for method output_type
+-	127, // [127:165] is the sub-list for method input_type
+-	127, // [127:127] is the sub-list for extension type_name
+-	127, // [127:127] is the sub-list for extension extendee
+-	0,   // [0:127] is the sub-list for field type_name
++	26,  // 127: ateapi.PristinePinnedActorIdentity.actor:type_name -> ateapi.ObjectRef
++	26,  // 128: ateapi.PristinePinnedActorIdentity.template:type_name -> ateapi.ObjectRef
++	61,  // 129: ateapi.Control.GetActor:input_type -> ateapi.GetActorRequest
++	62,  // 130: ateapi.Control.CreateActor:input_type -> ateapi.CreateActorRequest
++	63,  // 131: ateapi.Control.UpdateActor:input_type -> ateapi.UpdateActorRequest
++	64,  // 132: ateapi.Control.SuspendActor:input_type -> ateapi.SuspendActorRequest
++	66,  // 133: ateapi.Control.PauseActor:input_type -> ateapi.PauseActorRequest
++	68,  // 134: ateapi.Control.ResumeActor:input_type -> ateapi.ResumeActorRequest
++	70,  // 135: ateapi.Control.RevertActor:input_type -> ateapi.RevertActorRequest
++	72,  // 136: ateapi.Control.DeleteActor:input_type -> ateapi.DeleteActorRequest
++	72,  // 137: ateapi.Control.DeleteActorStrict:input_type -> ateapi.DeleteActorRequest
++	109, // 138: ateapi.Control.RetirePristinePinnedActor:input_type -> ateapi.PristinePinnedActorIdentity
++	73,  // 139: ateapi.Control.GetActorEgressPolicy:input_type -> ateapi.GetActorEgressPolicyRequest
++	74,  // 140: ateapi.Control.CreateActorEgressPolicy:input_type -> ateapi.CreateActorEgressPolicyRequest
++	75,  // 141: ateapi.Control.UpdateActorEgressPolicy:input_type -> ateapi.UpdateActorEgressPolicyRequest
++	76,  // 142: ateapi.Control.DeleteActorEgressPolicy:input_type -> ateapi.DeleteActorEgressPolicyRequest
++	78,  // 143: ateapi.Control.MintActorJWT:input_type -> ateapi.MintActorJWTRequest
++	80,  // 144: ateapi.Control.MintActorCertificate:input_type -> ateapi.MintActorCertificateRequest
++	86,  // 145: ateapi.Control.CreateTag:input_type -> ateapi.CreateTagRequest
++	77,  // 146: ateapi.Control.GetTag:input_type -> ateapi.GetTagRequest
++	84,  // 147: ateapi.Control.ListTags:input_type -> ateapi.ListTagsRequest
++	87,  // 148: ateapi.Control.UpdateTag:input_type -> ateapi.UpdateTagRequest
++	88,  // 149: ateapi.Control.DeleteTag:input_type -> ateapi.DeleteTagRequest
++	92,  // 150: ateapi.Control.ListWorkers:input_type -> ateapi.ListWorkersRequest
++	94,  // 151: ateapi.Control.GetWorker:input_type -> ateapi.GetWorkerRequest
++	95,  // 152: ateapi.Control.CreateWorker:input_type -> ateapi.CreateWorkerRequest
++	96,  // 153: ateapi.Control.UpdateWorker:input_type -> ateapi.UpdateWorkerRequest
++	97,  // 154: ateapi.Control.DeleteWorker:input_type -> ateapi.DeleteWorkerRequest
++	98,  // 155: ateapi.Control.DrainWorker:input_type -> ateapi.DrainWorkerRequest
++	90,  // 156: ateapi.Control.ListWorkerActorAssignments:input_type -> ateapi.ListWorkerActorAssignmentsRequest
++	99,  // 157: ateapi.Control.ListActors:input_type -> ateapi.ListActorsRequest
++	51,  // 158: ateapi.Control.CreateAtespace:input_type -> ateapi.CreateAtespaceRequest
++	52,  // 159: ateapi.Control.GetAtespace:input_type -> ateapi.GetAtespaceRequest
++	53,  // 160: ateapi.Control.ListAtespaces:input_type -> ateapi.ListAtespacesRequest
++	55,  // 161: ateapi.Control.DeleteAtespace:input_type -> ateapi.DeleteAtespaceRequest
++	56,  // 162: ateapi.Control.CreateActorTemplate:input_type -> ateapi.CreateActorTemplateRequest
++	57,  // 163: ateapi.Control.GetActorTemplate:input_type -> ateapi.GetActorTemplateRequest
++	58,  // 164: ateapi.Control.ListActorTemplates:input_type -> ateapi.ListActorTemplatesRequest
++	60,  // 165: ateapi.Control.DeleteActorTemplate:input_type -> ateapi.DeleteActorTemplateRequest
++	60,  // 166: ateapi.Control.DeleteActorTemplateStrict:input_type -> ateapi.DeleteActorTemplateRequest
++	105, // 167: ateapi.WorkerService.SetWorkerCapacity:input_type -> ateapi.SetWorkerCapacityRequest
++	14,  // 168: ateapi.Control.GetActor:output_type -> ateapi.Actor
++	14,  // 169: ateapi.Control.CreateActor:output_type -> ateapi.Actor
++	14,  // 170: ateapi.Control.UpdateActor:output_type -> ateapi.Actor
++	65,  // 171: ateapi.Control.SuspendActor:output_type -> ateapi.SuspendActorResponse
++	67,  // 172: ateapi.Control.PauseActor:output_type -> ateapi.PauseActorResponse
++	69,  // 173: ateapi.Control.ResumeActor:output_type -> ateapi.ResumeActorResponse
++	71,  // 174: ateapi.Control.RevertActor:output_type -> ateapi.RevertActorResponse
++	14,  // 175: ateapi.Control.DeleteActor:output_type -> ateapi.Actor
++	14,  // 176: ateapi.Control.DeleteActorStrict:output_type -> ateapi.Actor
++	109, // 177: ateapi.Control.RetirePristinePinnedActor:output_type -> ateapi.PristinePinnedActorIdentity
++	15,  // 178: ateapi.Control.GetActorEgressPolicy:output_type -> ateapi.EgressPolicy
++	15,  // 179: ateapi.Control.CreateActorEgressPolicy:output_type -> ateapi.EgressPolicy
++	15,  // 180: ateapi.Control.UpdateActorEgressPolicy:output_type -> ateapi.EgressPolicy
++	15,  // 181: ateapi.Control.DeleteActorEgressPolicy:output_type -> ateapi.EgressPolicy
++	79,  // 182: ateapi.Control.MintActorJWT:output_type -> ateapi.MintActorJWTResponse
++	81,  // 183: ateapi.Control.MintActorCertificate:output_type -> ateapi.MintActorCertificateResponse
++	24,  // 184: ateapi.Control.CreateTag:output_type -> ateapi.Tag
++	24,  // 185: ateapi.Control.GetTag:output_type -> ateapi.Tag
++	85,  // 186: ateapi.Control.ListTags:output_type -> ateapi.ListTagsResponse
++	24,  // 187: ateapi.Control.UpdateTag:output_type -> ateapi.Tag
++	24,  // 188: ateapi.Control.DeleteTag:output_type -> ateapi.Tag
++	93,  // 189: ateapi.Control.ListWorkers:output_type -> ateapi.ListWorkersResponse
++	101, // 190: ateapi.Control.GetWorker:output_type -> ateapi.Worker
++	101, // 191: ateapi.Control.CreateWorker:output_type -> ateapi.Worker
++	101, // 192: ateapi.Control.UpdateWorker:output_type -> ateapi.Worker
++	101, // 193: ateapi.Control.DeleteWorker:output_type -> ateapi.Worker
++	101, // 194: ateapi.Control.DrainWorker:output_type -> ateapi.Worker
++	91,  // 195: ateapi.Control.ListWorkerActorAssignments:output_type -> ateapi.ListWorkerActorAssignmentsResponse
++	100, // 196: ateapi.Control.ListActors:output_type -> ateapi.ListActorsResponse
++	25,  // 197: ateapi.Control.CreateAtespace:output_type -> ateapi.Atespace
++	25,  // 198: ateapi.Control.GetAtespace:output_type -> ateapi.Atespace
++	54,  // 199: ateapi.Control.ListAtespaces:output_type -> ateapi.ListAtespacesResponse
++	25,  // 200: ateapi.Control.DeleteAtespace:output_type -> ateapi.Atespace
++	27,  // 201: ateapi.Control.CreateActorTemplate:output_type -> ateapi.ActorTemplate
++	27,  // 202: ateapi.Control.GetActorTemplate:output_type -> ateapi.ActorTemplate
++	59,  // 203: ateapi.Control.ListActorTemplates:output_type -> ateapi.ListActorTemplatesResponse
++	27,  // 204: ateapi.Control.DeleteActorTemplate:output_type -> ateapi.ActorTemplate
++	27,  // 205: ateapi.Control.DeleteActorTemplateStrict:output_type -> ateapi.ActorTemplate
++	106, // 206: ateapi.WorkerService.SetWorkerCapacity:output_type -> ateapi.SetWorkerCapacityResponse
++	168, // [168:207] is the sub-list for method output_type
++	129, // [129:168] is the sub-list for method input_type
++	129, // [129:129] is the sub-list for extension type_name
++	129, // [129:129] is the sub-list for extension extendee
++	0,   // [0:129] is the sub-list for field type_name
+ }
+ 
+ func init() { file_ateapi_proto_init() }
+@@ -7972,7 +8052,7 @@ func file_ateapi_proto_init() {
+ 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
+ 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ateapi_proto_rawDesc), len(file_ateapi_proto_rawDesc)),
+ 			NumEnums:      9,
+-			NumMessages:   103,
++			NumMessages:   104,
+ 			NumExtensions: 0,
+ 			NumServices:   2,
+ 		},
+diff --git a/pkg/proto/ateapipb/ateapi.proto b/pkg/proto/ateapipb/ateapi.proto
+index 0844810..132155a 100644
+--- a/pkg/proto/ateapipb/ateapi.proto
++++ b/pkg/proto/ateapipb/ateapi.proto
+@@ -54,6 +54,10 @@ service Control {
+   // return UNIMPLEMENTED for this method without running legacy deletion.
+   rpc DeleteActorStrict(DeleteActorRequest) returns (Actor) {}
+ 
++  // Retire the exact pinned Actor only if its original birth never ran.
++  // A successful response can be replayed for the same immutable identity.
++  rpc RetirePristinePinnedActor(PristinePinnedActorIdentity) returns (PristinePinnedActorIdentity) {}
++
+   // Get the egress policy resource nested under an Actor.
+   rpc GetActorEgressPolicy(GetActorEgressPolicyRequest) returns (EgressPolicy) {}
+ 
+@@ -2093,3 +2097,11 @@ message BackendStopReceipt {
+   BackendStopIdentity identity = 1;
+   bool completed = 2;
+ }
++
++// Identifies one original, pinned Actor birth and its borrowed template.
++message PristinePinnedActorIdentity {
++  ObjectRef actor = 1;
++  string actor_uid = 2;
++  ObjectRef template = 3;
++  string template_uid = 4;
++}
+diff --git a/pkg/proto/ateapipb/ateapi_grpc.pb.go b/pkg/proto/ateapipb/ateapi_grpc.pb.go
+index 19e68b6..6b0156f 100644
+--- a/pkg/proto/ateapipb/ateapi_grpc.pb.go
++++ b/pkg/proto/ateapipb/ateapi_grpc.pb.go
+@@ -14,8 +14,8 @@
+ 
+ // Code generated by protoc-gen-go-grpc. DO NOT EDIT.
+ // versions:
+-// - protoc-gen-go-grpc v1.6.2
+-// - protoc             v4.25.3
++// - protoc-gen-go-grpc v1.6.0
++// - protoc             v5.28.2
+ // source: ateapi.proto
+ 
+ package ateapipb
+@@ -42,6 +42,7 @@ const (
+ 	Control_RevertActor_FullMethodName                = "/ateapi.Control/RevertActor"
+ 	Control_DeleteActor_FullMethodName                = "/ateapi.Control/DeleteActor"
+ 	Control_DeleteActorStrict_FullMethodName          = "/ateapi.Control/DeleteActorStrict"
++	Control_RetirePristinePinnedActor_FullMethodName  = "/ateapi.Control/RetirePristinePinnedActor"
+ 	Control_GetActorEgressPolicy_FullMethodName       = "/ateapi.Control/GetActorEgressPolicy"
+ 	Control_CreateActorEgressPolicy_FullMethodName    = "/ateapi.Control/CreateActorEgressPolicy"
+ 	Control_UpdateActorEgressPolicy_FullMethodName    = "/ateapi.Control/UpdateActorEgressPolicy"
+@@ -100,6 +101,9 @@ type ControlClient interface {
+ 	// Strict physical deletion with an exact-instance receipt. Older servers
+ 	// return UNIMPLEMENTED for this method without running legacy deletion.
+ 	DeleteActorStrict(ctx context.Context, in *DeleteActorRequest, opts ...grpc.CallOption) (*Actor, error)
++	// Retire the exact pinned Actor only if its original birth never ran.
++	// A successful response can be replayed for the same immutable identity.
++	RetirePristinePinnedActor(ctx context.Context, in *PristinePinnedActorIdentity, opts ...grpc.CallOption) (*PristinePinnedActorIdentity, error)
+ 	// Get the egress policy resource nested under an Actor.
+ 	GetActorEgressPolicy(ctx context.Context, in *GetActorEgressPolicyRequest, opts ...grpc.CallOption) (*EgressPolicy, error)
+ 	// Create the egress policy resource nested under an Actor.
+@@ -114,11 +118,11 @@ type ControlClient interface {
+ 	MintActorJWT(ctx context.Context, in *MintActorJWTRequest, opts ...grpc.CallOption) (*MintActorJWTResponse, error)
+ 	// Create a Substrate-issued SPIFFE certificate asserting the actor identity.
+ 	//
+-	// * Called by atelet to provision an atunnel with a certificate for
+-	//   communication with the egress gateway.  TODO(identity): Migrate this use
+-	//   case to a distinct certificate to prevent actor/atunnel confusion.
+-	// * Called by the egress gateway when actor client certificate injection is
+-	//   configured for outbound requests.
++	//   - Called by atelet to provision an atunnel with a certificate for
++	//     communication with the egress gateway.  TODO(identity): Migrate this use
++	//     case to a distinct certificate to prevent actor/atunnel confusion.
++	//   - Called by the egress gateway when actor client certificate injection is
++	//     configured for outbound requests.
+ 	MintActorCertificate(ctx context.Context, in *MintActorCertificateRequest, opts ...grpc.CallOption) (*MintActorCertificateResponse, error)
+ 	// Tag the external snapshot a suspended Actor holds. The tag gets its own
+ 	// copy of that snapshot, so suspending or deleting the Actor afterwards
+@@ -271,6 +275,16 @@ func (c *controlClient) DeleteActorStrict(ctx context.Context, in *DeleteActorRe
+ 	return out, nil
+ }
+ 
++func (c *controlClient) RetirePristinePinnedActor(ctx context.Context, in *PristinePinnedActorIdentity, opts ...grpc.CallOption) (*PristinePinnedActorIdentity, error) {
++	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
++	out := new(PristinePinnedActorIdentity)
++	err := c.cc.Invoke(ctx, Control_RetirePristinePinnedActor_FullMethodName, in, out, cOpts...)
++	if err != nil {
++		return nil, err
++	}
++	return out, nil
++}
++
+ func (c *controlClient) GetActorEgressPolicy(ctx context.Context, in *GetActorEgressPolicyRequest, opts ...grpc.CallOption) (*EgressPolicy, error) {
+ 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+ 	out := new(EgressPolicy)
+@@ -579,6 +593,9 @@ type ControlServer interface {
+ 	// Strict physical deletion with an exact-instance receipt. Older servers
+ 	// return UNIMPLEMENTED for this method without running legacy deletion.
+ 	DeleteActorStrict(context.Context, *DeleteActorRequest) (*Actor, error)
++	// Retire the exact pinned Actor only if its original birth never ran.
++	// A successful response can be replayed for the same immutable identity.
++	RetirePristinePinnedActor(context.Context, *PristinePinnedActorIdentity) (*PristinePinnedActorIdentity, error)
+ 	// Get the egress policy resource nested under an Actor.
+ 	GetActorEgressPolicy(context.Context, *GetActorEgressPolicyRequest) (*EgressPolicy, error)
+ 	// Create the egress policy resource nested under an Actor.
+@@ -593,11 +610,11 @@ type ControlServer interface {
+ 	MintActorJWT(context.Context, *MintActorJWTRequest) (*MintActorJWTResponse, error)
+ 	// Create a Substrate-issued SPIFFE certificate asserting the actor identity.
+ 	//
+-	// * Called by atelet to provision an atunnel with a certificate for
+-	//   communication with the egress gateway.  TODO(identity): Migrate this use
+-	//   case to a distinct certificate to prevent actor/atunnel confusion.
+-	// * Called by the egress gateway when actor client certificate injection is
+-	//   configured for outbound requests.
++	//   - Called by atelet to provision an atunnel with a certificate for
++	//     communication with the egress gateway.  TODO(identity): Migrate this use
++	//     case to a distinct certificate to prevent actor/atunnel confusion.
++	//   - Called by the egress gateway when actor client certificate injection is
++	//     configured for outbound requests.
+ 	MintActorCertificate(context.Context, *MintActorCertificateRequest) (*MintActorCertificateResponse, error)
+ 	// Tag the external snapshot a suspended Actor holds. The tag gets its own
+ 	// copy of that snapshot, so suspending or deleting the Actor afterwards
+@@ -687,6 +704,9 @@ func (UnimplementedControlServer) DeleteActor(context.Context, *DeleteActorReque
+ func (UnimplementedControlServer) DeleteActorStrict(context.Context, *DeleteActorRequest) (*Actor, error) {
+ 	return nil, status.Error(codes.Unimplemented, "method DeleteActorStrict not implemented")
+ }
++func (UnimplementedControlServer) RetirePristinePinnedActor(context.Context, *PristinePinnedActorIdentity) (*PristinePinnedActorIdentity, error) {
++	return nil, status.Error(codes.Unimplemented, "method RetirePristinePinnedActor not implemented")
++}
+ func (UnimplementedControlServer) GetActorEgressPolicy(context.Context, *GetActorEgressPolicyRequest) (*EgressPolicy, error) {
+ 	return nil, status.Error(codes.Unimplemented, "method GetActorEgressPolicy not implemented")
+ }
+@@ -954,6 +974,24 @@ func _Control_DeleteActorStrict_Handler(srv interface{}, ctx context.Context, de
+ 	return interceptor(ctx, in, info, handler)
+ }
+ 
++func _Control_RetirePristinePinnedActor_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
++	in := new(PristinePinnedActorIdentity)
++	if err := dec(in); err != nil {
++		return nil, err
++	}
++	if interceptor == nil {
++		return srv.(ControlServer).RetirePristinePinnedActor(ctx, in)
++	}
++	info := &grpc.UnaryServerInfo{
++		Server:     srv,
++		FullMethod: Control_RetirePristinePinnedActor_FullMethodName,
++	}
++	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
++		return srv.(ControlServer).RetirePristinePinnedActor(ctx, req.(*PristinePinnedActorIdentity))
++	}
++	return interceptor(ctx, in, info, handler)
++}
++
+ func _Control_GetActorEgressPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+ 	in := new(GetActorEgressPolicyRequest)
+ 	if err := dec(in); err != nil {
+@@ -1501,6 +1539,10 @@ var Control_ServiceDesc = grpc.ServiceDesc{
+ 			MethodName: "DeleteActorStrict",
+ 			Handler:    _Control_DeleteActorStrict_Handler,
+ 		},
++		{
++			MethodName: "RetirePristinePinnedActor",
++			Handler:    _Control_RetirePristinePinnedActor_Handler,
++		},
+ 		{
+ 			MethodName: "GetActorEgressPolicy",
+ 			Handler:    _Control_GetActorEgressPolicy_Handler,
