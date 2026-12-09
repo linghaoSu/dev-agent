@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { acquireAxCredentialReservation, axNativeCredentialKey, bindAxCredentialExecution, axMergeRequestWriterKey, axIssueWorkspaceWriterKey, releaseAxWorkspaceWriter, readAxMrAgentResult, restoreAxNativeAgentResult, claimAxSandboxRetirement, claimAxTerminalCleanup, renewAxTerminalCleanup, acquireAxManualCredentialReservation, bindAxManualProbe, completeAxManualProbe, releaseAxManualCredentialReservation, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, withAxManualCredentialWrite, writeAxReservedCredential, AxCredentialWritebackRefusedError, recordAxProviderAgentResult, restoreAxProviderAgentResult, listAxTerminalCleanupTaskIds, claimAxSandboxIdleSuspend, claimAxSourceSandboxRead, renewAxSourceSandboxRead, releaseAxSourceSandboxRead, axSourceSandboxSuspendable } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
+import { createNativeCodexModelAuthorization } from "../apps/server/src/agents/codex/native-oauth-gateway.ts";
+import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { retireTaskAxSandbox, suspendIdleAxTaskSandboxes } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { axSessionExecutionId } from "../apps/server/src/runtime/ax/session/runtime.ts";
@@ -266,6 +268,56 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     expect(nextWorker).toBeDefined();
     await nextWorker!();
   });
+
+  it("exchanges the same expired Codex OAuth generation once across gateway replicas", async () => {
+    const store = new PrismaTaskStore(first);
+    const credential = await store.createCredential({
+      agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 7, ownerUsername: "alice",
+    });
+    const config = { credentialsRoot: root };
+    const directory = path.join(root, credential.id);
+    const jwt = (lifetimeSeconds: number) => {
+      const exp = Math.floor(Date.now() / 1000) + lifetimeSeconds;
+      return `fixture.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`;
+    };
+    await writeCredentialMaterial(directory, "codex", "json", JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: { access_token: jwt(-60), refresh_token: "fixture-refresh-original", account_id: "fixture-workspace" },
+    }));
+    const replacement = jwt(300);
+    let allowRefresh!: () => void;
+    const responseGate = new Promise<void>(resolve => { allowRefresh = resolve; });
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      await responseGate;
+      return Response.json({ access_token: replacement, refresh_token: "fixture-refresh-rotated" });
+    });
+    const authorize = createNativeCodexModelAuthorization({ config, store, db: first, fetcher });
+    const authorizeElsewhere = createNativeCodexModelAuthorization({ config, store: new PrismaTaskStore(second), db: second, fetcher });
+    const original = authorize(credential);
+    let concurrent: ReturnType<typeof authorize> | undefined;
+    try {
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+      concurrent = authorizeElsewhere(credential);
+      await vi.waitFor(async () => {
+        const [row] = await first.$queryRaw<Array<{ waiting: boolean }>>`SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query LIKE 'INSERT INTO %AxCredentialReservation%' AND cardinality(pg_blocking_pids(pid)) > 0
+        ) AS waiting`;
+        expect(row?.waiting).toBe(true);
+      }, { timeout: 4_000 });
+      allowRefresh();
+      const refreshed = { bearer: replacement, accountId: "fixture-workspace" };
+      await expect(Promise.all([original, concurrent])).resolves.toEqual([refreshed, refreshed]);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      const [, init] = fetcher.mock.calls[0]!;
+      expect(JSON.parse(String(init?.body))).toMatchObject({ grant_type: "refresh_token", refresh_token: "fixture-refresh-original" });
+      expect(await store.getCredential(credential.id)).toMatchObject({ id: credential.id, fingerprint: expect.any(String) });
+      expect(await first.axCredentialReservation.count()).toBe(0);
+    } finally {
+      allowRefresh();
+      await Promise.allSettled([original, concurrent]);
+    }
+  }, 15_000);
 
   it("excludes MR writers across independent clients and releases only the exact confirmed attempt under a live claim", async () => {
     const a = await claimed("writer-a", 7);
