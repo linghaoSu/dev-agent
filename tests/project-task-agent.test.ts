@@ -34,7 +34,7 @@ describe("resolveProjectTaskAgent", () => {
   it("takes the project's run preference before any group or the system", async () => {
     const store = await storeWith([
       [{ scopeKind: "system" }, "opencode"],
-      [{ scopeKind: "group", scopeRef: "org" }],
+      [{ scopeKind: "group", scopeRef: "org" }, "codex"],
       [{ scopeKind: "project", scopeRef: "42" }, "claude"],
     ]);
     expect(await resolveProjectTaskAgent({ store, config: enforce }, { project: PROJECT }))
@@ -44,12 +44,12 @@ describe("resolveProjectTaskAgent", () => {
   it("walks the group chain nearest first", async () => {
     const store = await storeWith([
       [{ scopeKind: "system" }, "opencode"],
-      [{ scopeKind: "group", scopeRef: "org" }],
+      [{ scopeKind: "group", scopeRef: "org" }, "codex"],
       [{ scopeKind: "group", scopeRef: "org/team" }, "claude"],
     ]);
     expect(await resolveProjectTaskAgent({ store, config: enforce }, { project: PROJECT }))
       .toMatchObject({ agent: "claude", source: { source: "group", ref: "org/team" } });
-    const outer = await storeWith([[{ scopeKind: "system" }, "opencode"], [{ scopeKind: "group", scopeRef: "org" }]]);
+    const outer = await storeWith([[{ scopeKind: "system" }, "opencode"], [{ scopeKind: "group", scopeRef: "org" }, "codex"]]);
     expect(await resolveProjectTaskAgent({ store: outer, config: enforce }, { project: PROJECT }))
       .toMatchObject({ agent: "codex", source: { source: "group", ref: "org" } });
   });

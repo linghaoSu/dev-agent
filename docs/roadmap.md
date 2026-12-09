@@ -12,7 +12,7 @@ issue so it carries the change and its verification history.
   separately launched task containers.
 - GitLab project onboarding, MR review and review views, and plan approval for
   supported tasks. The CLI can follow task output with GitLab authorization.
-- Codex and OpenCode in the standard runner. AX images, Plannotator, Claude
+- Codex and OpenCode in the standard runner. AX images, Plannotator and Claude
   Code have separate deployment requirements.
 
 ## Stage tracking issues

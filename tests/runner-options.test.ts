@@ -515,7 +515,7 @@ describe("credential scope mounts", () => {
     expect(env.OPENCODE_CONFIG_DIR).toBeUndefined();
   });
 
-  it("drops all four config dir env vars for a copilot injection", () => {
+  it("drops all native config dir env vars for a copilot injection", () => {
     const config: AppConfig = { ...baseConfig };
     const env = runnerEnvForMergeRequest(config, {
       credentialId: "cred-1",

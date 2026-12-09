@@ -38,8 +38,8 @@ done
 Use the [same database, migration and health-check steps as the source build](../guide/getting-started.md#start-and-check-the-stack).
 Back up PostgreSQL, credentials and persistent directories before upgrades.
 When upgrading a release that supported Cursor, select a supported default agent
-in the console or deployment configuration before switching versions. The
-database migration reports an error and rolls back if Cursor tasks, sessions,
+before switching versions. Update any saved console selection as well as the
+deployment default. The database migration reports an error and rolls back if Cursor tasks, sessions,
 usage, credentials, bindings or preferences are still present. Archive and resolve
 any such data explicitly before retrying the migration.
 Keep the previous image references and check migration compatibility before
