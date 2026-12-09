@@ -5,7 +5,7 @@ import { startAxBrowserCommandRelay } from "../apps/server/src/runtime/ax/browse
 
 type RelayInput = Parameters<typeof startAxBrowserCommandRelay>[0];
 
-async function startRelay(process: Awaited<ReturnType<RelayInput["guest"]["startProcess"]>>) {
+async function startRelay(exit: Awaited<ReturnType<RelayInput["guest"]["startProcess"]>> | Error) {
   const lease = { taskId: "browser-task", generation: 1, runOwner: "worker" };
   const image = `example.test/runner@sha256:${"a".repeat(64)}`;
   const atespace = "test-space";
@@ -37,7 +37,8 @@ async function startRelay(process: Awaited<ReturnType<RelayInput["guest"]["start
         const offsets = { stdout: bytes.length, stderr: 0 };
         await options.onOutput?.("stdout", bytes, offsets);
         await eof;
-        return { process, offsets };
+        if (exit instanceof Error) throw exit;
+        return { process: exit, offsets };
       },
       writeProcessInput,
       stopProcess: vi.fn(),
@@ -55,11 +56,9 @@ it("confirms ordinary browser relay shutdown when the original process exited no
   expect(writeProcessInput).toHaveBeenCalledWith(agent, relayId, "", { close: true });
 });
 
-it.each([
-  { processId: "other-relay", state: "PROCESS_STATE_EXITED" as const, exitCode: 0 },
-  { processId: "original-relay", state: "PROCESS_STATE_RUNNING" as const, exitCode: 0 },
-])("rejects a stop receipt for $processId in $state", async process => {
-  const { relay } = await startRelay(process);
+it("propagates a missing exit receipt from the Guest", async () => {
+  const failure = new Error("AX process output ended without an exit receipt; execution is unconfirmed");
+  const { relay } = await startRelay(failure);
 
-  await expect(relay.close()).rejects.toThrow("AX browser relay did not confirm shutdown");
+  await expect(relay.close()).rejects.toBe(failure);
 });

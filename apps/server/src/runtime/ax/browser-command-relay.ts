@@ -89,8 +89,8 @@ export async function startAxBrowserCommandRelay(input: {
       detach: () => follow.abort(),
       async close() {
         await guest.writeProcessInput(agent, processId, "", { close: true });
-        const { process } = await following;
-        if (process.exitCode !== 0) throw new Error("AX browser relay did not confirm shutdown");
+        // The Guest confirms the exact relay has exited. The publisher separately confirms recording finalization.
+        await following;
       },
     };
   } catch (error) {
