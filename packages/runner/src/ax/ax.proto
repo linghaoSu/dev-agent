@@ -38,6 +38,7 @@ service AX {
   rpc RetireStoppedTask(DeleteTaskRequest) returns (DeleteTaskResponse);
   rpc SuspendTask(SuspendTaskRequest) returns (Task);
   rpc ResumeTask(ResumeTaskRequest) returns (Task);
+  rpc ResumeBorrowedSessionTask(ResumeBorrowedSessionTaskRequest) returns (Task);
   rpc WatchTask(WatchTaskRequest) returns (stream WatchTaskResponse);
 
 
@@ -112,6 +113,7 @@ message WorkspaceRef {
 message TaskStatus {
   string worker_opt_in = 10;
   string pinned_actor_uid = 11;
+  bool require_strict_stop_worker = 12;
   string phase = 1;
   string id = 2;
   string actor = 3;
@@ -293,6 +295,12 @@ message SuspendTaskRequest {
 message ResumeTaskRequest {
   string atespace = 1;
   string name = 2;
+}
+
+message ResumeBorrowedSessionTaskRequest {
+  string atespace = 1;
+  string name = 2;
+  string expected_actor_uid = 3;
 }
 
 message WatchTaskRequest {

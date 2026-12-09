@@ -785,6 +785,9 @@ export async function verifyHostedWebtty(input: {
     const currentWorkspace = await backend.worker.client.getTask(after.execution.task);
     assert(currentWorkspace?.status?.pinnedActorUid);
     assert.notEqual(currentWorkspace.status.pinnedActorUid, credentialTask.status.pinnedActorUid);
+    assert.equal(currentWorkspace.status.requireStrictStopWorker, true, "Workspace must use the checked Worker admission");
+    assert.equal(credentialTask.status.requireStrictStopWorker, true, "Credential Guest must use the checked Worker admission");
+    console.log("WebTTY fixture: strict Worker placement confirmed for both paired Guests");
     assert.equal(currentWorkspace.spec.pinnedActorTemplateUid, verifiedTemplate.uid);
     assert.equal(credentialTask.spec.pinnedActorTemplateUid, verifiedTemplate.uid);
     console.log("WebTTY fixture: AX Control proved the original ordinary review template for both paired Guests");

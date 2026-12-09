@@ -21,12 +21,15 @@ COPY scripts/ax-patches/0011-observe-pinned-stop-coordinates.patch /build/pinned
 COPY scripts/ax-patches/0012-retire-stopped-borrowed-template-task.patch /build/borrowed-template-retirement.patch
 COPY scripts/ax-patches/0013-record-original-task-actor.patch /build/original-task-actor.patch
 COPY scripts/ax-patches/0014-stop-original-ordinary-task-backend.patch /build/ordinary-backend-stop.patch
+COPY scripts/ax-patches/0015-resume-borrowed-session-on-strict-worker.patch /build/borrowed-session-strict-worker.patch
 COPY scripts/substrate-patches/0001-terminate-never-started-actor.patch /build/substrate-cleanup.patch
 COPY scripts/substrate-patches/0004-strict-backend-stop.patch /build/substrate-strict.patch
 COPY scripts/substrate-patches/0007-data-tag-borrow-fence.patch /build/substrate-borrow-fence.patch
 COPY scripts/substrate-patches/0010-stop-golden-prewarm-on-delete.patch /build/substrate-prewarm-delete.patch
 COPY scripts/substrate-patches/0008-volume-mount-read-only.patch /build/substrate-read-only.patch
 COPY scripts/substrate-patches/0009-pin-actor-template-uid.patch /build/substrate-template-uid.patch
+COPY scripts/substrate-patches/0013-strict-stop-worker-capability.patch /build/substrate-worker-capability.patch
+COPY scripts/substrate-patches/0014-require-strict-stop-worker-placement.patch /build/substrate-strict-placement.patch
 COPY substrate-build/substrate-source.tar.gz /build/substrate-source.tar.gz
 RUN printf '%s  %s\n' e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33 /build/substrate-source.tar.gz | sha256sum -c - \
     && mkdir /build/substrate-source \
@@ -39,6 +42,8 @@ RUN printf '%s  %s\n' e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167af
     && git -C /build/substrate-source apply /build/substrate-prewarm-delete.patch \
     && git -C /build/substrate-source apply /build/substrate-read-only.patch \
     && git -C /build/substrate-source apply /build/substrate-template-uid.patch \
+    && git -C /build/substrate-source apply /build/substrate-worker-capability.patch \
+    && git -C /build/substrate-source apply /build/substrate-strict-placement.patch \
     && if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
          sed -i "s|deb.debian.org|${DEBIAN_REPOSITORY_HOST}|g; s|security.debian.org|${DEBIAN_REPOSITORY_HOST}|g" /etc/apt/sources.list.d/debian.sources; \
        fi \
@@ -71,6 +76,7 @@ RUN go mod init ci-agent.local/ax-control \
     && git -C /build/ax-source apply /build/original-task-actor.patch \
     && git -C /build/ax-source apply --check /build/ordinary-backend-stop.patch \
     && git -C /build/ax-source apply /build/ordinary-backend-stop.patch \
+    && git -C /build/ax-source apply /build/borrowed-session-strict-worker.patch \
     && go mod edit -replace=github.com/google/ax=./ax-source \
     && go mod edit -replace=github.com/agent-substrate/substrate=./substrate-source \
     && go mod download github.com/google/uuid \
