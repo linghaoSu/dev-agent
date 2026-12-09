@@ -128,6 +128,7 @@ export async function startSocksProxy(value, allowedOrigins, addresses = new Map
   server.on("connection", track);
   server.on("clientError", (_error, socket) => socket.destroy());
   server.on("connect", async (request, client, head) => {
+    client.on("error", () => client.destroy());
     const browser = allowedOrigins !== undefined;
     const authority = request.url ?? "";
     const target = URL.parse((browser ? "https://" : "http://") + authority);
@@ -142,7 +143,6 @@ export async function startSocksProxy(value, allowedOrigins, addresses = new Map
         Number(target.port || (browser ? "443" : "80")), track, client);
       upstream.setTimeout(0);
       upstream.on("close", () => client.destroy());
-      client.on("error", () => upstream.destroy());
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (rest.length) client.write(rest);
       if (head.length) upstream.write(head);
