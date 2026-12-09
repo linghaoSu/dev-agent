@@ -5,6 +5,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, type AppConfig } from "../apps/server/src/config.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCredentialDeliveryRegistry } from "../apps/server/src/credential-delivery.ts";
+import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { harvestResultOf } from "../apps/server/src/modules/project-profile/harvest-apply.ts";
 import type { ProfileHarvestGitLab } from "../apps/server/src/modules/project-profile/harvest-collect.ts";
 import { enqueueProfileHarvest } from "../apps/server/src/modules/project-profile/harvest-scheduler.ts";
@@ -77,6 +79,7 @@ async function setup(options: {
   answer?: string;
   modelOverride?: { model: string };
   ax?: WorkerAxRuntime;
+  oauthGateway?: boolean;
   /** consolidation-plan-2026-11 1.3 H5b: the runner throws this instead of answering. */
   runnerError?: string;
   /** H5b: done inside the runner, before it answers or throws. */
@@ -116,8 +119,15 @@ async function setup(options: {
       return 0;
     }),
   } as unknown as DockerAgentRunner;
-  const worker = await createEnforceWorker(store, config(root), runner, undefined, {
+  const workerConfig = config(root);
+  const tokens = createProxyTaskTokenService(store);
+  const oauthDelivery = createCodexNativeOAuthCredentialDelivery({ config: workerConfig, tokens });
+  const worker = await createEnforceWorker(store, workerConfig, runner, undefined, {
     harvestGitLab: gitlab, enqueueTask: async () => undefined, ...(options.ax ? { ax: options.ax } : {}),
+    ...(options.oauthGateway ? {
+      credentialDelivery: oauthDelivery,
+      credentialDeliveries: createCredentialDeliveryRegistry([oauthDelivery]),
+    } : {}),
   });
   const queued = await enqueueProfileHarvest(
     { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined }), config: { defaultAgent: "codex" } },
@@ -126,10 +136,44 @@ async function setup(options: {
   if ("refused" in queued) throw new Error(queued.refused);
   const { task } = queued;
   runningTaskId = task.id;
-  return { store, worker, runner, seen, taskId: task.id };
+  return { store, worker, runner, seen, tokens, taskId: task.id };
 }
 
 describe("PROFILE_HARVEST through the worker", () => {
+  it.each(["docker", "ax"] as const)("routes %s harvest through the existing OAuth binding", async (backend) => {
+    const startTask = vi.fn<WorkerAxRuntime["startTask"]>();
+    const workspacePath = "/workspace/.ci-agent-runtime/repositories/platform-input-fixture";
+    const ax = backend === "ax" ? {
+      startTask,
+      prepareProjectInputs: vi.fn(async () => ({
+        workspacePath, writer: { path: `${workspacePath}/harvest-input.json`, writeInput: vi.fn(async () => {}) },
+      })),
+      workspaceConfig: { gitlabUrl: "https://gitlab.example", gitlabToken: "fixture-token", defaultBranch: "main" },
+      db: { $queryRaw: async () => [{ now: new Date() }] },
+    } as unknown as WorkerAxRuntime : undefined;
+    const { store, worker, runner, tokens, taskId } = await setup({ ax, oauthGateway: true });
+    const issue = vi.spyOn(tokens, "issue");
+    startTask.mockImplementation(async input => {
+      // AX records output through its execution checkpoint. The completion
+      // handler reads the saved transcript rather than the optional observer.
+      await store.addLog(input.task.id, "stdout", agentMessage('{"candidates":[],"replies":[]}'));
+      return 0;
+    });
+
+    await worker.processTask(taskId);
+
+    const completed = await store.getTask(taskId);
+    expect(completed?.status, completed?.errorMessage).toBe("COMPLETED");
+    expect(issue).toHaveBeenCalledOnce();
+    expect(issue).toHaveBeenCalledWith(expect.objectContaining({ taskId }));
+    const launch = ax ? startTask.mock.calls[0]?.[0].options : vi.mocked(runner.executePrompt).mock.calls[0]?.[0];
+    const { token } = await issue.mock.results[0]!.value;
+    expect(launch?.env?.CODEX_API_KEY).toBe(token);
+    expect(launch?.env).not.toHaveProperty("CODEX_HOME");
+    expect(launch?.commandConfig?.overrides).toEqual(expect.arrayContaining(["model_provider=ci_agent_chatgpt_oauth"]));
+    expect(await tokens.resolve(token)).toBeUndefined();
+  });
+
   it("runs the agent on harvest-input.json mounted at /work and folds its candidates in", async () => {
     const { store, worker, runner, seen, taskId } = await setup();
 
