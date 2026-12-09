@@ -1046,11 +1046,13 @@ async function logBrowserOutcome(task: Task, previewSeen: boolean): Promise<void
     runnerExit !== undefined ? "agent_exit" :
     reason.includes("approved plan artifact") ? "approval" :
     reason.includes("GitLab API") ? "gitlab" : "unclassified";
-  const browserStep = logs.map(log => /Task browser fixture failed step=(proxy|open|fill|read|preview|native-oauth)\b/.exec(log.message)?.[1]).find(Boolean);
+  const browserFailure = logs.map(log =>
+    /Task browser fixture failed step=(proxy|open|fill|read|preview|native-oauth)\b(?: network=(ERR_[A-Z_]+))?(?: status=(\d{3}))?/.exec(log.message)).find(Boolean);
+  const [, browserStep, browserNetworkError, browserHttpStatus] = browserFailure ?? [];
   console.error("playwright-preview outcome " + JSON.stringify({
     backend: ax ? "ax" : "docker", status: task.status, workerPhase: task.workerPhase,
-    previewSeen, failedPhase, runnerExit, browserStep, browserRequests, refusedBrowserRequests,
-    lastBrowserRefusal, ...(browserSocks ? { browserSocksAccepted: browserSocks.accepted() } : {}),
+    previewSeen, failedPhase, runnerExit, browserStep, browserNetworkError, browserHttpStatus, browserRequests, refusedBrowserRequests,
+    lastBrowserRefusal, ...(browserSocks ? { browserSocks: browserSocks.counters() } : {}),
     ...(copilotRelay ? { provider: providerResolvedFromTask(task)?.actual, modelRequests, acceptedModelRequests } : {}),
     ...(oauthWire ? { nativeOAuth: oauthWire.counts } : {}),
     pageOperationConfirmed: hasLog("Task browser fixture confirmed the page operation before preview"),

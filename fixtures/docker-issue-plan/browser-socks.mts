@@ -8,8 +8,9 @@ export async function startBrowserFixtureSocks(host: string, origin: string, fix
   const username = Buffer.from("browser-fixture");
   const password = Buffer.from(randomUUID());
   const sockets = new Set<Socket>();
-  let accepted = 0;
+  const accepted = { connections: 0, greetings: 0, authenticated: 0, destinations: 0, forwarded: 0 };
   const server = createServer(socket => {
+    accepted.connections++;
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
     socket.on("error", () => socket.destroy());
@@ -22,6 +23,7 @@ export async function startBrowserFixtureSocks(host: string, origin: string, fix
       if (stage === "greeting") {
         if (buffer.length < 3) return;
         if (!buffer.subarray(0, 3).equals(Buffer.from([5, 1, 2]))) return socket.end(Buffer.from([5, 255]));
+        accepted.greetings++;
         buffer = buffer.subarray(3);
         stage = "auth";
         socket.write(Buffer.from([5, 2]));
@@ -33,6 +35,7 @@ export async function startBrowserFixtureSocks(host: string, origin: string, fix
         if (buffer.length < end) return;
         if (buffer[0] !== 1 || !buffer.subarray(2, userEnd).equals(username) ||
             !buffer.subarray(userEnd + 1, end).equals(password)) return socket.end(Buffer.from([1, 1]));
+        accepted.authenticated++;
         buffer = buffer.subarray(end);
         stage = "destination";
         socket.write(Buffer.from([1, 0]));
@@ -44,11 +47,12 @@ export async function startBrowserFixtureSocks(host: string, origin: string, fix
           buffer.subarray(5, end - 2).toString() !== target.hostname || buffer.readUInt16BE(end - 2) !== 80) {
         return socket.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
       }
+      accepted.destinations++;
       socket.off("data", receive);
       socket.pause();
       const upstream = createConnection({ host, port: fixturePort }, () => {
         if (socket.destroyed) return upstream.destroy();
-        accepted++;
+        accepted.forwarded++;
         socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
         if (buffer.length > end) upstream.write(buffer.subarray(end));
         socket.setTimeout(0);
@@ -67,7 +71,8 @@ export async function startBrowserFixtureSocks(host: string, origin: string, fix
   url.password = password.toString();
   return {
     url: url.href,
-    accepted: () => accepted,
+    accepted: () => accepted.forwarded,
+    counters: () => ({ ...accepted }),
     close: () => new Promise<void>(resolve => {
       server.close(() => resolve());
       for (const socket of sockets) socket.destroy();

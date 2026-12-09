@@ -162,7 +162,11 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     // The foreground task owner closes the browser when the agent exits.
     console.error("Task browser fixture used the scoped proxy and preserved state across commands");
   } catch (error) {
-    console.error(`Task browser fixture failed step=${browserStep}`);
+    const networkError = /net::(ERR_[A-Z_]+)/.exec(error?.stderr ?? "")?.[1];
+    const httpStatus = Number.isInteger(error?.actual) ? error.actual : undefined;
+    console.error(`Task browser fixture failed step=${browserStep}`
+      + (networkError ? ` network=${networkError}` : "")
+      + (httpStatus ? ` status=${httpStatus}` : ""));
     throw error;
   } finally {
     if (proxy.listening) {
