@@ -29,8 +29,9 @@ export async function startBrowserFixtureSocks(host: string, origin: string, fix
         socket.write(Buffer.from([5, 2]));
       }
       if (stage === "auth") {
-        if (buffer.length < 3 + buffer[1]) return;
+        if (buffer.length < 2) return;
         const userEnd = 2 + buffer[1];
+        if (buffer.length <= userEnd) return;
         const end = userEnd + 1 + buffer[userEnd];
         if (buffer.length < end) return;
         if (buffer[0] !== 1 || !buffer.subarray(2, userEnd).equals(username) ||
