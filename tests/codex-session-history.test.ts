@@ -86,6 +86,16 @@ describe("Codex session history promotion", () => {
         codexHome: nativeHome, destinationHome: terminalHome, cwd, scope: { binding },
       });
       await expect(readFile(destination, "utf8")).resolves.toBe("existing terminal rollout");
+      const interrupted = path.join(nativeHome, dateDir, "rollout-interrupted.jsonl");
+      const interruptedHistory = JSON.stringify(sessionMeta({ cwd, id: "exact-interrupted-thread" })) + "\n";
+      await writeFile(interrupted, interruptedHistory);
+      await expect(promoteLatestCodexExecSession({
+        codexHome: nativeHome, destinationHome: terminalHome, cwd,
+        scope: { binding: { ...binding, taskId: "interrupted-review" }, unboundSessionId: "exact-interrupted-thread" },
+      })).resolves.toMatchObject({ status: "promoted", sessionId: "exact-interrupted-thread" });
+      await expect(readFile(interrupted, "utf8")).resolves.toBe(interruptedHistory);
+      await expect(readFile(path.join(terminalHome, dateDir, path.basename(interrupted)), "utf8"))
+        .resolves.toContain('"taskId":"interrupted-review"');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
