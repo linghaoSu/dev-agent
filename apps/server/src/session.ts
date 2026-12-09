@@ -2548,8 +2548,10 @@ export class SessionManager {
     const session = await this.store.getSession(task.id);
     if (!session || session.status !== "OPEN" || (oauthGateway &&
         (session.gitlabUserId === undefined || (sourceTask.approvalActor ?? sourceTask.triggerActor)?.gitlabUserId !== session.gitlabUserId))) return;
-    const history = await this.codexGatewayHistory.prepare(injection.credentialId, { taskId: task.id, sessionId: session.id },
-      oauthGateway ? session.gitlabUserId : undefined);
+    const historyOwner = { taskId: task.id, sessionId: session.id };
+    const history = oauthGateway
+      ? await this.codexGatewayHistory.prepare(injection.credentialId, historyOwner, session.gitlabUserId)
+      : await this.codexGatewayHistory.prepare(injection.credentialId, historyOwner);
     if (!history) return;
     const promote = async () => {
       if (!oauthGateway) return this.promoteCodexSessionHistory(sourceTask, history.home);
