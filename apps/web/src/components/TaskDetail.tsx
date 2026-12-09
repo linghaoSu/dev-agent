@@ -329,6 +329,7 @@ export function TaskDetail({
                 isReviewTask={isReviewTask}
                 logs={logs}
                 subagentThreads={detail?.subagentThreads}
+                task={provenanceTask}
                 tokenUsage={detail?.tokenUsage}
                 tokenUsageBaseline={detail?.tokenUsageBaseline}
               />

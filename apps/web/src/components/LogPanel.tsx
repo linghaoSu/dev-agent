@@ -1,7 +1,8 @@
 import { RawLogStream } from "./RawLogStream.tsx";
 import { TokenUsagePanel } from "./TokenUsagePanel.tsx";
 import { TranscriptStream } from "./transcript.tsx";
-import { parseAgentTurns } from "@ci-agent/shared";
+import { downloadTaskDiagnostics, reportIssueUrl } from "../task-diagnostics.ts";
+import { parseAgentTurns, type Task } from "@ci-agent/shared";
 import { useMemo, useState } from "react";
 import type { AgentLog, TaskDetail } from "../api.ts";
 
@@ -14,6 +15,7 @@ export function LogPanel({
   isReviewTask = false,
   logs,
   subagentThreads,
+  task,
   tokenUsage,
   tokenUsageBaseline,
 }: {
@@ -24,6 +26,7 @@ export function LogPanel({
   isReviewTask?: boolean;
   logs: AgentLog[];
   subagentThreads?: TaskDetail["subagentThreads"];
+  task?: Task;
   tokenUsage?: TaskDetail["tokenUsage"];
   tokenUsageBaseline?: TaskDetail["tokenUsageBaseline"];
 }) {
@@ -66,6 +69,21 @@ export function LogPanel({
             原始日志
           </button>
         </div>
+        {task ? (
+          <div className="log-diagnostic-actions">
+            <button
+              className="text-button"
+              onClick={() => downloadTaskDiagnostics(task, logs)}
+              title="下载任务状态及已识别的诊断事件，省略原始日志内容"
+              type="button"
+            >
+              导出脱敏日志
+            </button>
+            {task.status === "FAILED" || task.status === "BLOCKED_AUTH" || task.status === "BLOCKED_CREDENTIAL_SCOPE" ? (
+              <a className="text-button" href={reportIssueUrl} rel="noreferrer" target="_blank">提交 GitHub Issue</a>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       {activeLogView === "transcript" ? <TokenUsagePanel compact tokenUsage={tokenUsage} /> : null}
       {activeLogView === "transcript" ? (

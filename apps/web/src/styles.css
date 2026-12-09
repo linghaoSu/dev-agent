@@ -3348,11 +3348,18 @@ a.actor-badge:hover .actor-name {
 
 .log-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 16px 20px;
   border-bottom: 1px solid var(--border);
+}
+
+.log-diagnostic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .log-toolbar h2 {
