@@ -483,6 +483,7 @@ describe("section rendering", () => {
     expect(METHOD_LABEL).toEqual({
       apikey: "API Key",
       oauth: "登录产物 JSON",
+      chatgpt_oauth: "ChatGPT 网关授权",
       copilot: "GitHub Copilot",
       openai_responses: "OpenAI Responses",
       openai_chat: "OpenAI Chat Completions",
