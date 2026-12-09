@@ -48,6 +48,34 @@ async function startEgressListener() {
   };
 }
 
+function readSocksProxyInput(signal) {
+  return new Promise((resolve, reject) => {
+    let input = Buffer.alloc(0);
+    const stop = error => {
+      process.stdin.off("data", receive);
+      process.stdin.off("end", incomplete);
+      process.stdin.pause();
+      signal.removeEventListener("abort", incomplete);
+      if (error) reject(error);
+    };
+    const incomplete = () => stop(new Error("Missing AX browser proxy input"));
+    const receive = bytes => {
+      if (input.length + bytes.length > 16 * 1024) return incomplete();
+      input = Buffer.concat([input, bytes]);
+      const end = input.indexOf(10);
+      if (end < 0) return;
+      if (end === 0 || end !== input.length - 1) return incomplete();
+      stop();
+      resolve(input.subarray(0, end).toString("utf8"));
+    };
+    if (signal.aborted || process.stdin.readableEnded) return incomplete();
+    signal.addEventListener("abort", incomplete, { once: true });
+    process.stdin.once("end", incomplete);
+    process.stdin.on("data", receive);
+    process.stdin.resume();
+  });
+}
+
 async function publishPreview(destination, readFrame) {
   const pending = destination + ".pending";
   let stopped = false;
@@ -93,7 +121,8 @@ try {
   const dockerPublisher = separator === "--browser-service";
   service = axPublisher || dockerPublisher;
   if (!service && (separator !== "--" || !executable)) throw new Error("Missing agent command");
-  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot, preview, relay } = JSON.parse(serialized);
+  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot, preview, relay,
+    readSocksProxy } = JSON.parse(serialized);
   awaitingGuestReceipt = createArtifactRoot === true;
   if (preview === true && !service && !awaitingGuestReceipt) throw new Error("Shared preview requires a separate browser publisher");
   const egress = relay === true ? await startEgressListener() : undefined;
@@ -110,6 +139,15 @@ try {
     }
     return url.origin;
   }));
+  let browserProxy = proxy.origin;
+  if (readSocksProxy !== undefined) {
+    if (readSocksProxy !== true || !axPublisher || egress) throw new Error("Invalid AX browser proxy mode");
+    const { startSocksProxy } = await import("./ax-socks-proxy.mjs");
+    const { url, addresses } = JSON.parse(await readSocksProxyInput(controller.signal));
+    const local = await startSocksProxy(url, allowed, new Map(Object.entries(addresses)));
+    stopEgress = local.close;
+    browserProxy = local.url;
+  }
   if (axPublisher) {
     if (artifactRoot !== "/workspace/browser-artifacts" || awaitingGuestReceipt || preview !== true) {
       throw new Error("Invalid AX browser publisher directory or mode");
@@ -131,7 +169,7 @@ try {
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
     taskId, artifactRoot, ownArtifact, signal: controller.signal, permittedOrigins: [...allowed],
     ...(dockerPublisher ? { transportRoot: "/run/ci-agent-playwright-command" } : {}),
-    chromiumSandbox, recordVideo, captureFrames: preview === true, replayCommands: axPublisher, proxy: { server: proxy.origin, bypass: "<-loopback>" },
+    chromiumSandbox, recordVideo, captureFrames: preview === true, replayCommands: axPublisher, proxy: { server: browserProxy, bypass: "<-loopback>" },
     configureContext: async context => {
       await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)
         ? route.continue()
