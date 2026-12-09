@@ -20,18 +20,17 @@ const browser = process.env.WEBTTY_TEST_CHROMIUM;
 const checkLayout = String.raw`
   import { createRoot } from "react-dom/client";
   import { TaskDetail } from "./src/components/TaskDetail.tsx";
-  import { WebTerminal } from "./src/WebTerminal.tsx";
   const fixture = document.querySelector("#fixture");
   const root = createRoot(fixture);
   const panel = () => document.querySelector(".detail-body");
   const mount = () => document.querySelector(".terminal-body");
   let detailRefreshes = 0;
-  function renderTask(id, fixed = true, sessionId = "active-fixture") {
+  function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined) {
     const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
       ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
     const detail = { task, auditEvents: [], logs: [], skills: [],
-      ...(fixed ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
+      ...(sessionId ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
     root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
       onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; }} currentUsername="fixture" />);
   }
@@ -367,19 +366,23 @@ const checkLayout = String.raw`
     const transcriptStartsAtTop = panel().scrollTop === 0;
     await showTab("overview");
     const ordinaryTabRestoresScroll = panel().scrollTop === 48;
-    let dockerResizeConfirmed = false;
-    root.render(<div className="terminal-body" style={{ height: "420px" }}>
-      <WebTerminal taskId="fixture" backend="docker" oauth onResizeConfirmed={() => { dockerResizeConfirmed = true; }} />
-    </div>);
-    await waitFor(() => dockerResizeConfirmed, "confirm native Docker size synchronization");
+    const axDetailRefreshes = detailRefreshes;
+    renderTask("fixture", false, "docker-fixture");
+    await paint();
+    await showTab("terminal");
+    const dockerResizeConfirmed = () => Boolean(fixture.querySelector(".terminal-frame-resizable")) &&
+      fixture.querySelector(".terminal-toolbar [role=status]")?.textContent.includes("终端已连接");
+    await waitFor(dockerResizeConfirmed, "connect the signed-in Docker terminal and confirm native size synchronization");
+    const dockerUsedGitLabLogin = !fixture.querySelector('input[aria-label="会话令牌"]') &&
+      fixture.querySelector(".terminal-toolbar")?.textContent.includes("使用当前 GitLab 登录连接");
     const dockerButton = label => [...fixture.querySelectorAll(".terminal-toolbar button")].find(button => button.textContent === label);
     const selectTurn = "选取轮次用于 MR /ask";
     const copyQuestion = "复制 MR 评论";
     const preview = () => fixture.querySelector(".terminal-turn-preview");
     const legacyDockerHidesTurnSelection = !dockerButton(selectTurn);
-    dockerResizeConfirmed = false;
     dockerButton("重新连接").click();
-    await waitFor(() => dockerResizeConfirmed && dockerButton(selectTurn), "offer selection on a confirmation-capable Docker terminal");
+    await paint();
+    await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "offer selection on a confirmation-capable Docker terminal");
     dockerButton(selectTurn).click();
     await waitFor(() => preview(), "show the selected Docker input and answer");
     const dockerPreviewVisible = [...preview().querySelectorAll("pre")].map(part => part.textContent).join("\n") ===
@@ -405,13 +408,13 @@ const checkLayout = String.raw`
     await waitFor(() => dockerButton(copyQuestion), "offer copying after the Docker approval receipt");
     dockerButton(copyQuestion).click();
     await waitFor(() => copied.length === 1, "copy the approved comment");
-    dockerResizeConfirmed = false;
     dockerButton("重新连接").click();
-    await waitFor(() => dockerResizeConfirmed && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
+    await paint();
+    await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
     const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn);
     await fetch("/result", { method: "POST", body: JSON.stringify({
-      observed, detailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
-      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed,
+      observed, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
+      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerResizeConfirmed(), dockerUsedGitLabLogin,
       legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
@@ -571,9 +574,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
-        detailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
+        axDetailRefreshes: 1, dockerDetailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
-        anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true,
+        anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true, dockerUsedGitLabLogin: true,
         legacyDockerHidesTurnSelection: true, dockerPreviewVisible: true, dockerWaitedForApproval: true,
         dockerReconnectedWithoutSelection: true, copied: [`/ask approved-terminal-turn=${approvedTurn}\nfixture follow-up question`],
         reconnectToolbarVisible: true, fixedToolbarVisible: true, readyBeforeReplay: true,

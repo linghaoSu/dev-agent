@@ -111,7 +111,8 @@ export function TerminalTab({
     task.trigger !== "SESSION_OPEN" && !task.runOwner?.startsWith("ax-retirement-") &&
     task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
   const otherOwner = Boolean(session?.gitlabUsername && currentUsername && session.gitlabUsername !== currentUsername);
-  const deadline = sessionDeadline(session, Boolean(currentUsername || session?.gitlabUsername || task?.runnerExecution?.backend === "ax"));
+  const oauth = Boolean(currentUsername || session?.gitlabUsername || task?.runnerExecution?.backend === "ax");
+  const deadline = sessionDeadline(session, oauth);
   const identity = JSON.stringify([selectedTask.id, session?.id, session?.status, currentUsername]);
   const sessionIdentity = JSON.stringify([selectedTask.id, session?.id, currentUsername]);
   const [attachResponse, setAttachResponse] = useState<{ identity: string; details: SessionAttachDetails } | null>(null);
@@ -297,7 +298,7 @@ export function TerminalTab({
         </div>
       ) : null}
 
-      {state === "open" ? <TerminalPanel key={session?.id} frameless selectedTask={task ?? selectedTask} showTerminal oauth={task?.runnerExecution?.backend === "ax"}
+      {state === "open" ? <TerminalPanel key={session?.id} frameless selectedTask={task ?? selectedTask} showTerminal oauth={oauth}
         resizeOnConnect={freshDetail?.sessionTerminalResize || confirmedResizeIdentity === identity}
         onResizeConfirmed={() => {
           if (session?.id && !otherOwner && currentIdentity.current === identity) onResizeConfirmed?.(identity);
