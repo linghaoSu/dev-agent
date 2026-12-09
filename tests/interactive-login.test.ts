@@ -97,7 +97,6 @@ describe("interactiveLoginMounts", () => {
       "/usr/local/bin/codex",
       "/usr/local/bin/claude",
       "/usr/local/bin/opencode",
-      "/usr/local/bin/agent",
     ]);
   });
 });

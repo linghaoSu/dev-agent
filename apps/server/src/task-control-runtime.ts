@@ -31,7 +31,7 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
   bridgeModuleHash: "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e",
   executeModuleHash: "661db36f54d384ecf0b76278e4d6c2274e1e94213668b560f0a4b08cc6e1d331",
-  environmentModuleHash: "fca526237d929fbe3ba0502cefe0e94331327b227d06496c009c2d1e778872e4",
+  environmentModuleHash: "dc59cd51d06d96de94960b1ab3474c59b16e952041d383e25babd8d9d638adb2",
 } as const;
 // A retained execution continues to verify against the exact audited runner
 // it started with. Browser ownership is a separate ordinary execution mode.
@@ -42,9 +42,11 @@ function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
     "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
     "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
   ];
-  return pins.bridgeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash &&
-    pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash &&
-    auditedExecutors.includes(pins.executeModuleHash);
+  if (pins.bridgeModuleHash !== CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash) return false;
+  if (pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash) {
+    return pins.executeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash;
+  }
+  return pins.environmentModuleHash === "fca526237d929fbe3ba0502cefe0e94331327b227d06496c009c2d1e778872e4" && auditedExecutors.includes(pins.executeModuleHash);
 }
 
 const BOOTSTRAP_ABSENCE = ["launch-intent.json", "events.ndjson", "control.sock"] as const;

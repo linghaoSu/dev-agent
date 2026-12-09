@@ -92,7 +92,7 @@ describePrisma("Cursor enum removal migration", () => {
       "--filter", "@ci-agent/server", "exec", "prisma", "db", "execute",
       "--schema", "prisma/schema.prisma", "--file", migration,
     ], { env: { ...process.env, DATABASE_URL: preparedDatabaseUrl } });
-    const agents = async () => (await db.$queryRawUnsafe<{ agent: string }[]>(
+    const agents = async (client: PrismaClientForTest) => (await client.$queryRawUnsafe<{ agent: string }[]>(
       `SELECT unnest(enum_range(NULL::"AgentName"))::text AS agent`,
     )).map(({ agent }) => agent);
 
@@ -102,17 +102,20 @@ describePrisma("Cursor enum removal migration", () => {
     await db.$executeRawUnsafe(`INSERT INTO "RunPreference" ("id", "scopeKind", "perAgent", "updatedAt")
       VALUES ('old-preference', 'system', '{"claude":{"model":"supported"},"cursor":{"model":"old"}}', now())`);
     await expect(applyMigration()).rejects.toThrow("Cannot remove Cursor while Cursor");
-    expect(await agents()).toEqual(["codex", "claude", "opencode", "cursor"]);
+    expect(await agents(db)).toEqual(["codex", "claude", "opencode", "cursor"]);
     expect(await db.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))
       .toEqual([{ perAgent: { claude: { model: "supported" }, cursor: { model: "old" } } }]);
 
     await db.$executeRawUnsafe(`UPDATE "RunPreference" SET "perAgent" = "perAgent"::jsonb - 'cursor'
       WHERE "id" = 'old-preference'`);
     await applyMigration();
-    expect(await agents()).toEqual(["codex", "claude", "opencode"]);
-    expect(await store.getTask(task.id)).toMatchObject({ agent: "claude" });
-    expect(await store.getSession(task.id)).toMatchObject({ id: session.id, agent: "claude" });
-    expect(await db.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))
+    // The upgraded app opens a new connection after the enum is replaced.
+    const migratedDb = await freshPrismaClient({ truncate: false });
+    const migratedStore = new PrismaTaskStore(migratedDb);
+    expect(await agents(migratedDb)).toEqual(["codex", "claude", "opencode"]);
+    expect(await migratedStore.getTask(task.id)).toMatchObject({ agent: "claude" });
+    expect(await migratedStore.getSession(task.id)).toMatchObject({ id: session.id, agent: "claude" });
+    expect(await migratedDb.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))
       .toEqual([{ perAgent: { claude: { model: "supported" } } }]);
   }, 30_000);
 });

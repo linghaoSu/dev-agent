@@ -1130,13 +1130,17 @@ describe("AX bootstrap direct read boundary", () => {
     return { plan, guest, transport, record };
   }
   it.each([
-    CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash,
-    "dd38e4212c76d9da1d99383145940791e92aef1704f5f83228c100306e1978db",
-    "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
-    "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
-  ])("checks exact launch evidence for audited executor %s", async executeModuleHash => {
+    [CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash, CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash],
+    ...[
+      CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash,
+      "dd38e4212c76d9da1d99383145940791e92aef1704f5f83228c100306e1978db",
+      "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
+      "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
+    ].map(hash => [hash, "fca526237d929fbe3ba0502cefe0e94331327b227d06496c009c2d1e778872e4"] as const),
+  ] as const)("checks exact launch evidence for audited executor %s and environment %s", async (executeModuleHash, environmentModuleHash) => {
     const f = directFixture();
     f.plan.pins.executeModuleHash = executeModuleHash;
+    f.plan.pins.environmentModuleHash = environmentModuleHash;
     vi.mocked(f.guest.readFile).mockImplementation(async function* (_ref, filename) {
       if (filename.endsWith("control.sock")) { yield Buffer.alloc(0); return; }
       throw Object.assign(Error("not found"), { code: 5 });
