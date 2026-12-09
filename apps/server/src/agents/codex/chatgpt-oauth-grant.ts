@@ -18,6 +18,7 @@ export interface ChatGptOAuthGrant {
   clientId: string;
   refreshToken: string;
   hostId: string;
+  earliestRefreshAt?: string | number;
   refreshStartedAt?: string;
 }
 
@@ -28,12 +29,13 @@ function token(value: unknown): value is string {
 export function parseChatGptOAuthGrant(value: unknown): ChatGptOAuthGrant | undefined {
   if (!value || typeof value !== "object") return;
   const row = value as Partial<ChatGptOAuthGrant>;
-  const { version, accessToken, expiresAt, scopes, clientId, refreshToken, hostId, refreshStartedAt } = row;
+  const { version, accessToken, expiresAt, scopes, clientId, refreshToken, hostId, earliestRefreshAt, refreshStartedAt } = row;
   if (version !== 1 || !token(accessToken) || !token(refreshToken) || !token(clientId) ||
       clientId === "dynamic_agent_client" || !token(hostId) || typeof expiresAt !== "string" ||
       !Number.isFinite(Date.parse(expiresAt)) || !Array.isArray(scopes) ||
       !scopes.every(scope => typeof scope === "string") || !scopes.includes(DIRECT_SCOPE)) return;
   return { version, accessToken, expiresAt, scopes, clientId, refreshToken, hostId,
+    ...(typeof earliestRefreshAt === "string" || typeof earliestRefreshAt === "number" ? { earliestRefreshAt } : {}),
     ...(typeof refreshStartedAt === "string" ? { refreshStartedAt } : {}) };
 }
 
@@ -70,13 +72,14 @@ export function createChatGptOAuthAccess(store: GrantStore, fetcher: typeof fetc
     // so an old generation is never submitted a second time.
     if (!response?.ok) return;
     const body = await response.json().catch(() => undefined) as {
-      access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; scope?: unknown;
+      access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; scope?: unknown; earliest_refresh_at?: unknown;
     } | undefined;
     if (!token(body?.access_token) || !token(body?.refresh_token) ||
         typeof body?.expires_in !== "number" || !Number.isSafeInteger(body.expires_in) || body.expires_in <= 0) return;
     const current = parseChatGptOAuthGrant({ ...grant, accessToken: body.access_token, refreshToken: body.refresh_token,
       expiresAt: new Date(Date.now() + body.expires_in * 1000).toISOString(),
-      scopes: typeof body.scope === "string" ? body.scope.split(/\s+/) : grant.scopes, refreshStartedAt: undefined });
+      scopes: typeof body.scope === "string" ? body.scope.split(/\s+/) : grant.scopes,
+      earliestRefreshAt: body.earliest_refresh_at, refreshStartedAt: undefined });
     if (!current) return;
     const saved = await store.updateCredential(credential.id, {
       fingerprint: randomUUID(), encryptedMaterial: encodeChatGptOAuthGrant(current, encryptionKey),
@@ -92,6 +95,9 @@ export function createChatGptOAuthAccess(store: GrantStore, fetcher: typeof fetc
       const grant = readGrant(credential, encryptionKey);
       if (!grant) return;
       const remaining = Date.parse(grant.expiresAt) - Date.now();
+      const allowedRefresh = typeof grant.earliestRefreshAt === "number" ? grant.earliestRefreshAt * 1000
+        : Date.parse(grant.earliestRefreshAt ?? "");
+      if (allowedRefresh > Date.now()) return remaining > 0 ? grant.accessToken : undefined;
       if (remaining > REFRESH_WINDOW_MS || (remaining > 0 && grant.refreshStartedAt)) return grant.accessToken;
       if (!grant.refreshStartedAt) {
         const refreshed = await renew(credential, grant, encryptionKey);

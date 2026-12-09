@@ -35,17 +35,18 @@ const (
 var siwcHostID = regexp.MustCompile(`^urn:uuid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type siwcGrant struct {
-	Version      int       `json:"version"`
-	AccessToken  string    `json:"accessToken"`
-	ExpiresAt    time.Time `json:"expiresAt"`
-	Scopes       []string  `json:"scopes"`
-	ClientID     string    `json:"clientId"`
-	RefreshToken string    `json:"refreshToken"`
-	IDToken      string    `json:"idToken"`
-	HostID       string    `json:"hostId"`
-	Issuer       string    `json:"issuer"`
-	Subject      string    `json:"subject"`
-	Email        string    `json:"email,omitempty"`
+	Version           int             `json:"version"`
+	AccessToken       string          `json:"accessToken"`
+	ExpiresAt         time.Time       `json:"expiresAt"`
+	EarliestRefreshAt json.RawMessage `json:"earliestRefreshAt,omitempty"`
+	Scopes            []string        `json:"scopes"`
+	ClientID          string          `json:"clientId"`
+	RefreshToken      string          `json:"refreshToken"`
+	IDToken           string          `json:"idToken"`
+	HostID            string          `json:"hostId"`
+	Issuer            string          `json:"issuer"`
+	Subject           string          `json:"subject"`
+	Email             string          `json:"email,omitempty"`
 }
 
 func authorizeSIWC(ctx context.Context, args []string, browser func(context.Context, string) error, out io.Writer) error {
@@ -163,12 +164,13 @@ func exchangeSIWCGrant(ctx context.Context, client *http.Client, callback siwcCa
 		"code_verifier": {verifier}, "redirect_uri": {redirect}, "resource": {siwcResource},
 	}
 	var tokens struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		IDToken      string `json:"id_token"`
-		TokenType    string `json:"token_type"`
-		Scope        string `json:"scope"`
-		ExpiresIn    int64  `json:"expires_in"`
+		AccessToken       string          `json:"access_token"`
+		RefreshToken      string          `json:"refresh_token"`
+		IDToken           string          `json:"id_token"`
+		TokenType         string          `json:"token_type"`
+		Scope             string          `json:"scope"`
+		ExpiresIn         int64           `json:"expires_in"`
+		EarliestRefreshAt json.RawMessage `json:"earliest_refresh_at"`
 	}
 	if err := fetchSIWCJSON(ctx, client, "/api/accounts/oauth/token", form, &tokens); err != nil {
 		return siwcGrant{}, fmt.Errorf("ChatGPT authorization-code exchange failed: %w", err)
@@ -188,7 +190,8 @@ func exchangeSIWCGrant(ctx context.Context, client *http.Client, callback siwcCa
 	}
 	return siwcGrant{
 		Version: 1, AccessToken: tokens.AccessToken, ExpiresAt: now.UTC().Add(time.Duration(tokens.ExpiresIn) * time.Second),
-		Scopes: scopes, ClientID: callback.clientID, RefreshToken: tokens.RefreshToken, IDToken: tokens.IDToken,
+		EarliestRefreshAt: tokens.EarliestRefreshAt,
+		Scopes:            scopes, ClientID: callback.clientID, RefreshToken: tokens.RefreshToken, IDToken: tokens.IDToken,
 		HostID: hostID, Issuer: identity.Issuer, Subject: identity.Subject, Email: identity.Email,
 	}, nil
 }

@@ -12,6 +12,7 @@ import { CredentialAuditDrawer } from "./credentials/CredentialAuditDrawer.tsx";
 const METHOD_LABELS: Record<AdminCredentialRow["method"], string> = {
   apikey: "API Key",
   oauth: "OAuth",
+  chatgpt_oauth: "ChatGPT 网关授权",
   copilot: "Copilot",
   openai_responses: "OpenAI Responses",
   openai_chat: "OpenAI Chat Completions",
