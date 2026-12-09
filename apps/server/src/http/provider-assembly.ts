@@ -7,6 +7,7 @@ import { createTaskRedactor } from "@ci-agent/shared";
 import type { FastifyInstance } from "fastify";
 
 import type { ServerAppDependencies } from "../app.ts";
+import { createChatGptOAuthAccess } from "../agents/codex/chatgpt-oauth-grant.ts";
 import { patternRedactionEnabled } from "../credential-redaction.ts";
 import { CopilotAuthManager, ensureProviderProxyToken } from "../provider-auth.ts";
 import { legacyCopilotProxyToken } from "../provider-config.ts";
@@ -87,8 +88,10 @@ export async function createProviderAssembly({ fastify, config, store, credentia
   await registerCodexApiKeyGateway(fastify, {
     store,
     config,
+    ...(credentialEncryptionKey ? { encryptionKey: credentialEncryptionKey } : {}),
     taskTokens: credentialDelivery,
     modelUpstream: modelUpstream ?? { fetch },
+    getChatGptOAuthAccess: createChatGptOAuthAccess(store, modelUpstream?.fetch ?? fetch),
   });
 
   return { operatorLogRedactor, credentialEncryptionKey, copilotAuth };

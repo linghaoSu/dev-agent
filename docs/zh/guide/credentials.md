@@ -87,6 +87,12 @@ Claude Code 通过绑定的 Copilot 凭证使用 MAI Code 2 等模型时，服�
 
 在切换演练中，重启前后发送同一条使用合成旧令牌的请求。预期重启前返回 HTTP 200，重启后返回 401，且旧令牌不再触发上游调用。检查已绑定账号的模型目录。使用画像 embedding 的项目还应确认所选 embedding 模型和绑定凭证的 embedding 响应。
 
+### ChatGPT 网关授权
+
+在支持该授权的自托管部署上，为 Dev Agent 实例生成并保存一个随机的 `urn:uuid:` 主机标识。在有浏览器的电脑运行 `ci-agent siwc authorize --host-id <主机标识> --output grant.json`，登录要使用的 ChatGPT 账号和工作区。打开 **个人设置 → 我的凭证 → 新建凭证**，选择 **ChatGPT 网关授权** 并导入文件。导入成功后删除临时文件。后续令牌由服务端续期。
+
+在需要迁移的项目或群组中，将 Codex 改绑到这条凭证。Docker 和 AX 上新发起的普通合并请求评审可以并发使用同一凭证。适用范围参见 [OpenAI 自托管授权说明](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)。
+
 ### 自定义 Provider
 
 自定义 Provider 同样不预先属于某个 agent。控制台会按协议只展示可用组合：OpenAI Responses → Codex；OpenAI Chat Completions → Codex / opencode；Anthropic Messages → Claude Code / opencode。API Key 加密保存且不可回读。端点不允许指向本机或链路本地地址；公司内网地址（如 10.x、172.16–31.x、192.168.x）可以用。

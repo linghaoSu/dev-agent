@@ -2,6 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
+import { encodeChatGptOAuthGrant, parseChatGptOAuthGrant, type ChatGptOAuthGrant } from "../agents/codex/chatgpt-oauth-grant.ts";
 import type { AppConfig } from "../config.ts";
 import {
   CustomProviderError,
@@ -339,8 +340,8 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       if (existing.some((row) => row.label === body.label)) {
         throw new CredentialRouteError(400, "该名称已被你的其他凭证占用", "invalid_label");
       }
-      const providerKey = body.kind === "custom" ? parseEncryptionKey(config.gitlabUserTokenEncryptionKey) : undefined;
-      if (body.kind === "custom" && !providerKey) {
+      const providerKey = body.kind !== "native" ? parseEncryptionKey(config.gitlabUserTokenEncryptionKey) : undefined;
+      if (body.kind !== "native" && !providerKey) {
         throw new CredentialRouteError(503, "本部署未配置凭证加密密钥", "encryption_key_unavailable");
       }
       // storageDir must equal the id (v3 §2), and the id comes from the store,
@@ -348,16 +349,16 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       // directory of plaintext secrets behind when the insert fails — an
       // orphan row is far cheaper than an orphan secret.
       const created = await store.createCredential({
-        ...(body.kind === "native" ? { agent: body.agent } : {}),
+        ...(body.kind === "native" ? { agent: body.agent } : body.kind === "chatgpt" ? { agent: "codex" } : {}),
         method: body.method,
         label: body.label,
         ownerGitlabUserId: user.id,
         ownerUsername: user.username,
-        ...(body.kind === "custom"
-          ? { encryptedMaterial: encryptCustomProviderSecret(body, providerKey) }
-          : {}),
+        ...(body.kind === "custom" ? { encryptedMaterial: encryptCustomProviderSecret(body, providerKey) } : {}),
+        ...(body.kind === "chatgpt" && providerKey
+          ? { encryptedMaterial: encodeChatGptOAuthGrant(body.grant, providerKey) } : {}),
       });
-      if (body.kind === "custom") {
+      if (body.kind !== "native") {
         await audit(deps, user, "credential_create", created.id, body.method);
         return reply.code(201).send(toCredentialView(created));
       }
@@ -722,7 +723,12 @@ interface CreateCustomProviderBody {
   models?: Array<{ id: string; name?: string }>;
 }
 
-type CreateCredentialBody = CreateNativeCredentialBody | CreateCustomProviderBody;
+type CreateCredentialBody = CreateNativeCredentialBody | CreateCustomProviderBody | {
+  kind: "chatgpt";
+  method: "chatgpt_oauth";
+  label: string;
+  grant: ChatGptOAuthGrant;
+};
 
 /**
  * Validation order is the semantics: cheapest first, and the method check
@@ -742,6 +748,13 @@ function parseCreateBody(body: Record<string, unknown>): CreateCredentialBody {
   }
   if (isReservedMigrationLabel(label)) {
     throw new CredentialRouteError(400, "该名称为系统迁移保留，请换一个", "invalid_label");
+  }
+  if (method === "chatgpt_oauth") {
+    const grant = parseChatGptOAuthGrant(body.grant);
+    if (!grant || grant.refreshStartedAt !== undefined || Date.parse(grant.expiresAt) <= Date.now()) {
+      throw new CredentialRouteError(400, "请导入有效的 Dev Agent ChatGPT 授权文件", "invalid_grant");
+    }
+    return { kind: "chatgpt", method, label, grant };
   }
   if (isCustomProviderMethod(method)) {
     const baseUrl = typeof body.baseUrl === "string" ? normalizeProviderBaseUrl(body.baseUrl) : "";

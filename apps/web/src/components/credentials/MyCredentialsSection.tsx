@@ -25,21 +25,22 @@ import { InteractiveLoginDialog } from "./InteractiveLoginDialog.tsx";
 
 type CredentialAgent = "codex" | "claude" | "opencode";
 type CreateMethod = "apikey" | "oauth";
-type CredentialSource = "pasted" | "interactive" | "copilot" | "custom";
+type CredentialSource = "pasted" | "interactive" | "copilot" | "custom" | "chatgpt";
 
 /** `interactive` writes oauth material in a login container; Copilot uses GitHub device flow. */
-type DialogKind = "apikey" | "oauth" | "interactive" | "copilot" | "custom";
+type DialogKind = Exclude<CredentialSource, "pasted"> | CreateMethod;
 
 export function dialogKindOf(state: Pick<CredentialDialogState, "method" | "source">): DialogKind {
-  return state.source === "interactive" || state.source === "copilot" || state.source === "custom" ? state.source : state.method;
+  return state.source === "pasted" ? state.method : state.source;
 }
 
 export function withDialogKind(state: CredentialDialogState, kind: DialogKind): CredentialDialogState {
-  const next = state.source === "custom" && kind !== "custom"
+  const next = (state.source === "custom" || state.source === "chatgpt") && kind !== state.source
     ? { ...state, value: "", baseUrl: "", providerTest: undefined, providerCatalog: undefined, models: [], error: null }
     : state;
   if (kind === "interactive") return { ...next, method: "oauth", source: "interactive", value: "" };
   if (kind === "copilot") return { ...next, method: "oauth", source: "copilot", value: "" };
+  if (kind === "chatgpt") return { ...next, agent: "codex", method: "oauth", source: "chatgpt", value: "", error: null };
   if (kind === "custom") return { ...next, source: "custom", value: "", providerTest: undefined, providerCatalog: undefined, models: [], error: null };
   return { ...next, method: kind, source: "pasted" };
 }
@@ -53,6 +54,7 @@ export const AGENT_LABEL: Record<CredentialAgent, string> = {
 export const METHOD_LABEL: Record<CredentialMethod, string> = {
   apikey: "API Key",
   oauth: "登录产物 JSON",
+  chatgpt_oauth: "ChatGPT 网关授权",
   copilot: "GitHub Copilot",
   openai_responses: "OpenAI Responses",
   openai_chat: "OpenAI Chat Completions",
@@ -728,6 +730,10 @@ export function MyCredentialsSection({
         // just hidden in the editor, in case stale state survived a protocol
         // switch that should have cleared it.
         ...(state.providerProtocol !== "openai_responses" && state.models && state.models.length > 0 ? { models: state.models } : {}),
+      } : state.source === "chatgpt" ? {
+        method: "chatgpt_oauth",
+        label: state.label.trim(),
+        grant: JSON.parse(state.value),
       } : {
         agent: state.agent,
         method: state.method,
@@ -1047,7 +1053,7 @@ export function CredentialDialog({
     : credentialValueError(state.method, state.value, state.source);
   const canSubmit = !labelError && !valueError && !state.submitting;
   const locked = !credentialDialogCanClose(state);
-  const selectedSource = kind === "copilot" || kind === "custom" ? kind : state.agent;
+  const selectedSource = kind === "copilot" || kind === "custom" || kind === "chatgpt" ? kind : state.agent;
 
   const cancel = (event: SyntheticEvent<HTMLDialogElement>) => {
     if (locked) {
@@ -1057,12 +1063,12 @@ export function CredentialDialog({
     onClose();
   };
 
-  const selectSource = (source: CredentialAgent | "copilot" | "custom") => {
-    if (source === "copilot" || source === "custom") {
+  const selectSource = (source: CredentialAgent | "copilot" | "custom" | "chatgpt") => {
+    if (source === "copilot" || source === "custom" || source === "chatgpt") {
       onChange(withDialogKind(state, source));
       return;
     }
-    let nextKind = kind === "copilot" || kind === "custom"
+    let nextKind = kind === "copilot" || kind === "custom" || kind === "chatgpt"
       ? source === "opencode" ? "oauth" : "apikey"
       : source === "opencode" && kind === "apikey"
         ? "oauth"
@@ -1084,19 +1090,22 @@ export function CredentialDialog({
             aria-label="凭证来源"
             data-testid="cred-source-select"
             disabled={locked}
-            onChange={(event) => selectSource(event.currentTarget.value as CredentialAgent | "copilot" | "custom")}
+            onChange={(event) => selectSource(event.currentTarget.value as typeof selectedSource)}
             value={selectedSource}
           >
             {(Object.keys(AGENT_LABEL) as CredentialAgent[]).map((agent) => (
               <option key={agent} value={agent}>{AGENT_LABEL[agent]}</option>
             ))}
             <option value="copilot">{METHOD_LABEL.copilot}</option>
+            <option value="chatgpt">{METHOD_LABEL.chatgpt_oauth}</option>
             <option value="custom">自定义 Provider</option>
           </select>
         </span>
       </label>
       {kind === "copilot" ? (
         <p className="cred-note">适用于 Codex 与 Claude Code；绑定后分别配置各 Runner 的模型映射。</p>
+      ) : kind === "chatgpt" ? (
+        <p className="cred-note">用于 Docker 和 AX 上的 Codex 评审。请导入 Dev Agent CLI 生成的授权文件。</p>
       ) : kind === "custom" ? (
         <label className="cred-step">
           <span>协议</span>
@@ -1175,6 +1184,16 @@ export function CredentialDialog({
         <p className="cred-note" data-testid="cred-copilot-note">
           保存后会打开 GitHub 设备授权；令牌由服务端加密保存，浏览器不会读取。
         </p>
+      ) : kind === "chatgpt" ? (
+        <label className="cred-step">
+          <span>ChatGPT 授权文件</span>
+          <input accept="application/json,.json" disabled={locked} type="file"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              void (file?.text() ?? Promise.resolve("")).then((value) => onChange((current) =>
+                current.source === "chatgpt" ? { ...current, value, error: null } : current));
+            }} />
+        </label>
       ) : kind === "custom" ? (
         <div className="cred-provider-fields">
           <label className="cred-step">

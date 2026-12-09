@@ -832,7 +832,7 @@ async function codedError(response: Response, fallback: string): Promise<CodedAp
 }
 
 export type CustomProviderProtocol = "openai_responses" | "openai_chat" | "anthropic_messages" | "openai_chat_as_anthropic";
-export type CredentialMethod = "apikey" | "oauth" | "copilot" | CustomProviderProtocol;
+export type CredentialMethod = "apikey" | "oauth" | "copilot" | "chatgpt_oauth" | CustomProviderProtocol;
 export type CustomGatewayProfile = "claude_compatible" | "openai_compatible";
 export interface CustomProviderConnection {
   provider: "custom";
@@ -846,6 +846,10 @@ export type CreateCredentialInput = {
   label: string;
   value: string;
   source?: "pasted" | "interactive";
+} | {
+  method: "chatgpt_oauth";
+  label: string;
+  grant: unknown;
 } | {
   method: CustomProviderProtocol;
   label: string;

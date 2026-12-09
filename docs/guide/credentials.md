@@ -72,6 +72,12 @@ The legacy-token setting applies to the entire deployment. Before changing it, c
 
 In a cutover rehearsal, send the same synthetic legacy request before and after the restart. Expect HTTP 200 before the change and 401 afterward, with no additional legacy upstream call. Check the bound account's model catalog and, for projects using profile embeddings, confirm the selected embedding model and a scoped embedding response.
 
+### ChatGPT gateway authorization
+
+On eligible self-hosted installations, generate and retain a random `urn:uuid:` host ID for the Dev Agent instance. Run `ci-agent siwc authorize --host-id <host-id> --output grant.json` on the computer with your browser and sign in to the ChatGPT account and workspace you intend to use. In **Personal settings → My credentials → New credential**, choose **ChatGPT gateway authorization** and import that file. Remove the temporary local copy after the import succeeds. Dev Agent handles token renewal on the server.
+
+Bind the new credential to Codex in the desired project or group. New ordinary merge request reviews on Docker and AX can use the same credential concurrently. OpenAI's [self-hosted authorization guide](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) describes where this sign-in is available.
+
 ### Custom Provider
 
 A custom provider also belongs to no agent up front. The console only offers protocol/runner combinations that can launch: OpenAI Responses → Codex; OpenAI Chat Completions → Codex / opencode; Anthropic Messages → Claude Code / opencode. The API key is encrypted and cannot be read back. Localhost and link-local endpoints are rejected.
