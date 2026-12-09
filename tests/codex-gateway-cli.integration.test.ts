@@ -13,6 +13,7 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
+import { codexChatGptOAuthGatewayOverrides } from "../apps/server/src/agents/codex/gateway-options.ts";
 import { codexApiKeyGatewayOverrides } from "../apps/server/src/provider-config.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
@@ -113,7 +114,7 @@ async function fixtureTls(root: string) {
 }
 
 describe.skipIf(!codex)("Codex gateway history compatibility", () => {
-  it.each(["api-key", "oauth"] as const)("advertises no content-reading tools for an evidence question with %s auth", async mode => {
+  it.each(["api-key", "oauth", "oauth-gateway"] as const)("advertises no content-reading tools for an evidence question with %s auth", async mode => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-public-question-"));
     const codexHome = path.join(root, ".codex");
     const workspace = path.join(root, "workspace");
@@ -149,7 +150,9 @@ describe.skipIf(!codex)("Codex gateway history compatibility", () => {
     try {
       await mkdir(codexHome);
       await mkdir(workspace);
-      await writeFile(path.join(codexHome, "auth.json"), JSON.stringify(auth), { mode: 0o600 });
+      if (mode !== "oauth-gateway") {
+        await writeFile(path.join(codexHome, "auth.json"), JSON.stringify(auth), { mode: 0o600 });
+      }
       if (mode === "oauth") {
         app.get("/backend-api/wham/accounts/check", async (request, reply) => {
           if (request.headers.authorization !== `Bearer ${authMarker}`) return reply.code(401).send();
@@ -157,7 +160,7 @@ describe.skipIf(!codex)("Codex gateway history compatibility", () => {
         });
         app.get("/backend-api/wham/config/bundle", async () => ({}));
       }
-      for (const route of ["/native/v1/responses", "/backend-api/codex/responses"]) {
+      for (const route of ["/native/v1/responses", "/backend-api/codex/responses", "/proxy/openai/evidence/v1/responses"]) {
         app.get(route, async (_request, reply) => reply.code(426).send());
         app.post(route, async (request, reply) => {
           native(request.headers.authorization, request.headers["chatgpt-account-id"], request.body, request.headers["content-encoding"]);
@@ -165,7 +168,10 @@ describe.skipIf(!codex)("Codex gateway history compatibility", () => {
         });
       }
       const url = await app.listen({ host: "127.0.0.1", port: 0 });
-      const [, ...args] = buildCodexEvidenceCommand({ workspace });
+      const [, ...args] = buildCodexEvidenceCommand({
+        workspace,
+        ...(mode === "oauth-gateway" ? { gatewayOverrides: codexChatGptOAuthGatewayOverrides(url, "evidence") } : {}),
+      });
       const prompt = buildReviewQuestionPrompt("What changed?", JSON.stringify({ files: [evidenceMarker] }));
       const apiBase = mode === "oauth" ? `${url}/backend-api/codex` : `${url}/native/v1`;
       const invoke = (command: string[]) => runCodex(["-c", "cli_auth_credentials_store=file",
@@ -174,7 +180,7 @@ describe.skipIf(!codex)("Codex gateway history compatibility", () => {
         cwd: workspace, timeout: 30_000,
         env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: codexHome, HTTP_PROXY: "http://127.0.0.1:1",
           HTTPS_PROXY: "http://127.0.0.1:1", ALL_PROXY: "http://127.0.0.1:1", NO_PROXY: "127.0.0.1,localhost",
-          CODEX_CA_CERTIFICATE: tls.ca },
+          CODEX_CA_CERTIFICATE: tls.ca, ...(mode === "oauth-gateway" ? { CODEX_API_KEY: authMarker } : {}) },
       }, prompt);
       const tools = (raw: unknown) => (raw as { tools?: Array<{ name?: string; type?: string }> }).tools ?? [];
       const response = await invoke(args);

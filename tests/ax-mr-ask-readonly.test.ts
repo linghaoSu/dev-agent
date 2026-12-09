@@ -69,3 +69,22 @@ it("pins the verified evidence model and refuses a different model before execut
   expect(() => buildCodexEvidenceCommand({ workspace, config: ['model="gpt-5.5"'] }))
     .toThrow("require the verified Codex model");
 });
+
+it("passes only the scoped gateway token to the evidence-only process", async () => {
+  const writeFile = vi.fn<AxGuestClient["writeFile"]>().mockResolvedValue(undefined);
+  await prepareAxCodexEvidenceExecution({ writeFile } as unknown as AxGuestClient, task, {
+    executionId: "gateway-question", executionRoot: "/workspace/.ci-agent-runtime",
+    workspace: "/workspace/.ci-agent-runtime/repositories/ask-specific", prompt: "Pinned diff",
+    gateway: { token: "synthetic-question-token", routingOverrides: ["model_provider=ci_agent_chatgpt_oauth"] },
+    proxyEnv: { GITLAB_TOKEN: "synthetic-excluded" },
+  });
+  const requestBytes = writeFile.mock.calls.find(([, file]) => file.endsWith("/request.json"))?.[2];
+  const request = JSON.parse(requestBytes!.toString());
+  expect(request.env.CODEX_API_KEY).toBe("synthetic-question-token");
+  expect(request.env).not.toHaveProperty("GITLAB_TOKEN");
+  expect(request.files).toEqual([]);
+  expect(request.command).toContain("model_provider=ci_agent_chatgpt_oauth");
+  expect(request.command).toContain("read-only");
+  expect(request.command).not.toContain("--yolo");
+  expect(request.command[2]).toContain('CODEX_API_KEY="$CODEX_API_KEY"');
+});

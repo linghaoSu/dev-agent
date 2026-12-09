@@ -1840,11 +1840,13 @@ export class Worker {
         let axAskEvidencePrompt: string | undefined;
         if (freshAxAsk) {
           const provenance = providerResolvedFromTask(executionTask);
-          if (executionTask.command?.kind !== "ask" || provenance?.actual !== "default" || provenance.nativeMethod !== "oauth") {
-            throw new AxDeterministicRefusalError("AX 公开问答需要原生 Codex OAuth");
+          const usesOAuth = provenance?.gateway === "codex-native-oauth" ||
+            (provenance?.actual === "default" && provenance.nativeMethod === "oauth");
+          if (executionTask.command?.kind !== "ask" || !usesOAuth) {
+            throw new AxDeterministicRefusalError("AX 公开问答需要 Codex OAuth");
           }
           const pin = axPublicMrQuestionFromTask(executionTask);
-          if (!pin || provenance.credentialId !== pin.credentialId) {
+          if (!pin || provenance?.credentialId !== pin.credentialId) {
             throw new AxDeterministicRefusalError("AX 公开问答缺少原始评论或凭证绑定");
           }
           const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
@@ -8371,7 +8373,7 @@ function isOrdinaryCodexGatewayTask(task: Task): boolean {
   if (task.agent !== "codex" ||
       (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined) return false;
   return task.mergeRequest
-    ? task.trigger === "SLASH_REVIEW" || isAutomaticMergeRequestReviewTask(task) || isStandaloneMergeRequestFixTask(task)
+    ? task.trigger === "SLASH_REVIEW" || task.trigger === "SESSION_ASK" || isAutomaticMergeRequestReviewTask(task) || isStandaloneMergeRequestFixTask(task)
     : Boolean(task.issue && isIssueContextTask(task));
 }
 

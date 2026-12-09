@@ -18,8 +18,8 @@ import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCr
 import { AxDeterministicRefusalError, axRefusal } from "../task/refusal.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { claudeApiKeyGatewayBaseUrl, providerResolvedFromTask, type ProviderResolvedRecord } from "../../../provider-config.ts";
-import { matchesCodexApiKeyGatewayOverrides, matchesCodexChatGptOAuthGatewayOverrides } from "../../../agents/codex/gateway-options.ts";
-import { prepareAxCredentialFiles } from "../credentials/ax-credential-files.ts";
+import { codexChatGptOAuthGatewayOverrides, matchesCodexApiKeyGatewayOverrides, matchesCodexChatGptOAuthGatewayOverrides } from "../../../agents/codex/gateway-options.ts";
+import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "../credentials/ax-credential-files.ts";
 import { axProxyEnv } from "../../../runner-options.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, AxCredentialBusyError, axNativeCredentialKey,
@@ -423,7 +423,7 @@ function ownAxProviderResult(task: { payload?: unknown }, executionId: string) {
 export async function runTaskAxProviderAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; runOwner: string; stage: string;
-  options: AxAgentLaunchOptions; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution;
+  options: AxAgentLaunchOptions; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution; evidenceOnly?: true;
   timeoutMs: number; redactor: SecretRedactor; onFinalizing?: () => void; tokenPhase?: string;
   /**
    * As runTaskAxNativeAgent's, handed on as persisted: a provider execution refreshes no credential of its own, and its
@@ -462,7 +462,12 @@ export async function runTaskAxProviderAgent(input: {
   const privateFiles = input.privateFiles ?? [];
   const codexConfigOverrides = codexCommandOverrides(input.options);
   assertLaunchWithholdsSecrets({ env: input.options.env, codexConfigOverrides, extraArgs: input.options.extraArgs, privateFiles }, withheld);
-  const writerClaim = axAgentStageWriterClaim(task, { taskId: task.id, runOwner: input.runOwner, attemptId: executionId });
+  if (input.evidenceOnly && (task.trigger !== "SESSION_ASK" || codexGateway !== "codex-native-oauth" ||
+      continuation || privateFiles.length || input.options.playwrightBrowser)) {
+    throw new AxDeterministicRefusalError("AX 公开问答需要独立的 Codex OAuth 只读执行");
+  }
+  const writerClaim = input.evidenceOnly ? undefined
+    : axAgentStageWriterClaim(task, { taskId: task.id, runOwner: input.runOwner, attemptId: executionId });
   const writerRow = writerClaim ? await acquireAxWorkspaceWriter(input.db, writerClaim) : undefined;
   if (writerClaim && !writerRow) throw new AxAgentExecutionPendingError(new AxMrWriterBusyError());
   const writer = writerClaim && writerRow ? { ...writerClaim, token: writerRow.token } : undefined;
@@ -507,13 +512,13 @@ export async function runTaskAxProviderAgent(input: {
       // A new OpenAI gateway launch must prove its task token and fixed base URL.
       // General custom gateways still check their upstream key for leaks.
       // Recovery observes the already sealed request without rotating its token.
+      const token = input.options.env?.CODEX_API_KEY;
       if (codexGateway) {
         const credential = await input.store.getCredential(resolved.credentialId);
-        const token = input.options.env?.CODEX_API_KEY;
         const bound = token ? await createProxyTaskTokenService(input.store).resolve(token) : undefined;
         const method = codexGateway === "codex-apikey" ? "apikey" : "oauth";
         const matchesOverrides = codexGateway === "codex-apikey" ? matchesCodexApiKeyGatewayOverrides : matchesCodexChatGptOAuthGatewayOverrides;
-        if (credential?.agent !== "codex" || credential.method !== method || credential.disabledReason !== undefined ||
+        if (!token || credential?.agent !== "codex" || credential.method !== method || credential.disabledReason !== undefined ||
             bound?.credentialId !== resolved.credentialId || bound.taskId !== task.id || bound.sessionId !== undefined ||
             !matchesOverrides(codexConfigOverrides ?? [], input.config.publicBaseUrl, resolved.credentialId) ||
             input.options.volumeMounts?.length || privateFiles.some((file) => file.path.split("/").at(-1) === "auth.json")) {
@@ -534,7 +539,18 @@ export async function runTaskAxProviderAgent(input: {
       } else if (resolved.actual === "custom" && !input.withheldSecrets.some((secret) => secret.trim().length > 0)) {
         throw new Error("AX provider agent for a custom gateway requires the upstream key it withholds");
       }
-      execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
+      if (input.evidenceOnly) {
+        if (!token) throw new Error("AX public question requires its scoped gateway token");
+        execution = await prepareAxCodexEvidenceExecution(input.guest, input.taskRef, {
+          executionId, executionRoot: AX_WORKSPACE_ROOT, workspace: task.workspacePath!, prompt: input.options.prompt,
+          executable: input.options.executables?.codex, modelConfig: codexConfigOverrides,
+          gateway: {
+            token,
+            routingOverrides: codexChatGptOAuthGatewayOverrides(input.config.publicBaseUrl, resolved.credentialId),
+          },
+          proxyEnv: axProxyEnv(input.config, true), socksProxyUrl: await readAxSocksProxyUrl(input.config),
+        }, signal);
+      } else execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
         ...(claudeGateway ? { installNativeCodeGraph: true } : {}),
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,

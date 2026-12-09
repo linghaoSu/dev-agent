@@ -225,7 +225,7 @@ Applies only when the deployment sets `RUNNER_BACKEND=ax`, or the operator has p
 | Issue plan approval (`/plan approve`), `copilot/planned` label implementation | Supported. The approver (the triggering user for label implementation) must have OAuth write credentials connected; the bot's credentials are never used instead. The server commits and pushes the changes to a dedicated Issue branch and opens a Draft MR; if the create response is lost it finds the original MR by branch and commit instead of creating another. On retry, approval can use text from the prior run of the same plan. Add `--no-inherit-context` to skip it |
 | `/session` | Developers and above can sign in with their own GitLab OAuth account, grant write access, and open WebTTY from a resumable AX task in the console. Developers can also post `/session open` on an MR. The owner closes the session in the console. |
 | Review views (generated after a review, regenerated on the page, version comparisons) | Supported. A view resumes its review's session in its first round; for the differences from Docker see "Review views" below |
-| `/ask` | On ordinary AX, ask about the current diff and your published Codex OAuth review. The answer appears on that MR. |
+| `/ask` | On ordinary AX, ask about the current diff and your published Codex OAuth review. The answer appears on that MR. When the Codex OAuth gateway is enabled, the question uses a task token and can run alongside a review on the same binding. |
 | `/ci-rebase` | Supported with the triggering user’s GitLab OAuth and permission to push the source branch. AX pins the source and target commits before publishing. |
 | Automatic project profile harvests, interface change notices | Not supported (see below) |
 

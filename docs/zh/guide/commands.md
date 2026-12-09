@@ -225,7 +225,7 @@ AX 项目的 MR 交互会话要求评论者登录控制台。详见 [AX 部署�
 | Issue 计划审批实施（`/plan approve`）、`copilot/planned` 标签实施 | 支持。须审批人（标签实施为触发人）已接入 OAuth 写入凭证，不回退机器人凭证；改动由服务端提交推送到专用 Issue 分支并创建 Draft MR，创建回复丢失时按分支与提交找回原 MR，不重复创建。失败后再次批准可继承同一计划的上次运行文本，也可加 `--no-inherit-context` 跳过 |
 | `/session` | Developer 及以上用本人 GitLab OAuth 登录并授予写入权限后，可从可恢复的 AX 任务详情打开 WebTTY。Developer 也可在 MR 评论 `/session open`。会话所有者在控制台关闭会话。 |
 | 审查视图（评审后自动生成、页面上重新生成、版本对比） | 支持。视图首轮续接评审的会话，与 Docker 的不同见下文「审查视图」一段 |
-| `/ask` | 普通 AX 可询问当前差异和本人已发布的 Codex OAuth 评审。答案回到该 MR。 |
+| `/ask` | 普通 AX 可询问当前差异和本人已发布的 Codex OAuth 评审。答案回到该 MR。启用 Codex OAuth 网关时，问答使用任务令牌，同一绑定可同时运行评审。 |
 | `/ci-rebase` | 支持。触发者需以本人 GitLab OAuth 登录并有权推送源分支。AX 发布前会固定源分支和目标分支的提交。 |
 | 项目画像自动收集、接口变更须知 | 不支持（见下） |
 
