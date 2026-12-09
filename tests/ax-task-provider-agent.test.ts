@@ -90,13 +90,14 @@ function input(current: ReturnType<typeof task>, overrides: Partial<ProviderAgen
 
 async function codexGatewayLaunch(
   fault?: "wrong task" | "wrong credential" | "wrong row" | "wrong endpoint" | "raw key" | "revoked" | "native file",
-  gateway: "codex-apikey" | "codex-chatgpt-oauth" = "codex-apikey",
+  gateway: "codex-apikey" | "codex-chatgpt-oauth" | "codex-native-oauth" = "codex-apikey",
 ) {
   const store = new InMemoryStore();
   const credentialId = "cred-openai";
+  const method = gateway === "codex-apikey" ? "apikey" : gateway === "codex-native-oauth" ? "oauth" : "chatgpt_oauth";
   await store.createCredential({
     id: credentialId, agent: "codex",
-    method: fault === "wrong row" ? "oauth" : gateway === "codex-apikey" ? "apikey" : "chatgpt_oauth",
+    method: fault === "wrong row" ? (method === "oauth" ? "apikey" : "oauth") : method,
     label: "OpenAI fixture", ownerGitlabUserId: 1, ownerUsername: "owner",
   });
   const launch = withCodexApiKeyGateway({
@@ -140,8 +141,9 @@ function saved(executionId: string, exitCode = 0) {
 }
 
 describe("runTaskAxProviderAgent", () => {
-  it("seals ChatGPT OAuth with the exact scoped bearer and never opens a native credential reservation", async () => {
-    const launch = await codexGatewayLaunch(undefined, "codex-chatgpt-oauth");
+  it.each(["codex-chatgpt-oauth", "codex-native-oauth"] as const)(
+    "seals %s with the exact scoped bearer without opening a native credential reservation", async gateway => {
+    const launch = await codexGatewayLaunch(undefined, gateway);
     const real = await vi.importActual<typeof import("../packages/runner/src/ax/execution.ts")>("../packages/runner/src/ax/execution.ts");
     const writeFile = vi.fn<ProviderAgentInput["guest"]["writeFile"]>().mockResolvedValue(undefined);
     launch.guest = { writeFile } as unknown as ProviderAgentInput["guest"];
@@ -154,7 +156,7 @@ describe("runTaskAxProviderAgent", () => {
     expect(h.acquireReservation).not.toHaveBeenCalled();
     expect(h.credentialFiles).not.toHaveBeenCalled();
 
-    const wrongMethod = await codexGatewayLaunch("wrong row", "codex-chatgpt-oauth");
+    const wrongMethod = await codexGatewayLaunch("wrong row", gateway);
     await expect(runTaskAxProviderAgent(wrongMethod)).rejects.toThrow("does not match its credential and scoped token");
     expect(h.prepare).toHaveBeenCalledOnce();
   });

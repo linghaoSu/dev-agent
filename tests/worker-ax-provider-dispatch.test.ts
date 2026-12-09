@@ -9,6 +9,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import type { CredentialScopeGateOutcome } from "../apps/server/src/credential-gate.ts";
 import {
   createCodexApiKeyCredentialDelivery,
+  createCodexNativeOAuthCredentialDelivery,
   createCopilotCredentialDelivery,
   createCredentialDeliveryRegistry,
   createCustomCredentialDelivery,
@@ -107,9 +108,9 @@ function productionWorker(store: InMemoryStore, config: AppConfig, runner: Docke
 }
 
 /** A credential row bound to the project, and the credential gate's allowed outcome for it. */
-async function boundCredential(store: InMemoryStore, method: "copilot" | "openai_chat" | "apikey" | "chatgpt_oauth") {
+async function boundCredential(store: InMemoryStore, method: "copilot" | "openai_chat" | "apikey" | "chatgpt_oauth" | "oauth") {
   const credentialId = `cred-${method}`;
-  await store.createCredential({ id: credentialId, method, ...(method === "apikey" || method === "chatgpt_oauth" ? { agent: "codex" } : {}), label: "fixture", ownerGitlabUserId: 79, ownerUsername: "owner",
+  await store.createCredential({ id: credentialId, method, ...(method === "apikey" || method === "chatgpt_oauth" || method === "oauth" ? { agent: "codex" } : {}), label: "fixture", ownerGitlabUserId: 79, ownerUsername: "owner",
     encryptedMaterial: Buffer.from("synthetic-material") } as never);
   await store.createCredentialBinding({ id: `binding-${method}`, credentialId, runnerAgent: "codex", targetKind: "project", targetRef: "1", boundByUserId: 79 });
   const attribution = { credentialId, ownerUsername: "owner", label: "fixture", source: "project" as const, method };
@@ -138,7 +139,7 @@ function cannedLaunch(route: "copilot" | "custom" | "custom-gateway") {
 }
 
 /** `registry`: index.ts's delivery registry (phase2 2.8 N7b); without it the Worker issues for Copilot only, as before. */
-async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "chatgpt_oauth",
+async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "chatgpt_oauth" | "oauth",
   options: { registry?: boolean; issueFails?: boolean; fix?: boolean } = {}) {
   root = await mkdtemp(path.join(tmpdir(), "worker-ax-provider-"));
   const home = path.join(root, "auth");
@@ -155,7 +156,7 @@ async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "chatgp
     agent: "codex", project: PROJECT,
     mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, headSha: "a".repeat(40), payload: {} });
   const credential = await boundCredential(store, method);
-  if (method === "apikey" || method === "chatgpt_oauth") {
+  if (method === "apikey" || method === "chatgpt_oauth" || method === "oauth") {
     const actual = await vi.importActual<typeof providerConfig>("../apps/server/src/provider-config.ts");
     vi.mocked(providerConfig.providerLaunchForResolved).mockImplementation(actual.providerLaunchForResolved);
   } else cannedLaunch(method === "copilot" ? "copilot" : options.registry ? "custom-gateway" : "custom");
@@ -173,6 +174,7 @@ async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "chatgp
     axRollout: axRuntime(config), ...credential, credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
     ...(options.registry ? { credentialDeliveries: createCredentialDeliveryRegistry([
       createCopilotCredentialDelivery({ tokens, config }), createCustomCredentialDelivery({ tokens, config }),
+      createCodexNativeOAuthCredentialDelivery({ tokens, config }),
       createCodexApiKeyCredentialDelivery({ tokens, config })]) } : {}) });
   await worker.processTask(task.id);
   return { store, task, issue, docker };
@@ -270,23 +272,35 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
     expect((await store.getTask(task.id))?.errorMessage).toContain("Codex API Key 网关代理令牌签发失败");
   });
 
-  it.each([false, true])("launches ordinary AX MR tasks through public ChatGPT OAuth ingress (fix: %s)", async fix => {
+  it.each([
+    ["chatgpt_oauth", false], ["chatgpt_oauth", true], ["oauth", false], ["oauth", true],
+  ] as const)("launches ordinary AX MR tasks through public OAuth ingress (%s, fix: %s)", async (method, fix) => {
     vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
-    const { issue, store, task, docker } = await rolloutRun("chatgpt_oauth", { registry: true, fix });
+    const { issue, store, task, docker } = await rolloutRun(method, { registry: true, fix });
+    const credentialId = `cred-${method}`;
+    const gateway = method === "oauth" ? "codex-native-oauth" : "codex-chatgpt-oauth";
     expect(issue).toHaveBeenCalledTimes(1);
-    expect(issue).toHaveBeenCalledWith({ taskId: task.id, credentialId: "cred-chatgpt_oauth" });
+    expect(issue).toHaveBeenCalledWith({ taskId: task.id, credentialId });
     expect(remote.providerRun).toHaveBeenCalledOnce();
     expect(remote.run).not.toHaveBeenCalled();
     expect(docker.executePrompt).not.toHaveBeenCalled();
     const { options, privateFiles, withheldSecrets } = remote.providerRun.mock.calls[0]![0];
     expect(options.env.CODEX_API_KEY).toBe((await issue.mock.results[0]!.value).token);
     expect(options.commandConfig?.overrides).toContain(
-      "model_providers.ci_agent_chatgpt_oauth.base_url=https://bot.example/proxy/openai/cred-chatgpt_oauth/v1");
+      `model_providers.ci_agent_chatgpt_oauth.base_url=https://bot.example/proxy/openai/${credentialId}/v1`);
     expect(JSON.stringify(privateFiles ?? [])).not.toContain("auth.json");
     expect(withheldSecrets).toEqual([]);
     expect(providerConfig.providerResolvedFromTask((await store.getTask(task.id))!)).toMatchObject({
-      actual: "custom", gateway: "codex-chatgpt-oauth", credentialId: "cred-chatgpt_oauth",
+      actual: "custom", gateway, credentialId,
     });
+  });
+
+  it("refuses a selected AX native OAuth gateway launch if issuing its scoped token fails", async () => {
+    const { store, task, issue } = await rolloutRun("oauth", { registry: true, issueFails: true });
+    expect(issue).toHaveBeenCalledOnce();
+    expect(remote.providerRun).not.toHaveBeenCalled();
+    expect(remote.run).not.toHaveBeenCalled();
+    expect((await store.getTask(task.id))?.errorMessage).toContain("Codex OAuth 网关代理令牌签发失败");
   });
 
   it("without the registry, hands a custom gateway task's upstream key to the provider path as withheld (which refuses that launch)", async () => {
@@ -305,7 +319,9 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
  * The provider launch runs for real here, as in tests/proxy-task-token-worker.test.ts.
  */
 describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
-  it.each(["review", "issue"] as const)("launches a Docker %s without a native auth mount, using a revocable ChatGPT OAuth task token", async scenario => {
+  it.each([
+    ["review", "chatgpt_oauth"], ["issue", "chatgpt_oauth"], ["review", "oauth"], ["issue", "oauth"],
+  ] as const)("launches a Docker %s without a native auth mount, using a revocable %s task token", async (scenario, method) => {
     vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
     const actual = await vi.importActual<typeof providerConfig>("../apps/server/src/provider-config.ts");
     vi.mocked(providerConfig.providerLaunchForResolved).mockImplementation(actual.providerLaunchForResolved);
@@ -313,7 +329,9 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
     const config = loadConfig({ GITLAB_URL: "https://gitlab.example", GITLAB_FE_PR_TOKEN: "fixture-token",
       PUBLIC_BASE_URL: "https://bot.example", CREDENTIALS_ROOT: root, CREDENTIALS_ROOT_HOST: "/fixture/credentials" });
     const store = new InMemoryStore();
-    const credential = await boundCredential(store, "chatgpt_oauth");
+    const credential = await boundCredential(store, method);
+    const credentialId = `cred-${method}`;
+    const gateway = method === "oauth" ? "codex-native-oauth" : "codex-chatgpt-oauth";
     const headSha = "b".repeat(40);
     const task = await store.createTask({ agent: "codex", project: PROJECT, headSha, payload: {},
       ...(scenario === "issue" ? { trigger: "ISSUE_ASSIGNED_PLAN", issue: { iid: 1, title: "Fixture" } }
@@ -322,14 +340,19 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
     const tokens = createProxyTaskTokenService(store);
     const issue = vi.spyOn(tokens, "issue");
     const exercise = vi.fn<DockerAgentRunner["executePromptInContainer"]>(async options => {
-      expect(await tokens.resolve(options.env?.CODEX_API_KEY ?? "")).toEqual({ taskId: task.id, credentialId: "cred-chatgpt_oauth" });
+      expect(await tokens.resolve(options.env?.CODEX_API_KEY ?? "")).toEqual({ taskId: task.id, credentialId });
       return 0;
     });
     const prepare = vi.fn<DockerAgentRunner["ensurePersistentContainer"]>(async () => "fixture-container");
+    const reserve = vi.fn();
     await productionWorker(store, config, { ensurePersistentContainer: prepare, executePromptInContainer: exercise,
-      executePrompt: exercise, stopContainer: vi.fn(async () => undefined) } as unknown as DockerAgentRunner, {
+      executePrompt: exercise, startRetainedCredentialContainer: reserve,
+      stopContainer: vi.fn(async () => undefined) } as unknown as DockerAgentRunner, {
       ...credential, credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
-      credentialDeliveries: createCredentialDeliveryRegistry([createCustomCredentialDelivery({ tokens, config })]),
+      credentialDeliveries: createCredentialDeliveryRegistry([
+        createCustomCredentialDelivery({ tokens, config }), createCodexNativeOAuthCredentialDelivery({ tokens, config }),
+      ]),
+      ownDockerDisposableCredential: reserve,
       workspaceProvider: {
         prepareMergeRequest: vi.fn(async () => ({ workspacePath: root!, headSha })),
         prepareIssue: vi.fn(async () => ({ workspacePath: root!, headSha })),
@@ -339,14 +362,15 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
 
     expect(issue).toHaveBeenCalledOnce();
     expect(exercise).toHaveBeenCalledOnce();
+    expect(reserve).not.toHaveBeenCalled();
     const options = exercise.mock.calls[0]![0];
     expect(options.commandConfig?.overrides).toContain(
-      "model_providers.ci_agent_chatgpt_oauth.base_url=http://server:8787/proxy/openai/cred-chatgpt_oauth/v1");
+      `model_providers.ci_agent_chatgpt_oauth.base_url=http://server:8787/proxy/openai/${credentialId}/v1`);
     const launchMounts = [...(prepare.mock.calls[0]?.[0].volumeMounts ?? []), ...(options.volumeMounts ?? [])];
     expect(launchMounts.some(({ source }) => source.startsWith("/fixture/credentials/"))).toBe(false);
     expect(await tokens.resolve(options.env?.CODEX_API_KEY ?? "")).toBeUndefined();
     expect(providerConfig.providerResolvedFromTask((await store.getTask(task.id))!)).toMatchObject({
-      actual: "custom", gateway: "codex-chatgpt-oauth", credentialId: "cred-chatgpt_oauth",
+      actual: "custom", gateway, credentialId,
     });
   });
 

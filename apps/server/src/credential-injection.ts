@@ -67,7 +67,7 @@ export function assertInjectionUnderEnforce(
       userMessage(undefined),
     );
   }
-  if (injection.agent === "codex" && injection.method === "apikey" && actualProvider === "custom" &&
+  if (injection.agent === "codex" && (injection.method === "apikey" || injection.method === "oauth") && actualProvider === "custom" &&
       !injection.hostDir && !injection.serverDir) {
     return;
   }
@@ -115,6 +115,7 @@ export interface ResolveCredentialInjectionInput {
   /** 取自盖印后的 `payload.providerResolved.credentialId`。 */
   credentialId: string | undefined;
   codexApiKeyGateway?: boolean;
+  codexNativeOAuthGateway?: boolean;
   getCredential: (id: string) => Promise<{ method: CredentialMethod; storageDir?: string; id?: string } | undefined>;
 }
 
@@ -141,7 +142,8 @@ export async function resolveCredentialInjection(
     agent,
     method: credential.method,
     ...(credential.method === "copilot" || credential.method === "chatgpt_oauth" || isCustomProviderMethod(credential.method) ||
-      (input.codexApiKeyGateway && agent === "codex" && credential.method === "apikey") ? {} : {
+      (agent === "codex" && ((input.codexApiKeyGateway && credential.method === "apikey") ||
+        (input.codexNativeOAuthGateway && credential.method === "oauth"))) ? {} : {
       hostDir: credentialHostDir(config, storageDir),
       serverDir: credentialServerDir(config, storageDir),
     }),

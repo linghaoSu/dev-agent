@@ -441,7 +441,7 @@ export type { ProviderDegradedReason };
  */
 export interface ResolvedLaunchProvider {
   provider: ProviderName;
-  gateway?: "codex-apikey" | "codex-chatgpt-oauth";
+  gateway?: "codex-apikey" | "codex-chatgpt-oauth" | "codex-native-oauth";
   requested?: Exclude<ProviderName, "custom">;
   degradedReason?: ProviderDegradedReason;
 }
@@ -722,19 +722,7 @@ export async function providerLaunchForResolved(
       throw new UnroutableCredentialError(resolved.credentialId, resolved.method, agent);
     }
     const launch = await launchFor(input, agent, { provider: "default" }, preference);
-    return {
-      ...launch,
-      resolved: { provider: "custom", gateway: "codex-chatgpt-oauth" },
-      injection: {
-        ...launch.injection,
-        ...(input.taskProxyToken ? { env: { ...launch.injection.env, CODEX_API_KEY: input.taskProxyToken } } : {}),
-        codexConfigOverrides: [
-          ...launch.injection.codexConfigOverrides,
-          ...codexChatGptOAuthGatewayOverrides(input.proxyBaseUrl, resolved.credentialId),
-        ],
-        proxyTokenEnvKey: "CODEX_API_KEY",
-      },
-    };
+    return withCodexOAuthGateway(launch, input.proxyBaseUrl, resolved.credentialId, "codex-chatgpt-oauth", input.taskProxyToken);
   }
   if (isCustomProviderMethod(resolved.method)) {
     if (!customProviderSupportsRunner(resolved.method, agent)) {
@@ -773,6 +761,28 @@ export function withCodexApiKeyGateway(
       codexConfigOverrides: [
         ...launch.injection.codexConfigOverrides,
         ...codexApiKeyGatewayOverrides(proxyBaseUrl, credentialId),
+      ],
+      proxyTokenEnvKey: "CODEX_API_KEY",
+    },
+  };
+}
+
+export function withCodexOAuthGateway(
+  launch: ProviderLaunchResult,
+  proxyBaseUrl: string,
+  credentialId: string,
+  gateway: "codex-native-oauth" | "codex-chatgpt-oauth",
+  taskProxyToken?: string,
+): ProviderLaunchResult {
+  return {
+    ...launch,
+    resolved: { provider: "custom", gateway },
+    injection: {
+      ...launch.injection,
+      ...(taskProxyToken ? { env: { ...launch.injection.env, CODEX_API_KEY: taskProxyToken } } : {}),
+      codexConfigOverrides: [
+        ...launch.injection.codexConfigOverrides,
+        ...codexChatGptOAuthGatewayOverrides(proxyBaseUrl, credentialId),
       ],
       proxyTokenEnvKey: "CODEX_API_KEY",
     },
@@ -1432,7 +1442,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
   const preferenceRecord = preferenceFromRaw(preference);
   return {
     actual,
-    ...(gateway === "codex-apikey" || gateway === "codex-chatgpt-oauth" ? { gateway } : {}),
+    ...(gateway === "codex-apikey" || gateway === "codex-chatgpt-oauth" || gateway === "codex-native-oauth" ? { gateway } : {}),
     ...(requested === "copilot" || requested === "default" ? { requested } : {}),
     ...(degradedReason === "copilot_not_connected" || degradedReason === "proxy_token_unavailable"
       || degradedReason === "copilot_token_invalid" || degradedReason === "copilot_unreachable"

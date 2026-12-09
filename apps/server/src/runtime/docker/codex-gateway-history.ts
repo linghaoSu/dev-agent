@@ -183,7 +183,7 @@ export class CodexGatewayHistory {
     const [row] = await tx.$queryRaw<Array<{ agent: string | null; method: string; disabledReason: string | null }>>`
       SELECT agent, method, "disabledReason" FROM "AgentCredential" WHERE id = ${credentialId} FOR SHARE
     `;
-    if (row?.agent !== "codex" || (row.method !== "apikey" && row.method !== "chatgpt_oauth") || row.disabledReason !== null) {
+    if (row?.agent !== "codex" || !["apikey", "chatgpt_oauth", "oauth"].includes(row.method) || row.disabledReason !== null) {
       throw new Error("Codex gateway history credential is unavailable");
     }
     if (!await this.active(tx, owner)) throw new Error("Codex gateway history owner is not active");

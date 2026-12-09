@@ -29,6 +29,7 @@ export function codexHistoryDirForRun(injection: CredentialInjection | undefined
 export interface ResolveCodexHistoryDirInput {
   config: AppConfig;
   task: Task;
+  codexNativeOAuthGateway?: boolean;
   /** 与 stampCredentialAttribution 用的是同一个解析器，因此目录与随后盖印的 credentialId 不会分叉。 */
   resolveCredentialAttribution?: CredentialAttributionResolver;
   getCredential: (id: string) => Promise<{ method: CredentialMethod; storageDir?: string; id?: string } | undefined>;
@@ -65,11 +66,13 @@ export async function resolveCodexHistoryDir(
       config,
       agent: task.agent,
       credentialId,
+      ...(input.codexNativeOAuthGateway ? { codexNativeOAuthGateway: true } : {}),
       getCredential: input.getCredential,
     });
     const dir = codexHistoryDirForRun(injection);
     const gateway = task.agent !== "codex" ? undefined : injection?.method === "apikey" ? "codex-apikey"
-      : injection?.method === "chatgpt_oauth" ? "codex-chatgpt-oauth" : undefined;
+      : injection?.method === "chatgpt_oauth" ? "codex-chatgpt-oauth"
+      : input.codexNativeOAuthGateway && injection?.method === "oauth" ? "codex-native-oauth" : undefined;
     return { dir, credentialId, ...(gateway ? { gateway } : {}) };
   } catch {
     return { dir: undefined, credentialId: undefined };

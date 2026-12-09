@@ -507,7 +507,7 @@ export async function runTaskAxProviderAgent(input: {
         const credential = await input.store.getCredential(resolved.credentialId);
         const token = input.options.env?.CODEX_API_KEY;
         const bound = token ? await createProxyTaskTokenService(input.store).resolve(token) : undefined;
-        const method = codexGateway === "codex-apikey" ? "apikey" : "chatgpt_oauth";
+        const method = codexGateway === "codex-apikey" ? "apikey" : codexGateway === "codex-native-oauth" ? "oauth" : "chatgpt_oauth";
         const matchesOverrides = codexGateway === "codex-apikey" ? matchesCodexApiKeyGatewayOverrides : matchesCodexChatGptOAuthGatewayOverrides;
         if (credential?.agent !== "codex" || credential.method !== method || credential.disabledReason !== undefined ||
             bound?.credentialId !== resolved.credentialId || bound.taskId !== task.id || bound.sessionId !== undefined ||

@@ -82,7 +82,7 @@ integration("Codex gateway history across PostgreSQL connections", () => {
     throw new Error("Expected a PostgreSQL advisory lock waiter");
   }
 
-  it.each(["apikey", "chatgpt_oauth"])("shares %s history only within the same credential and business scope", async (method) => {
+  it.each(["apikey", "chatgpt_oauth", "oauth"])("shares %s history only within the same credential and business scope", async (method) => {
     const credential = await key(method);
     expect(await history.prepare(credential, await task("no-target"))).toBeUndefined();
     expect(await readdir(root)).toEqual([]);
