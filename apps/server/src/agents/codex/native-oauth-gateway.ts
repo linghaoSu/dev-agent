@@ -1,6 +1,7 @@
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 
 import type { AppConfig } from "../../config.ts";
 import { credentialServerDir } from "../../credential-dirs.ts";
@@ -57,6 +58,27 @@ function authorization(auth: NativeAuth | undefined): NativeCodexModelAuthorizat
   return { bearer: auth.tokens.access_token, ...(headerToken(accountId) ? { accountId } : {}) };
 }
 
+function refreshBusy() {
+  return Object.assign(new Error("Native Codex OAuth refresh is already in progress"), { code: "credential_in_use" });
+}
+
+async function withNativeRefresh<T>(db: PrismaClient, key: string, exchange: () => Promise<T>): Promise<T> {
+  try {
+    return await db.$transaction(async tx => {
+      if (await tx.axCredentialReservation.findUnique({ where: { key }, select: { key: true } })) throw refreshBusy();
+      // Reserve the existing writer key only within this transaction. Session
+      // and login writers share the unique index; a crash rolls the row back.
+      await tx.axCredentialReservation.create({ data: { key, taskId: `manual-gateway-${randomUUID()}`, attemptId: "manual" } });
+      const result = await exchange();
+      await tx.axCredentialReservation.delete({ where: { key } });
+      return result;
+    }, { timeout: 15_000 });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") throw refreshBusy();
+    throw error;
+  }
+}
+
 export function createNativeCodexModelAuthorization(deps: {
   config: Pick<AppConfig, "credentialsRoot">;
   store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">;
@@ -67,8 +89,7 @@ export function createNativeCodexModelAuthorization(deps: {
 
   async function renew(credential: AgentCredentialRecord, dir: string, original: NativeAuth) {
     if (!deps.db) return;
-    const { withAxManualCredentialWrite } = await import("../../runtime/ax/credentials/ax-credential-reservation.ts");
-    return withAxManualCredentialWrite(deps.db, nativeCredentialKey("codex", credential.id), async () => {
+    return withNativeRefresh(deps.db, nativeCredentialKey("codex", credential.id), async () => {
       const current = await deps.store.getCredential(credential.id);
       if (!current || current.disabledReason !== undefined || current.agent !== "codex" || current.method !== "oauth" ||
           current.storageDir !== credential.storageDir) return;
