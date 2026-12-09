@@ -31,6 +31,7 @@ COPY scripts/substrate-patches/0009-pin-actor-template-uid.patch /build/substrat
 COPY scripts/substrate-patches/0013-strict-stop-worker-capability.patch /build/substrate-worker-capability.patch
 COPY scripts/substrate-patches/0014-require-strict-stop-worker-placement.patch /build/substrate-strict-placement.patch
 COPY scripts/substrate-patches/0015-fence-paired-worker-bind.patch /build/substrate-paired-worker-bind.patch
+COPY scripts/substrate-patches/0016-retire-pristine-pinned-actor.patch /build/substrate-pristine-retirement.patch
 COPY substrate-build/substrate-source.tar.gz /build/substrate-source.tar.gz
 RUN printf '%s  %s\n' e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33 /build/substrate-source.tar.gz | sha256sum -c - \
     && mkdir /build/substrate-source \
@@ -46,6 +47,7 @@ RUN printf '%s  %s\n' e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167af
     && git -C /build/substrate-source apply /build/substrate-worker-capability.patch \
     && git -C /build/substrate-source apply /build/substrate-strict-placement.patch \
     && git -C /build/substrate-source apply /build/substrate-paired-worker-bind.patch \
+    && git -C /build/substrate-source apply /build/substrate-pristine-retirement.patch \
     && if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
          sed -i "s|deb.debian.org|${DEBIAN_REPOSITORY_HOST}|g; s|security.debian.org|${DEBIAN_REPOSITORY_HOST}|g" /etc/apt/sources.list.d/debian.sources; \
        fi \
