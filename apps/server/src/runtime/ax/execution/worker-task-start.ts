@@ -16,7 +16,7 @@ export async function startAxWorkerTask(
   const taskRef = taskAxSandboxRef(task);
   const resolved = providerResolvedFromTask(task);
   const native = !isAxProviderRoute(resolved);
-  const supportsBrowser = native || resolved?.gateway === "claude-apikey";
+  const supportsBrowser = native || resolved.gateway === "claude-apikey" || resolved.gateway === "codex-native-oauth";
   const browserPolicy = supportsBrowser ? options.playwrightBrowser : undefined;
   const resuming = task.runnerExecution?.execution.executionId === taskAxAgentExecutionId(task.id, stage);
   const issueImplementation = task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION";

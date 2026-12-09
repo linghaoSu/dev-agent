@@ -1818,6 +1818,7 @@ export class Worker {
         const ax = admitted.ax;
         const browserPolicy = this.config.playwrightBrowser;
         const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
+        const browserGateway = providerResolvedFromTask(executionTask)?.gateway;
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
         if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
           if (!ax) {
@@ -1827,7 +1828,8 @@ export class Worker {
                 chromiumSandbox: false,
                 ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
               } : undefined);
-          } else if (!ax.controlled && !this.config.taskControl && (providerLaunch.resolved.provider === "default" || claudeApiKeyGateway)) {
+          } else if (!ax.controlled && !this.config.taskControl &&
+              (providerLaunch.resolved.provider === "default" || browserGateway === "claude-apikey" || browserGateway === "codex-native-oauth")) {
             playwrightBrowser = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
               origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, chromiumSandbox: false, preview: true as const,
             } : undefined;
