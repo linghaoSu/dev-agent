@@ -41,6 +41,9 @@ function readSocket(socket) {
 async function openSocksTunnel(proxy, hostname, port, track, downstream) {
   const host = Buffer.from(hostname.replace(/^\[|\]$/g, ""));
   if (host.length > 255) throw new Error("Invalid AX proxy destination");
+  const address = net.isIPv4(hostname)
+    ? Buffer.from([1, ...hostname.split(".").map(Number)])
+    : Buffer.concat([Buffer.from([3, host.length]), host]);
   const upstream = track(net.connect(proxy.port, proxy.hostname));
   upstream.on("error", () => upstream.destroy());
   upstream.setTimeout(15_000, () => upstream.destroy());
@@ -56,7 +59,7 @@ async function openSocksTunnel(proxy, hostname, port, track, downstream) {
       const auth = await reader.read(2);
       if (auth[0] !== 1 || auth[1] !== 0) throw new Error();
     }
-    upstream.write(Buffer.concat([Buffer.from([5, 1, 0, 3, host.length]), host, Buffer.from([port >> 8, port & 255])]));
+    upstream.write(Buffer.concat([Buffer.from([5, 1, 0]), address, Buffer.from([port >> 8, port & 255])]));
     const reply = await reader.read(4);
     if (reply[0] !== 5 || reply[1] !== 0) throw new Error();
     if (reply[3] === 1) await reader.read(6);
@@ -81,7 +84,7 @@ function forwardedHeaders(headers) {
 }
 
 /** The operator's broker stays CONNECT-only unless the browser supplies its verified origin policy. */
-export async function startSocksProxy(value, allowedOrigins) {
+export async function startSocksProxy(value, allowedOrigins, addresses = new Map()) {
   const proxy = parseSocksProxy(value);
   const sockets = new Set();
   const track = (socket) => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); return socket; };
@@ -94,7 +97,8 @@ export async function startSocksProxy(value, allowedOrigins) {
     let upstream;
     const fail = () => reply.headersSent ? reply.destroy() : reply.writeHead(502).end();
     try {
-      const tunnel = await openSocksTunnel(proxy, target.hostname, Number(target.port || "80"), track, reply);
+      const tunnel = await openSocksTunnel(proxy, addresses.get(target.hostname) ?? target.hostname,
+        Number(target.port || "80"), track, reply);
       upstream = tunnel.upstream;
       if (tunnel.rest.length) upstream.unshift(tunnel.rest);
       const outbound = http.request(target, {
@@ -134,7 +138,8 @@ export async function startSocksProxy(value, allowedOrigins) {
     try {
       if (!target?.hostname || target.username || target.password || target.pathname !== "/" || target.search || target.hash ||
           (!browser && !["443", "80"].includes(target.port || "80"))) throw new Error();
-      const { upstream, rest } = await openSocksTunnel(proxy, target.hostname, Number(target.port || (browser ? "443" : "80")), track, client);
+      const { upstream, rest } = await openSocksTunnel(proxy, addresses.get(target.hostname) ?? target.hostname,
+        Number(target.port || (browser ? "443" : "80")), track, client);
       upstream.setTimeout(0);
       upstream.on("close", () => client.destroy());
       client.on("error", () => upstream.destroy());

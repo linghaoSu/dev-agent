@@ -60,7 +60,7 @@ function readSocksProxyInput(signal) {
     };
     const incomplete = () => stop(new Error("Missing AX browser proxy input"));
     const receive = bytes => {
-      if (input.length + bytes.length > 4097) return incomplete();
+      if (input.length + bytes.length > 16 * 1024) return incomplete();
       input = Buffer.concat([input, bytes]);
       const end = input.indexOf(10);
       if (end < 0) return;
@@ -143,7 +143,8 @@ try {
   if (readSocksProxy !== undefined) {
     if (readSocksProxy !== true || !axPublisher || egress) throw new Error("Invalid AX browser proxy mode");
     const { startSocksProxy } = await import("./ax-socks-proxy.mjs");
-    const local = await startSocksProxy(await readSocksProxyInput(controller.signal), allowed);
+    const { url, addresses } = JSON.parse(await readSocksProxyInput(controller.signal));
+    const local = await startSocksProxy(url, allowed, new Map(Object.entries(addresses)));
     stopEgress = local.close;
     browserProxy = local.url;
   }

@@ -35,9 +35,12 @@ describe("AX execution-local SOCKS adapter", () => {
           buffer = buffer.subarray(end); state = "destination";
           socket.write(Buffer.from([1, refuseAuth ? 1 : 0]));
         }
-        if (state === "destination" && buffer.length >= 5 + (buffer[4] ?? 255) + 2) {
-          received.destination = buffer.subarray(5, 5 + buffer[4]).toString();
-          buffer = buffer.subarray(5 + buffer[4] + 2); state = "tunnel";
+        if (state === "destination" && buffer.length >= 5) {
+          const ipv4 = buffer[3] === 1;
+          const end = ipv4 ? 10 : 5 + buffer[4] + 2;
+          if (buffer.length < end) return;
+          received.destination = ipv4 ? [...buffer.subarray(4, 8)].join(".") : buffer.subarray(5, end - 2).toString();
+          buffer = buffer.subarray(end); state = "tunnel";
           // Fragment a legitimate SOCKS reply across separate writes.
           socket.write(Buffer.from([5, 0]));
           setImmediate(() => socket.write(Buffer.from([0, 1, 127, 0, 0, 1, 0, 1])));
@@ -111,7 +114,8 @@ describe("AX execution-local SOCKS adapter", () => {
       wireRequest = request;
       return "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
     });
-    const relay = await startSocksProxy(upstream.url, new Set(["http://preview.invalid"]));
+    const relay = await startSocksProxy(upstream.url, new Set(["http://preview.invalid"]),
+      new Map([["preview.invalid", "192.0.2.8"]]));
     closers.push(relay.close);
     const get = (path: string) => new Promise<{ status?: number; body: string }>((resolve, reject) => {
       http.get(relay.url, { path, headers: { host: "spoofed.invalid", "proxy-authorization": "synthetic" } }, reply => {
@@ -125,6 +129,7 @@ describe("AX execution-local SOCKS adapter", () => {
     expect((await get("http://other.invalid/page")).status).toBe(403);
     expect(upstream.received).toEqual({});
     expect(await get("http://preview.invalid/page?q=1")).toEqual({ status: 200, body: "ok" });
+    expect(upstream.received.destination).toBe("192.0.2.8");
     expect(wireRequest).toContain("GET /page?q=1 HTTP/1.1\r\n");
     expect(wireRequest).toMatch(/\r\nhost: preview\.invalid\r\n/i);
     expect(wireRequest).not.toMatch(/proxy-authorization|spoofed\.invalid/i);

@@ -126,7 +126,7 @@ async function hasCanonicalOAuth(stage: "docker" | "ax") {
 // The ordinary case uses a fork; the controlled case retains same-project coverage.
 const rebaseMode = staleDockerRebase ? "stale-fork" : rebase && !controlledRebase ? "fork" : rebase;
 const git = await startIssueGitLab(repoRoot, rebase, 1, axHost, rebaseMode);
-const fixtureBrowserOrigin = "http://issue-browser.invalid";
+const fixtureBrowserOrigin = axBrowser ? "http://localhost" : "http://issue-browser.invalid";
 const fixtureBrowserHost = new URL(fixtureBrowserOrigin).host;
 let browserRequests = 0;
 let refusedBrowserRequests = 0;

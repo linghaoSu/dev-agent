@@ -4,7 +4,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 
 /** The browser's synthetic transport has a single non-public HTTP destination. */
 export async function startBrowserFixtureSocks(host: string, origin: string, fixturePort: number) {
-  const target = new URL(origin);
+  if (new URL(origin).hostname !== "localhost") throw new Error("Expected a locally resolvable browser fixture");
   const username = Buffer.from("browser-fixture");
   const password = Buffer.from(randomUUID());
   const sockets = new Set<Socket>();
@@ -41,11 +41,13 @@ export async function startBrowserFixtureSocks(host: string, origin: string, fix
         stage = "destination";
         socket.write(Buffer.from([1, 0]));
       }
-      if (buffer.length < 5) return;
-      const end = 5 + buffer[4] + 2;
+      if (buffer.length < 4) return;
+      if (!buffer.subarray(0, 4).equals(Buffer.from([5, 1, 0, 1]))) {
+        return socket.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
+      }
+      const end = 10;
       if (buffer.length < end) return;
-      if (!buffer.subarray(0, 4).equals(Buffer.from([5, 1, 0, 3])) ||
-          buffer.subarray(5, end - 2).toString() !== target.hostname || buffer.readUInt16BE(end - 2) !== 80) {
+      if (!buffer.subarray(4, 8).equals(Buffer.from([127, 0, 0, 1])) || buffer.readUInt16BE(8) !== 80) {
         return socket.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
       }
       accepted.destinations++;

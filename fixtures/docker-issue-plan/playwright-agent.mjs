@@ -9,7 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request } from "node:http";
 import { promisify } from "node:util";
 
-const fixtureUrl = "http://issue-browser.invalid/fixture";
+const externalOwner = process.env.CI_AGENT_PLAYWRIGHT_SOCKET?.startsWith("/tmp/ax-browser-");
+const fixtureUrl = externalOwner ? "http://localhost/fixture" : "http://issue-browser.invalid/fixture";
 const egressSocket = "/run/ci-agent-playwright-egress.sock";
 
 async function requireEgressDenial() {
@@ -117,7 +118,6 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
       assert(output.includes("The synthetic Codex gateway connection is ready."));
       assert(loopback, "The stock model request must enter the task-owned loopback relay");
     }
-    const externalOwner = process.env.CI_AGENT_PLAYWRIGHT_SOCKET?.startsWith("/tmp/ax-browser-");
     const relayMounted = await lstat(egressSocket).then(stat => stat.isSocket(), () => false);
     const isolated = process.env.CI_AGENT_PLAYWRIGHT_ISOLATED === "1";
     const cli = (args) => promisify(execFile)("ci-agent-playwright", args, { timeout: 30_000 });

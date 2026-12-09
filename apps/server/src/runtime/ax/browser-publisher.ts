@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { validateAxTaskRef, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { isAxReadFileNotFoundError } from "@ci-agent/runner/src/ax/execution.ts";
@@ -114,6 +115,16 @@ export async function startAxBrowserPublisher(input: {
       !saved || saved.ready || !sameRun(lease, saved) || saved.ref.atespace !== ref.atespace || saved.ref.name !== ref.name) {
     throw new Error("AX browser process requires an unused publisher for the active task claim");
   }
+  const addresses = new Map<string, string>();
+  if (socksProxyUrl?.startsWith("socks5:")) {
+    // Match the deployment's DNS view for allowed browser destinations. Keep
+    // the original hostname for HTTP Host headers and the browser's TLS.
+    const hosts = new Set(policy.origins.map(origin => new URL(origin).hostname));
+    await Promise.all([...hosts].map(async host => {
+      const resolved = await lookup(host, { family: 4 }).catch(() => undefined);
+      if (resolved) addresses.set(host, resolved.address);
+    }));
+  }
   const { processId } = await guest.startProcess(ref, {
     command: ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify({
       ...policy, taskId: lease.taskId, artifactRoot: "/workspace/browser-artifacts", preview: true,
@@ -123,7 +134,9 @@ export async function startAxBrowserPublisher(input: {
   }, signal);
   try {
     if (socksProxyUrl !== undefined) {
-      await guest.writeProcessInput(ref, processId, socksProxyUrl + "\n", { signal });
+      await guest.writeProcessInput(ref, processId, JSON.stringify({
+        url: socksProxyUrl, addresses: Object.fromEntries(addresses),
+      }) + "\n", { signal });
     }
     const env = await readPublisherCommandEnvironment(guest, ref, processId, lease.taskId, signal);
     if (!await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner: lease.runOwner,
