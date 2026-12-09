@@ -13,15 +13,13 @@ const themeSelection = /Choose the text style that looks best with your terminal
 const themeChoices = /Auto \(match terminal\)[\s\S]+Dark mode[\s\S]+Light mode/;
 const securityNotice = /Security notes:[\s\S]+Due to prompt injection risks[\s\S]+Press Enter to continue/i;
 const focusPrefix = /^[❯›>]\s*/;
-const inputFooter = /bypass permissions on|shift\+tab to cycle/i;
+const inputFooter = /shift\+tab to cycle|for shortcuts/i;
 // The 2.1.336 renderer joins its normal/ASCII pointer to a non-breaking space.
 const composerPrefix = /^ *[❯>]\u00a0/;
 const layoutGlyphs = new Set([0x20, 0x3e, 0xa0, 0x203a, 0x2500, 0x2502, 0x256d, 0x256e, 0x256f, 0x2570, 0x276f]);
 const onboarding = [
   { id: "trust", title: /quick safety check|trust this folder/i,
     confirm: /^Yes, I trust this folder(?: and its repository)?$/i, cancel: /^No, (?:exit|continue without these permissions)$/i },
-  { id: "bypass", title: /running in bypass permissions mode|bypass permissions warning/i,
-    confirm: /^Yes, I accept$/i, cancel: /^No, exit$/i },
 ];
 
 function describeInputLayout(buffer: IBuffer, footerRow: number): string {
@@ -104,6 +102,9 @@ export async function verifyStockTerminal(
           buffer.getLine(buffer.viewportY + line)?.translateToString(true) ?? "");
         const screen = lines.join("\n");
         const footerRow = lines.findIndex(line => inputFooter.test(line));
+        const cursorRow = buffer.baseY + buffer.cursorY - buffer.viewportY;
+        assert(!/running in bypass permissions mode|bypass permissions warning/i.test(screen),
+          "The stock terminal requested unexpected bypass consent");
         if (submitted && screen.includes(expected)) {
           assert(handled.has("security"), "The stock terminal did not acknowledge the initial Claude security notice");
           return resized ? "resized" : "fixed";
@@ -150,9 +151,12 @@ export async function verifyStockTerminal(
                 moved.add(step.id);
               }
             }
-          } else if (!submitted && handled.has("bypass") && dataFrames === appliedFrames && footerRow >= 0) {
+          } else if (!submitted && handled.has("trust") && screens.has("claude") &&
+                     !/quick safety check|trust this folder/i.test(screen) && dataFrames === appliedFrames) {
             inputLayout = describeInputLayout(buffer, footerRow);
-            const composer = lines.slice(0, footerRow).reverse().find(line => composerPrefix.test(line));
+            // Default permissions may render no footer until the user types.
+            const composer = lines.slice(0, footerRow >= 0 ? footerRow : cursorRow + 1)
+              .reverse().find(line => composerPrefix.test(line));
             if (!typed && composer !== undefined) {
               send(prompt);
               typed = true;
