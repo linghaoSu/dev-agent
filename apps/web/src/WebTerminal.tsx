@@ -52,6 +52,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   const [approvedDockerTurn, setApprovedDockerTurn] = useState<{ approvalId: string; question: string }>();
   const [question, setQuestion] = useState("");
   const [questionStatus, setQuestionStatus] = useState("");
+  const [manualQuestionCommand, setManualQuestionCommand] = useState("");
   const resizeSupportedRef = useRef(false);
   const fitRef = useRef<(() => void) | null>(null);
   const focusPromptRef = useRef<((returnToLive: boolean) => void) | undefined>(undefined);
@@ -68,6 +69,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     setConfirmingTurn(false);
     setApprovedDockerTurn(undefined);
     setQuestionStatus("");
+    setManualQuestionCommand("");
   }, []);
 
   useEffect(() => {
@@ -162,6 +164,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
           // confirmation in flight until its response can be discarded.
           if (pendingTurnApproval.current) pendingTurnApproval.current.superseded = true;
           setApprovedDockerTurn(undefined);
+          setManualQuestionCommand("");
           const turn = turnId && (!docker || preview) ? { id: turnId, preview } : undefined;
           setSelectedTurn(turn);
           setQuestionStatus(turn ? "已选中最近完成的轮次。" : "当前没有可选的已完成轮次。");
@@ -214,6 +217,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   function selectTurn() {
     const socket = socketRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN || pendingTurnApproval.current) return;
+    setManualQuestionCommand("");
     if (docker) {
       setSelectedTurn(undefined);
       setApprovedDockerTurn(undefined);
@@ -224,9 +228,11 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
 
   async function copyQuestion(id: string, text: string) {
     const socket = socketRef.current;
-    const copied = await copyText(`/ask approved-terminal-turn=${id}\n${text}`);
+    const command = `/ask approved-terminal-turn=${id}\n${text}`;
+    const copied = await copyText(command);
     if (socketRef.current === socket) {
-      setQuestionStatus(copied ? "已复制。将命令粘贴到当前 MR 的评论并发送。" : "复制失败，请重试。");
+      setManualQuestionCommand(copied ? "" : command);
+      setQuestionStatus(copied ? "已复制。将命令粘贴到当前 MR 的评论并发送。" : "请手动复制命令并粘贴到当前 MR 的评论。");
     }
   }
 
@@ -297,6 +303,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
       {selectedTurn && canSelectTurn ? <div className="terminal-toolbar">
         <input value={question} disabled={confirmingTurn} onChange={event => {
           setQuestion(event.target.value);
+          setManualQuestionCommand("");
           if (approvedDockerTurn) {
             setApprovedDockerTurn(undefined);
             setQuestionStatus("");
@@ -306,6 +313,10 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
           onClick={confirmOrCopyQuestion}>
           {docker ? (approvedDockerTurn ? "复制 MR 评论" : "确认公开使用轮次") : "确认并复制 MR 评论"}
         </button>
+      </div> : null}
+      {manualQuestionCommand ? <div className="terminal-toolbar">
+        <textarea aria-label="MR /ask 评论命令" readOnly rows={3} value={manualQuestionCommand}
+          onFocus={event => event.currentTarget.select()} />
       </div> : null}
       {questionStatus ? <span role="status">{questionStatus}</span> : null}
     </div>
