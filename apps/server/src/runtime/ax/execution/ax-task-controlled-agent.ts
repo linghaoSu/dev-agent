@@ -48,8 +48,9 @@ export interface AxControlledAgentInput extends ControlledTaskStart {
 export async function runTaskAxControlledAgent(input: AxControlledAgentInput): Promise<number> {
   const task = await input.store.getTask(input.taskId), injection = input.injection;
   const saved = (task?.runnerExecution as NonNullable<typeof task>["runnerExecution"] & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
-  function initialFailure(message: string): never { const error = new Error(message); if (saved) throw new AxAgentExecutionPendingError(error); throw error; }
-  try { input.options.abortSignal?.throwIfAborted(); } catch (error) { if (saved) throw new AxAgentExecutionPendingError(error); throw error; }
+  const taskResult = readAxMrAgentResult(((task?.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
+  function initialFailure(message: string): never { const error = new Error(message); if (saved || taskResult) throw new AxAgentExecutionPendingError(error); throw error; }
+  try { input.options.abortSignal?.throwIfAborted(); } catch (error) { if (saved || taskResult) throw new AxAgentExecutionPendingError(error); throw error; }
   if (!task || task.status !== "RUNNING" || task.runOwner !== input.runOwner
     || !(Date.parse(task.runClaimUntil ?? "") > (await databaseClock(input.db)).getTime())) {
     initialFailure("AX controlled agent requires a live Task claim");
@@ -66,7 +67,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     initialFailure("AX controlled agent differs from the prepared task workspace or actor");
   }
   const launch = resolveControlledCodexLaunch(input.options, input.runtime,
-    gateway && !saved && resolved?.credentialId ? { proxyBaseUrl: input.config.publicBaseUrl, credentialId: resolved.credentialId } : undefined);
+    gateway && !saved && !taskResult && resolved?.credentialId ? { proxyBaseUrl: input.config.publicBaseUrl, credentialId: resolved.credentialId } : undefined);
   if (!launch) {
     return initialFailure("AX controlled agent does not support legacy resume or additional native arguments");
   }
@@ -89,11 +90,10 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     throw new Error(`Controlled runtime failed before native start: ${saved.bootstrapFailure.reason}`);
   }
   const writerRow = writerClaim ? await acquireAxWorkspaceWriter(input.db, writerClaim).catch(error => {
-    if (saved) throw new AxAgentExecutionPendingError(error); throw error;
+    if (saved || taskResult) throw new AxAgentExecutionPendingError(error); throw error;
   }) : undefined;
   if (writerClaim && !writerRow) throw new AxAgentExecutionPendingError(new AxMrWriterBusyError());
   const writer = writerClaim && writerRow ? { ...writerClaim, token: writerRow.token } : undefined;
-  const taskResult = readAxMrAgentResult(((task.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
   if ((writer && (readAxMrAgentResult(writerRow!.executionJson) || taskResult)) || (!writer && taskResult)) {
     const result = await restoreAxNativeAgentResult(input.db, writer ?? claim, writer).catch(error => { throw new AxAgentExecutionPendingError(error); });
     if (result.exitCode !== 0) throw new AxAgentExecutionPendingError(new Error("AX controlled native result did not complete successfully"));

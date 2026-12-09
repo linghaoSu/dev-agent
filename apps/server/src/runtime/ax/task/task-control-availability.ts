@@ -16,9 +16,11 @@ export function createAxTaskControlAvailability(guest: Pick<AxGuestClient, "getP
     if (rolloutProjects !== undefined && !hasControlledAxRolloutRoute(task, rolloutProjects)) return false;
     const checkpoint = task.runnerExecution as (NonNullable<Task["runnerExecution"]> & { controlledRuntime?: ControlledRuntimeRecord }) | undefined;
     const record = checkpoint?.controlledRuntime, provider = providerResolvedFromTask(task);
+    const isNativeProvider = provider?.actual === "default" && ["oauth", "apiKey"].includes(provider.nativeMethod ?? "");
+    const isScopedOAuth = provider?.actual === "custom" && provider.gateway === "codex-native-oauth";
     if (task.agent !== "codex" || state.taskId !== task.id || state.launch.backend !== "ax"
-      || provider?.actual !== "default" || provider.credentialId !== state.launch.credentialId
-      || !["oauth", "apiKey"].includes(provider.nativeMethod ?? "")
+      || provider?.actual !== state.launch.provider || provider.credentialId !== state.launch.credentialId
+      || !(isNativeProvider || isScopedOAuth)
       || (task.approvalActor ?? task.triggerActor)?.gitlabUserId !== state.launch.userId) return false;
     // Only this already-rejected operation remains readable after the original
     // runtime stopped. It confers no live capability and reveals no proof data.

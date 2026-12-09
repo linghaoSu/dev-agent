@@ -135,7 +135,7 @@ function confirmSavedStop() {
 }
 function releasedResult() {
   const payloadResult = { ...h.record.plan.execution, agentResult: { execution: h.record.plan.execution, exitCode: 0,
-    providerResolved: { actual: "default", nativeMethod: "oauth", credentialId: "selected" } } };
+    providerResolved: h.task.payload.providerResolved } };
   h.task.payload.axNativeResult = payloadResult; h.restore.mockResolvedValue(payloadResult.agentResult);
 }
 function fixture(method: "oauth" | "apiKey" = "oauth", mr = true): AxControlledAgentInput {
@@ -376,7 +376,7 @@ describe("AX original controlled agent reservation adapter", () => {
       CI_AGENT_AX_SOCKS_PROXY_FILE: `${AX_WORKSPACE_ROOT}/.ci-agent/executions/${taskAxAgentExecutionId(f.taskId, "initial")}/private/network/socks-proxy-url` },
       privateFiles: [{ path: "home/.codex/auth.json" }, { path: "skills/a.md" }], socksProxyUrl: "socks5h://synthetic-proxy:1080" });
   });
-  it("launches and retires controlled scoped OAuth without acquiring the shared credential or copying auth files", async () => {
+  it("launches, retires and restores scoped OAuth without acquiring the shared credential or copying auth files", async () => {
     await installPrepare();
     const input = fixture();
     const gateway = "codex-native-oauth";
@@ -406,6 +406,22 @@ describe("AX original controlled agent reservation adapter", () => {
     expect(h.credentials).not.toHaveBeenCalled();
     expect(h.refresh).not.toHaveBeenCalled();
     expect(h.rows.has(key)).toBe(false);
+
+    const marker = h.task.payload.runnerControlledStop;
+    expect(marker).toBeDefined();
+    releasedResult();
+    h.task.runnerExecution = { backend: "ax", revision: 3, phase: "exited", exitCode: 0, offsets: { stdout: 0, stderr: 0 },
+      execution: { ...h.record.plan.execution, executionId: "original-postflight" } };
+    delete input.options.commandConfig;
+    delete input.options.env.CODEX_API_KEY;
+    h.acquire.mockClear();
+
+    expect(await runTaskAxControlledAgent(input)).toBe(0);
+    expect(h.restore).toHaveBeenCalledOnce();
+    expect(h.task.payload.runnerControlledStop).toEqual(marker);
+    expect(h.acquire.mock.calls.map(([, claim]) => claim.key)).toEqual([axMergeRequestWriterKey(1, 7)]);
+    expect(h.prepare).toHaveBeenCalledOnce();
+    expect(input.store.getProxyTaskToken).toHaveBeenCalledOnce();
   });
   it("continues original AUTO without CLI input and yields between iterations", async () => {
     vi.useFakeTimers(); await installPrepare(); const f = fixture(); h.completeAfter = 3;

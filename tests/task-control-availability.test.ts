@@ -1,22 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
 import { createAxTaskControlAvailability } from "../apps/server/src/runtime/ax/task/task-control-availability.ts";
+import { codexChatGptOAuthModelProvider } from "../apps/server/src/agents/codex/gateway-options.ts";
 import { createTaskControl, taskControlHash as hash } from "../apps/server/src/task-control.ts";
 import { prepareControlledRuntime } from "../apps/server/src/task-control-runtime.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
 
-function fixture() {
+function fixture(scopedOAuth = false) {
+  const provider = scopedOAuth ? { actual: "custom", gateway: "codex-native-oauth", credentialId: "credential" } :
+    { actual: "default", credentialId: "credential", nativeMethod: "oauth" };
+  const modelProvider = scopedOAuth ? codexChatGptOAuthModelProvider : "openai";
   const p = prepareControlledRuntime({ backend: "ax", route: { name: "own-task", atespace: "own-space" },
-    binding: { taskId: "task", userId: 79, credentialId: "credential", provider: "default", model: "synthetic", modelProvider: "openai", cwd: "/repository" },
+    binding: { taskId: "task", userId: 79, credentialId: "credential", provider: scopedOAuth ? "custom" : "default", model: "synthetic", modelProvider, cwd: "/repository" },
     executionRoot: "/workspace", executionId: "own-execution", executable: "/native/codex", executableHash: hash("binary"), sandbox: "workspace-write",
     pins: { bridgeModuleHash: hash("bridge"), censusModuleHash: hash("census"), executeModuleHash: hash("execute"), environmentModuleHash: hash("environment") },
     isolationPolicy: syntheticIsolationPolicy("ax", hash("creation")) });
-  const native = { processId: "owner", pid: 3, birthTime: hash(syntheticBirth(3)), threadId: "thread", model: "synthetic", modelProvider: "openai", cwd: "/repository", executableHash: hash("binary") };
+  const native = { processId: "owner", pid: 3, birthTime: hash(syntheticBirth(3)), threadId: "thread", model: "synthetic", modelProvider, cwd: "/repository", executableHash: hash("binary") };
   const record = syntheticIsolationRecord({ version: 1, plan: p.plan, phase: "running", processId: "owner", ownerPid: 2,
     initialize: { state: "ACKNOWLEDGED", receipt: { ...p.plan.bootstrap.initialize, kind: "initialize", state: "ACKNOWLEDGED" } },
     threadStart: { state: "ACKNOWLEDGED", receipt: { ...p.plan.bootstrap.threadStart, kind: "thread-start", state: "ACKNOWLEDGED" } },
     frozen: { daemonBirth: syntheticBirth(4), nativeBirth: syntheticBirth(3), native, freshThread: true, threadStartReceiptHash: hash("fresh") } });
   const task: any = { id: "task", agent: "codex", status: "RUNNING", runOwner: "claim", runClaimUntil: new Date(Date.now() + 60_000).toISOString(), triggerActor: { gitlabUserId: 79 },
-    payload: { providerResolved: { actual: "default", credentialId: "credential", nativeMethod: "oauth" } },
+    payload: { providerResolved: provider },
     runnerExecution: { backend: "ax", phase: "running", revision: 2, processId: "owner", execution: p.plan.execution, offsets: { stdout: 0, stderr: 0 }, controlledRuntime: record } };
   const state = { ...createTaskControl(p.plan.launch, hash("facts")), native };
   const process = { processId: "owner", pid: 2, state: "PROCESS_STATE_RUNNING" as const, exitCode: 0,
@@ -32,6 +36,19 @@ describe("public AX task control capability", () => {
     f.process.pid = 2; f.process.command = ["replacement-owner"];
     expect(await f.available(f.task, f.state, "read")).toBe(false);
   });
+  it("allows the frozen scoped OAuth gateway to pair and control its managed owner", async () => {
+    const f = fixture(true);
+    for (const purpose of ["approve", "read", "write"] as const) {
+      expect(await f.available(f.task, f.state, purpose)).toBe(true);
+    }
+    f.getProcess.mockClear();
+    delete f.task.payload.providerResolved.gateway;
+    expect(await f.available(f.task, f.state, "approve")).toBe(false);
+    f.task.payload.providerResolved = { actual: "default", credentialId: "credential", nativeMethod: "oauth" };
+    expect(await f.available(f.task, f.state, "write")).toBe(false);
+    expect(f.getProcess).not.toHaveBeenCalled();
+  });
+
   it("limits rollout access to the frozen AX route of a listed project without probing other tasks", async () => {
     const f = fixture();
     f.task.project = { id: 123, pathWithNamespace: "synthetic/project" };
