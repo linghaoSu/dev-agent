@@ -1,0 +1,560 @@
+diff --git a/cmd/ateapi/internal/controlapi/actor.go b/cmd/ateapi/internal/controlapi/actor.go
+index f150db7..bf7cc93 100644
+--- a/cmd/ateapi/internal/controlapi/actor.go
++++ b/cmd/ateapi/internal/controlapi/actor.go
+@@ -524,7 +524,7 @@ func (s *RPCService) ResumeActor(ctx context.Context, req *ateapipb.ResumeActorR
+ 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
+ 	setSpanActorRefAttributes(ctx, actorRef)
+ 
+-	actor, resumed, err := s.actorWorkflow.ResumeActor(ctx, actorRef)
++	actor, resumed, err := s.actorWorkflow.resumeActor(ctx, actorRef, req.GetExpectedStrictStopActorUid())
+ 	if err != nil {
+ 		if errors.Is(err, store.ErrVersionConflict) {
+ 			return nil, status.Error(codes.Aborted, "concurrent update conflict, please retry")
+diff --git a/cmd/ateapi/internal/controlapi/workflow_resume.go b/cmd/ateapi/internal/controlapi/workflow_resume.go
+index 453c401..ff3c5f4 100644
+--- a/cmd/ateapi/internal/controlapi/workflow_resume.go
++++ b/cmd/ateapi/internal/controlapi/workflow_resume.go
+@@ -24,9 +24,11 @@ import (
+ 	"github.com/agent-substrate/substrate/cmd/ateapi/internal/scheduling"
+ 	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
+ 	"github.com/agent-substrate/substrate/internal/ateattr"
++	"github.com/agent-substrate/substrate/internal/backendstop"
+ 	"github.com/agent-substrate/substrate/internal/proto/ateletpb"
+ 	"github.com/agent-substrate/substrate/internal/resources"
+ 	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"github.com/google/uuid"
+ 	"google.golang.org/grpc/codes"
+ 	"google.golang.org/grpc/status"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+@@ -65,7 +67,19 @@ type restoreTelemetry struct {
+ // ResumeActor executes the workflow to resume a suspended actor. Idempotent:
+ // a re-entered workflow fast-forwards past the steps a previous attempt
+ // completed, deriving progress from the persisted actor alone.
+-func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.ActorRef) (_ *ateapipb.Actor, resumed bool, err error) {
++func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.ActorRef) (*ateapipb.Actor, bool, error) {
++	return w.resumeActor(ctx, actorRef, "")
++}
++
++func (w *ActorWorkflow) resumeActor(ctx context.Context, actorRef resources.ActorRef, expectedStrictActorUID string) (_ *ateapipb.Actor, resumed bool, err error) {
++	var strict *strictWorkerPlacement
++	if expectedStrictActorUID != "" {
++		parsed, parseErr := uuid.Parse(expectedStrictActorUID)
++		if parseErr != nil || parsed == uuid.Nil || parsed.String() != expectedStrictActorUID {
++			return nil, false, status.Error(codes.InvalidArgument, "invalid strict placement Actor UID")
++		}
++		strict = &strictWorkerPlacement{actorUID: expectedStrictActorUID, excludedPods: make(map[string]struct{}), check: w.checkStrictStopWorker}
++	}
+ 	start := time.Now()
+ 	var actor *ateapipb.Actor
+ 	var actorTemplate *ateapipb.ActorTemplate
+@@ -92,7 +106,15 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
+ 	if err != nil {
+ 		return nil, false, err
+ 	}
++	if strict != nil && strict.actorUID != actor.GetMetadata().GetUid() {
++		return nil, false, status.Error(codes.FailedPrecondition, "strict placement Actor UID changed")
++	}
+ 	if wasRunning = actor.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_RUNNING; wasRunning {
++		if strict != nil {
++			if err := w.verifyRunningStrictWorker(ctx, actor); err != nil {
++				return nil, false, err
++			}
++		}
+ 		return actor, false, nil
+ 	}
+ 
+@@ -107,7 +129,15 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
+ 	if err != nil {
+ 		return nil, false, err
+ 	}
++	if strict != nil && strict.actorUID != actor.GetMetadata().GetUid() {
++		return nil, false, status.Error(codes.FailedPrecondition, "strict placement Actor UID changed")
++	}
+ 	if wasRunning = actor.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_RUNNING; wasRunning {
++		if strict != nil {
++			if err := w.verifyRunningStrictWorker(leaseCtx, actor); err != nil {
++				return nil, false, err
++			}
++		}
+ 		return actor, false, nil
+ 	}
+ 	var created *ateapipb.Actor
+@@ -117,7 +147,7 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
+ 	actor = created
+ 	var worker *ateapipb.Worker
+ 	var assigned *ateapipb.Actor
+-	if assigned, worker, err = w.ensureWorkerAssigned(leaseCtx, actorRef, actor, actorTemplate); err != nil {
++	if assigned, worker, err = w.ensureWorkerAssigned(leaseCtx, actorRef, actor, actorTemplate, strict); err != nil {
+ 		return nil, false, err
+ 	}
+ 	actor = assigned
+@@ -281,6 +311,34 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
+ 	return storedActor, nil
+ }
+ 
++type strictWorkerPlacement struct {
++	actorUID     string
++	excludedPods map[string]struct{}
++	check        func(context.Context, *ateapipb.Worker) error
++}
++
++func (w *ActorWorkflow) checkStrictStopWorker(ctx context.Context, worker *ateapipb.Worker) error {
++	if w.dialer == nil || worker.GetMetadata().GetUid() == "" || worker.GetWorkerPodUid() == "" {
++		return status.Error(codes.FailedPrecondition, "strict placement Worker identity is missing")
++	}
++	atelet, err := w.dialer.DialForAteletOnNode(worker.GetNodeName())
++	if err != nil {
++		return err
++	}
++	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
++	defer cancel()
++	return backendstop.CheckWorkerCapability(bounded, atelet, worker.GetWorkerPodUid())
++}
++
++func (w *ActorWorkflow) verifyRunningStrictWorker(ctx context.Context, actor *ateapipb.Actor) error {
++	assignment := actor.GetStatus().GetWorkerAssignment()
++	worker, err := w.store.GetWorker(ctx, assignment.GetWorker().GetName())
++	if err != nil || assignment.GetWorkerPodUid() != worker.GetWorkerPodUid() || w.checkStrictStopWorker(ctx, worker) != nil {
++		return status.Error(codes.FailedPrecondition, "strict stop capability of the assigned Worker is unconfirmed")
++	}
++	return nil
++}
++
+ // ensureWorkerAssigned leaves the actor RESUMING with a validated, live,
+ // owned, and eligible worker.
+ //
+@@ -292,7 +350,7 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
+ // assignment. A version conflict there is retried under a bounded backoff
+ // only after re-reading the actor and revalidating it can still be resumed —
+ // the conflicting writer may have crashed, drained, or deleted it.
+-func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resources.ActorRef, actor *ateapipb.Actor, actorTemplate *ateapipb.ActorTemplate) (_ *ateapipb.Actor, _ *ateapipb.Worker, err error) {
++func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resources.ActorRef, actor *ateapipb.Actor, actorTemplate *ateapipb.ActorTemplate, strict *strictWorkerPlacement) (_ *ateapipb.Actor, _ *ateapipb.Worker, err error) {
+ 	ctx, done := stepSpan(ctx, "AssignWorker")
+ 	defer func() { err = done(err) }()
+ 
+@@ -302,6 +360,9 @@ func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resou
+ 		if err != nil {
+ 			return nil, nil, err
+ 		}
++		if strict != nil && (actor.GetStatus().GetWorkerAssignment().GetWorkerPodUid() != worker.GetWorkerPodUid() || strict.check(ctx, worker) != nil) {
++			return nil, nil, status.Error(codes.FailedPrecondition, "strict stop capability of the assigned Worker is unconfirmed")
++		}
+ 		markSkipped(ctx, "actor already RESUMING with a valid worker assignment")
+ 		return actor, worker, nil
+ 	case ateapipb.ActorState_ACTOR_STATE_SUSPENDED, ateapipb.ActorState_ACTOR_STATE_PAUSED:
+@@ -323,7 +384,7 @@ func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resou
+ 		if err := ctx.Err(); err != nil {
+ 			return false, err
+ 		}
+-		attemptActor, attemptWorker, attemptErr := w.assignWorkerAttempt(ctx, actorRef, actor, actorTemplate)
++		attemptActor, attemptWorker, attemptErr := w.assignWorkerAttempt(ctx, actorRef, actor, actorTemplate, strict)
+ 		if attemptErr == nil {
+ 			assignedActor, assignedWorker = attemptActor, attemptWorker
+ 			return true, nil
+@@ -338,6 +399,9 @@ func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resou
+ 	})
+ 	if err != nil {
+ 		if wait.Interrupted(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
++			if strict != nil && len(strict.excludedPods) > 0 {
++				return nil, nil, status.Error(codes.ResourceExhausted, "no available Worker has verified strict stop capability")
++			}
+ 			return nil, nil, store.ErrVersionConflict
+ 		}
+ 		return nil, nil, err
+@@ -465,7 +529,7 @@ func schedulerRecordable(err error) bool {
+ // re-reads the actor: if the fresh copy can still be resumed the refreshed
+ // actor is returned along with the conflict so the caller retries with clean
+ // inputs; any other status aborts the resume.
+-func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resources.ActorRef, actor *ateapipb.Actor, actorTemplate *ateapipb.ActorTemplate) (_ *ateapipb.Actor, _ *ateapipb.Worker, err error) {
++func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resources.ActorRef, actor *ateapipb.Actor, actorTemplate *ateapipb.ActorTemplate, strict *strictWorkerPlacement) (_ *ateapipb.Actor, _ *ateapipb.Worker, err error) {
+ 	start := time.Now()
+ 	outcome := ateattr.SchedulerOutcomeError
+ 	poolNamespace := ""
+@@ -485,6 +549,12 @@ func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resour
+ 		return nil, nil, err
+ 	}
+ 
++	if strict != nil {
++		if strict.actorUID != actor.GetMetadata().GetUid() {
++			return nil, nil, status.Error(codes.FailedPrecondition, "strict placement Actor UID changed")
++		}
++		constraints.ExcludedWorkerPods = strict.excludedPods
++	}
+ 	assignedWorker, err := w.workerHoldingStaleClaim(ctx, actor, constraints)
+ 	if err != nil {
+ 		return nil, nil, err
+@@ -494,6 +564,9 @@ func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resour
+ 		if err != nil {
+ 			if errors.Is(err, scheduling.ErrNoCapacity) {
+ 				outcome = ateattr.SchedulerOutcomeNoFreeWorker
++				if strict != nil {
++					return nil, nil, status.Error(codes.ResourceExhausted, "no available Worker has verified strict stop capability")
++				}
+ 				return nil, nil, status.Errorf(codes.ResourceExhausted, "no free workers available")
+ 			}
+ 			return nil, nil, err
+@@ -503,6 +576,10 @@ func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resour
+ 		slog.InfoContext(ctx, "Picked worker", slog.Any("worker", pickedWorker.String()))
+ 	}
+ 
++	if strict != nil && strict.check(ctx, assignedWorker) != nil {
++		strict.excludedPods[assignedWorker.GetWorkerPodUid()] = struct{}{}
++		return nil, nil, errWorkerFilledUp
++	}
+ 	assignment := &ateapipb.ActorAssignment{
+ 		Actor: &ateapipb.ObjectRef{
+ 			Atespace: actor.GetMetadata().GetAtespace(),
+@@ -519,6 +596,11 @@ func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resour
+ 	// answer holds until the bind commits, so nothing here needs a fresh read
+ 	// and two claims for the last place cannot both be admitted.
+ 	admit := func(fresh *ateapipb.Worker) error {
++		if strict != nil && (fresh.GetMetadata().GetUid() != assignedWorker.GetMetadata().GetUid() ||
++			fresh.GetWorkerPodUid() != assignedWorker.GetWorkerPodUid()) {
++			strict.excludedPods[assignedWorker.GetWorkerPodUid()] = struct{}{}
++			return store.ErrVersionConflict
++		}
+ 		if !w.scheduler.Applies(fresh, constraints) || !w.scheduler.HasRoom(fresh, constraints) {
+ 			return errWorkerFilledUp
+ 		}
+diff --git a/cmd/ateapi/internal/controlapi/workflow_resume_test.go b/cmd/ateapi/internal/controlapi/workflow_resume_test.go
+index f778d4e..5db90a3 100644
+--- a/cmd/ateapi/internal/controlapi/workflow_resume_test.go
++++ b/cmd/ateapi/internal/controlapi/workflow_resume_test.go
+@@ -149,7 +149,7 @@ func TestAssignWorkerAttempt_MissingSelectedWorkerIsRetried(t *testing.T) {
+ 	w := &ActorWorkflow{store: st, workerCache: wc, scheduler: scheduling.New(wc)}
+ 	tmpl := &ateapipb.ActorTemplate{SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR}}
+ 
+-	_, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl)
++	_, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, nil)
+ 	if !errors.Is(err, store.ErrVersionConflict) {
+ 		t.Fatalf("assignWorkerAttempt error = %v, want ErrVersionConflict", err)
+ 	}
+@@ -170,7 +170,7 @@ func TestEnsureWorkerAssigned_ConflictExhaustionIsRetryable(t *testing.T) {
+ 	w := &ActorWorkflow{store: st, workerCache: wc, scheduler: scheduling.New(wc)}
+ 	tmpl := &ateapipb.ActorTemplate{SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR}}
+ 
+-	_, _, err := w.ensureWorkerAssigned(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl)
++	_, _, err := w.ensureWorkerAssigned(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, nil)
+ 	if !errors.Is(err, store.ErrVersionConflict) {
+ 		t.Fatalf("ensureWorkerAssigned error = %v, want ErrVersionConflict", err)
+ 	}
+@@ -214,7 +214,7 @@ func TestAssignWorkerAttempt_StampsSubstrateTemplateRef(t *testing.T) {
+ 		Metadata:      &ateapipb.ResourceMetadata{Atespace: "team-a", Name: "sub-tmpl"},
+ 		SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR},
+ 	}
+-	_, assigned, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl)
++	_, assigned, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, nil)
+ 	if err != nil {
+ 		t.Fatalf("assignWorkerAttempt: %v", err)
+ 	}
+@@ -265,7 +265,7 @@ func TestAssignWorkerAttempt_SkipsWorkerAssignedInOtherAtespace(t *testing.T) {
+ 	tmpl := &ateapipb.ActorTemplate{
+ 		SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR},
+ 	}
+-	_, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "shared"}, actor, tmpl)
++	_, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "shared"}, actor, tmpl, nil)
+ 	if status.Code(err) != codes.ResourceExhausted {
+ 		t.Fatalf("assignWorkerAttempt() error = %v, want ResourceExhausted (no free workers)", err)
+ 	}
+@@ -333,7 +333,7 @@ func TestAssignWorkerAttempt_ReleasesIneligibleStaleWorker(t *testing.T) {
+ 	tmpl := &ateapipb.ActorTemplate{
+ 		SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR},
+ 	}
+-	_, worker, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl)
++	_, worker, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, nil)
+ 	if err != nil {
+ 		t.Fatalf("assignWorkerAttempt() error = %v, want nil (release must not fail the resume)", err)
+ 	}
+@@ -405,7 +405,7 @@ func TestAssignWorkerAttempt_RetryAfterConflictPicksFreshWorker(t *testing.T) {
+ 	tmpl := &ateapipb.ActorTemplate{
+ 		SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR},
+ 	}
+-	_, worker, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl)
++	_, worker, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, nil)
+ 	if err != nil {
+ 		t.Fatalf("assignWorkerAttempt() on retry = %v, want nil (must re-pick a free worker)", err)
+ 	}
+@@ -543,7 +543,7 @@ func TestAssignWorkerAttempt_ConflictRefreshesActor(t *testing.T) {
+ 			tmpl := &ateapipb.ActorTemplate{
+ 				SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR},
+ 			}
+-			refreshed, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl)
++			refreshed, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, nil)
+ 
+ 			if tc.wantRetry {
+ 				if !errors.Is(err, store.ErrVersionConflict) {
+@@ -668,7 +668,7 @@ func TestEnsureWorkerAssigned_RejectsNonResumableStates(t *testing.T) {
+ 			continue
+ 		}
+ 		actor := &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: st}, Metadata: &ateapipb.ResourceMetadata{Name: "id1", Uid: "actor-uid-1"}}
+-		_, _, err := w.ensureWorkerAssigned(ctx, resources.ActorRef{Name: "id1"}, actor, &ateapipb.ActorTemplate{})
++		_, _, err := w.ensureWorkerAssigned(ctx, resources.ActorRef{Name: "id1"}, actor, &ateapipb.ActorTemplate{}, nil)
+ 		assertPrerequisiteResult(t, st, err, false)
+ 	}
+ }
+diff --git a/cmd/ateapi/internal/controlapi/workflow_strict_worker_test.go b/cmd/ateapi/internal/controlapi/workflow_strict_worker_test.go
+new file mode 100644
+index 0000000..1993da3
+--- /dev/null
++++ b/cmd/ateapi/internal/controlapi/workflow_strict_worker_test.go
+@@ -0,0 +1,139 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package controlapi
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/agent-substrate/substrate/cmd/ateapi/internal/scheduling"
++	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
++	"github.com/agent-substrate/substrate/internal/ateinterceptors"
++	"github.com/agent-substrate/substrate/internal/resources"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
++)
++
++type orderedStrictWorkers []*ateapipb.Worker
++
++func (workers orderedStrictWorkers) Workers() ([]*ateapipb.Worker, error) {
++	return workers, nil
++}
++
++type replacementStrictWorkerStore struct{ store.Interface }
++
++func (s replacementStrictWorkerStore) BindActorToWorker(ctx context.Context, name string, assignment *ateapipb.ActorAssignment, admit func(*ateapipb.Worker) error) error {
++	return s.Interface.BindActorToWorker(ctx, name, assignment, func(fresh *ateapipb.Worker) error {
++		replaced := proto.Clone(fresh).(*ateapipb.Worker)
++		replaced.WorkerPodUid = testWorkerUID("replacement")
++		return admit(replaced)
++	})
++}
++
++func TestStrictWorkerPlacement(t *testing.T) {
++	for _, tc := range []struct {
++		name        string
++		mixed       bool
++		replacement bool
++		ordinary    bool
++		success     bool
++	}{
++		{name: "legacy Worker leaves no assignment"},
++		{name: "mixed workers choose the capable Pod", mixed: true, success: true},
++		{name: "replacement Pod rejected by the locked bind", replacement: true},
++		{name: "ordinary resume still assigns the legacy worker", ordinary: true, success: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctx := t.Context()
++			db := newTestPersistence(t)
++			actor, cache := seedAssignFixture(t, ctx, db)
++			workers, err := cache.Workers()
++			if err != nil || len(workers) != 1 {
++				t.Fatalf("legacy Worker fixture: got %d, err %v", len(workers), err)
++			}
++			old := workers[0]
++			if tc.mixed {
++				candidate := proto.Clone(old).(*ateapipb.Worker)
++				candidate.Metadata = &ateapipb.ResourceMetadata{Name: testWorkerUID("strict-compatible")}
++				candidate.WorkerPod = "strict-compatible"
++				candidate.WorkerPodUid = testWorkerUID("strict-compatible")
++				current, err := db.CreateWorker(ctx, candidate)
++				if err != nil {
++					t.Fatal(err)
++				}
++				workers = append(workers, current)
++			}
++			var st store.Interface = db
++			if tc.replacement {
++				st = replacementStrictWorkerStore{db}
++			}
++			wf := &ActorWorkflow{store: st, workerCache: cache, scheduler: scheduling.New(orderedStrictWorkers(workers), scheduling.WithIntn(func(int) int { return 0 }))}
++			template := &ateapipb.ActorTemplate{SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR}}
++			var strict *strictWorkerPlacement
++			if !tc.ordinary {
++				strict = &strictWorkerPlacement{
++					actorUID: actor.GetMetadata().GetUid(), excludedPods: make(map[string]struct{}),
++					check: func(_ context.Context, worker *ateapipb.Worker) error {
++						if tc.replacement || worker.GetWorkerPodUid() != old.GetWorkerPodUid() {
++							return nil
++						}
++						return status.Error(codes.Unimplemented, "legacy Worker")
++					},
++				}
++			}
++			ref := resources.ActorRef{Atespace: "team-a", Name: "id1"}
++			assignedActor, worker, err := wf.ensureWorkerAssigned(ctx, ref, actor, template, strict)
++			if tc.success {
++				want := workers[len(workers)-1].GetWorkerPodUid()
++				if err != nil || worker.GetWorkerPodUid() != want || assignedActor.GetStatus().GetWorkerAssignment().GetWorkerPodUid() != want {
++					t.Fatalf("worker was not bound to the intended Pod: %v", err)
++				}
++			} else {
++				if status.Code(err) != codes.ResourceExhausted {
++					t.Fatalf("strict resume should report no capable Worker, got %v", err)
++				}
++				current, err := db.GetActor(ctx, ref)
++				if err != nil || current.GetStatus().GetWorkerAssignment() != nil ||
++					current.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
++					t.Fatalf("candidate rejection changed Actor placement, err %v", err)
++				}
++				if _, err := db.FindWorkerHostingActor(ctx, actor.GetMetadata().GetUid()); !errors.Is(err, store.ErrNotFound) {
++					t.Fatalf("candidate rejection left a Worker assignment: %v", err)
++				}
++			}
++			if tc.mixed {
++				if _, err := db.GetWorkerAssignment(ctx, old.GetMetadata().GetName(), actor.GetMetadata().GetUid()); !errors.Is(err, store.ErrNotFound) {
++					t.Fatalf("legacy Worker consumed a slot: %v", err)
++				}
++			}
++		})
++	}
++}
++
++func TestOldResumeControllerRejectsStrictPlacementBeforeHandler(t *testing.T) {
++	req := &ateapipb.ResumeActorRequest{
++		Actor: &ateapipb.ObjectRef{Atespace: "team-a", Name: "id1"}, ExpectedStrictStopActorUid: testWorkerUID("actor"),
++	}
++	wire, err := proto.Marshal(req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	// PauseActorRequest has the original ResumeActorRequest wire shape and
++	// preserves the field an older ResumeActor decoder does not recognize.
++	legacyRequest := &ateapipb.PauseActorRequest{}
++	if err := proto.Unmarshal(wire, legacyRequest); err != nil {
++		t.Fatal(err)
++	}
++	_, err = ateinterceptors.RejectUnknownFieldsUnaryInterceptor(t.Context(), legacyRequest,
++		&grpc.UnaryServerInfo{FullMethod: ateapipb.Control_ResumeActor_FullMethodName}, func(context.Context, any) (any, error) {
++			t.Fatal("an older control plane accepted the placement request")
++			return nil, nil
++		})
++	if status.Code(err) != codes.InvalidArgument {
++		t.Fatalf("expected rejection before dispatch, got %v", err)
++	}
++}
+diff --git a/cmd/ateapi/internal/scheduling/scheduling.go b/cmd/ateapi/internal/scheduling/scheduling.go
+index 2408db6..74dd21e 100644
+--- a/cmd/ateapi/internal/scheduling/scheduling.go
++++ b/cmd/ateapi/internal/scheduling/scheduling.go
+@@ -45,6 +45,9 @@ type Constraints struct {
+ 	// to specific node VMs.
+ 	RequiredNodes []string
+ 
++	// ExcludedWorkerPods have already failed this strict placement check.
++	ExcludedWorkerPods map[string]struct{}
++
+ 	// Limits are the actor's declared resource limits, named as a Worker names
+ 	// the capacity it reports, so the two subtract.
+ 	Limits *ateapipb.Resources
+@@ -131,6 +134,9 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (*ate
+ }
+ 
+ func (s *scheduler) Applies(worker *ateapipb.Worker, constraints Constraints) bool {
++	if _, excluded := constraints.ExcludedWorkerPods[worker.GetWorkerPodUid()]; excluded {
++		return false
++	}
+ 	if worker.GetSandboxClass() != constraints.SandboxClass {
+ 		return false
+ 	}
+diff --git a/pkg/proto/ateapipb/ateapi.pb.go b/pkg/proto/ateapipb/ateapi.pb.go
+index a7ca1cf..b4c04c3 100644
+--- a/pkg/proto/ateapipb/ateapi.pb.go
++++ b/pkg/proto/ateapipb/ateapi.pb.go
+@@ -4596,9 +4596,12 @@ type ResumeActorRequest struct {
+ 	state protoimpl.MessageState `protogen:"open.v1"`
+ 	// +k8s:required
+ 	// +k8s:subfield(atespace)=+k8s:required
+-	Actor         *ObjectRef `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
+-	unknownFields protoimpl.UnknownFields
+-	sizeCache     protoimpl.SizeCache
++	Actor *ObjectRef `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
++	// When present, resume only this Actor incarnation on a Worker that
++	// positively supports the strict-stop contract.
++	ExpectedStrictStopActorUid string `protobuf:"bytes,2,opt,name=expected_strict_stop_actor_uid,json=expectedStrictStopActorUid,proto3" json:"expected_strict_stop_actor_uid,omitempty"`
++	unknownFields              protoimpl.UnknownFields
++	sizeCache                  protoimpl.SizeCache
+ }
+ 
+ func (x *ResumeActorRequest) Reset() {
+@@ -4638,6 +4641,13 @@ func (x *ResumeActorRequest) GetActor() *ObjectRef {
+ 	return nil
+ }
+ 
++func (x *ResumeActorRequest) GetExpectedStrictStopActorUid() string {
++	if x != nil {
++		return x.ExpectedStrictStopActorUid
++	}
++	return ""
++}
++
+ type ResumeActorResponse struct {
+ 	state protoimpl.MessageState `protogen:"open.v1"`
+ 	Actor *Actor                 `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
+@@ -5214,19 +5224,21 @@ type MintActorJWTResponse struct {
+ 	//
+ 	// Claims:
+ 	//
+-	// * iss: Issuer - a valid URL where a relying party can fetch the OIDC
+-	//   discovery documents.
+-	// * sub: Subject - a string expressing the identity carried in the
++	//   - iss: Issuer - a valid URL where a relying party can fetch the OIDC
++	//     discovery documents.
++	//   - sub: Subject - a string expressing the identity carried in the
++	//
+ 	// credential. Format
+-	//   `atespaces:${atespace}:actors:${actorname}`.
+-	// * aud: Audience - a string identifying the service this token will be used
+-	//   to authenticate to.
+-	// * nbf: Not Before - a numeric unix timestamp
+-	// * exp: Expiration - a numeric unix timestamp
+-	// * iat: Issued At - a numeric unix timestamp
+-	// * `ate.dev`: Ate/Substrate Extension - JSON object
+-	//   * atespace: (string) The atespace the actor belongs to
+-	//   * actorName: (string) The actor's name, unique within its atespace
++	//
++	//	`atespaces:${atespace}:actors:${actorname}`.
++	//   - aud: Audience - a string identifying the service this token will be used
++	//     to authenticate to.
++	//   - nbf: Not Before - a numeric unix timestamp
++	//   - exp: Expiration - a numeric unix timestamp
++	//   - iat: Issued At - a numeric unix timestamp
++	//   - `ate.dev`: Ate/Substrate Extension - JSON object
++	//   - atespace: (string) The atespace the actor belongs to
++	//   - actorName: (string) The actor's name, unique within its atespace
+ 	ActorJwt      string `protobuf:"bytes,1,opt,name=actor_jwt,json=actorJwt,proto3" json:"actor_jwt,omitempty"`
+ 	unknownFields protoimpl.UnknownFields
+ 	sizeCache     protoimpl.SizeCache
+@@ -7385,9 +7397,10 @@ const file_ateapi_proto_rawDesc = "" +
+ 	"\x11PauseActorRequest\x12'\n" +
+ 	"\x05actor\x18\x01 \x01(\v2\x11.ateapi.ObjectRefR\x05actor\"9\n" +
+ 	"\x12PauseActorResponse\x12#\n" +
+-	"\x05actor\x18\x01 \x01(\v2\r.ateapi.ActorR\x05actor\"=\n" +
++	"\x05actor\x18\x01 \x01(\v2\r.ateapi.ActorR\x05actor\"\x81\x01\n" +
+ 	"\x12ResumeActorRequest\x12'\n" +
+-	"\x05actor\x18\x01 \x01(\v2\x11.ateapi.ObjectRefR\x05actor\"T\n" +
++	"\x05actor\x18\x01 \x01(\v2\x11.ateapi.ObjectRefR\x05actor\x12B\n" +
++	"\x1eexpected_strict_stop_actor_uid\x18\x02 \x01(\tR\x1aexpectedStrictStopActorUid\"T\n" +
+ 	"\x13ResumeActorResponse\x12#\n" +
+ 	"\x05actor\x18\x01 \x01(\v2\r.ateapi.ActorR\x05actor\x12\x18\n" +
+ 	"\aresumed\x18\x02 \x01(\bR\aresumed\"=\n" +
+diff --git a/pkg/proto/ateapipb/ateapi.proto b/pkg/proto/ateapipb/ateapi.proto
+index 34270a7..0844810 100644
+--- a/pkg/proto/ateapipb/ateapi.proto
++++ b/pkg/proto/ateapipb/ateapi.proto
+@@ -1423,6 +1423,10 @@ message ResumeActorRequest {
+   // +k8s:required
+   // +k8s:subfield(atespace)=+k8s:required
+   ObjectRef actor = 1;
++
++  // When present, resume only this Actor incarnation on a Worker that
++  // positively supports the strict-stop contract.
++  string expected_strict_stop_actor_uid = 2;
+ }
+ 
+ message ResumeActorResponse {

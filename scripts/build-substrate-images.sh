@@ -50,6 +50,7 @@ if [[ "$build_mode" == strict-backend-stop || "$build_mode" == verify-read-only-
     patch_files+=(
       "$patch_dir/0008-volume-mount-read-only.patch"
       "$patch_dir/0009-pin-actor-template-uid.patch"
+      "$patch_dir/0014-require-strict-stop-worker-placement.patch"
     )
   fi
   for patch_file in "${patch_files[@]}"; do
@@ -62,7 +63,7 @@ if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-o
   printf 'SUBSTRATE_REVISION=%s\nSOURCE_ARCHIVE_SHA256=%s\nSUBSTRATE_BUILD_MODE=%s\n' \
     "$substrate_revision" "$source_checksum" "$build_mode" > "$output_dir/build.env"
   sha256sum "${patch_files[@]}" > "$output_dir/patch.sha256"
-  test_pattern='^(TestReadOnlyDurableMountValidationAndProjection|TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate|TestBuild_VolumeMounts|TestResolveActorTemplateForLaunch|TestBusyActorTemplateDeleteStopsNextGoldenBoot|TestGoldenResumeStopsOnTemplateDeletion|TestStrictTemplate.*|TestStrictStopCapabilityExactPod|TestDetachedPullBoundedByPullTimeout|TestDeploymentPullOutlivesOrdinaryPullTimeout|TestDeploymentPullOwnersRemainIndependent|TestDeploymentPrewarmRejectsStaleRequest|TestSharedLayerTransportDeadlinePropagates|TestPrivateRegistryPullWithDockerConfig|TestDockerRegistryCredentialOverridesGCPFallback)$'
+  test_pattern='^(TestReadOnlyDurableMountValidationAndProjection|TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate|TestBuild_VolumeMounts|TestResolveActorTemplateForLaunch|TestBusyActorTemplateDeleteStopsNextGoldenBoot|TestGoldenResumeStopsOnTemplateDeletion|TestStrictTemplate.*|TestStrictStopCapabilityExactPod|TestStrictWorkerPlacement|TestOldResumeControllerRejectsStrictPlacementBeforeHandler|TestDetachedPullBoundedByPullTimeout|TestDeploymentPullOutlivesOrdinaryPullTimeout|TestDeploymentPullOwnersRemainIndependent|TestDeploymentPrewarmRejectsStaleRequest|TestSharedLayerTransportDeadlinePropagates|TestPrivateRegistryPullWithDockerConfig|TestDockerRegistryCredentialOverridesGCPFallback)$'
   if ! CGO_ENABLED=0 go test -json -count=1 -run "$test_pattern" \
     ./cmd/ateapi/internal/controlapi ./cmd/atelet ./internal/ocispec ./internal/imagecache ./internal/backendstop > "$output_dir/tests.jsonl"; then
     tail -n 100 "$output_dir/tests.jsonl"
@@ -79,6 +80,8 @@ if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-o
       if (/"Test":"TestStrictTemplateDeletesExactIncarnation"/) strict=1
       if (/"Test":"TestStrictTemplateDisappearsBeforeDeletionMarker"/) disappeared=1
       if (/"Test":"TestStrictStopCapabilityExactPod"/) capability=1
+      if (/"Test":"TestStrictWorkerPlacement"/) placement=1
+      if (/"Test":"TestOldResumeControllerRejectsStrictPlacementBeforeHandler"/) old_controller=1
       if (/"Test":"TestDetachedPullBoundedByPullTimeout"/) ordinary_pull=1
       if (/"Test":"TestDeploymentPullOutlivesOrdinaryPullTimeout"/) deployment_pull=1
       if (/"Test":"TestDeploymentPullOwnersRemainIndependent"/) separate_pulls=1
@@ -87,7 +90,7 @@ if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-o
       if (/"Test":"TestPrivateRegistryPullWithDockerConfig"/) private_registry=1
       if (/"Test":"TestDockerRegistryCredentialOverridesGCPFallback"/) auth_priority=1
     }
-    END { exit !(projected && shaped && legacy && pinned && deletion && cancelled && strict && disappeared && capability && ordinary_pull && deployment_pull && separate_pulls && stale_request && transport_deadline && private_registry && auth_priority) }
+    END { exit !(projected && shaped && legacy && pinned && deletion && cancelled && strict && disappeared && capability && placement && old_controller && ordinary_pull && deployment_pull && separate_pulls && stale_request && transport_deadline && private_registry && auth_priority) }
   ' "$output_dir/tests.jsonl"
   mkdir -p "$output_dir/verified-components"
   for component in ateapi atecontroller atelet ateom-gvisor; do
