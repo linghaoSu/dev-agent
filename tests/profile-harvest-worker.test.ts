@@ -121,11 +121,13 @@ async function setup(options: {
   } as unknown as DockerAgentRunner;
   const workerConfig = config(root);
   const tokens = createProxyTaskTokenService(store);
+  const oauthDelivery = createCodexNativeOAuthCredentialDelivery({ config: workerConfig, tokens });
   const worker = await createEnforceWorker(store, workerConfig, runner, undefined, {
     harvestGitLab: gitlab, enqueueTask: async () => undefined, ...(options.ax ? { ax: options.ax } : {}),
-    ...(options.oauthGateway ? { credentialDeliveries: createCredentialDeliveryRegistry([
-      createCodexNativeOAuthCredentialDelivery({ config: workerConfig, tokens }),
-    ]) } : {}),
+    ...(options.oauthGateway ? {
+      credentialDelivery: oauthDelivery,
+      credentialDeliveries: createCredentialDeliveryRegistry([oauthDelivery]),
+    } : {}),
   });
   const queued = await enqueueProfileHarvest(
     { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined }), config: { defaultAgent: "codex" } },
@@ -139,10 +141,7 @@ async function setup(options: {
 
 describe("PROFILE_HARVEST through the worker", () => {
   it.each(["docker", "ax"] as const)("routes %s harvest through the existing OAuth binding", async (backend) => {
-    const startTask = vi.fn<WorkerAxRuntime["startTask"]>(async (input) => {
-      input.onOutput?.("stdout", agentMessage('{"candidates":[],"replies":[]}'));
-      return 0;
-    });
+    const startTask = vi.fn<WorkerAxRuntime["startTask"]>();
     const workspacePath = "/workspace/.ci-agent-runtime/repositories/platform-input-fixture";
     const ax = backend === "ax" ? {
       startTask,
@@ -154,10 +153,17 @@ describe("PROFILE_HARVEST through the worker", () => {
     } as unknown as WorkerAxRuntime : undefined;
     const { store, worker, runner, tokens, taskId } = await setup({ ax, oauthGateway: true });
     const issue = vi.spyOn(tokens, "issue");
+    startTask.mockImplementation(async input => {
+      // AX records output through its execution checkpoint. The completion
+      // handler reads the saved transcript rather than the optional observer.
+      await store.addLog(input.task.id, "stdout", agentMessage('{"candidates":[],"replies":[]}'));
+      return 0;
+    });
 
     await worker.processTask(taskId);
 
-    expect((await store.getTask(taskId))?.status).toBe("COMPLETED");
+    const completed = await store.getTask(taskId);
+    expect(completed?.status, completed?.errorMessage).toBe("COMPLETED");
     expect(issue).toHaveBeenCalledOnce();
     expect(issue).toHaveBeenCalledWith(expect.objectContaining({ taskId }));
     const launch = ax ? startTask.mock.calls[0]?.[0].options : vi.mocked(runner.executePrompt).mock.calls[0]?.[0];
