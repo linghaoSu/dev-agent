@@ -36,6 +36,7 @@ service AX {
   // Uses the original Actor recorded at the exact ordinary Task incarnation.
   rpc StopOrdinaryTaskBackend(StopOrdinaryTaskBackendRequest) returns (DeleteTaskResponse);
   rpc RetireStoppedTask(DeleteTaskRequest) returns (DeleteTaskResponse);
+  rpc RetirePristineBorrowedTask(RetirePristineBorrowedTaskRequest) returns (RetirePristineBorrowedTaskRequest);
   rpc SuspendTask(SuspendTaskRequest) returns (Task);
   rpc ResumeTask(ResumeTaskRequest) returns (Task);
   rpc ResumeBorrowedSessionTask(ResumeBorrowedSessionTaskRequest) returns (Task);
@@ -362,3 +363,14 @@ message DeleteModelRequest {
 }
 
 message DeleteModelResponse {}
+
+message RetirePristineBorrowedTaskRequest {
+  string atespace = 1;
+  string name = 2;
+  string task_id = 3;
+  google.protobuf.Timestamp task_created_at = 4;
+  string actor_uid = 5;
+  string template_name = 6;
+  string template_uid = 7;
+  bool remove_task = 8;
+}

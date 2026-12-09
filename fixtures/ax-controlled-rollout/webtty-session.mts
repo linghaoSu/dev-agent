@@ -957,6 +957,57 @@ export async function verifyHostedWebtty(input: {
       }, 90_000);
     }
 
+    const pristine = await open();
+    const pristineName = axSessionSandboxName(pristine.id, pristine.gitlabUserId);
+    const resumeBorrowed = backend.worker.client.resumeBorrowedSessionTask.bind(backend.worker.client);
+    const retirePristine = backend.worker.client.retirePristineBorrowedTask.bind(backend.worker.client);
+    const releaseStartup = Promise.withResolvers<void>();
+    let originalResume = 0;
+    const exactRetirement: boolean[] = [];
+    backend.worker.client.resumeBorrowedSessionTask = async (...args: Parameters<typeof resumeBorrowed>) => {
+      if (args[0].metadata.name !== pristineName) return resumeBorrowed(...args);
+      assert.equal(++originalResume, 1, "Cleanup must not resume an Actor that never ran");
+      await releaseStartup.promise;
+      throw new Error("Synthetic owner cancellation before first Worker assignment");
+    };
+    backend.worker.client.retirePristineBorrowedTask = async (...args: Parameters<typeof retirePristine>) => {
+      const accepted = await retirePristine(...args);
+      if (args[0].name === pristineName && accepted) exactRetirement.push(args[4]);
+      return accepted;
+    };
+    try {
+      attach(owner);
+      await until("ordinary Workspace bound before the first assignment", () => originalResume === 1 || undefined, 75_000);
+      const runtimeRow = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: pristine.id } });
+      const checkpoint = readAxSessionCheckpoint(runtimeRow.checkpointJson);
+      assert.equal(checkpoint.phase, "prepared");
+      assert.equal(checkpoint.processId, undefined);
+      assert(checkpoint.borrowedWorkspace?.actorUid && checkpoint.sandboxTaskGeneration);
+      const closing = post("close", { sessionId: pristine.id });
+      try {
+        await until("owner closed the unassigned Session", async () => {
+          const item = await store.getSession(taskId);
+          return item?.id === pristine.id && item.status === "CLOSED" || undefined;
+        });
+      } finally {
+        releaseStartup.resolve();
+      }
+      const closeResponse = await closing;
+      assert([200, 409].includes(closeResponse.status));
+      await waitForReleasedClaim(pristine.id);
+      await runtime.reconcile();
+      assert.deepEqual(exactRetirement, [false, true], "Expected both real exact retirement receipts");
+      assert.equal(await db.axSessionRuntime.count({ where: { sessionId: pristine.id } }), 0);
+      assert.equal(await db.axCredentialReservation.count({ where: { taskId, attemptId: checkpoint.execution.executionId } }), 0);
+      assert.equal(await backend.worker.client.getTask(checkpoint.execution.task), undefined);
+      assert(await backend.worker.client.getTask(original), "Pristine retirement removed the ordinary review source");
+    } finally {
+      releaseStartup.resolve();
+      backend.worker.client.resumeBorrowedSessionTask = resumeBorrowed;
+      backend.worker.client.retirePristineBorrowedTask = retirePristine;
+    }
+    console.log("WebTTY fixture: owner closed an unassigned paired Workspace with an exact pristine receipt and no resume");
+
     const interrupted = await open();
     const interruptedOwner = interrupted.gitlabUserId;
     assert.equal(interruptedOwner, 1);

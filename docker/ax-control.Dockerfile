@@ -22,6 +22,7 @@ COPY scripts/ax-patches/0012-retire-stopped-borrowed-template-task.patch /build/
 COPY scripts/ax-patches/0013-record-original-task-actor.patch /build/original-task-actor.patch
 COPY scripts/ax-patches/0014-stop-original-ordinary-task-backend.patch /build/ordinary-backend-stop.patch
 COPY scripts/ax-patches/0015-resume-borrowed-session-on-strict-worker.patch /build/borrowed-session-strict-worker.patch
+COPY scripts/ax-patches/0016-retire-pristine-borrowed-session-task.patch /build/borrowed-session-pristine-retirement.patch
 COPY scripts/substrate-patches/0001-terminate-never-started-actor.patch /build/substrate-cleanup.patch
 COPY scripts/substrate-patches/0004-strict-backend-stop.patch /build/substrate-strict.patch
 COPY scripts/substrate-patches/0007-data-tag-borrow-fence.patch /build/substrate-borrow-fence.patch
@@ -81,6 +82,7 @@ RUN go mod init ci-agent.local/ax-control \
     && git -C /build/ax-source apply --check /build/ordinary-backend-stop.patch \
     && git -C /build/ax-source apply /build/ordinary-backend-stop.patch \
     && git -C /build/ax-source apply /build/borrowed-session-strict-worker.patch \
+    && git -C /build/ax-source apply /build/borrowed-session-pristine-retirement.patch \
     && go mod edit -replace=github.com/google/ax=./ax-source \
     && go mod edit -replace=github.com/agent-substrate/substrate=./substrate-source \
     && go mod download github.com/google/uuid \
