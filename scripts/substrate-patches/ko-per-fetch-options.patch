@@ -1,0 +1,9 @@
+diff --git a/pkg/commands/config.go b/pkg/commands/config.go
+--- a/pkg/commands/config.go
++++ b/pkg/commands/config.go
+@@ -78 +78 @@
+-		ropt = append(ropt, remote.WithContext(ctx))
++		requestOptions := append(append([]remote.Option(nil), ropt...), remote.WithContext(ctx))
+@@ -80 +80 @@
+-		desc, err := remote.Get(ref, ropt...)
++		desc, err := remote.Get(ref, requestOptions...)
