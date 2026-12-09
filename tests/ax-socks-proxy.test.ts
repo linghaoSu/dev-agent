@@ -15,7 +15,7 @@ describe("AX execution-local SOCKS adapter", () => {
     closers.length = 0;
   });
 
-  async function fixture(refuseAuth = false) {
+  async function fixture(refuseAuth = false, replyToRequest?: (request: string) => string) {
     const received: { user?: string; destination?: string } = {};
     const server = net.createServer((socket) => {
       sockets.add(socket); socket.on("error", () => {});
@@ -42,7 +42,14 @@ describe("AX execution-local SOCKS adapter", () => {
           socket.write(Buffer.from([5, 0]));
           setImmediate(() => socket.write(Buffer.from([0, 1, 127, 0, 0, 1, 0, 1])));
         }
-        if (state === "tunnel" && buffer.length) { socket.write(buffer); buffer = Buffer.alloc(0); }
+        if (state === "tunnel" && buffer.length) {
+          if (replyToRequest) {
+            if (buffer.includes("\r\n\r\n")) socket.end(replyToRequest(buffer.toString()));
+          } else {
+            socket.write(buffer);
+            buffer = Buffer.alloc(0);
+          }
+        }
       });
     });
     server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -96,6 +103,31 @@ describe("AX execution-local SOCKS adapter", () => {
     connection.socket.write("synthetic browser tunnel bytes");
     expect((await echoed)[0].toString()).toBe("synthetic browser tunnel bytes");
     expect(upstream.received.destination).toBe("preview.invalid");
+  });
+
+  it("forwards only allowed absolute HTTP requests through the browser broker", async () => {
+    let wireRequest: string | undefined;
+    const upstream = await fixture(false, request => {
+      wireRequest = request;
+      return "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    });
+    const relay = await startSocksProxy(upstream.url, new Set(["http://preview.invalid"]));
+    closers.push(relay.close);
+    const get = (path: string) => new Promise<{ status?: number; body: string }>((resolve, reject) => {
+      http.get(relay.url, { path, headers: { host: "spoofed.invalid", "proxy-authorization": "synthetic" } }, reply => {
+        reply.setEncoding("utf8");
+        let body = "";
+        reply.on("data", chunk => body += chunk);
+        reply.on("end", () => resolve({ status: reply.statusCode, body }));
+        reply.on("error", reject);
+      }).on("error", reject);
+    });
+    expect((await get("http://other.invalid/page")).status).toBe(403);
+    expect(upstream.received).toEqual({});
+    expect(await get("http://preview.invalid/page?q=1")).toEqual({ status: 200, body: "ok" });
+    expect(wireRequest).toContain("GET /page?q=1 HTTP/1.1\r\n");
+    expect(wireRequest).toMatch(/\r\nhost: preview\.invalid\r\n/i);
+    expect(wireRequest).not.toMatch(/proxy-authorization|spoofed\.invalid/i);
   });
 
   it("returns generic errors for malformed credential URLs", () => {

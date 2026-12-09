@@ -1050,7 +1050,7 @@ async function logBrowserOutcome(task: Task, previewSeen: boolean): Promise<void
   console.error("playwright-preview outcome " + JSON.stringify({
     backend: ax ? "ax" : "docker", status: task.status, workerPhase: task.workerPhase,
     previewSeen, failedPhase, runnerExit, browserStep, browserRequests, refusedBrowserRequests,
-    lastBrowserRefusal,
+    lastBrowserRefusal, ...(browserSocks ? { browserSocksAccepted: browserSocks.accepted() } : {}),
     ...(copilotRelay ? { provider: providerResolvedFromTask(task)?.actual, modelRequests, acceptedModelRequests } : {}),
     ...(oauthWire ? { nativeOAuth: oauthWire.counts } : {}),
     pageOperationConfirmed: hasLog("Task browser fixture confirmed the page operation before preview"),
@@ -1493,7 +1493,9 @@ async function verifyIssuePlan() {
     }
     step = "first-approval";
     const failed = await command("/plan approve", 103, "FAILED");
-    assert((await store.getLogs(failed.id)).some(log => log.message.includes("issue retry fixture stopped before writeback")));
+    const expectedFailure = (await store.getLogs(failed.id)).some(log => log.message.includes("issue retry fixture stopped before writeback"));
+    if (playwright && !expectedFailure) await logBrowserOutcome(failed, true);
+    assert(expectedFailure);
     assert.deepEqual(git.drafts, []);
     if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(failed, ".failed-issue-implementation");
     if (ax) {
