@@ -130,6 +130,7 @@ describe.skipIf(!codex)("Codex gateway history compatibility", () => {
     const upstream = vi.fn<typeof fetch>(async (_url, _init) =>
       new Response(responseStream(marker), { headers: { "content-type": "text/event-stream" } }));
     try {
+      await mkdir(codexHome);
       await registerCodexApiKeyGateway(app, {
         store: { getCredential: async () => ({
           id: credentialId, agent: "codex", method: "chatgpt_oauth", label: "fixture",
