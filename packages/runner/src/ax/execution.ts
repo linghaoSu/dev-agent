@@ -115,7 +115,7 @@ export function prepareAxCodexEvidenceExecution(
     return value === undefined ? [] : [[key, value]];
   }));
   const token = input.gateway?.token;
-  const routeEnv = token ? { CODEX_API_KEY: token } : {};
+  const routeEnv: Record<string, string> = token ? { CODEX_API_KEY: token } : {};
   const allowed = ["HOME", "CODEX_HOME", ...Object.keys(routeEnv),
     ...proxyKeys.filter(key => input.socksProxyUrl || Object.hasOwn(proxyEnv, key))];
   const cleanEnv = ['exec env -i PATH=/usr/local/bin:/usr/bin:/bin DISABLE_AUTOUPDATER=1', ...allowed.map(key => key + '="$' + key + '"'), '"$@"'].join(" ");
