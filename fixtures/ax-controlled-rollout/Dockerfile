@@ -18,7 +18,7 @@ RUN --mount=type=bind,source=pty-fixture,target=/run/pty-fixture \
         install -m 0644 /run/pty-fixture/ax-codex-session-server.mjs /run/pty-fixture/codex-controlled-image-pins.mjs /opt/ci-agent/; \
       fi && \
       install -m 0644 /run/pty-fixture/ax-codex-session-relay.mjs /run/pty-fixture/ax-execute.mjs /run/pty-fixture/ax-workspace.mjs /opt/ci-agent/ && \
-      mv /usr/local/bin/codegraph /usr/local/bin/codegraph-fixture-original && \
-      install -m 0755 /run/pty-fixture/slow-codegraph.sh /usr/local/bin/codegraph && \
+      mv /pnpm/codegraph /pnpm/codegraph-fixture-original && \
+      install -m 0755 /run/pty-fixture/slow-codegraph.sh /pnpm/codegraph && \
       node /opt/ci-agent/codex-controlled-image-pins.mjs --backend ax; \
     fi
