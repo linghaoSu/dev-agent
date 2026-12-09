@@ -35,6 +35,7 @@ import {
   type CredentialScopeGateRunner,
 } from "./credential-gate.ts";
 import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "./credential-injection.ts";
+import { credentialServerDir } from "./credential-dirs.ts";
 import { deliveredMethodOf, type CredentialDelivery, type CredentialDeliveryRegistry } from "./credential-delivery.ts";
 import type { IssuedProxyTaskToken } from "./proxy-task-token.ts";
 import {
@@ -2533,13 +2534,27 @@ export class SessionManager {
     const sourceTask = await this.codexHistorySourceTask(task);
     if (!sourceTask) return;
     const source = providerResolvedFromTask(sourceTask);
-    if (source?.gateway !== gateway || source.credentialId !== injection.credentialId) return;
+    if (!source || source.credentialId !== injection.credentialId) return;
+    const legacyOAuthSource = oauthGateway && source.actual === "default" && source.nativeMethod === "oauth" && !source.gateway;
+    if (!legacyOAuthSource && source.gateway !== gateway) return;
     const session = await this.store.getSession(task.id);
     if (!session || session.status !== "OPEN" || (oauthGateway &&
         (session.gitlabUserId === undefined || (sourceTask.approvalActor ?? sourceTask.triggerActor)?.gitlabUserId !== session.gitlabUserId))) return;
-    const history = await this.codexGatewayHistory.prepare(injection.credentialId, { taskId: task.id, sessionId: session.id });
+    const history = await this.codexGatewayHistory.prepare(injection.credentialId, { taskId: task.id, sessionId: session.id },
+      oauthGateway ? session.gitlabUserId : undefined);
     if (!history) return;
-    const promote = () => this.promoteCodexSessionHistory(sourceTask, history.home);
+    const promote = async () => {
+      if (!oauthGateway) return this.promoteCodexSessionHistory(sourceTask, history.home);
+      let sourceHome: string | undefined;
+      if (legacyOAuthSource) {
+        const credential = await this.store.getCredential(injection.credentialId);
+        if (!credential || credential.disabledReason !== undefined || credential.agent !== "codex" || credential.method !== "oauth") return;
+        sourceHome = credentialServerDir(this.config, credential.storageDir ?? credential.id);
+      } else {
+        sourceHome = await this.codexGatewayHistory?.homeForTask(injection.credentialId, sourceTask.id);
+      }
+      await this.promoteCodexSessionHistory(task, sourceHome, { sourceTask, credentialId: injection.credentialId }, history.home);
+    };
     if (gateway !== "codex-native-oauth") await promote();
     const mount = codexGatewayHistoryMount(this.config, history.sessionsHostPath);
     return { mount, env: { CODEX_HOME: path.posix.dirname(mount.destination) }, promote,
@@ -2569,17 +2584,19 @@ export class SessionManager {
     task: Task,
     home: string | undefined,
     scope?: { sourceTask: Task; credentialId: string },
+    destinationHome?: string,
   ): Promise<void> {
     if (task.agent !== "codex" || !home) return;
     try {
       const sourceTask = scope?.sourceTask;
       const previous = sourceTask && providerResolvedFromTask(sourceTask);
-      const unboundSessionId = (sourceTask?.status === "FAILED" || sourceTask?.status === "CANCELLED") && previous?.nativeMethod === "oauth" &&
+      const unboundSessionId = !destinationHome && (sourceTask?.status === "FAILED" || sourceTask?.status === "CANCELLED") && previous?.nativeMethod === "oauth" &&
         previous.credentialId === scope?.credentialId
         ? codexStartedThreadId(await this.store.getLogs(sourceTask.id))
         : undefined;
       const result = await promoteLatestCodexExecSession({
         codexHome: home,
+        destinationHome,
         cwd: workspaceContainerPathForTask(task),
         scope: scope && {
           binding: {

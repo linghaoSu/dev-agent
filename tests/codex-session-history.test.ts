@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -56,6 +56,39 @@ describe("Codex session history promotion", () => {
     });
     expect(secondLine).toBe('{"type":"event"}');
     await expect(readFile(older, "utf8")).resolves.toContain('"source":"exec"');
+  });
+
+  it("copies only the matching native rollout into an isolated terminal home without modifying its source", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ci-agent-codex-migrate-"));
+    const nativeHome = path.join(root, "native");
+    const terminalHome = path.join(root, "terminal");
+    const dateDir = path.join("sessions", "2026", "06", "18");
+    const fileName = "rollout-native.jsonl";
+    const source = path.join(nativeHome, dateDir, fileName);
+    const destination = path.join(terminalHome, dateDir, fileName);
+    const cwd = "/work-123-mr-45";
+    const binding = { taskId: "review", projectId: 123, mergeRequestIid: 45, credentialId: "existing-codex" };
+    try {
+      await mkdir(path.dirname(source), { recursive: true });
+      const history = JSON.stringify(sessionMeta({ cwd, id: "legacy", ciAgent: binding })) + "\n";
+      await writeFile(source, history);
+      await expect(promoteLatestCodexExecSession({
+        codexHome: nativeHome, destinationHome: terminalHome, cwd,
+        scope: { binding: { ...binding, credentialId: "wrong-codex" } },
+      })).resolves.toMatchObject({ status: "skipped" });
+      await expect(promoteLatestCodexExecSession({
+        codexHome: nativeHome, destinationHome: terminalHome, cwd, scope: { binding },
+      })).resolves.toMatchObject({ status: "promoted", filePath: destination, sessionId: "legacy" });
+      await expect(readFile(source, "utf8")).resolves.toBe(history);
+      await expect(readFile(destination, "utf8")).resolves.toContain('"source":"cli"');
+      await writeFile(destination, "existing terminal rollout");
+      await promoteLatestCodexExecSession({
+        codexHome: nativeHome, destinationHome: terminalHome, cwd, scope: { binding },
+      });
+      await expect(readFile(destination, "utf8")).resolves.toBe("existing terminal rollout");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("skips non-matching or already interactive sessions", async () => {
