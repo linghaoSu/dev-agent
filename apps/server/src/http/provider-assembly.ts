@@ -103,11 +103,16 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     getChatGptOAuthAccess: createChatGptOAuthAccess(store, modelUpstream?.fetch ?? fetch),
     ...(authorizeChatGptSession ? { authorizeChatGptSession } : {}),
     async getNativeCodexOAuth(credential, scope) {
-      const task = await store.getTask(scope.taskId);
-      const provider = task && providerResolvedFromTask(task);
-      if (provider?.gateway !== "codex-native-oauth" || provider.credentialId !== credential.id) return;
-      if (scope.sessionId && !await authorizeChatGptSession?.({ taskId: scope.taskId,
-        sessionId: scope.sessionId, gitlabUserId: credential.ownerGitlabUserId })) return;
+      if (scope.sessionId) {
+        const session = await store.getSession(scope.taskId);
+        if (session?.id !== scope.sessionId || session.gitlabUserId === undefined ||
+            !await authorizeChatGptSession?.({ taskId: scope.taskId,
+              sessionId: scope.sessionId, gitlabUserId: session.gitlabUserId })) return;
+      } else {
+        const task = await store.getTask(scope.taskId);
+        const provider = task && providerResolvedFromTask(task);
+        if (provider?.gateway !== "codex-native-oauth" || provider.credentialId !== credential.id) return;
+      }
       return nativeCodexAuthorization(credential);
     },
   });
