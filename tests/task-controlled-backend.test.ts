@@ -415,7 +415,7 @@ describe("AX controlled backend creation authority", () => {
     expect((await f.saved()).runnerControlledBackend.state).toBe("ready");
   });
 
-  it("uses a bounded full-stream deadline only for pinned image executables in both attestation passes", async () => {
+  it("uses the attestation deadline for executables, helpers and manifest rereads", async () => {
     const f = await fixture(), signal = new AbortController().signal;
     const input = { ...f.input, signal };
     await ensureTaskAxControlledBackend(input);
@@ -430,7 +430,7 @@ describe("AX controlled backend creation authority", () => {
     const otherReads = f.guest.readFile.mock.calls.filter(call => !executablePaths.includes(call[1]));
     expect(otherReads.some(call => call[1] === manifestPath)).toBe(true);
     expect(otherReads.some(call => call[1] === "/opt/ci-agent/codex-controlled-bridge.mjs")).toBe(true);
-    expect(otherReads.every(call => call[2] === signal && call[3] === undefined)).toBe(true);
+    expect(otherReads.every(call => call[2] === signal && call[3] === 30_000)).toBe(true);
   });
 
   it("cannot adopt a late receipt after workspace creation when the early attestation failed", async () => {

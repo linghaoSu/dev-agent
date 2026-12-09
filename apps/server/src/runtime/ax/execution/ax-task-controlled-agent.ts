@@ -8,13 +8,16 @@ import type { AppConfig } from "../../../config.ts";
 import type { TaskStore } from "../../../store.ts";
 import type { ControlledTaskStart, ControlledTaskStore } from "../../../ports/controlled-task-execution.ts";
 import { resolveControlledCodexLaunch } from "../../../agents/codex/controlled-launch-options.ts";
+import { codexChatGptOAuthGatewayToml, codexChatGptOAuthModelProvider } from "../../../agents/codex/gateway-options.ts";
 import { assertInjectionUnderEnforce } from "../../../credential-injection.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
+import { createProxyTaskTokenService } from "../../../proxy-task-token.ts";
 import { importAxBrowserScreenshot } from "../browser-artifact.ts";
-import { prepareAxCredentialFiles } from "../credentials/ax-credential-files.ts";
+import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "../credentials/ax-credential-files.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
-import { acquireAxCredentialReservation, axNativeCredentialKey, AxCredentialBusyError,
+import { controlledAxExecutionKey } from "../../native-credential-key.ts";
+import { acquireAxCredentialReservation, AxCredentialBusyError,
   bindAxCredentialExecution, restoreAxNativeAgentResult, releaseAxCredentialReservation,
   releaseAxUnstartedCredentialReservation, writeAxReservedCredential } from "../credentials/ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axAgentStageWriterClaim, findAxWorkspaceWriterRow, isAxReadOnlySnapshotTask, readAxMrAgentResult, releaseAxWorkspaceWriter } from "../workspace/ax-workspace-writer.ts";
@@ -45,22 +48,26 @@ export interface AxControlledAgentInput extends ControlledTaskStart {
 export async function runTaskAxControlledAgent(input: AxControlledAgentInput): Promise<number> {
   const task = await input.store.getTask(input.taskId), injection = input.injection;
   const saved = (task?.runnerExecution as NonNullable<typeof task>["runnerExecution"] & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
-  function initialFailure(message: string): never { const error = new Error(message); if (saved) throw new AxAgentExecutionPendingError(error); throw error; }
-  try { input.options.abortSignal?.throwIfAborted(); } catch (error) { if (saved) throw new AxAgentExecutionPendingError(error); throw error; }
+  const taskResult = readAxMrAgentResult(((task?.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
+  function initialFailure(message: string): never { const error = new Error(message); if (saved || taskResult) throw new AxAgentExecutionPendingError(error); throw error; }
+  try { input.options.abortSignal?.throwIfAborted(); } catch (error) { if (saved || taskResult) throw new AxAgentExecutionPendingError(error); throw error; }
   if (!task || task.status !== "RUNNING" || task.runOwner !== input.runOwner
     || !(Date.parse(task.runClaimUntil ?? "") > (await databaseClock(input.db)).getTime())) {
     initialFailure("AX controlled agent requires a live Task claim");
   }
   const actor = task.approvalActor ?? task.triggerActor, resolved = providerResolvedFromTask(task);
+  const gateway = resolved?.gateway === "codex-native-oauth";
+  const provider = gateway ? "custom" : "default";
   if (saved?.plan.launch.writeScope && !saved.plan.pins.gitProof) initialFailure("AX controlled writer has no frozen build-time Git proof pins");
-  const method = resolved?.nativeMethod === "apiKey" ? "apikey" : resolved?.nativeMethod;
+  const method = gateway ? "oauth" : resolved?.nativeMethod === "apiKey" ? "apikey" : resolved?.nativeMethod;
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.stage) || task.agent !== "codex" || input.options.agent !== "codex"
     || input.options.taskId !== task.id || !task.workspacePath?.startsWith(`${AX_WORKSPACE_ROOT}/repositories/`)
     || input.options.workspaceContainerPath !== task.workspacePath || input.options.projectPath !== task.project.pathWithNamespace
     || !Number.isSafeInteger(actor?.gitlabUserId) || (actor?.gitlabUserId ?? 0) < 1 || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 2_147_483_647) {
     initialFailure("AX controlled agent differs from the prepared task workspace or actor");
   }
-  const launch = resolveControlledCodexLaunch(input.options, input.runtime);
+  const launch = resolveControlledCodexLaunch(input.options, input.runtime,
+    gateway && !saved && !taskResult && resolved?.credentialId ? { proxyBaseUrl: input.config.publicBaseUrl, credentialId: resolved.credentialId } : undefined);
   if (!launch) {
     return initialFailure("AX controlled agent does not support legacy resume or additional native arguments");
   }
@@ -73,7 +80,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
   if (previous && (previous.execution.task.name !== input.taskRef.name || previous.execution.task.atespace !== input.taskRef.atespace)) {
     throw new AxAgentExecutionPendingError(new Error("AX controlled agent cannot move to another sandbox"));
   }
-  const claim = { key: axNativeCredentialKey("codex", injection?.credentialId), taskId: task.id, runOwner: input.runOwner, attemptId: executionId };
+  const claim = { key: controlledAxExecutionKey(task.id, injection?.credentialId, resolved?.gateway), taskId: task.id, runOwner: input.runOwner, attemptId: executionId };
   const writerClaim = axAgentStageWriterClaim(task, claim);
   // A stopped original execution must never reacquire a native/MR reservation
   // after a lost release ACK. Its immutable marker and positive native result
@@ -83,11 +90,10 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     throw new Error(`Controlled runtime failed before native start: ${saved.bootstrapFailure.reason}`);
   }
   const writerRow = writerClaim ? await acquireAxWorkspaceWriter(input.db, writerClaim).catch(error => {
-    if (saved) throw new AxAgentExecutionPendingError(error); throw error;
+    if (saved || taskResult) throw new AxAgentExecutionPendingError(error); throw error;
   }) : undefined;
   if (writerClaim && !writerRow) throw new AxAgentExecutionPendingError(new AxMrWriterBusyError());
   const writer = writerClaim && writerRow ? { ...writerClaim, token: writerRow.token } : undefined;
-  const taskResult = readAxMrAgentResult(((task.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
   if ((writer && (readAxMrAgentResult(writerRow!.executionJson) || taskResult)) || (!writer && taskResult)) {
     const result = await restoreAxNativeAgentResult(input.db, writer ?? claim, writer).catch(error => { throw new AxAgentExecutionPendingError(error); });
     if (result.exitCode !== 0) throw new AxAgentExecutionPendingError(new Error("AX controlled native result did not complete successfully"));
@@ -109,12 +115,12 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     return result.exitCode;
   }
   try {
-    if (resolved?.actual !== "default" || !["oauth", "apiKey"].includes(resolved.nativeMethod ?? "") || !injection
+    if (resolved?.actual !== provider || !["oauth", "apikey"].includes(method ?? "") || !injection
       || resolved.credentialId !== injection.credentialId || injection.agent !== "codex" || injection.method !== method
       || resolved.model !== undefined && resolved.model !== input.runtime.model) {
       throw new Error("AX controlled agent requires the task's selected native credential");
     }
-    assertInjectionUnderEnforce(injection, "default");
+    assertInjectionUnderEnforce(injection, provider);
     if (saved) {
       assertControlledRuntimeTransition(saved, saved);
       if (saved.plan.execution.executionId !== executionId || !sameAxExecution(saved.plan.execution, previous!.execution)) {
@@ -154,8 +160,9 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         || mergeRequest.sourceProject && input.writeScope.sourceProjectId !== mergeRequest.sourceProject.id)) {
         throw new Error("AX controlled writer requires its authenticated original MR launch facts");
       }
-      const credentials = await prepareAxCredentialFiles({ config: input.config, agent: "codex", injection,
-        executionRoot: AX_WORKSPACE_ROOT, executionId, actualProvider: "default" });
+      const credentials = gateway ? await prepareGateway() : await prepareAxCredentialFiles({
+        config: input.config, agent: "codex", injection, executionRoot: AX_WORKSPACE_ROOT, executionId, actualProvider: provider,
+      });
       const privateFiles = credentials.privateFiles.map(file => ({ ...file, path: file.path.startsWith(".codex/") ? `home/${file.path}` : file.path }));
       // The upstream SOCKS URL travels as the execution's own hashed input
       // (prepareControlledRuntime -> socksProxyUrl). The sealed environment
@@ -164,7 +171,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         : { CI_AGENT_AX_SOCKS_PROXY_FILE: `${axExecutionDirectory(AX_WORKSPACE_ROOT, executionId)}/private/network/socks-proxy-url` };
       const preparation: Parameters<typeof prepareControlledRuntime>[0] & { environment: Record<string, string> } = {
         backend: "ax", route: input.taskRef, binding: { taskId: task.id, userId: actor!.gitlabUserId!, credentialId: injection!.credentialId,
-          provider: "default", model: input.runtime.model, modelProvider: input.runtime.modelProvider, cwd: task.workspacePath! },
+          provider, model: input.runtime.model, modelProvider: input.runtime.modelProvider, cwd: task.workspacePath! },
         executionRoot: AX_WORKSPACE_ROOT, executionId, executable: input.runtime.executable, executableHash: input.runtime.executableHash,
         // Preserve the original --yolo task behavior inside its dedicated AX
         // sandbox, including Git/network tools. CLI input cannot change this.
@@ -266,7 +273,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         redactor = composeRedactors(input.redactor, createTaskRedactor({ secrets: await readAxExecutionCredentialTokens(input.guest, plan.execution, "codex", stopped.record) }));
         const swept = await input.store.redactStoredTaskText(task.id, { text: redactor, snapshot: redactor });
         if (swept.logScanTruncated) throw new Error("AX controlled log redaction did not complete");
-        const sync = resolved!.nativeMethod === "oauth"
+        const sync = !gateway && method === "oauth"
           ? await persistAxCredentialRefresh(input.db, reservation, { store: input.store, config: input.config, injection, guest: input.guest,
             taskId: task.id, runOwner: input.runOwner, actualProvider: "default", signal })
           : await writeAxReservedCredential(input.db, reservation, async () => {});
@@ -306,11 +313,11 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
 
   async function finalizeBootstrapFailure(record: ControlledRuntimeRecord): Promise<void> {
     assertControlledRuntimeTransition(record, record); assertControlledBootstrapFailure(record); assertPlan(record.plan);
-    if (resolved?.actual !== "default" || !["oauth", "apiKey"].includes(resolved.nativeMethod ?? "") || !injection
+    if (resolved?.actual !== provider || !["oauth", "apikey"].includes(method ?? "") || !injection
       || resolved.credentialId !== injection.credentialId || injection.agent !== "codex" || injection.method !== method) {
       throw new Error("AX bootstrap failure requires its original native credential");
     }
-    assertInjectionUnderEnforce(injection, "default");
+    assertInjectionUnderEnforce(injection, provider);
     const state = await input.controlStore.get(task!.id);
     if (!state) throw new Error("AX bootstrap failure has no original control intent");
     createTaskControlledBootstrapFailureStopAttestation(task!.id, state, record);
@@ -335,11 +342,11 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         runOwner: input.runOwner, actualProvider: "default", signal: input.options.abortSignal };
       // Even an already-completed sync must re-prove unchanged source/Guest
       // credentials. A marker alone never substitutes for the fingerprint.
-      if ((await readAxCredentialRefresh(refresh)).status !== "unchanged") throw new Error("AX bootstrap failure credentials changed");
+      if (!gateway && (await readAxCredentialRefresh(refresh)).status !== "unchanged") throw new Error("AX bootstrap failure credentials changed");
       await assertBootstrapRunnable();
-      if (resolved.nativeMethod === "oauth") await persistAxCredentialRefresh(input.db, heldNative, refresh);
+      if (!gateway && method === "oauth") await persistAxCredentialRefresh(input.db, heldNative, refresh);
       else await writeAxReservedCredential(input.db, heldNative, async () => {
-        if ((await readAxCredentialRefresh(refresh)).status !== "unchanged") throw new Error("AX bootstrap failure credentials changed");
+        if (!gateway && (await readAxCredentialRefresh(refresh)).status !== "unchanged") throw new Error("AX bootstrap failure credentials changed");
         await assertBootstrapRunnable();
       });
       await assertBootstrapRunnable();
@@ -401,7 +408,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     redactor = composeRedactors(input.redactor, createTaskRedactor({ secrets: await readAxExecutionCredentialTokens(input.guest, plan.execution, "codex", record) }));
     const swept = await input.store.redactStoredTaskText(task!.id, { text: redactor, snapshot: redactor });
     if (swept.logScanTruncated) throw new Error("AX controlled log redaction did not complete");
-    if (resolved!.nativeMethod === "oauth") await persistAxCredentialRefresh(input.db, reservation, { store: input.store, config: input.config, injection, guest: input.guest,
+    if (!gateway && method === "oauth") await persistAxCredentialRefresh(input.db, reservation, { store: input.store, config: input.config, injection, guest: input.guest,
       taskId: task!.id, runOwner: input.runOwner, actualProvider: "default", signal });
     else await writeAxReservedCredential(input.db, reservation, async () => {});
     if (!(await checkHeld(true)).syncComplete) throw new Error("AX controlled credential synchronization is unconfirmed");
@@ -456,7 +463,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
 
   function assertPlan(actual: ControlledRuntimePlan) {
     if (actual.launch.backend !== "ax" || actual.execution.executionId !== executionId || actual.launch.taskId !== task!.id || actual.launch.userId !== actor!.gitlabUserId
-      || actual.launch.credentialId !== injection!.credentialId || actual.launch.provider !== "default" || actual.launch.cwd !== task!.workspacePath
+      || actual.launch.credentialId !== injection!.credentialId || actual.launch.provider !== provider || actual.launch.cwd !== task!.workspacePath
       || actual.launch.model !== input.runtime.model || actual.launch.modelProvider !== input.runtime.modelProvider
       || actual.bridgeLaunch.executable !== input.runtime.executable || actual.launch.executableHash !== input.runtime.executableHash
       || actual.execution.task.name !== input.taskRef.name || actual.execution.task.atespace !== input.taskRef.atespace
@@ -470,17 +477,29 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     if (!current || current.status !== "RUNNING" || current.runOwner !== input.runOwner
       || !(Date.parse(current.runClaimUntil ?? "") > (await databaseClock(input.db)).getTime())
       || current.agent !== "codex" || current.workspacePath !== task!.workspacePath || provider?.actual !== resolved!.actual
-      || provider?.nativeMethod !== resolved!.nativeMethod || provider?.credentialId !== resolved!.credentialId
+      || provider?.nativeMethod !== resolved!.nativeMethod || provider?.gateway !== resolved!.gateway || provider?.credentialId !== resolved!.credentialId
       || (current.approvalActor ?? current.triggerActor)?.gitlabUserId !== actor!.gitlabUserId) throw new Error("AX controlled Task claim or attribution changed");
     await checkCredential(); controller.signal.throwIfAborted();
   }
   async function checkCredential() {
     if (!injection) throw new Error("AX controlled agent has no selected credential");
     const credential = await input.db.agentCredential.findUnique({ where: { id: injection.credentialId } });
-    if (!credential || credential.agent !== "codex" || credential.method !== method || credential.disabledReason !== null || !injection.serverDir
-      || path.resolve(credentialServerDir(input.config, credential.storageDir ?? credential.id)) !== path.resolve(injection.serverDir)) {
-      throw new Error("AX controlled source is no longer an active native credential");
+    if (!credential || credential.agent !== "codex" || credential.method !== method || credential.disabledReason !== null ||
+      (!gateway && (!injection.serverDir ||
+        path.resolve(credentialServerDir(input.config, credential.storageDir ?? credential.id)) !== path.resolve(injection.serverDir)))) {
+      throw new Error("AX controlled source is no longer an active credential");
     }
+  }
+  async function prepareGateway() {
+    const token = input.options.env?.CODEX_API_KEY;
+    const grant = token ? await createProxyTaskTokenService(input.store).resolve(token) : undefined;
+    if (!grant || grant.credentialId !== injection!.credentialId || grant.taskId !== task!.id || grant.sessionId !== undefined ||
+      input.runtime.modelProvider !== codexChatGptOAuthModelProvider) {
+      throw new Error("AX controlled gateway does not match its task grant and model provider");
+    }
+    return { env: {}, privateFiles: [{ path: ".codex/config.toml",
+      content: codexChatGptOAuthGatewayToml(input.config.publicBaseUrl, injection!.credentialId) }],
+      socksProxyUrl: await readAxSocksProxyUrl(input.config) };
   }
   async function checkHeld(bound: boolean) {
     const native = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: reservation.key } });

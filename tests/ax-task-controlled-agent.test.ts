@@ -16,6 +16,8 @@ import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } fr
 import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { createTaskControlledBootstrapFailureStopAttestation } from "../apps/server/src/task-controlled-retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
+import { controlledAxExecutionKey } from "../apps/server/src/runtime/native-credential-key.ts";
+import { codexChatGptOAuthGatewayOverrides, codexChatGptOAuthModelProvider } from "../apps/server/src/agents/codex/gateway-options.ts";
 
 const h = vi.hoisted(() => ({ events: [] as string[], task: undefined as any, state: undefined as any, record: undefined as any,
   rows: new Map<string, any>(), factory: undefined as any, worker: vi.fn(), actualWorker: undefined as any,
@@ -133,7 +135,7 @@ function confirmSavedStop() {
 }
 function releasedResult() {
   const payloadResult = { ...h.record.plan.execution, agentResult: { execution: h.record.plan.execution, exitCode: 0,
-    providerResolved: { actual: "default", nativeMethod: "oauth", credentialId: "selected" } } };
+    providerResolved: h.task.payload.providerResolved } };
   h.task.payload.axNativeResult = payloadResult; h.restore.mockResolvedValue(payloadResult.agentResult);
 }
 function fixture(method: "oauth" | "apiKey" = "oauth", mr = true): AxControlledAgentInput {
@@ -373,6 +375,53 @@ describe("AX original controlled agent reservation adapter", () => {
     expect(h.prepare.mock.calls[0][0]).toMatchObject({ executionId: taskAxAgentExecutionId(f.taskId, "initial"), environment: { GITLAB_TOKEN: "synthetic-actor",
       CI_AGENT_AX_SOCKS_PROXY_FILE: `${AX_WORKSPACE_ROOT}/.ci-agent/executions/${taskAxAgentExecutionId(f.taskId, "initial")}/private/network/socks-proxy-url` },
       privateFiles: [{ path: "home/.codex/auth.json" }, { path: "skills/a.md" }], socksProxyUrl: "socks5h://synthetic-proxy:1080" });
+  });
+  it("launches, retires and restores scoped OAuth without acquiring the shared credential or copying auth files", async () => {
+    await installPrepare();
+    const input = fixture();
+    const gateway = "codex-native-oauth";
+    const credentialId = "selected";
+    const token = "synthetic-controlled-gateway-token";
+    input.config.publicBaseUrl = "https://gateway.example";
+    h.task.payload.providerResolved = { actual: "custom", gateway, credentialId, model: input.runtime.model };
+    input.runtime.modelProvider = codexChatGptOAuthModelProvider;
+    input.injection = { credentialId, agent: "codex", method: "oauth" };
+    input.options.commandConfig = { agent: "codex", overrides: codexChatGptOAuthGatewayOverrides(input.config.publicBaseUrl, credentialId) };
+    input.options.env = { ...input.options.env, CODEX_API_KEY: token };
+    input.store.getProxyTaskToken = vi.fn(async tokenHash => ({
+      tokenHash, credentialId, taskId: input.taskId, createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+
+    expect(await runTaskAxControlledAgent(input)).toBe(0);
+    const key = controlledAxExecutionKey(input.taskId, credentialId, gateway);
+    expect(key).not.toBe(controlledAxExecutionKey("other-task", credentialId, gateway));
+    expect(h.acquire.mock.calls.map(([, claim]) => claim.key)).toEqual([axMergeRequestWriterKey(1, 7), key]);
+    expect(h.prepare.mock.calls[0][0]).toMatchObject({
+      binding: { provider: "custom", modelProvider: codexChatGptOAuthModelProvider },
+      environment: { CODEX_API_KEY: token },
+      privateFiles: [{ path: "home/.codex/config.toml", content: expect.stringContaining('env_key = "CODEX_API_KEY"') },
+        { path: "skills/a.md" }],
+    });
+    expect(h.credentials).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+    expect(h.rows.has(key)).toBe(false);
+
+    const marker = h.task.payload.runnerControlledStop;
+    expect(marker).toBeDefined();
+    releasedResult();
+    h.task.runnerExecution = { backend: "ax", revision: 3, phase: "exited", exitCode: 0, offsets: { stdout: 0, stderr: 0 },
+      execution: { ...h.record.plan.execution, executionId: "original-postflight" } };
+    delete input.options.commandConfig;
+    delete input.options.env.CODEX_API_KEY;
+    h.acquire.mockClear();
+
+    expect(await runTaskAxControlledAgent(input)).toBe(0);
+    expect(h.restore).toHaveBeenCalledOnce();
+    expect(h.task.payload.runnerControlledStop).toEqual(marker);
+    expect(h.acquire.mock.calls.map(([, claim]) => claim.key)).toEqual([axMergeRequestWriterKey(1, 7)]);
+    expect(h.prepare).toHaveBeenCalledOnce();
+    expect(input.store.getProxyTaskToken).toHaveBeenCalledOnce();
   });
   it("continues original AUTO without CLI input and yields between iterations", async () => {
     vi.useFakeTimers(); await installPrepare(); const f = fixture(); h.completeAfter = 3;

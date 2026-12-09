@@ -15,7 +15,8 @@ import { taskControlHash, type TaskControlState } from "../../../task-control.ts
 import { hasTaskControlledRetentionState, isTaskControlledPrelaunch, assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
 import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "../task/ax-controlled-backend-stop.ts";
 import { hasAxOrdinaryWriterStopIntent, ordinaryWriterStopForRetirement } from "../task/ax-ordinary-stop-evidence.ts";
-import { nativeCredentialKey as axNativeCredentialKey } from "../../native-credential-key.ts";
+import { controlledAxExecutionKey, nativeCredentialKey as axNativeCredentialKey } from "../../native-credential-key.ts";
+import { providerResolvedFromTask } from "../../../provider-config.ts";
 import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey } from "../workspace/writer-keys.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX } from "../workspace/ax-workspace.ts";
 
@@ -570,7 +571,8 @@ export async function releaseAxWorkspaceWriter(db: PrismaClient, input: OwnedRes
         FROM "MergeRequestLifecycle" WHERE "projectId" = ${task.project.id} AND "mergeRequestIid" = ${task.mergeRequest.iid} FOR SHARE NOWAIT`);
       if (lifecycle[0]?.status !== "OPEN" || lifecycle[0]?.generation !== controlledMr.generation) throw new Error("Controlled MR release changed its lifecycle generation");
       if (controlledMr.kind === "handoff-failure" && lifecycle[0].headSha !== controlledMr.finalHeadSha) throw new Error("Controlled MR failed handoff changed its canonical HEAD");
-      const native = await tx.axCredentialReservation.findFirst({ where: { taskId: task.id, backend: "ax", key: axNativeCredentialKey("codex", state.launch.credentialId) }, select: { key: true } });
+      const key = controlledAxExecutionKey(task.id, state.launch.credentialId, providerResolvedFromTask(task)?.gateway);
+      const native = await tx.axCredentialReservation.findFirst({ where: { taskId: task.id, backend: "ax", key }, select: { key: true } });
       if (native) throw new Error("Controlled MR release still holds the native credential");
       const live = await tx.$queryRaw<Array<{ live: boolean }>>(Prisma.sql`SELECT EXISTS(SELECT 1 FROM "Task" WHERE id = ${task.id}
         AND status::text = 'RUNNING' AND "runOwner" = ${input.runOwner} AND "runClaimUntil" > clock_timestamp()) AS live`);

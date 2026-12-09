@@ -7,16 +7,37 @@ export function codexApiKeyGatewayOverrides(proxyBaseUrl: string, credentialId: 
 
 /** The runner receives its task token through CODEX_API_KEY. OpenAI's browser login is not used by the runner. */
 export function codexChatGptOAuthGatewayOverrides(proxyBaseUrl: string, credentialId: string): string[] {
-  const provider = "ci_agent_chatgpt_oauth";
+  const provider = codexChatGptOAuthModelProvider;
   return [
     `model_provider=${provider}`,
-    `model_providers.${provider}.name=ChatGPT`,
-    `model_providers.${provider}.base_url=${proxyBaseUrl.replace(/\/$/, "")}/proxy/openai/${encodeURIComponent(credentialId)}/v1`,
-    `model_providers.${provider}.wire_api=responses`,
-    `model_providers.${provider}.env_key=CODEX_API_KEY`,
-    `model_providers.${provider}.requires_openai_auth=false`,
-    `model_providers.${provider}.supports_websockets=false`,
+    ...Object.entries(chatGptOAuthSettings(proxyBaseUrl, credentialId))
+      .map(([key, value]) => `model_providers.${provider}.${key}=${value}`),
   ];
+}
+
+export const codexChatGptOAuthModelProvider = "ci_agent_chatgpt_oauth";
+
+/** app-server reads the same provider contract from its private Codex home. */
+export function codexChatGptOAuthGatewayToml(proxyBaseUrl: string, credentialId: string): string {
+  const provider = codexChatGptOAuthModelProvider;
+  return [
+    `model_provider = "${provider}"`,
+    `[model_providers.${provider}]`,
+    ...Object.entries(chatGptOAuthSettings(proxyBaseUrl, credentialId))
+      .map(([key, value]) => `${key} = ${JSON.stringify(value)}`),
+    "",
+  ].join("\n");
+}
+
+function chatGptOAuthSettings(proxyBaseUrl: string, credentialId: string) {
+  return {
+    name: "ChatGPT",
+    base_url: `${proxyBaseUrl.replace(/\/$/, "")}/proxy/openai/${encodeURIComponent(credentialId)}/v1`,
+    wire_api: "responses",
+    env_key: "CODEX_API_KEY",
+    requires_openai_auth: false,
+    supports_websockets: false,
+  };
 }
 
 export function matchesCodexApiKeyGatewayOverrides(

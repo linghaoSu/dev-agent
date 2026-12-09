@@ -44,6 +44,11 @@ kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
 
 fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$tmp/image/issue-fixture"
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+  # The pinned base supplies stock Codex. The Worker and the Guest must
+  # validate the sealed environment using the same revision of the module.
+  install -m 0644 docker/codex-controlled-environment.mjs "$tmp/image/issue-fixture/"
+fi
 if [[ "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ]]; then
   install -m 0755 "$fixture_source/../ax-public-mr-question/fake-codex.mjs" "$tmp/image/issue-fixture/public-ask-codex"
   install -m 0644 docker/private-evidence-responses.mjs "$tmp/image/issue-fixture/private-evidence-responses.mjs"
@@ -473,7 +478,7 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   (umask 077; printf '%s\n' 'socks5h://native-wire.ax-controlled-rollout.svc.cluster.local:8080' > "$tmp/synthetic-socks")
   export AX_SOCKS_PROXY_FILE="$tmp/synthetic-socks"
   echo "Worker fixture: starting the bounded Worker turn with the Actor-local SOCKS broker"
-  worker_timeout=6m
+  worker_timeout=9m
   # WebTTY also waits for natural expiration and starts a new session for a different owner.
   if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
     worker_timeout=11m

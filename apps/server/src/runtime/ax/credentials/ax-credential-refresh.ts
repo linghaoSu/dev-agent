@@ -217,7 +217,7 @@ export async function readAxExecutionCredentialTokens(guest: AxGuestClient, exec
     // Actor write auth belongs to the sealed launch too; the user's current
     // OAuth token may differ when another Worker resumes or cleans up logs.
     const env = layout.env;
-    const tokens = ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN"].flatMap(key => typeof env[key] === "string" && env[key] ? [env[key] as string] : []);
+    const tokens = ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN", "CODEX_API_KEY"].flatMap(key => typeof env[key] === "string" && env[key] ? [env[key] as string] : []);
     for (const source of ["baseline", "current"] as const) {
       const dir = path.join(directory, source); await mkdir(dir, { mode: 0o700 });
       for (const name of credentialFilesFor(agent)) {
