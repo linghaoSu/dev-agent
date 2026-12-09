@@ -139,16 +139,16 @@ export function buildInteractiveRunnerCommand(
   command: string[],
   workspace?: string,
   startupMarker?: string,
-  options?: { reportChildExit: boolean },
+  options?: { reportChildExit: boolean; codegraph?: boolean },
 ): string[] {
-  const script = buildInteractiveTerminalScript(command, workspace, startupMarker);
+  const script = buildInteractiveTerminalScript(command, workspace, startupMarker, options?.codegraph);
   const flags = options?.reportChildExit ? "-qe" : "-q";
   return ["sh", "-lc", `script ${flags} /dev/null -c ${shellQuoteArgs([script])}`];
 }
 
-export function buildInteractiveTerminalScript(command: string[], workspace?: string, startupMarker?: string): string {
+export function buildInteractiveTerminalScript(command: string[], workspace?: string, startupMarker?: string, codegraph = true): string {
   const [, , preflightScript] = buildGitLabAuthPreflightRunnerCommand(command, {
-    consumePromptStdin: false,
+    consumePromptStdin: false, codegraph,
     ...(workspace ? { workspace } : {}),
     ...(startupMarker ? { startupMarker } : {}),
   });

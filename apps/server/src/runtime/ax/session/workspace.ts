@@ -84,9 +84,9 @@ export async function prepareAxSessionWorkspace(input: {
   const previous = await input.db.axSessionRuntime.findUnique({ where: { sessionId: input.sessionId } });
   const pending = previous ? readAxSessionCheckpoint(previous.checkpointJson) : undefined;
   // A pending source read proves no native provisioning was attempted.
-  const plan = (config: AxWorkspaceInput["config"]) => planAxSessionWorkspace(ref, stageId, {
+  const plan = (config: AxWorkspaceInput["config"], prepareCodeGraph = false) => planAxSessionWorkspace(ref, stageId, {
     config, project: task.project, source, expectedHeadSha: task.headSha, identity: input.identity,
-  });
+  }, prepareCodeGraph);
   let upload = previous && !pending?.sourceReadPending ? undefined : plan(input.config);
   const row = await claimAxSessionRuntime(input.db, { ...identity,
     ...(upload ? { prepared: { backend: "ax" as const, revision: 0, phase: "prepared" as const,
@@ -127,7 +127,7 @@ export async function prepareAxSessionWorkspace(input: {
         if (!input.startBorrowedWorkspaceGit || !input.client.resumeBorrowedSessionTask || !input.client.verifyRunningPinnedActor) {
           throw new Error("AX Session borrowed Workspace is unavailable");
         }
-        upload = plan({ ...input.config, gitlabUrl: AX_OWNED_GIT_URL, gitlabToken: "", gitlabUsername: "oauth2" });
+        upload = plan({ ...input.config, gitlabUrl: AX_OWNED_GIT_URL, gitlabToken: "", gitlabUsername: "oauth2" }, true);
       }
       // This is the last boundary where a configuration change cannot replace
       // an already dispatched Workspace. Seal the actual launch before CreateTask.

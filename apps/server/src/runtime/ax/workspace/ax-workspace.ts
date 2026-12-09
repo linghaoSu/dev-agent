@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { PreparedWorkspace } from "../../../workspace.ts";
+import { mergeRequestWorkspacePath, type PreparedWorkspace } from "../../../workspace.ts";
 import { assertFixedRevisionProject, isCommitSha } from "../../../fixed-revision-workspace.ts";
 import { assertAxCommitsSource, assertAxProjectSource } from "./ax-workspace-commits.ts";
 import { assertAxInstallInputs } from "./ax-agent-inputs.ts";
@@ -7,6 +7,7 @@ import type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput,
 import { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { axExecutionDirectory, planAxExecution, prepareAxExecution, recoverAxExecution, type AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
+import { codeGraphPreflightScript, shellQuoteArgs } from "@ci-agent/runner/src/launch-command.ts";
 
 export const AX_WORKSPACE_ROOT = "/workspace/.ci-agent-runtime";
 /** Every AX workspace stage execution id starts with this (ax-task-workspace.ts); an agent execution's never does. */
@@ -16,14 +17,23 @@ export type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput,
 
 /** Session journals the preparation before native I/O; private directories must
  * be initialized separately before uploading its secret-bearing input. */
-export function planAxSessionWorkspace(task: AxTaskRef, executionId: string, input: AxWorkspaceInput) {
+export function planAxSessionWorkspace(task: AxTaskRef, executionId: string, input: AxWorkspaceInput, prepareCodeGraph = false) {
   if ((input.expectedHeadSha !== undefined ? !/^[a-f0-9]{40}$/.test(input.expectedHeadSha) : input.source.kind !== "issue") ||
       !/^[a-zA-Z0-9_-]{1,128}$/.test(executionId)) throw new Error("AX workspace requires a pinned commit SHA and valid execution identity");
   const root = path.posix.join(AX_WORKSPACE_ROOT, "state");
   const directory = axExecutionDirectory(root, executionId);
   // All shell arguments here are fixed paths or validated alphanumeric IDs;
   // OAuth credentials and repository input travel exclusively in private stdin.
-  const command = `node /opt/ci-agent/ax-workspace.mjs initialize ${AX_WORKSPACE_ROOT} ${executionId} && exec node /opt/ci-agent/ax-workspace.mjs prepare ${AX_WORKSPACE_ROOT} ${directory}/workspace.json`;
+  const initialize = `node /opt/ci-agent/ax-workspace.mjs initialize ${AX_WORKSPACE_ROOT} ${executionId}`;
+  const prepare = `node /opt/ci-agent/ax-workspace.mjs prepare ${AX_WORKSPACE_ROOT} ${directory}/workspace.json`;
+  let command = `${initialize} && exec ${prepare}`;
+  if (prepareCodeGraph) {
+    if (input.source.kind !== "mergeRequest") throw new Error("AX paired preparation requires a merge request workspace");
+    const workspace = mergeRequestWorkspacePath(`${AX_WORKSPACE_ROOT}/repositories`, input.project.id,
+      input.source.mergeRequest.iid, input.source.generation);
+    // Finish optional repository indexing under the journaled Workspace before starting the relay's handshake budget.
+    command = `${initialize} && ${prepare} && cd ${shellQuoteArgs([workspace])} && (\n${codeGraphPreflightScript(workspace).join("\n")}\n)`;
+  }
   return planAxExecution(task, { executionId, workspace: root, cwd: "/workspace",
     command: ["/bin/sh", "-c", command], prompt: JSON.stringify(input), privateFiles: [],
     env: { HOME: path.posix.join(directory, "private") } });

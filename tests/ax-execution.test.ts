@@ -49,6 +49,7 @@ it("seals one cutoff into the two bound native Session roles", () => {
   expect(workspaceRequest).toMatchObject({ pairedSessionDeadline: cutoff, stdinMode: "interactive" });
   expect(workspaceRequest.command[2]).toContain("exec script -qe ");
   expect(workspaceRequest.command[2]).toContain(`--remote ws://127.0.0.1:${AX_CODEX_WORKSPACE_RELAY_PORT}`);
+  expect(workspaceRequest.command[2]).not.toContain("codegraph_bounded");
   expect(workspaceRequest.files.map((file: { path: string }) => file.path)).not.toContain(".codex/auth.json");
   const credentialRequest = JSON.parse(credential.request);
   expect(credentialRequest).toMatchObject({ pairedSessionDeadline: cutoff, cwd: workspace,

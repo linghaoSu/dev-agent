@@ -290,7 +290,9 @@ function planAxTerminal(task: AxTaskRef, input: Parameters<typeof prepareAxInter
       path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...remoteCommand];
   }
   // The managed app-server uses the TUI's real exit status to decide whether the Session started.
-  const terminalLauncher = buildInteractiveRunnerCommand(launchCommand, input.workspace, undefined, { reportChildExit: remoteTerminal });
+  const terminalLauncher = buildInteractiveRunnerCommand(launchCommand, input.workspace, undefined, {
+    reportChildExit: remoteTerminal, codegraph: !remoteTerminal,
+  });
   // Let the paired wrapper deliver TERM directly to the managed PTY owner.
   if (pairedSessionDeadline !== undefined) terminalLauncher[2] = `exec ${terminalLauncher[2]}`;
   const terminalCommand = withAxNodeGypCache(terminalLauncher, privateHome);
