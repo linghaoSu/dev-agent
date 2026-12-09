@@ -300,7 +300,8 @@ jobs:
                 fixtures/ax-controlled-rollout/controlled-cli-recovery.mts fixtures/ax-controlled-rollout/worker-turn.mts \
                 docker/ax-session-pty.mjs apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
                 packages/runner/src/agents/codex.ts packages/runner/src/commands.ts packages/runner/src/ax/execution.ts \
-                packages/runner/src/terminal-resize.ts packages/runner/src/launch-command.ts)
+                packages/runner/src/terminal-resize.ts packages/runner/src/launch-command.ts \
+                scripts/substrate-patches/0004-strict-backend-stop.patch)
               scoped_copilot=$(path_changed fixtures/ax-controlled-rollout/scoped-copilot-session.mts \
                 fixtures/ax-controlled-rollout/scoped-copilot-claude.mjs fixtures/ax-controlled-rollout/with-control-plane.sh \
                 fixtures/docker-issue-plan/gitlab.mts apps/server/src/credential-gate.ts apps/server/src/credential-delivery.ts \
@@ -584,6 +585,14 @@ jobs:
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox' "$receipt/native-webtty.log"
+              kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter logs \
+                -l ate.dev/worker-pool=counter -c ateom --tail=-1 |
+                jq -Rc '
+                  fromjson? | select(.msg == "Strict stop witness timing" and .ready == true) |
+                  .elapsedMs | select(keys == ["containerWitnesses","reaperFence","rootState","rootWitness","runtimeAssets"]) |
+                  select(all(.[]; type == "number" and . >= 0))
+                ' > "$receipt/strict-stop-witness-timings.jsonl"
+              jq -ces 'select(length >= 2) | {strictStopWitnesses: length}' "$receipt/strict-stop-witness-timings.jsonl"
               ;;
             scoped-copilot|scoped-copilot-stock-review|provider-writer-stop)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"

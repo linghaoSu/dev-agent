@@ -1705,7 +1705,7 @@ diff --git a/cmd/ateom-gvisor/main.go b/cmd/ateom-gvisor/main.go
  )
  
  var (
-@@ -1133,8 +1136,72 @@
+@@ -1133,9 +1136,85 @@
  }
  
  func (s *AteomService) TerminateWorkload(ctx context.Context, req *ateompb.TerminateWorkloadRequest) (*ateompb.TerminateWorkloadResponse, error) {
@@ -1723,9 +1723,18 @@ diff --git a/cmd/ateom-gvisor/main.go b/cmd/ateom-gvisor/main.go
 +}
 +
 +func (s *AteomService) terminateWorkloadRequest(ctx context.Context, req *ateompb.TerminateWorkloadRequest) (*ateompb.TerminateWorkloadResponse, error) {
++	var runtime *strictRunsc
++	var witnessReady bool
++	// Emit after releasing the teardown fences, outside the bounded cleanup.
++	defer func() {
++		if runtime != nil {
++			slog.Info("Strict stop witness timing", slog.Bool("ready", witnessReady),
++				slog.GroupAttrs("elapsedMs", runtime.witnessTimings...))
++		}
++	}()
  	s.lock.Lock()
  	defer s.lock.Unlock()
-+
+ 
 +	expected := req.GetStrictStop()
 +	if expected != nil {
 +		if err := backendstop.ValidateIdentity(expected); err != nil {
@@ -1746,13 +1755,16 @@ diff --git a/cmd/ateom-gvisor/main.go b/cmd/ateom-gvisor/main.go
 +		// exhausted this budget, capture fails closed before any Kill.
 +		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 +		defer cancel()
++		reaperStarted := time.Now()
 +		leaveReaper := reaper.Enter()
 +		defer leaveReaper()
 +		// The lifecycle lock and reaper fence bind the exact original session.
-+		runtime := &strictRunsc{r: session.rcmd, reaperHeld: true}
++		runtime = &strictRunsc{r: session.rcmd, reaperHeld: true}
++		runtime.recordWitnessTiming("reaperFence", reaperStarted)
 +		if err := runtime.captureWitnesses(cleanupCtx, append(slices.Clone(names), ocispec.PauseContainer)); err != nil {
 +			return nil, status.Errorf(codes.FailedPrecondition, "strict pause witness: %v", err)
 +		}
++		witnessReady = true
 +		defer runtime.closeWitnesses()
 +		if err := s.deactivateActorNetworking(cleanupCtx); err != nil {
 +			return nil, err
@@ -1775,9 +1787,10 @@ diff --git a/cmd/ateom-gvisor/main.go b/cmd/ateom-gvisor/main.go
 +		identity.WorkerPodUid = *podUID
 +		return &ateompb.TerminateWorkloadResponse{StopReceipt: &ateapipb.BackendStopReceipt{Identity: identity, Completed: true}}, nil
 +	}
- 
++
  	s.activeActor.Store(nil)
  
+ 	attribution := ateomstats.ActorAttributionFromRequest(req)
 diff --git a/cmd/ateom-microvm/checkpoint.go b/cmd/ateom-microvm/checkpoint.go
 --- a/cmd/ateom-microvm/checkpoint.go
 +++ b/cmd/ateom-microvm/checkpoint.go
@@ -2481,7 +2494,7 @@ diff --git a/cmd/ateom-gvisor/strict_runsc.go b/cmd/ateom-gvisor/strict_runsc.go
 new file mode 100644
 --- /dev/null
 +++ b/cmd/ateom-gvisor/strict_runsc.go
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,146 @@
 +//go:build linux
 +
 +// Copyright 2026 Google LLC
@@ -2505,6 +2518,7 @@ new file mode 100644
 +	"context"
 +	"encoding/json"
 +	"fmt"
++	"log/slog"
 +	"os/exec"
 +	"strings"
 +
@@ -2519,6 +2533,8 @@ new file mode 100644
 +	gofers     map[string]*strictPauseWitness
 +	records    map[string]strictRuntimeRecord
 +	reaperHeld bool
++
++	witnessTimings []slog.Attr
 +}
 +
 +func (r *strictRunsc) output(ctx context.Context, operation string, arguments ...string) ([]byte, error) {
@@ -3863,7 +3879,7 @@ diff --git a/cmd/ateom-gvisor/strict_pause_pidfd.go b/cmd/ateom-gvisor/strict_pa
 new file mode 100644
 --- /dev/null
 +++ b/cmd/ateom-gvisor/strict_pause_pidfd.go
-@@ -0,0 +1,886 @@
+@@ -0,0 +1,899 @@
 +//go:build linux
 +
 +// Copyright 2026 Google LLC
@@ -3889,11 +3905,13 @@ new file mode 100644
 +	"encoding/json"
 +	"fmt"
 +	"io"
++	"log/slog"
 +	"os"
 +	"path/filepath"
 +	"strconv"
 +	"strings"
 +	"syscall"
++	"time"
 +
 +	"github.com/agent-substrate/substrate/internal/ateompath"
 +	"github.com/agent-substrate/substrate/internal/resources"
@@ -3926,13 +3944,19 @@ new file mode 100644
 +	ops      strictPauseOps
 +}
 +
++func (r *strictRunsc) recordWitnessTiming(stage string, started time.Time) {
++	r.witnessTimings = append(r.witnessTimings, slog.Int64(stage, time.Since(started).Milliseconds()))
++}
++
 +// Capture every numeric process that runsc Delete can signal, before any Kill.
 +// The outer reaper fence must already be held, and all are our fresh children.
 +func (r *strictRunsc) captureWitnesses(ctx context.Context, names []string) error {
 +	if !r.reaperHeld || r.pause != nil {
 +		return fmt.Errorf("strict reaper fence/witness invalid")
 +	}
++	started := time.Now()
 +	state, err := r.readState(ctx, "_pause")
++	r.recordWitnessTiming("rootState", started)
 +	if err != nil {
 +		return err
 +	}
@@ -3943,7 +3967,9 @@ new file mode 100644
 +	if _, err := strictProcStart(self, os.Getpid()); err != nil {
 +		return err
 +	}
++	started = time.Now()
 +	executables, err := strictExpectedRuntimeExecutables(ctx, r.r.actorUID, r.r.path)
++	r.recordWitnessTiming("runtimeAssets", started)
 +	if err != nil {
 +		return err
 +	}
@@ -3975,10 +4001,13 @@ new file mode 100644
 +			r.closeWitnesses()
 +		}
 +	}()
++	started := time.Now()
 +	r.pause, err = captureStrictPause(ctx, state, func() (strictRunscState, error) { return r.readState(ctx, "_pause") }, opsFor("boot", "_pause"))
++	r.recordWitnessTiming("rootWitness", started)
 +	if err != nil {
 +		return err
 +	}
++	defer r.recordWitnessTiming("containerWitnesses", time.Now())
 +	r.records = make(map[string]strictRuntimeRecord, len(names))
 +	r.gofers = make(map[string]*strictPauseWitness, len(names))
 +	seen := map[int]bool{state.PID: true}
