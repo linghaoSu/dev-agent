@@ -10,7 +10,7 @@ import {
   resolveCredentialInjection,
   type CredentialInjection,
 } from "../../credential-injection.ts";
-import { providerResolvedFromTask } from "../../provider-config.ts";
+import { providerResolvedFromTask, type ProviderResolvedRecord } from "../../provider-config.ts";
 import { credentialContainerDir } from "../../runner-options.ts";
 import type { CredentialMethod } from "../../store.ts";
 
@@ -44,7 +44,7 @@ export interface ResolvedCodexHistory {
    * 空——换绑凭证的失效分支会因「双非空才比较」被永久放过。目录与判据必须同源。
    */
   credentialId: string | undefined;
-  codexApiKey?: true;
+  gateway?: ProviderResolvedRecord["gateway"];
 }
 
 /**
@@ -68,7 +68,9 @@ export async function resolveCodexHistoryDir(
       getCredential: input.getCredential,
     });
     const dir = codexHistoryDirForRun(injection);
-    return { dir, credentialId, ...(task.agent === "codex" && injection?.method === "apikey" ? { codexApiKey: true } : {}) };
+    const gateway = task.agent !== "codex" ? undefined : injection?.method === "apikey" ? "codex-apikey"
+      : injection?.method === "chatgpt_oauth" ? "codex-chatgpt-oauth" : undefined;
+    return { dir, credentialId, ...(gateway ? { gateway } : {}) };
   } catch {
     return { dir: undefined, credentialId: undefined };
   }
@@ -84,7 +86,7 @@ export function codexHistoryDirForTask(
 ): string | undefined {
   const resolved = providerResolvedFromTask(task);
   const credentialId = resolved?.credentialId;
-  if (resolved?.gateway === "codex-apikey") return undefined;
+  if (resolved?.gateway) return undefined;
   if (!credentialId) {
     return config.codexHome;
   }

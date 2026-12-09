@@ -138,7 +138,8 @@ function cannedLaunch(route: "copilot" | "custom" | "custom-gateway") {
 }
 
 /** `registry`: index.ts's delivery registry (phase2 2.8 N7b); without it the Worker issues for Copilot only, as before. */
-async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "chatgpt_oauth", options: { registry?: boolean; issueFails?: boolean } = {}) {
+async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "chatgpt_oauth",
+  options: { registry?: boolean; issueFails?: boolean; fix?: boolean } = {}) {
   root = await mkdtemp(path.join(tmpdir(), "worker-ax-provider-"));
   const home = path.join(root, "auth");
   await mkdir(home);
@@ -149,7 +150,9 @@ async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "chatgp
   config.axProjects = ["1"];
   config.providerProxyToken = STATIC_PROXY_TOKEN;
   const store = new InMemoryStore();
-  const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: PROJECT,
+  const task = await store.createTask({
+    ...(options.fix ? { trigger: "SLASH_FIX", command: { kind: "fix", instruction: "Fixture change", noPlan: true } } : { trigger: "SLASH_REVIEW" }),
+    agent: "codex", project: PROJECT,
     mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, headSha: "a".repeat(40), payload: {} });
   const credential = await boundCredential(store, method);
   if (method === "apikey" || method === "chatgpt_oauth") {
@@ -267,9 +270,9 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
     expect((await store.getTask(task.id))?.errorMessage).toContain("Codex API Key 网关代理令牌签发失败");
   });
 
-  it("launches an ordinary AX review on the ChatGPT OAuth gateway via its public ingress", async () => {
+  it.each([false, true])("launches ordinary AX MR tasks through public ChatGPT OAuth ingress (fix: %s)", async fix => {
     vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
-    const { issue, store, task, docker } = await rolloutRun("chatgpt_oauth", { registry: true });
+    const { issue, store, task, docker } = await rolloutRun("chatgpt_oauth", { registry: true, fix });
     expect(issue).toHaveBeenCalledExactlyOnceWith({ taskId: task.id, credentialId: "cred-chatgpt_oauth" });
     expect(remote.providerRun).toHaveBeenCalledOnce();
     expect(remote.run).not.toHaveBeenCalled();
@@ -301,7 +304,7 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
  * The provider launch runs for real here, as in tests/proxy-task-token-worker.test.ts.
  */
 describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
-  it("launches an ordinary Docker review with no native auth mount and a revocable ChatGPT OAuth task token", async () => {
+  it.each(["review", "issue"] as const)("launches a Docker %s without a native auth mount, using a revocable ChatGPT OAuth task token", async scenario => {
     vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
     const actual = await vi.importActual<typeof providerConfig>("../apps/server/src/provider-config.ts");
     vi.mocked(providerConfig.providerLaunchForResolved).mockImplementation(actual.providerLaunchForResolved);
@@ -311,8 +314,10 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
     const store = new InMemoryStore();
     const credential = await boundCredential(store, "chatgpt_oauth");
     const headSha = "b".repeat(40);
-    const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: PROJECT,
-      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, headSha, payload: {} });
+    const task = await store.createTask({ agent: "codex", project: PROJECT, headSha, payload: {},
+      ...(scenario === "issue" ? { trigger: "ISSUE_ASSIGNED_PLAN", issue: { iid: 1, title: "Fixture" } }
+        : { trigger: "SLASH_REVIEW", mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } }),
+    });
     const tokens = createProxyTaskTokenService(store);
     const issue = vi.spyOn(tokens, "issue");
     const exercise = vi.fn<DockerAgentRunner["executePromptInContainer"]>(async options => {
@@ -326,7 +331,8 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
       credentialDeliveries: createCredentialDeliveryRegistry([createCustomCredentialDelivery({ tokens, config })]),
       workspaceProvider: {
         prepareMergeRequest: vi.fn(async () => ({ workspacePath: root!, headSha })),
-        prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(async () => false), discardIssueWorkspace: vi.fn(async () => undefined),
+        prepareIssue: vi.fn(async () => ({ workspacePath: root!, headSha })),
+        isWorkspaceDirty: vi.fn(async () => false), discardIssueWorkspace: vi.fn(async () => undefined),
       },
     }).processTask(task.id);
 

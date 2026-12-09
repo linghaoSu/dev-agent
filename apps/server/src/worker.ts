@@ -1484,12 +1484,16 @@ export class Worker {
         const chatGptOAuthGateway = routableCredential?.method === "chatgpt_oauth";
         if (!axResumedExecution && pinnedGrant &&
             (!chatGptOAuthGateway || routableCredential.credentialId !== pinnedGrant.credentialId)) {
-          throw new Error("这次任务原先选定的 ChatGPT OAuth 授权不可用，请重新授权后发起审查。");
+          throw new Error("这次任务原先选定的 ChatGPT OAuth 授权不可用，请重新授权后再发起任务。");
         }
         const controlled = (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend;
-        if (chatGptOAuthGateway && (executionTask.agent !== "codex" || controlled !== undefined ||
-            !executionTask.mergeRequest || (executionTask.trigger !== "SLASH_REVIEW" && !isAutomaticMergeRequestReviewTask(executionTask)))) {
-          throw new Error("ChatGPT OAuth 授权目前仅用于普通 Codex 合并请求审查。");
+        if (chatGptOAuthGateway) {
+          const supportedTask = executionTask.mergeRequest
+            ? executionTask.trigger === "SLASH_REVIEW" || isAutomaticMergeRequestReviewTask(executionTask) || isStandaloneMergeRequestFixTask(executionTask)
+            : executionTask.issue && isIssueContextTask(executionTask);
+          if (executionTask.agent !== "codex" || controlled !== undefined || !supportedTask) {
+            throw new Error("这次执行不支持 ChatGPT OAuth 网关。普通 Codex 合并请求审查、修复和 Issue 任务可以使用此授权。");
+          }
         }
         // 代理令牌的交付方式：四条与 provider 无关的事实先算出「上限」，copilot 分支
         // 内部再与 provider / 令牌是否到手合取。镜像探测只在确实可能走文件交付时才
@@ -1693,11 +1697,12 @@ export class Worker {
         ];
         rebuildPersistRedactor();
         const inheritedHistory = runnerContextPreparation.gatewayHistory;
-        if (inheritedHistory && (!codexApiKeyGateway || inheritedHistory.credentialId !== injection.credentialId)) {
+        const codexGateway = providerLaunch.resolved.gateway;
+        if (inheritedHistory && (!codexGateway || inheritedHistory.credentialId !== injection.credentialId)) {
           await inheritedHistory.pin.release({ kind: "stopped" }).catch(() => undefined);
           throw new Error("Codex gateway history credential changed before launch");
         }
-        const gatewayHistory = codexApiKeyGateway && !admitted.ax
+        const gatewayHistory = codexGateway && !admitted.ax
           ? inheritedHistory?.pin ?? await this.preparation.codexGatewayHistory?.prepare(injection.credentialId, { taskId: executionTask.id }) : undefined;
         const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);
         if (gatewayHistory) releaseHistory = () => gatewayHistory.release({ kind: "stopped" });
@@ -4029,7 +4034,7 @@ export class Worker {
     }
     // 目录与失效判据必须同源：providerResolved 的盖印晚于本阶段，直接读本任务的
     // payload 会让 current 恒空，换绑凭证的失效分支被「双非空才比较」永久放过。
-    const { dir: codexHome, credentialId: currentCredentialId, codexApiKey } = await resolveCodexHistoryDir({
+    const { dir: codexHome, credentialId: currentCredentialId, gateway } = await resolveCodexHistoryDir({
       config: this.config,
       task,
       resolveCredentialAttribution: this.preparation.resolveCredentialAttribution,
@@ -4055,7 +4060,7 @@ export class Worker {
     };
     if (invalidReason) return fallback(invalidReason);
 
-    if (!codexHome && !codexApiKey) {
+    if (!codexHome && !gateway) {
       return fallback("No credential history directory for this run");
     }
 
@@ -4063,11 +4068,11 @@ export class Worker {
     try {
       const cwd = workspaceContainerPathForTask(task);
       let historyDir = codexHome;
-      if (codexApiKey) {
+      if (gateway) {
         const source = binding.taskId ? await this.store.getTask(binding.taskId) : undefined;
         const route = source && providerResolvedFromTask(source);
         if (source?.agent !== "codex" || source.project.id !== task.project.id ||
-            route?.gateway !== "codex-apikey" || route.credentialId !== currentCredentialId) {
+            route?.gateway !== gateway || route.credentialId !== currentCredentialId) {
           return fallback("Previous native Codex history cannot be safely transferred to the gateway; falling back to text context");
         }
         const pin = currentCredentialId
@@ -5920,7 +5925,8 @@ export class Worker {
       }
       // 确认无凭证（无 credentialId / 行已删 / 原生凭证缺宿主目录）：与非 retained 路径
       // 同一断言、同一文案，绝不退回三目录全挂。
-      const usesCodexGateway = createInjection?.agent === "codex" && createInjection.method === "apikey";
+      const usesCodexGateway = createInjection?.agent === "codex" &&
+        (createInjection.method === "apikey" || createInjection.method === "chatgpt_oauth");
       const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway ? "custom" : undefined);
       const gatewayHistory = usesCodexGateway
         ? await this.preparation.codexGatewayHistory?.prepare(ensuredInjection.credentialId, { taskId: task.id }) : undefined;

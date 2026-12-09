@@ -58,9 +58,9 @@ integration("Codex gateway history across PostgreSQL connections", () => {
     return { taskId: id };
   }
 
-  async function key() {
+  async function key(method = "apikey") {
     return (await first.agentCredential.create({ data: {
-      agent: "codex", method: "apikey", label: "fixture", ownerGitlabUserId: 1, ownerUsername: "owner",
+      agent: "codex", method, label: "fixture", ownerGitlabUserId: 1, ownerUsername: "owner",
     } })).id;
   }
 
@@ -82,8 +82,8 @@ integration("Codex gateway history across PostgreSQL connections", () => {
     throw new Error("Expected a PostgreSQL advisory lock waiter");
   }
 
-  it("shares only a credential and MR generation or issue scope and never stores task-only history", async () => {
-    const credential = await key();
+  it.each(["apikey", "chatgpt_oauth"])("shares %s history only within the same credential and business scope", async (method) => {
+    const credential = await key(method);
     expect(await history.prepare(credential, await task("no-target"))).toBeUndefined();
     expect(await readdir(root)).toEqual([]);
     const firstOwner = await task("mr-one", { iid: 5 });
@@ -98,7 +98,7 @@ integration("Codex gateway history across PostgreSQL connections", () => {
       await history.prepare(credential, await task("new-generation", { iid: 5, generation: 2 })),
       await history.prepare(credential, await task("other-project", { iid: 5, projectId: 2 })),
       await history.prepare(credential, await task("issue", { issueIid: 5 })),
-      await history.prepare(await key(), await task("other-key", { iid: 5 })),
+      await history.prepare(await key(method), await task("other-key", { iid: 5 })),
     ]) {
       expect(different).toBeDefined();
       expect(different?.home).not.toBe(original.home);
