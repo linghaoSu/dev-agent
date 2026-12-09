@@ -345,8 +345,10 @@ describe("runner commands", () => {
     // `claude --worktree <path>` creates a NEW git worktree off the default
     // branch — the opposite of "work in this checkout". Both modes rely on the
     // wrapper's cd instead.
-    const interactive = buildRunnerCommand({ agent: "claude", mode: "interactive", workspace: "/work-123-mr-45" });
-    expect(interactive).toEqual(["claude", "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions"]);
+    const interactive = buildRunnerCommand({
+      agent: "claude", mode: "interactive", workspace: "/work-123-mr-45", extraArgs: ["--model", "mai-code-2"],
+    });
+    expect(interactive).toEqual(["claude", "--permission-mode", "default", "--model", "mai-code-2"]);
     expect(interactive).not.toContain("--worktree");
     expect(buildRunnerCommand({ agent: "claude", mode: "nonInteractive", workspace: "/work-123-mr-45" })).not.toContain("--worktree");
   });

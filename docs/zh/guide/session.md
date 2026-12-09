@@ -6,6 +6,8 @@ AX 项目的 MR 交互会话需要评论者先登录控制台。下文的旧版 
 
 在 MR 评论 `/session open` 可以拿到一个连到 agent 容器的终端。这一页说明怎么连、谁能连、以及在会话里能改什么。命令选项见 [命令参考](commands.md#session)。
 
+Claude Code 交互会话使用默认工具权限，工具需要授权时会在终端中提示。工作区设置完成后即可使用已选模型。
+
 ## 打开 Session
 
 在 Merge Request 评论 `/session open`。启用 GitLab OAuth 时，机器人创建受保护的 WebTTY 链接，不立即启动进程，也不在评论发布可共享的 CLI 令牌。未启用 OAuth 的开放模式 Docker 部署会在 `/session open` 时启动进程，并发布含令牌的 WebTTY 和 CLI 接入信息。会话到期或关闭前，持有令牌的人可以连接，请妥善保管。

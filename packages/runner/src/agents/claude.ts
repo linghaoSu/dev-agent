@@ -8,25 +8,15 @@ export function claudeModelArgs({ model, effort }: AgentModelPreference): string
 }
 
 export function buildClaudeCommand(mode: RunnerMode, executable = "claude", extraArgs: string[] = []): string[] {
-  const base = [
-    executable,
-    "--permission-mode",
-    "bypassPermissions",
-    "--dangerously-skip-permissions",
-    ...extraArgs,
-  ];
-
-  // Claude Code has no workspace flag; it works in cwd, which the runner
-  // wrapper (buildGitLabAuthPreflightRunnerCommand) sets to `workspace` for
-  // both modes. `--worktree <path>` is NOT that: it creates a new git worktree
-  // branched from the default branch, which would move an interactive fix
-  // session off the MR source branch.
+  // Both modes run in the MR checkout selected by the runtime wrapper.
+  // `--worktree` would create a branch instead of using that checkout.
   if (mode === "interactive") {
-    return base;
+    return [executable, "--permission-mode", "default", ...extraArgs];
   }
 
   // Claude Code rejects `-p --output-format stream-json` without --verbose.
-  return [...base, "-p", "--verbose", "--output-format", "stream-json"];
+  return [executable, "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions",
+    ...extraArgs, "-p", "--verbose", "--output-format", "stream-json"];
 }
 
 export function buildClaudeAuthCheckCommand(executable = "claude"): string[] {
