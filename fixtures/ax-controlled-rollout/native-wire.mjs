@@ -142,7 +142,9 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
   }, async (request, reply) => {
     wire.requests++;
     const oauthResponse = oauth && request.url === oauthResponsePath;
-    const scopedControlled = /^\/proxy\/openai\/([0-9a-f-]{36})\/v1\/responses$/.exec(request.url ?? "");
+    // PostgreSQL creates fixture credentials with CUIDs, which the gateway
+    // accepts in the same path segment as UUIDs.
+    const scopedControlled = /^\/proxy\/openai\/([A-Za-z0-9_-]{1,128})\/v1\/responses$/.exec(request.url ?? "");
     const token = request.headers.authorization;
     if (oauth && request.method === "GET" && request.url?.startsWith("/backend-api/wham/")) {
       if (token !== `Bearer ${oauthToken}`) return reply.writeHead(401).end();
