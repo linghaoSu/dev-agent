@@ -905,12 +905,12 @@ export class SessionManager {
     const cleanup = this.proxyTokenCleanups.get(taskId);
     this.proxyTokenCleanups.delete(taskId);
     await cleanup?.().catch(() => undefined);
-    if (this.axSessionTask(taskId)) {
-      // An AX Session shares the business Task id but owns a separate token
-      // scope. Never revoke an unrelated Worker token on Session failure/close.
-      const sessionId = expectedSessionId ?? (await this.store.getSession(taskId).catch(() => undefined))?.id;
-      if (sessionId) await this.credentialDelivery?.revoke({ taskId, sessionId }).catch(() => undefined);
-    } else await this.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
+    const ax = this.axSessionTask(taskId);
+    const sessionId = expectedSessionId ?? (ax ? (await this.store.getSession(taskId).catch(() => undefined))?.id : undefined);
+    if (sessionId) await this.credentialDelivery?.revoke({ taskId, sessionId }).catch(() => undefined);
+    // Legacy Docker sessions issue a task-scoped token. AX shares its Task id
+    // with the original Worker, so its cleanup must only revoke Session tokens.
+    if (!ax) await this.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
   }
 
   /**
@@ -1456,7 +1456,7 @@ export class SessionManager {
     // 2.9 R5: under the rollout a durable AX Session this process never tracked (another replica, a restart) is known
     // from its Task; the read already started above. A Docker deployment or an AX main backend never waits on it here.
     const ax = this.axSessionTask(taskId) || (this.axOAuthSessions !== undefined && this.rememberAxSession(await taskRead));
-    if (!ax || closedSession) await this.releaseSessionProxyToken(taskId, ax ? closedSession!.id : undefined);
+    if (!ax || closedSession) await this.releaseSessionProxyToken(taskId, closedSession?.id);
     const task = await taskRead;
     if (task) await this.audit(task, "session_close", undefined, "system", "closed");
   }
@@ -2420,7 +2420,7 @@ export class SessionManager {
             this.store.closeSession(taskId, opening?.id, undefined, opening?.createdAt).catch(() => undefined)]);
         }, true).catch(() => undefined);
       } else {
-        void this.releaseSessionProxyToken(taskId);
+        void this.releaseSessionProxyToken(taskId, opening?.id);
         if (!this.expiringDockerProcesses.has(process)) {
           void this.store.closeSession(taskId, opening?.id, undefined, opening?.createdAt).catch(() => undefined);
         }

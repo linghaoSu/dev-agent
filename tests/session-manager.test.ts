@@ -2298,7 +2298,7 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     await sessions.close(task.id);
   });
 
-  it("revokes by Session for an AX task and by Task for a Docker one when closed by a process that never tracked them", async () => {
+  it("revokes the exact Session on either backend and the legacy task token only on Docker after restart", async () => {
     const store = new InMemoryStore();
     const user = oauthUser(1, "alice");
     const opener = createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
@@ -2308,6 +2308,7 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     const axSession = (await store.getSession(axTask.id))!;
     const dockerTask = await store.createTask(createReviewInput());
     await store.createSession(dockerTask.id, "codex", undefined, new Date(Date.now() + 60 * 60_000).toISOString(), {});
+    const dockerSession = (await store.getSession(dockerTask.id))!;
     const revoke = vi.fn(async () => 0);
     // A restarted (or another) process: nothing tracked in memory, only the durable rows.
     const restarted = (adapter?: InteractiveSessionRuntime) => new SessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
@@ -2317,7 +2318,10 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     expect(revoke.mock.calls).toEqual([[{ taskId: axTask.id, sessionId: axSession.id }]]);
     revoke.mockClear();
     await restarted({ start: vi.fn<InteractiveSessionRuntime["start"]>() }).close(dockerTask.id);
-    expect(revoke.mock.calls).toEqual([[{ taskId: dockerTask.id }]]);
+    expect(revoke.mock.calls).toEqual([
+      [{ taskId: dockerTask.id, sessionId: dockerSession.id }],
+      [{ taskId: dockerTask.id }],
+    ]);
   });
 
   // 2.9 R5-2 review: an id-only check reads what open, attach or close recorded (SessionManager.rememberAxSession). A process
