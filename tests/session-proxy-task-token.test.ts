@@ -23,7 +23,7 @@ import {
   PROXY_TASK_TOKEN_PREFIX,
   type ProxyTaskTokenService,
 } from "../apps/server/src/proxy-task-token.ts";
-import { createCopilotCredentialDelivery, createCredentialDeliveryRegistry, createCustomCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry, createCustomCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { authorizeChatGptSessionModel } from "../apps/server/src/http/route-access.ts";
 import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
@@ -192,6 +192,9 @@ function interactiveCall(runner: DockerAgentRunner) {
     env: Record<string, string>;
     volumeMounts: Array<{ source: string; destination: string }>;
     command?: string[];
+    fenceDockerWorkspace?: true;
+    reserveDisposableCredential?: unknown;
+    ownedNativeCodexPeer?: true;
   } | undefined;
 }
 
@@ -220,12 +223,14 @@ function sessionsFor(
   );
 }
 
-describe("ChatGPT OAuth WebTTY gateway", () => {
-  it.each(["docker", "ax"] as const)("binds normal %s WebTTY to the owner's current Session", async backend => {
+describe("Codex OAuth WebTTY gateway", () => {
+  const routes = [["docker", "chatgpt_oauth"], ["ax", "chatgpt_oauth"], ["docker", "oauth"], ["ax", "oauth"]] as const;
+  it.each(routes)("binds normal %s WebTTY with %s to the current Session", async (backend, method) => {
     const store = new InMemoryStore();
     const owner = oauthUser(7, "alice");
-    const credential = await store.createCredential({ method: "chatgpt_oauth", agent: "codex", label: "Synthetic ChatGPT",
-      ownerGitlabUserId: owner.id, ownerUsername: owner.username });
+    const credentialOwner = method === "oauth" ? oauthUser(8, "bob") : owner;
+    const credential = await store.createCredential({ method, agent: "codex", label: "Synthetic Codex credential",
+      ownerGitlabUserId: credentialOwner.id, ownerUsername: credentialOwner.username });
     await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: String(PROJECT_ID), boundByUserId: owner.id });
     const task = backend === "ax" ? await confirmedAxBusinessTask(store) : await store.createTask({
       ...sessionTaskInput(), agent: "codex", trigger: "SESSION_OPEN", payload: {},
@@ -243,14 +248,21 @@ describe("ChatGPT OAuth WebTTY gateway", () => {
     });
     const sessions = new SessionManager(store, config, runner, undefined, undefined,
       createCredentialScopeGateRunner(gateDeps(store)), custom, backend === "ax" ? { start: startAx } : undefined,
-      createCredentialDeliveryRegistry([custom]));
+      createCredentialDeliveryRegistry([custom, createCodexNativeOAuthCredentialDelivery({ tokens, config })]), undefined,
+      async () => { throw new Error("runner fixture must not start Docker"); });
     const app = Fastify();
     const hasProjectAccess = vi.fn(async () => true);
     const providerAccess = vi.fn(async () => "synthetic-server-only-access");
     const upstream = vi.fn<typeof fetch>(async () => Response.json({ id: "resp_fixture" }));
+    const authorizeSession = authorizeChatGptSessionModel(store, { authenticateUserId: async () => owner, hasProjectAccess });
     await registerCodexApiKeyGateway(app, { store, config, taskTokens: custom, modelUpstream: { fetch: upstream },
-      getChatGptOAuthAccess: providerAccess,
-      authorizeChatGptSession: authorizeChatGptSessionModel(store, { authenticateUserId: async () => owner, hasProjectAccess }),
+      getChatGptOAuthAccess: providerAccess, authorizeChatGptSession: authorizeSession,
+      async getNativeCodexOAuth(row, scope) {
+        if (row.id !== credential.id || !scope.sessionId || !await authorizeSession({
+          taskId: scope.taskId, sessionId: scope.sessionId, gitlabUserId: owner.id,
+        })) return;
+        return { bearer: await providerAccess() };
+      },
     });
     try {
       await sessions.open(task, backend === "ax" ? owner : undefined);
@@ -259,6 +271,17 @@ describe("ChatGPT OAuth WebTTY gateway", () => {
       const token = env?.CODEX_API_KEY;
       expect(token).toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
       expect(Object.values(env ?? {})).not.toContain("synthetic-server-only-access");
+      if (backend === "ax") {
+        expect(axLaunch?.nativeMethod).toBe("unknown");
+        expect(axLaunch?.injection).not.toHaveProperty("hostDir");
+        expect(axLaunch?.injection).not.toHaveProperty("serverDir");
+      } else {
+        expect(interactiveCall(runner)?.volumeMounts).toEqual([]);
+        if (method === "oauth") {
+          expect(interactiveCall(runner)).toMatchObject({ fenceDockerWorkspace: true, reserveDisposableCredential: expect.any(Function) });
+          expect(interactiveCall(runner)).not.toHaveProperty("ownedNativeCodexPeer");
+        }
+      }
       const launch = backend === "ax" ? axLaunch?.command.commandConfig : interactiveCall(runner)?.command;
       expect(JSON.stringify(launch)).toContain("model_provider=ci_agent_chatgpt_oauth");
       expect(await tokens.resolve(token!)).toEqual({ taskId: task.id, sessionId: (await store.getSession(task.id))?.id, credentialId: credential.id });
@@ -268,6 +291,8 @@ describe("ChatGPT OAuth WebTTY gateway", () => {
         },
       });
       expect((await request()).statusCode).toBe(200);
+      expect(upstream.mock.calls[0]?.[0]).toBe(method === "oauth"
+        ? "https://chatgpt.com/backend-api/codex/responses" : "https://api.openai.com/v1/responses");
       expect(new Headers(upstream.mock.calls[0]?.[1]?.headers).get("authorization")).toBe("Bearer synthetic-server-only-access");
       await sessions.attach(task.id, owner, new FakeSocket());
       const starts = backend === "ax" ? startAx : runner.startInteractive;
