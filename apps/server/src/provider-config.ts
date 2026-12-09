@@ -36,7 +36,7 @@ import {
   type CustomProviderSecret,
 } from "./custom-provider.ts";
 import { getGateway, registerGateway, type GatewayProfile } from "./gateway-launch-registry.ts";
-import { codexApiKeyGatewayOverrides } from "./agents/codex/gateway-options.ts";
+import { codexApiKeyGatewayOverrides, codexChatGptOAuthGatewayOverrides } from "./agents/codex/gateway-options.ts";
 
 export { codexApiKeyGatewayOverrides } from "./agents/codex/gateway-options.ts";
 
@@ -760,6 +760,28 @@ export function withCodexApiKeyGateway(
   };
 }
 
+export function withCodexOAuthGateway(
+  launch: ProviderLaunchResult,
+  proxyBaseUrl: string,
+  credentialId: string,
+  gateway: "codex-native-oauth",
+  taskProxyToken?: string,
+): ProviderLaunchResult {
+  return {
+    ...launch,
+    resolved: { provider: "custom", gateway },
+    injection: {
+      ...launch.injection,
+      ...(taskProxyToken ? { env: { ...launch.injection.env, CODEX_API_KEY: taskProxyToken } } : {}),
+      codexConfigOverrides: [
+        ...launch.injection.codexConfigOverrides,
+        ...codexChatGptOAuthGatewayOverrides(proxyBaseUrl, credentialId),
+      ],
+      proxyTokenEnvKey: "CODEX_API_KEY",
+    },
+  };
+}
+
 export async function providerLaunchForAgent(
   input: ProviderConfigInput,
   agent: string,
@@ -1181,7 +1203,7 @@ function copilotCatalogMissModelMessage(model: string, catalogIds: string[]): st
  */
 export interface ProviderResolvedRecord {
   actual: ProviderName;
-  gateway?: "codex-apikey" | "codex-native-oauth";
+  gateway?: ResolvedLaunchProvider["gateway"];
   requested?: Exclude<ProviderName, "custom">;
   degradedReason?: ProviderDegradedReason;
   /**

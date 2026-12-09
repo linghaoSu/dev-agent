@@ -2,9 +2,8 @@ import { GitLabRequestError, mergeRequestFromPayload, projectFromPayload, type W
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
-import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../review-question/published-review.ts";
+import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote, publishedReviewOAuthCredentialId } from "../review-question/published-review.ts";
 import { axPublicMrQuestionDedupeSuffix, isReportedAxPublicAnswer, readAxLiveQuestionRequest, type AxPublicMrQuestion } from "../review-question/public-task.ts";
-import { providerResolvedFromTask } from "../provider-config.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
@@ -98,9 +97,9 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     if (request && owned && owned.task.id !== task.id) continue;
     const discussions = task.publishedReviewDiscussions ??
       (view?.headSha === headSha && view.reviewTaskId === task.id ? view.findingDiscussions : undefined);
-    const provider = providerResolvedFromTask(task);
-    if (provider?.actual !== "default" || provider.nativeMethod !== "oauth" || !provider.credentialId) continue;
-    const credential = await store.getCredential(provider.credentialId);
+    const credentialId = publishedReviewOAuthCredentialId(task);
+    if (!credentialId) continue;
+    const credential = await store.getCredential(credentialId);
     if (credential?.agent !== "codex" || credential.method !== "oauth" ||
         credential.ownerGitlabUserId !== userId || credential.disabledReason) continue;
     if (!discussions?.length) {

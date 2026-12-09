@@ -7,6 +7,7 @@ import Fastify from "fastify";
 import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { codexChatGptOAuthGatewayOverrides } from "../apps/server/src/agents/codex/gateway-options.ts";
 import { assertLaunchWithholdsSecrets } from "../apps/server/src/runtime/launch-secrets.ts";
 import { runTaskAxProviderAgent, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
@@ -87,18 +88,23 @@ function input(current: ReturnType<typeof task>, overrides: Partial<ProviderAgen
   };
 }
 
-async function codexGatewayLaunch(fault?: "wrong task" | "wrong credential" | "wrong row" | "wrong endpoint" | "raw key" | "revoked" | "native file") {
+async function codexGatewayLaunch(
+  fault?: "wrong task" | "wrong credential" | "wrong row" | "wrong endpoint" | "raw key" | "revoked" | "native file",
+  gateway: "codex-apikey" | "codex-native-oauth" = "codex-apikey",
+) {
   const store = new InMemoryStore();
   const credentialId = "cred-openai";
+  const method = gateway === "codex-apikey" ? "apikey" : "oauth";
   await store.createCredential({
-    id: credentialId, agent: "codex", method: fault === "wrong row" ? "oauth" : "apikey",
+    id: credentialId, agent: "codex",
+    method: fault === "wrong row" ? (method === "oauth" ? "apikey" : "oauth") : method,
     label: "OpenAI fixture", ownerGitlabUserId: 1, ownerUsername: "owner",
   });
   const launch = withCodexApiKeyGateway({
     resolved: { provider: "default" }, preferenceResolved: false, preferenceEffective: false,
     injection: { env: {}, codexConfigOverrides: ["model=fixture-model", "model_reasoning_effort=high"], extraArgs: [] },
   }, "https://bot.example", fault === "wrong endpoint" ? "wrong-path" : credentialId);
-  const current = task({ payload: { providerResolved: { actual: "custom", gateway: "codex-apikey", credentialId } } });
+  const current = task({ payload: { providerResolved: { actual: "custom", gateway, credentialId } } });
   vi.spyOn(store, "getTask").mockResolvedValue(current as unknown as Awaited<ReturnType<InMemoryStore["getTask"]>>);
   const tokens = createProxyTaskTokenService(store);
   const { token } = await tokens.issue({
@@ -110,7 +116,9 @@ async function codexGatewayLaunch(fault?: "wrong task" | "wrong credential" | "w
     store,
     config: { publicBaseUrl: "https://bot.example", providerProxyToken: STATIC_PROXY_TOKEN } as AppConfig,
     options: options(current, {
-      commandConfig: providerCommandConfig(launch.injection),
+      commandConfig: gateway === "codex-apikey" ? providerCommandConfig(launch.injection)
+        : { agent: "codex", overrides: codexChatGptOAuthGatewayOverrides("https://bot.example",
+          fault === "wrong endpoint" ? "wrong-path" : credentialId) },
       extraArgs: launch.injection.extraArgs,
       env: { CODEX_API_KEY: fault === "raw key" ? UPSTREAM_KEY : token },
     }),
@@ -133,6 +141,26 @@ function saved(executionId: string, exitCode = 0) {
 }
 
 describe("runTaskAxProviderAgent", () => {
+  it.each(["codex-native-oauth"] as const)(
+    "seals %s with the exact scoped bearer without opening a native credential reservation", async gateway => {
+    const launch = await codexGatewayLaunch(undefined, gateway);
+    const real = await vi.importActual<typeof import("../packages/runner/src/ax/execution.ts")>("../packages/runner/src/ax/execution.ts");
+    const writeFile = vi.fn<ProviderAgentInput["guest"]["writeFile"]>().mockResolvedValue(undefined);
+    launch.guest = { writeFile } as unknown as ProviderAgentInput["guest"];
+    h.prepare.mockImplementationOnce(real.prepareAxAgentExecution);
+    expect(await runTaskAxProviderAgent(launch)).toBe(0);
+    const request = writeFile.mock.calls.find(([, file]) => file.endsWith("/request.json"))![2];
+    const sealed = JSON.parse(request.toString()) as { env: Record<string, string>; command: string[] };
+    expect(sealed.env.CODEX_API_KEY).toBe(launch.options.env!.CODEX_API_KEY);
+    expect(sealed.command.join(" ")).toContain("model_providers.ci_agent_chatgpt_oauth.base_url=https://bot.example/proxy/openai/cred-openai/v1");
+    expect(h.acquireReservation).not.toHaveBeenCalled();
+    expect(h.credentialFiles).not.toHaveBeenCalled();
+
+    const wrongMethod = await codexGatewayLaunch("wrong row", gateway);
+    await expect(runTaskAxProviderAgent(wrongMethod)).rejects.toThrow("does not match its credential and scoped token");
+    expect(h.prepare).toHaveBeenCalledOnce();
+  });
+
   it("seals the Codex gateway request and forwards its bearer-authenticated Responses body with a server-side key", async () => {
     const launch = await codexGatewayLaunch();
     const real = await vi.importActual<typeof import("../packages/runner/src/ax/execution.ts")>("../packages/runner/src/ax/execution.ts");

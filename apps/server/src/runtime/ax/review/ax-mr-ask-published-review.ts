@@ -7,7 +7,7 @@ import { PUBLIC_ANSWER_EVIDENCE_MAX_BYTES } from "../../../review-question-promp
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import { outputFilterResultOf } from "../../../review-task-payload.ts";
 import type { TaskStore } from "../../../store.ts";
-import { emptyPublishedReviewNoteId, isPublishedNote, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../../../review-question/published-review.ts";
+import { emptyPublishedReviewNoteId, isPublishedNote, isReportedCodexReview, isVerifiedEmptyReviewNote, publishedReviewOAuthCredentialId } from "../../../review-question/published-review.ts";
 
 type PublishedReviewReader = Pick<GitLabClient, "getCurrentUser" | "getMergeRequest" | "getMergeRequestDiscussion">
   & Partial<Pick<GitLabClient, "getMergeRequestNote">>;
@@ -42,6 +42,9 @@ export async function loadAxMrAskPublishedReview(input: {
   const source = await store.getTask(reportTaskId);
   if (!isReportedCodexReview(source, scope) || source.id !== reportTaskId ||
       (task.triggerActor && source.triggerActor?.gitlabUserId !== task.triggerActor.gitlabUserId)) return;
+  const question = axPublicMrQuestionFromTask(task);
+  if (question && (question.reviewTaskId !== source.id ||
+      publishedReviewOAuthCredentialId(source) !== question.credentialId)) return;
   const view = source.publishedReviewDiscussions === undefined ? fallbackView ?? await readView() : undefined;
   const discussions = source.publishedReviewDiscussions ?? (view?.reviewTaskId === source.id ? view.findingDiscussions : undefined);
   const emptyNoteId = input.reviewTaskId ? emptyPublishedReviewNoteId(source) : undefined;
@@ -57,7 +60,6 @@ export async function loadAxMrAskPublishedReview(input: {
       mr.state !== "opened" || mr.sha !== headSha) return;
 
   const noteScope = { projectId, iid, mrId: mr.id, botId: bot.id };
-  const question = axPublicMrQuestionFromTask(task);
   let previousAnswer: string | undefined;
   let previousAnswerHash: string | undefined;
   if (question?.previousAnswerTaskId) {
@@ -138,7 +140,7 @@ export async function loadAxMrAskPublishedReview(input: {
     const provider = providerResolvedFromTask(review);
     return {
       actor: review.triggerActor?.gitlabUserId, credential: provider?.credentialId,
-      route: provider?.actual, method: provider?.nativeMethod,
+      route: provider?.actual, method: provider?.nativeMethod, gateway: provider?.gateway,
     };
   }
 

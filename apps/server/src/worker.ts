@@ -104,7 +104,7 @@ import {
   PROXY_TOKEN_FILE_ENV,
 } from "./proxy-token-file.ts";
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
-import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
+import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway, withCodexOAuthGateway } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
 import type { ArtifactService } from "./artifacts/service.ts";
@@ -191,6 +191,7 @@ type DraftMergeRequestClient = {
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
 const CUSTOM_GATEWAY_TOKEN_FAILED = "自定义网关的代理令牌签发失败，本次任务未启动，请稍后重试";
+const CODEX_OAUTH_BINDING_CHANGED = "这次任务原先选定的 Codex OAuth 绑定不可用，请恢复原凭证关联后再发起任务。";
 const REPORT_RETRY_CLAIM_TIMEOUT_MS = 60_000;
 
 export const REPORT_WRITEBACK_TIMEOUT_MS = 45_000;
@@ -1477,6 +1478,13 @@ export class Worker {
               throw new Error(credentialLookupErrorNoRetryMessage());
             });
         const routableCredential = credential && hasMethod(credential) ? credential : undefined;
+        const recorded = providerResolvedFromTask(executionTask);
+        const controlled = (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend;
+        const codexNativeOAuthGateway = routableCredential?.method === "oauth" && this.usesCodexNativeOAuthGateway(executionTask);
+        if (!axResumedExecution && recorded?.gateway === "codex-native-oauth" &&
+            (!codexNativeOAuthGateway || routableCredential.credentialId !== recorded.credentialId)) {
+          throw new Error(CODEX_OAUTH_BINDING_CHANGED);
+        }
         // 代理令牌的交付方式：四条与 provider 无关的事实先算出「上限」，copilot 分支
         // 内部再与 provider / 令牌是否到手合取。镜像探测只在确实可能走文件交付时才
         // 真的调 docker，native 热路径不多一次 inspect。
@@ -1490,8 +1498,9 @@ export class Worker {
         // phase2 2.8 N7b: the delivery that issues this task's token, by the credential's method (Copilot, custom gateway).
         // Existing controlled sandboxes and sealed native executions retain their launch contract.
         const codexApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "codex"
-          && (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend === undefined;
-        const deliveredMethod = codexApiKeyGateway ? "codex-apikey" : routableCredential
+          && controlled === undefined;
+        const deliveredMethod = codexApiKeyGateway ? "codex-apikey" : codexNativeOAuthGateway ? "codex-native-oauth"
+          : routableCredential
           ? deliveredMethodOf(routableCredential.method)
           : copilotCredentialIdForTask(executionTask) ? "copilot" as const : undefined;
         const issuingDelivery = !deliveredMethod ? undefined
@@ -1520,7 +1529,8 @@ export class Worker {
             { store: this.store },
           ),
           // 2.9: a rollout AX run calls back through PUBLIC_BASE_URL (Copilot and gateway proxies alike).
-          proxyBaseUrl: runnerCallbackBaseUrl(this.config, executionTask),
+          proxyBaseUrl: codexNativeOAuthGateway && admitted.ax
+            ? this.config.publicBaseUrl : runnerCallbackBaseUrl(this.config, executionTask),
           proxyTokenDeliveryCapability: proxyTokenCapability,
           taskProxyTokenExpected,
           loadCustomProvider: (credentialId: string) =>
@@ -1562,6 +1572,8 @@ export class Worker {
         const providerLaunch = codexApiKeyGateway && routableCredential
           ? withCodexApiKeyGateway(baseProviderLaunch,
             admitted.ax ? this.config.publicBaseUrl : providerInput.proxyBaseUrl, routableCredential.credentialId)
+          : codexNativeOAuthGateway ? withCodexOAuthGateway(baseProviderLaunch,
+            providerInput.proxyBaseUrl, routableCredential.credentialId, "codex-native-oauth")
           : baseProviderLaunch;
         state.credentialSecretsForRedaction = [
           ...state.credentialSecretsForRedaction,
@@ -1641,6 +1653,7 @@ export class Worker {
             agent: executionTask.agent,
             credentialId: providerResolvedFromTask(executionTask)?.credentialId,
             codexApiKeyGateway: codexApiKeyGateway || providerResolvedFromTask(executionTask)?.gateway === "codex-apikey",
+            codexNativeOAuthGateway: codexNativeOAuthGateway || recorded?.gateway === "codex-native-oauth",
             getCredential: (id) => admittedCredential?.id === id
               ? Promise.resolve(admittedCredential.row)
               : this.store.getCredential(id),
@@ -1678,11 +1691,12 @@ export class Worker {
         ];
         rebuildPersistRedactor();
         const inheritedHistory = runnerContextPreparation.gatewayHistory;
-        if (inheritedHistory && (!codexApiKeyGateway || inheritedHistory.credentialId !== injection.credentialId)) {
+        const codexGateway = providerLaunch.resolved.gateway;
+        if (inheritedHistory && (!codexGateway || inheritedHistory.credentialId !== injection.credentialId)) {
           await inheritedHistory.pin.release({ kind: "stopped" }).catch(() => undefined);
           throw new Error("Codex gateway history credential changed before launch");
         }
-        const gatewayHistory = codexApiKeyGateway && !admitted.ax
+        const gatewayHistory = codexGateway && !admitted.ax
           ? inheritedHistory?.pin ?? await this.preparation.codexGatewayHistory?.prepare(injection.credentialId, { taskId: executionTask.id }) : undefined;
         const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);
         if (gatewayHistory) releaseHistory = () => gatewayHistory.release({ kind: "stopped" });
@@ -1693,7 +1707,7 @@ export class Worker {
         // Not on AX recovery (phase2 2.8 N4): the sealed execution already carries its token, and issuing rotates (revokes)
         // the Task's older tokens, the one that execution is using among them.
         const gatewayRoute = providerLaunch.resolved.provider === "copilot" || providerLaunch.resolved.provider === "custom";
-        const tokenKind = codexApiKeyGateway ? "Codex API key gateway"
+        const tokenKind = codexApiKeyGateway ? "Codex API key gateway" : codexNativeOAuthGateway ? "Codex OAuth gateway"
           : providerLaunch.resolved.provider === "custom" ? "custom gateway" : "Copilot";
         if (proxyCredentialId && gatewayRoute && issuingDelivery && !axResumedExecution) {
           try {
@@ -1723,7 +1737,9 @@ export class Worker {
           // token, and the real key must not reach the runner (2.8 N7 decision, 2026-12-01): the task fails here instead.
           if (providerLaunch.resolved.provider === "custom" && !state.issuedProxyToken) {
             // Nothing was sealed for this attempt. A prepared AX sandbox alone must not retain the failed task.
-            const failure = codexApiKeyGateway ? "Codex API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试" : CUSTOM_GATEWAY_TOKEN_FAILED;
+            const failure = codexApiKeyGateway ? "Codex API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试"
+              : codexNativeOAuthGateway ? "Codex OAuth 网关代理令牌签发失败，本次任务未启动，请稍后重试"
+                : CUSTOM_GATEWAY_TOKEN_FAILED;
             if (admitted.ax) throw new AxDeterministicRefusalError(failure);
             throw new Error(failure);
           }
@@ -4012,9 +4028,10 @@ export class Worker {
     }
     // 目录与失效判据必须同源：providerResolved 的盖印晚于本阶段，直接读本任务的
     // payload 会让 current 恒空，换绑凭证的失效分支被「双非空才比较」永久放过。
-    const { dir: codexHome, credentialId: currentCredentialId, codexApiKey } = await resolveCodexHistoryDir({
+    const { dir: codexHome, credentialId: currentCredentialId, gateway } = await resolveCodexHistoryDir({
       config: this.config,
       task,
+      codexNativeOAuthGateway: this.usesCodexNativeOAuthGateway(task),
       resolveCredentialAttribution: this.preparation.resolveCredentialAttribution,
       getCredential: (id) => this.store.getCredential(id),
     });
@@ -4038,7 +4055,7 @@ export class Worker {
     };
     if (invalidReason) return fallback(invalidReason);
 
-    if (!codexHome && !codexApiKey) {
+    if (!codexHome && !gateway) {
       return fallback("No credential history directory for this run");
     }
 
@@ -4046,11 +4063,11 @@ export class Worker {
     try {
       const cwd = workspaceContainerPathForTask(task);
       let historyDir = codexHome;
-      if (codexApiKey) {
+      if (gateway) {
         const source = binding.taskId ? await this.store.getTask(binding.taskId) : undefined;
         const route = source && providerResolvedFromTask(source);
         if (source?.agent !== "codex" || source.project.id !== task.project.id ||
-            route?.gateway !== "codex-apikey" || route.credentialId !== currentCredentialId) {
+            route?.gateway !== gateway || route.credentialId !== currentCredentialId) {
           return fallback("Previous native Codex history cannot be safely transferred to the gateway; falling back to text context");
         }
         const pin = currentCredentialId
@@ -5863,11 +5880,13 @@ export class Worker {
       let createCredentialId = credential?.credentialId ?? retainedCredentialIdForTask(task);
       let createInjection: CredentialInjection | undefined;
       let createCredentialUnknown = false;
+      const codexNativeOAuthGateway = this.usesCodexNativeOAuthGateway(task);
       const resolveInjection = (credentialId: string | undefined) => resolveCredentialInjection({
         config: this.config,
         agent: task.agent,
         credentialId,
         codexApiKeyGateway: true,
+        codexNativeOAuthGateway,
         getCredential: (id) => admittedCredential?.id === id
           ? Promise.resolve(admittedCredential.row)
           : this.store.getCredential(id),
@@ -5903,7 +5922,14 @@ export class Worker {
       }
       // 确认无凭证（无 credentialId / 行已删 / 原生凭证缺宿主目录）：与非 retained 路径
       // 同一断言、同一文案，绝不退回三目录全挂。
-      const usesCodexGateway = createInjection?.agent === "codex" && createInjection.method === "apikey";
+      const recorded = providerResolvedFromTask(task);
+      if (recorded?.gateway === "codex-native-oauth" &&
+          (createInjection?.method !== "oauth" || createInjection.credentialId !== recorded.credentialId)) {
+        throw new Error(CODEX_OAUTH_BINDING_CHANGED);
+      }
+      const usesCodexGateway = createInjection?.agent === "codex" &&
+        (createInjection.method === "apikey" ||
+          (codexNativeOAuthGateway && createInjection.method === "oauth"));
       const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway ? "custom" : undefined);
       const gatewayHistory = usesCodexGateway
         ? await this.preparation.codexGatewayHistory?.prepare(ensuredInjection.credentialId, { taskId: task.id }) : undefined;
@@ -7352,6 +7378,12 @@ export class Worker {
    * assertInjectionUnderEnforce 的 worker 包装：详细成因只进日志，errorMessage 只带
    * userMessage（会经终态备注外泄给项目 REPORTER+）。
    */
+  private usesCodexNativeOAuthGateway(task: Task): boolean {
+    return isOrdinaryCodexGatewayTask(task) &&
+      (providerResolvedFromTask(task)?.gateway === "codex-native-oauth" ||
+        Boolean(this.preparation.credentialDeliveries?.forMethod("codex-native-oauth")));
+  }
+
   private async requireInjection(
     taskId: string,
     injection: CredentialInjection | undefined,
@@ -8324,6 +8356,14 @@ function copilotCredentialIdForTask(task: Task): string | undefined {
  */
 function nativeMethodOf(method: CredentialMethod): "apiKey" | "oauth" | "unknown" {
   return method === "apikey" ? "apiKey" : method === "oauth" ? "oauth" : "unknown";
+}
+
+function isOrdinaryCodexGatewayTask(task: Task): boolean {
+  if (task.agent !== "codex" ||
+      (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined) return false;
+  return task.mergeRequest
+    ? task.trigger === "SLASH_REVIEW" || isAutomaticMergeRequestReviewTask(task) || isStandaloneMergeRequestFixTask(task)
+    : Boolean(task.issue && isIssueContextTask(task));
 }
 
 /** The old review's view link must not ride along into the review of a new head. */

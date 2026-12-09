@@ -37,7 +37,7 @@ import type { AuditStore, ProxyTaskTokenFilter } from "./store.ts";
  * 由网关交付的凭证方式。1.6 只有 Copilot；2.8 N5 加自定义网关（`custom`，对应 provider-config.ts 的 custom 一族：
  * openai_responses / openai_chat / anthropic_messages / openai_chat_as_anthropic）；之后再接 Codex API key（N9a）。
  */
-export type DeliveredCredentialMethod = "copilot" | "custom" | "codex-apikey";
+export type DeliveredCredentialMethod = "copilot" | "custom" | "codex-apikey" | "codex-native-oauth";
 
 /** 一次签发的输入，与 ProxyTaskTokenService.issue 同形（会话作用域、rotate 都原样透传）。 */
 export type CredentialDeliveryIssueInput = Parameters<ProxyTaskTokenService["issue"]>[0];
@@ -104,6 +104,10 @@ export function createCustomCredentialDelivery(deps: TokenServiceDeliveryDeps): 
 /** N9b delivers the Codex API-key task token through the environment. */
 export function createCodexApiKeyCredentialDelivery(deps: TokenServiceDeliveryDeps): CredentialDelivery {
   return createTokenServiceDelivery({ ...deps, method: "codex-apikey", provider: "custom" });
+}
+
+export function createCodexNativeOAuthCredentialDelivery(deps: TokenServiceDeliveryDeps): CredentialDelivery {
+  return createTokenServiceDelivery({ ...deps, method: "codex-native-oauth", provider: "custom" });
 }
 
 /** 凭证交付的审计出口。1.6 只收现有的这一种；签发、吊销不新增审计种类（consolidation-plan-2026-11「1.6 的 MR 拆分」与第 8 节第 19 项）。 */

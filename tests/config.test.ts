@@ -7,7 +7,7 @@ import { axControlClientOptions, axGuestAuthWarning, axGuestClientOptions } from
 import { DEFAULT_CREDENTIALS_ROOT } from "../apps/server/src/credential-dirs.ts";
 import { patternRedactionEnabled } from "../apps/server/src/credential-redaction.ts";
 import { usesDockerPlaywright } from "../apps/server/src/docker-playwright-preview.ts";
-import { isolatedCodexOAuthIssue } from "../apps/server/src/runtime/docker/task-runtime.ts";
+import { isolatedCodexIssueBinding, isolatedCodexOAuthIssue } from "../apps/server/src/runtime/docker/task-runtime.ts";
 import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
 import { makeWebTask } from "./helpers/web-task.ts";
 
@@ -509,6 +509,16 @@ describe("server config", () => {
       } };
       expect(isolatedCodexOAuthIssue(modelProxy, nativeTask, networkNoneBrowser)).toBe(false);
       expect(isolatedCodexOAuthIssue(dockerProject, nativeTask, networkNoneBrowser)).toBe(true);
+      const nativeGatewayTask = {
+        ...gatewayTask, payload: payloadWithRunnerRoute({
+          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture" },
+        }, "docker"),
+      };
+      expect(usesDockerPlaywright(dockerProject, nativeGatewayTask)).toBe(true);
+      expect(usesDockerPlaywright(config, nativeGatewayTask)).toBe(false);
+      const syntheticBearer = "fixture";
+      expect(isolatedCodexIssueBinding(nativeGatewayTask, { ...networkNoneBrowser, env: { CODEX_API_KEY: syntheticBearer } }))
+        .toEqual({ target: { kind: "api-key", credentialId: "fixture" }, token: syntheticBearer });
     });
 
     it("leaves the config exactly as before when unset or empty: no axProjects key, no ax, AX variables unread", () => {
