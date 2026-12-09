@@ -104,7 +104,7 @@ import {
   PROXY_TOKEN_FILE_ENV,
 } from "./proxy-token-file.ts";
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
-import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway, withCodexOAuthGateway } from "./provider-config.ts";
+import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withClaudeApiKeyGateway, withCodexApiKeyGateway, withCodexOAuthGateway } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
 import type { ArtifactService } from "./artifacts/service.ts";
@@ -1499,8 +1499,9 @@ export class Worker {
         // Existing controlled sandboxes and sealed native executions retain their launch contract.
         const codexApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "codex"
           && controlled === undefined;
+        const claudeApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "claude";
         const deliveredMethod = codexApiKeyGateway ? "codex-apikey" : codexNativeOAuthGateway ? "codex-native-oauth"
-          : routableCredential
+          : claudeApiKeyGateway ? "custom" : routableCredential
           ? deliveredMethodOf(routableCredential.method)
           : copilotCredentialIdForTask(executionTask) ? "copilot" as const : undefined;
         const issuingDelivery = !deliveredMethod ? undefined
@@ -1574,7 +1575,10 @@ export class Worker {
             admitted.ax ? this.config.publicBaseUrl : providerInput.proxyBaseUrl, routableCredential.credentialId)
           : codexNativeOAuthGateway ? withCodexOAuthGateway(baseProviderLaunch,
             providerInput.proxyBaseUrl, routableCredential.credentialId, "codex-native-oauth")
-          : baseProviderLaunch;
+          : claudeApiKeyGateway && routableCredential
+            ? withClaudeApiKeyGateway(baseProviderLaunch,
+              admitted.ax ? this.config.publicBaseUrl : providerInput.proxyBaseUrl, routableCredential.credentialId)
+            : baseProviderLaunch;
         state.credentialSecretsForRedaction = [
           ...state.credentialSecretsForRedaction,
           ...(providerLaunch.redactSecrets ?? []),
@@ -1654,6 +1658,7 @@ export class Worker {
             credentialId: providerResolvedFromTask(executionTask)?.credentialId,
             codexApiKeyGateway: codexApiKeyGateway || providerResolvedFromTask(executionTask)?.gateway === "codex-apikey",
             codexNativeOAuthGateway: codexNativeOAuthGateway || recorded?.gateway === "codex-native-oauth",
+            claudeApiKeyGateway: claudeApiKeyGateway || providerResolvedFromTask(executionTask)?.gateway === "claude-apikey",
             getCredential: (id) => admittedCredential?.id === id
               ? Promise.resolve(admittedCredential.row)
               : this.store.getCredential(id),
@@ -1708,6 +1713,7 @@ export class Worker {
         // the Task's older tokens, the one that execution is using among them.
         const gatewayRoute = providerLaunch.resolved.provider === "copilot" || providerLaunch.resolved.provider === "custom";
         const tokenKind = codexApiKeyGateway ? "Codex API key gateway" : codexNativeOAuthGateway ? "Codex OAuth gateway"
+          : claudeApiKeyGateway ? "Claude API key gateway"
           : providerLaunch.resolved.provider === "custom" ? "custom gateway" : "Copilot";
         if (proxyCredentialId && gatewayRoute && issuingDelivery && !axResumedExecution) {
           try {
@@ -1739,6 +1745,7 @@ export class Worker {
             // Nothing was sealed for this attempt. A prepared AX sandbox alone must not retain the failed task.
             const failure = codexApiKeyGateway ? "Codex API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试"
               : codexNativeOAuthGateway ? "Codex OAuth 网关代理令牌签发失败，本次任务未启动，请稍后重试"
+              : claudeApiKeyGateway ? "Claude API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试"
                 : CUSTOM_GATEWAY_TOKEN_FAILED;
             if (admitted.ax) throw new AxDeterministicRefusalError(failure);
             throw new Error(failure);
@@ -1820,7 +1827,7 @@ export class Worker {
                 chromiumSandbox: false,
                 ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
               } : undefined);
-          } else if (!ax.controlled && !this.config.taskControl && providerLaunch.resolved.provider === "default") {
+          } else if (!ax.controlled && !this.config.taskControl && (providerLaunch.resolved.provider === "default" || claudeApiKeyGateway)) {
             playwrightBrowser = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
               origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, chromiumSandbox: false, preview: true as const,
             } : undefined;
@@ -5887,6 +5894,7 @@ export class Worker {
         credentialId,
         codexApiKeyGateway: true,
         codexNativeOAuthGateway,
+        claudeApiKeyGateway: true,
         getCredential: (id) => admittedCredential?.id === id
           ? Promise.resolve(admittedCredential.row)
           : this.store.getCredential(id),
@@ -5930,7 +5938,8 @@ export class Worker {
       const usesCodexGateway = createInjection?.agent === "codex" &&
         (createInjection.method === "apikey" ||
           (codexNativeOAuthGateway && createInjection.method === "oauth"));
-      const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway ? "custom" : undefined);
+      const usesClaudeGateway = createInjection?.agent === "claude" && createInjection.method === "apikey";
+      const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway || usesClaudeGateway ? "custom" : undefined);
       const gatewayHistory = usesCodexGateway
         ? await this.preparation.codexGatewayHistory?.prepare(ensuredInjection.credentialId, { taskId: task.id }) : undefined;
       const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);

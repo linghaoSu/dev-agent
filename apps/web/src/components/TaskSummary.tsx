@@ -38,6 +38,7 @@ export function authSourceLabel(authSource: TaskAuthSource): string {
     ? authSource.model
     : authSource.nativeMethod ? NATIVE_METHOD_TEXT[authSource.nativeMethod] : undefined;
   const head = authSource.gateway === "codex-apikey" ? "Codex API Key（OpenAI 网关）"
+    : authSource.gateway === "claude-apikey" ? "Claude API Key（Anthropic 网关）"
     : authSource.degradedReason
     ? `GitHub Copilot → 原生凭证`
     : authSource.actual === "copilot" ? "GitHub Copilot"

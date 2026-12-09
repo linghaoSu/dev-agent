@@ -108,11 +108,11 @@ function productionWorker(store: InMemoryStore, config: AppConfig, runner: Docke
 }
 
 /** A credential row bound to the project, and the credential gate's allowed outcome for it. */
-async function boundCredential(store: InMemoryStore, method: "copilot" | "openai_chat" | "apikey" | "oauth") {
+async function boundCredential(store: InMemoryStore, method: "copilot" | "openai_chat" | "apikey" | "oauth", agent: "codex" | "claude" = "codex") {
   const credentialId = `cred-${method}`;
-  await store.createCredential({ id: credentialId, method, ...(method === "apikey" || method === "oauth" ? { agent: "codex" } : {}), label: "fixture", ownerGitlabUserId: 79, ownerUsername: "owner",
+  await store.createCredential({ id: credentialId, method, ...(method === "apikey" || method === "oauth" ? { agent } : {}), label: "fixture", ownerGitlabUserId: 79, ownerUsername: "owner",
     encryptedMaterial: Buffer.from("synthetic-material") } as never);
-  await store.createCredentialBinding({ id: `binding-${method}`, credentialId, runnerAgent: "codex", targetKind: "project", targetRef: "1", boundByUserId: 79 });
+  await store.createCredentialBinding({ id: `binding-${method}`, credentialId, runnerAgent: agent, targetKind: "project", targetRef: "1", boundByUserId: 79 });
   const attribution = { credentialId, ownerUsername: "owner", label: "fixture", source: "project" as const, method };
   return {
     resolveCredentialAttribution: async () => attribution,
@@ -140,7 +140,8 @@ function cannedLaunch(route: "copilot" | "custom" | "custom-gateway") {
 
 /** `registry`: index.ts's delivery registry (phase2 2.8 N7b); without it the Worker issues for Copilot only, as before. */
 async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "oauth",
-  options: { registry?: boolean; issueFails?: boolean; fix?: boolean; axMain?: boolean } = {}) {
+  options: { registry?: boolean; issueFails?: boolean; fix?: boolean; axMain?: boolean; agent?: "codex" | "claude" } = {}) {
+  const agent = options.agent ?? "codex";
   root = await mkdtemp(path.join(tmpdir(), "worker-ax-provider-"));
   const home = path.join(root, "auth");
   await mkdir(home);
@@ -154,9 +155,9 @@ async function rolloutRun(method: "copilot" | "openai_chat" | "apikey" | "oauth"
   const store = new InMemoryStore();
   const task = await store.createTask({
     ...(options.fix ? { trigger: "SLASH_FIX", command: { kind: "fix", instruction: "Fixture change", noPlan: true } } : { trigger: "SLASH_REVIEW" }),
-    agent: "codex", project: PROJECT,
+    agent, project: PROJECT,
     mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, headSha: "a".repeat(40), payload: {} });
-  const credential = await boundCredential(store, method);
+  const credential = await boundCredential(store, method, agent);
   if (method === "apikey" || method === "oauth") {
     const actual = await vi.importActual<typeof providerConfig>("../apps/server/src/provider-config.ts");
     vi.mocked(providerConfig.providerLaunchForResolved).mockImplementation(actual.providerLaunchForResolved);
@@ -274,6 +275,25 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
     expect((await store.getTask(task.id))?.errorMessage).toContain("Codex API Key 网关代理令牌签发失败");
   });
 
+  it("passes only the scoped task token to an ordinary AX Claude API-key review", async () => {
+    vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
+    const { issue, store, task } = await rolloutRun("apikey", { registry: true, agent: "claude" });
+    expect(issue).toHaveBeenCalledOnce();
+    expect(issue).toHaveBeenCalledWith({ taskId: task.id, credentialId: "cred-apikey" });
+    expect(remote.providerRun).toHaveBeenCalledOnce();
+    expect(remote.run).not.toHaveBeenCalled();
+    const { options, privateFiles } = remote.providerRun.mock.calls[0]![0];
+    expect(options.env).toMatchObject({
+      ANTHROPIC_BASE_URL: "https://bot.example/proxy/gateway/cred-apikey/claude",
+      ANTHROPIC_API_KEY: (await issue.mock.results[0]!.value).token,
+    });
+    expect(options.env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+    expect(JSON.stringify(privateFiles ?? [])).not.toContain("settings.json");
+    expect(providerConfig.providerResolvedFromTask((await store.getTask(task.id))!)).toMatchObject({
+      actual: "custom", gateway: "claude-apikey", credentialId: "cred-apikey",
+    });
+  });
+
   it.each([
     ["oauth", false], ["oauth", true],
   ] as const)("launches ordinary AX MR tasks through public OAuth ingress (%s, fix: %s)", async (method, fix) => {
@@ -330,27 +350,28 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
  */
 describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
   it.each([
-    ["review", "oauth"], ["issue", "oauth"],
-  ] as const)("launches a Docker %s without a native auth mount, using a revocable %s task token", async (scenario, method) => {
+    { agent: "codex", method: "oauth", gateway: "codex-native-oauth", tokenEnv: "CODEX_API_KEY", scenario: "review" },
+    { agent: "codex", method: "oauth", gateway: "codex-native-oauth", tokenEnv: "CODEX_API_KEY", scenario: "issue" },
+    { agent: "claude", method: "apikey", gateway: "claude-apikey", tokenEnv: "ANTHROPIC_API_KEY", scenario: "review" },
+  ] as const)("launches an ordinary Docker $agent $scenario with a revocable scoped token and no native auth mount", async ({ agent, method, gateway, tokenEnv, scenario }) => {
     vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
     const actual = await vi.importActual<typeof providerConfig>("../apps/server/src/provider-config.ts");
     vi.mocked(providerConfig.providerLaunchForResolved).mockImplementation(actual.providerLaunchForResolved);
-    root = await mkdtemp(path.join(tmpdir(), "worker-docker-chatgpt-oauth-"));
+    root = await mkdtemp(path.join(tmpdir(), "worker-docker-ordinary-gateway-"));
     const config = loadConfig({ GITLAB_URL: "https://gitlab.example", GITLAB_FE_PR_TOKEN: "fixture-token",
       PUBLIC_BASE_URL: "https://bot.example", CREDENTIALS_ROOT: root, CREDENTIALS_ROOT_HOST: "/fixture/credentials" });
     const store = new InMemoryStore();
-    const credential = await boundCredential(store, method);
     const credentialId = `cred-${method}`;
-    const gateway = "codex-native-oauth";
+    const credential = await boundCredential(store, method, agent);
     const headSha = "b".repeat(40);
-    const task = await store.createTask({ agent: "codex", project: PROJECT, headSha, payload: {},
+    const task = await store.createTask({ agent, project: PROJECT, headSha, payload: {},
       ...(scenario === "issue" ? { trigger: "ISSUE_ASSIGNED_PLAN", issue: { iid: 1, title: "Fixture" } }
         : { trigger: "SLASH_REVIEW", mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } }),
     });
     const tokens = createProxyTaskTokenService(store);
     const issue = vi.spyOn(tokens, "issue");
     const exercise = vi.fn<DockerAgentRunner["executePromptInContainer"]>(async options => {
-      expect(await tokens.resolve(options.env?.CODEX_API_KEY ?? "")).toEqual({ taskId: task.id, credentialId });
+      expect(await tokens.resolve(options.env?.[tokenEnv] ?? "")).toEqual({ taskId: task.id, credentialId });
       return 0;
     });
     const prepare = vi.fn<DockerAgentRunner["ensurePersistentContainer"]>(async () => "fixture-container");
@@ -374,11 +395,17 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
     expect(exercise).toHaveBeenCalledOnce();
     expect(reserve).not.toHaveBeenCalled();
     const options = exercise.mock.calls[0]![0];
-    expect(options.commandConfig?.overrides).toContain(
-      `model_providers.ci_agent_chatgpt_oauth.base_url=http://server:8787/proxy/openai/${credentialId}/v1`);
+    if (agent === "codex") {
+      expect(options.commandConfig?.overrides).toContain(
+        `model_providers.ci_agent_chatgpt_oauth.base_url=http://server:8787/proxy/openai/${credentialId}/v1`);
+    } else {
+      expect(options.env?.ANTHROPIC_BASE_URL).toBe("http://server:8787/proxy/gateway/cred-apikey/claude");
+      expect(options.env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+      expect(prepare.mock.calls[0]?.[0].managedMountDestinations).toContain("/run/secrets/claude");
+    }
     const launchMounts = [...(prepare.mock.calls[0]?.[0].volumeMounts ?? []), ...(options.volumeMounts ?? [])];
     expect(launchMounts.some(({ source }) => source.startsWith("/fixture/credentials/"))).toBe(false);
-    expect(await tokens.resolve(options.env?.CODEX_API_KEY ?? "")).toBeUndefined();
+    expect(await tokens.resolve(options.env?.[tokenEnv] ?? "")).toBeUndefined();
     expect(providerConfig.providerResolvedFromTask((await store.getTask(task.id))!)).toMatchObject({
       actual: "custom", gateway, credentialId,
     });

@@ -17,7 +17,7 @@ import type { PrivateQuestionExecution, PrivateReviewQuestionTask } from "../../
 import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "../../../credential-injection.ts";
 import { AxDeterministicRefusalError, axRefusal } from "../task/refusal.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
-import { providerResolvedFromTask, type ProviderResolvedRecord } from "../../../provider-config.ts";
+import { claudeApiKeyGatewayBaseUrl, providerResolvedFromTask, type ProviderResolvedRecord } from "../../../provider-config.ts";
 import { matchesCodexApiKeyGatewayOverrides, matchesCodexChatGptOAuthGatewayOverrides } from "../../../agents/codex/gateway-options.ts";
 import { prepareAxCredentialFiles } from "../credentials/ax-credential-files.ts";
 import { axProxyEnv } from "../../../runner-options.ts";
@@ -442,7 +442,11 @@ export async function runTaskAxProviderAgent(input: {
       !(Date.parse(task.runClaimUntil ?? "") > (await databaseClock(input.db)).getTime())) throw new Error("AX agent requires a live Task claim");
   const resolved = providerResolvedFromTask(task);
   if (!isAxProviderRoute(resolved)) throw new Error("AX provider agent requires a credential-bound Copilot or custom gateway route");
-  const codexGateway = resolved.gateway;
+  const claudeGateway = resolved.gateway === "claude-apikey";
+  if (claudeGateway && (resolved.actual !== "custom" || task.agent !== "claude")) {
+    throw new Error("AX Claude API-key gateway requires a Claude provider route");
+  }
+  const codexGateway = claudeGateway ? undefined : resolved.gateway;
   if (codexGateway && (resolved.actual !== "custom" || task.agent !== "codex")) {
     throw new Error("AX Codex gateway requires a Codex provider route");
   }
@@ -515,10 +519,23 @@ export async function runTaskAxProviderAgent(input: {
             input.options.volumeMounts?.length || privateFiles.some((file) => file.path.split("/").at(-1) === "auth.json")) {
           throw new Error("AX Codex gateway launch does not match its credential and scoped token");
         }
+      } else if (claudeGateway) {
+        const credential = await input.store.getCredential(resolved.credentialId);
+        const env = input.options.env;
+        const token = env?.ANTHROPIC_API_KEY;
+        const bound = token ? await createProxyTaskTokenService(input.store).resolve(token) : undefined;
+        if (credential?.agent !== "claude" || credential.method !== "apikey" || credential.disabledReason !== undefined ||
+            bound?.credentialId !== resolved.credentialId || bound.taskId !== task.id || bound.sessionId !== undefined ||
+            env?.ANTHROPIC_BASE_URL !== claudeApiKeyGatewayBaseUrl(input.config.publicBaseUrl, resolved.credentialId) ||
+            env?.ANTHROPIC_AUTH_TOKEN || env?.CLAUDE_CONFIG_DIR || input.options.volumeMounts?.length ||
+            privateFiles.some((file) => /(?:^|\/)(?:settings|\.credentials)\.json$/.test(file.path))) {
+          throw new Error("AX Claude API-key gateway launch does not match its credential and scoped token");
+        }
       } else if (resolved.actual === "custom" && !input.withheldSecrets.some((secret) => secret.trim().length > 0)) {
         throw new Error("AX provider agent for a custom gateway requires the upstream key it withholds");
       }
       execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
+        ...(claudeGateway ? { installNativeCodeGraph: true } : {}),
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
         executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),

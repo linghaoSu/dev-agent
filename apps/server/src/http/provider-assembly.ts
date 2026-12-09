@@ -88,6 +88,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     encryptionKey: credentialEncryptionKey,
     // 自定义网关与 Copilot 共用令牌解析器，网关另校验令牌绑定的凭证。
     taskTokens: credentialDelivery,
+    nativeClaude: { config, modelUpstream: modelUpstream ?? { fetch } },
   });
 
   const nativeCodexAuthorization = createNativeCodexModelAuthorization({ config, store, db: nativeCodexRefreshDb,

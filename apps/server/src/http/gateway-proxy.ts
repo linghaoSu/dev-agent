@@ -17,7 +17,7 @@ import {
 import { claudeAnthropicBaseUrl, CustomProviderError, isBlockedAddress, loadCustomProvider, type CustomProviderMethod } from "../custom-provider.ts";
 import type { CredentialDelivery } from "../credential-delivery.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
-import { readNativeCodexApiKey } from "../credential-storage.ts";
+import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-storage.ts";
 import type { NativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
@@ -99,13 +99,14 @@ async function resolveGatewayTaskToken(
   return hit && tokensEqual(hit.credentialId, credentialId) ? hit : undefined;
 }
 
-type GatewayProvider = Awaited<ReturnType<typeof loadCustomProvider>>;
+type GatewayProvider = Awaited<ReturnType<typeof loadCustomProvider>> & { fetcher?: GatewayFetcher };
 
 /**
  * How the gateway calls its upstream: always a string URL plus an init. safeFetch has exactly this shape, and an injected
  * `fetch` (tests) accepts it too, so both fit without widening safeFetch.
  */
 type GatewayFetcher = (url: string, init: RequestInit) => Promise<Response>;
+type NativeClaudeGateway = { config: Pick<AppConfig, "credentialsRoot">; modelUpstream: Pick<ModelUpstream, "fetch"> };
 
 interface GatewayAuthDeps {
   store: Pick<AgentCredentialStore, "getCredential">;
@@ -119,6 +120,7 @@ async function authorizeGatewayRequest(
   credentialId: string,
   presented: string | undefined,
   log: FastifyBaseLogger,
+  nativeClaude?: NativeClaudeGateway,
 ): Promise<{ ok: true; provider: GatewayProvider } | { ok: false; statusCode: number; error: string }> {
   if (!presented || !await resolveGatewayTaskToken(deps.taskTokens, presented, credentialId, log)) {
     return { ok: false, statusCode: 401, error: "Invalid gateway credential" };
@@ -127,6 +129,22 @@ async function authorizeGatewayRequest(
   try {
     provider = await loadCustomProvider(deps.store, credentialId, deps.encryptionKey);
   } catch (error) {
+    if (nativeClaude && error instanceof CustomProviderError && error.statusCode === 404) {
+      try {
+        const row = await deps.store.getCredential(credentialId);
+        if (row?.agent === "claude" && row.method === "apikey") {
+          if (row.disabledReason !== undefined) return { ok: false, statusCode: 401, error: "Invalid gateway credential" };
+          const apiKey = await readNativeClaudeApiKey(credentialServerDir(nativeClaude.config, row.storageDir ?? row.id));
+          if (apiKey) return { ok: true, provider: {
+            method: "anthropic_messages", secret: { apiKey, baseUrl: "https://api.anthropic.com/v1" },
+            fetcher: (url, init) => nativeClaude.modelUpstream.fetch(url, { ...init, redirect: "error" }),
+          } };
+          return { ok: false, statusCode: 401, error: "Claude API key unavailable. Use an Anthropic Messages credential for a custom endpoint." };
+        }
+      } catch {
+        return { ok: false, statusCode: 401, error: "Invalid gateway credential" };
+      }
+    }
     if (error instanceof CustomProviderError) return { ok: false, statusCode: error.statusCode, error: error.message };
     throw error;
   }
@@ -154,6 +172,7 @@ export async function registerGatewayProxy(
     fetcher?: typeof fetch;
     /** Without a resolver, gateway requests fail closed. */
     taskTokens?: Pick<CredentialDelivery, "resolve">;
+    nativeClaude?: NativeClaudeGateway;
   },
 ): Promise<void> {
   const fetcher: GatewayFetcher = input.fetcher ?? safeFetch;
@@ -174,7 +193,9 @@ export async function registerGatewayProxy(
       // bridged gateways.
       onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
         const { credentialId } = request.params as { credentialId: string };
-        const auth = await authorizeGatewayRequest(input, credentialId, headerValue(request.headers["x-api-key"]), request.log);
+        const claude = request.routeOptions.url === claudeMessagesRoute || request.routeOptions.url === claudeCountTokensRoute;
+        const auth = await authorizeGatewayRequest(input, credentialId, headerValue(request.headers["x-api-key"]), request.log,
+          claude ? input.nativeClaude : undefined);
         if (!auth.ok) return reply.code(auth.statusCode).send({ error: auth.error });
         if (request.routeOptions.url === claudeCountTokensRoute && auth.provider.method !== "anthropic_messages") {
           return reply.code(404).send({ error: "该网关不支持 Anthropic token 计数" });
@@ -209,7 +230,7 @@ export async function registerGatewayProxy(
           ? `${claudeAnthropicBaseUrl(provider.secret.baseUrl)}/v1`
           : provider.secret.baseUrl;
         const path = countTokens ? "/messages/count_tokens" : "/messages";
-        return forwardPassthrough(reply, fetcher, `${baseUrl}${path}${query}`, headers, new Uint8Array(bytes),
+        return forwardPassthrough(reply, provider.fetcher ?? fetcher, `${baseUrl}${path}${query}`, headers, new Uint8Array(bytes),
           upstreamErrorRedactor(provider.secret.apiKey, headerValue(request.headers["x-api-key"])), "anthropic");
       }
       if (provider.method !== "openai_chat_as_anthropic") {

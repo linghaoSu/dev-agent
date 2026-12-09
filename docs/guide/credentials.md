@@ -44,13 +44,15 @@ New ordinary Codex tasks and signed-in merge request terminals on Docker and AX 
 
 ### Verify
 
-Any credential row has a "Verify" button. Native credentials use a probe container, Copilot performs a token exchange, and a custom provider fetches and validates its model catalog. Interactive login verifies automatically when it ends. A credential that fails verification can still be bound, so verify before binding. On Docker, native credentials other than Codex API keys, plus Copilot, run another auth preflight when a task starts and set the task to `BLOCKED_AUTH` on failure. Custom providers use task-scoped configuration and an API key instead of the agent's local credential store, so credential errors come back from the actual provider request.
+Any credential row has a "Verify" button. Native credentials use a probe container, Copilot performs a token exchange, and a custom provider fetches and validates its model catalog. Interactive login verifies automatically when it ends. A credential that fails verification can still be bound, so verify before binding. On Docker, launches that use a native credential store run an auth preflight and enter `BLOCKED_AUTH` when it fails. Codex and Claude API-key gateway launches receive any upstream credential error in the model request.
 
 The system authentication overview and verification use only the effective system binding. Without one, the runner is unconfigured and old global credentials cannot be verified as its current route. An unavailable route lookup asks you to retry.
 
 On the experimental AX backend, if a controlled task is cancelled during its first start and the platform confirms the sandbox stopped but could not sync the auth files back, that local-login (OAuth or API key) credential shows "Sandbox stopped, auth sync unconfirmed; verify or log in again" and is not used for tasks for now. The source credential files are left as they were. Click "Verify", or for an OAuth credential run "Interactive login" again (the button is no longer greyed out for this state): only a new passing verification puts it back into use; a failed verification, an unavailable runtime, or the credential changing during verification keeps it disabled. The default Docker Compose deployment never shows this state.
 
 New ordinary Codex API-key tasks use the server's OpenAI Responses gateway on Docker and AX. The server keeps the API key and the runner receives a task-specific proxy token. If the token cannot be issued, the task cannot start. Trigger it again later. Run preferences still select the model and reasoning effort. Eligible controlled AX tasks continue to use the controlled runtime's native credential flow. AX executions being recovered keep their original credential route. On Docker, a gateway task inheriting a previous native API-key task continues from text context. Later gateway tasks can resume a matching history when the project, work scope and credential are the same.
+
+New ordinary Claude Code tasks bound to a native Anthropic API key use the server's Anthropic Messages gateway on Docker and AX. The key stays on the server and each task gets its own revocable token. Set the model and effort in **Run Preferences**. A custom Anthropic endpoint requires a **Custom Provider · Anthropic Messages** credential.
 
 ### GitHub Copilot
 
