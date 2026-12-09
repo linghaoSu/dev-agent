@@ -67,7 +67,7 @@ Codex OAuth 的结果：
 
 使用 Codex API Key 的新普通任务在 Docker 和 AX 上均经服务端的 OpenAI Responses 网关执行。真实 Key 保留在服务端，运行环境只取得本任务的代理令牌。令牌无法签发时任务不会启动，可稍后重试。运行偏好仍决定模型和推理强度。符合受控运行条件的 AX 任务继续使用受控运行时的原生凭证流程。正在恢复的 AX 执行沿用原先的凭证路径。 Docker 上，切换到网关后的第一次任务若继承旧原生 API Key 任务，只沿用文本上下文。后续网关任务可在同一项目和工作范围内用同一凭证续接。
 
-绑定 Anthropic 原生 API Key 的新 Claude Code 普通任务，在 Docker 和 AX 上都经服务端 Anthropic Messages 网关执行。真实 Key 保留在服务端，各任务取得独立可吊销的令牌。请在「运行偏好」中设置模型和推理强度。自定义 Anthropic 地址需使用「自定义 Provider · Anthropic Messages」凭证。
+绑定 Anthropic 原生 API Key 的新 Claude Code 普通任务和已登录的终端会话，在 Docker 和 AX 上都经服务端 Anthropic Messages 网关执行。真实 Key 保留在服务端，各任务或会话取得独立可吊销的令牌。请在「运行偏好」中设置模型和推理强度。自定义 Anthropic 地址需使用「自定义 Provider · Anthropic Messages」凭证。
 
 ### GitHub Copilot
 

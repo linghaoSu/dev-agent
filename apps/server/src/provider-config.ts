@@ -787,13 +787,16 @@ export function claudeApiKeyGatewayBaseUrl(proxyBaseUrl: string, credentialId: s
 }
 
 /** Keep native Claude model and effort selection while sending inference through the scoped Messages gateway. */
-export function withClaudeApiKeyGateway(launch: ProviderLaunchResult, proxyBaseUrl: string, credentialId: string): ProviderLaunchResult {
+export function withClaudeApiKeyGateway(
+  launch: ProviderLaunchResult, proxyBaseUrl: string, credentialId: string, taskProxyToken?: string,
+): ProviderLaunchResult {
   return {
     ...launch,
     resolved: { provider: "custom", gateway: "claude-apikey" },
     injection: {
       ...launch.injection,
-      env: { ...launch.injection.env, ANTHROPIC_BASE_URL: claudeApiKeyGatewayBaseUrl(proxyBaseUrl, credentialId) },
+      env: { ...launch.injection.env, ANTHROPIC_BASE_URL: claudeApiKeyGatewayBaseUrl(proxyBaseUrl, credentialId),
+        ...(taskProxyToken ? { ANTHROPIC_API_KEY: taskProxyToken } : {}) },
       proxyTokenEnvKey: "ANTHROPIC_API_KEY",
     },
   };

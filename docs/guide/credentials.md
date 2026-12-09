@@ -52,7 +52,7 @@ On the experimental AX backend, if a controlled task is cancelled during its fir
 
 New ordinary Codex API-key tasks use the server's OpenAI Responses gateway on Docker and AX. The server keeps the API key and the runner receives a task-specific proxy token. If the token cannot be issued, the task cannot start. Trigger it again later. Run preferences still select the model and reasoning effort. Eligible controlled AX tasks continue to use the controlled runtime's native credential flow. AX executions being recovered keep their original credential route. On Docker, a gateway task inheriting a previous native API-key task continues from text context. Later gateway tasks can resume a matching history when the project, work scope and credential are the same.
 
-New ordinary Claude Code tasks bound to a native Anthropic API key use the server's Anthropic Messages gateway on Docker and AX. The key stays on the server and each task gets its own revocable token. Set the model and effort in **Run Preferences**. A custom Anthropic endpoint requires a **Custom Provider · Anthropic Messages** credential.
+New ordinary Claude Code tasks and signed-in terminal sessions bound to a native Anthropic API key use the server's Anthropic Messages gateway on Docker and AX. The key stays on the server and each task or session gets its own revocable token. Set the model and effort in **Run Preferences**. A custom Anthropic endpoint requires a **Custom Provider · Anthropic Messages** credential.
 
 ### GitHub Copilot
 

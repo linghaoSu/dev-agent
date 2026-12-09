@@ -315,6 +315,57 @@ describe("Codex OAuth WebTTY gateway", () => {
   });
 });
 
+describe("Claude API-key WebTTY gateway", () => {
+  it.each(["docker", "ax"] as const)("delivers and revokes a signed-in %s Session token", async backend => {
+    const store = new InMemoryStore();
+    const owner = oauthUser(7, "alice");
+    const credential = await store.createCredential({ method: "apikey", agent: "claude", label: "Synthetic Claude key",
+      ownerGitlabUserId: owner.id, ownerUsername: owner.username });
+    await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "claude",
+      targetKind: "project", targetRef: String(PROJECT_ID), boundByUserId: owner.id });
+    const task = backend === "ax" ? await confirmedAxBusinessTask(store, "claude") : await store.createTask({
+      ...sessionTaskInput(), agent: "claude", trigger: "SESSION_OPEN", payload: {},
+    });
+    await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: task.mergeRequest!.iid,
+      generation: 1, status: "OPEN", headSha: task.headSha!, containerId: "", workspacePath: task.workspacePath! });
+    const config = baseConfig({ runnerBackend: backend, ...oauthConfigOverrides() });
+    const tokens = createProxyTaskTokenService(store);
+    const issue = vi.spyOn(tokens, "issue");
+    const custom = createCustomCredentialDelivery({ tokens, config });
+    const runner = interactiveRunner();
+    let axLaunch: InteractiveSessionLaunch | undefined;
+    const startAx: InteractiveSessionRuntime["start"] = async input => {
+      axLaunch = await input.resolveLaunch();
+      return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(axLaunch.env)) };
+    };
+    const sessions = new SessionManager(store, config, runner, undefined, undefined,
+      createCredentialScopeGateRunner(gateDeps(store)), custom, backend === "ax" ? { start: startAx } : undefined,
+      createCredentialDeliveryRegistry([custom]));
+    try {
+      await sessions.open(task, backend === "ax" ? owner : undefined);
+      await sessions.attach(task.id, owner, new FakeSocket());
+      const docker = interactiveCall(runner);
+      const env = backend === "ax" ? axLaunch?.env : docker?.env;
+      const { token, tokenHash } = await issue.mock.results[0]!.value;
+      expect(env?.ANTHROPIC_API_KEY).toBe(token);
+      expect(env?.ANTHROPIC_BASE_URL).toMatch(new RegExp(`/proxy/gateway/${credential.id}/claude$`));
+      expect(env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+      expect(env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+      if (backend === "ax") {
+        expect(axLaunch).toMatchObject({ actualProvider: "custom", nativeMethod: "unknown", proxyTokenHash: tokenHash });
+        expect(axLaunch?.injection).not.toHaveProperty("serverDir");
+      } else expect(docker?.volumeMounts?.some(mount => mount.destination === config.claudeConfigDir)).toBe(false);
+      expect(await tokens.resolve(token)).toEqual({
+        credentialId: credential.id, taskId: task.id, sessionId: (await store.getSession(task.id))?.id,
+      });
+      await sessions.close(task.id);
+      expect(await store.getProxyTaskToken(tokenHash)).toMatchObject({ revokedAt: expect.any(String) });
+    } finally {
+      await sessions.close(task.id);
+    }
+  });
+});
+
 describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
   it.each([false, true])("AX OAuth Copilot uses Session scoped injection and preserves business tokens (ambiguous=%s)", async ambiguous => {
     stubCopilotBearer();

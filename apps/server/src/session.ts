@@ -18,7 +18,7 @@ import type { AppConfig } from "./config.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
 import { captureDockerCodexAccess } from "./runtime/docker/native-reply-auth.ts";
 import { rootedDockerTurn } from "./runtime/docker/live-question-note.ts";
-import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, withCodexOAuthGateway, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
+import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, withClaudeApiKeyGateway, withCodexOAuthGateway, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
 import type { SessionGitCredentialGrant } from "./git-credential-grant.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
 import { dockerLiveTurnDigest } from "./review-question/public-task.ts";
@@ -169,6 +169,7 @@ interface SessionCredentialResolution {
   injection?: CredentialInjection;
   attribution?: CredentialAttribution;
   oauthGateway?: CodexSessionOAuthGateway;
+  claudeApiKeyGateway?: boolean;
 }
 
 /** attach 的 retained 容器复用判定结果。 */
@@ -509,6 +510,7 @@ export class SessionManager {
     const method = outcome.resolution.method;
     const oauthGateway = method === "oauth" && signedIn && isOrdinaryCodexMrSession(task) && this.credentialDeliveries?.forMethod("codex-native-oauth")
         ? "codex-native-oauth" : undefined;
+    const claudeApiKeyGateway = signedIn && task.agent === "claude" && method === "apikey";
     let injection: CredentialInjection | undefined;
     try {
       injection = await resolveCredentialInjection({
@@ -516,6 +518,7 @@ export class SessionManager {
         agent: task.agent,
         credentialId: outcome.resolution.credentialId,
         codexNativeOAuthGateway: oauthGateway === "codex-native-oauth",
+        claudeApiKeyGateway,
         getCredential: (id) => this.store.getCredential(id),
       });
     } catch (error) {
@@ -543,7 +546,7 @@ export class SessionManager {
       ).catch(() => undefined);
       throw denied;
     }
-    return { outcome, gateRan: true, injection, attribution: outcome.attribution, oauthGateway };
+    return { outcome, gateRan: true, injection, attribution: outcome.attribution, oauthGateway, claudeApiKeyGateway };
   }
 
   /**
@@ -770,15 +773,16 @@ export class SessionManager {
     const outcome = credential.outcome;
     if (outcome.kind !== "allowed") return NO_SESSION_PROXY_TOKEN;
 
-    const { oauthGateway } = credential;
-    if (oauthGateway) {
-      if (!isOrdinaryCodexMrSession(task) || !options.session) throw new SessionProxyTokenIssueError("custom");
+    const { oauthGateway, claudeApiKeyGateway } = credential;
+    if (oauthGateway && !isOrdinaryCodexMrSession(task)) throw new SessionProxyTokenIssueError("custom");
+    if (oauthGateway || claudeApiKeyGateway) {
+      if (!options.session) throw new SessionProxyTokenIssueError("custom");
       const row = await this.store.getCredential(outcome.resolution.credentialId);
-      if (row?.method !== outcome.resolution.method || row.agent !== "codex" || row.disabledReason !== undefined) {
+      if (row?.method !== outcome.resolution.method || row.agent !== task.agent || row.disabledReason !== undefined) {
         throw new SessionProxyTokenIssueError("custom");
       }
     }
-    const method = oauthGateway ?? deliveredMethodOf(outcome.resolution.method);
+    const method = claudeApiKeyGateway ? "custom" : oauthGateway ?? deliveredMethodOf(outcome.resolution.method);
     if (method !== "copilot" && method !== "custom" && method !== "codex-native-oauth") return NO_SESSION_PROXY_TOKEN;
 
     const delivery = this.credentialDeliveries ? this.credentialDeliveries.forMethod(method)
@@ -788,7 +792,7 @@ export class SessionManager {
         await this.store.addLog(task.id, "system", "会话的 Copilot 代理令牌签发服务未配置").catch(() => undefined);
         throw new SessionProxyTokenIssueError(method);
       }
-      if (oauthGateway) throw new SessionProxyTokenIssueError("custom");
+      if (oauthGateway || claudeApiKeyGateway) throw new SessionProxyTokenIssueError("custom");
       return NO_SESSION_PROXY_TOKEN;
     }
     let issued: IssuedProxyTaskToken;
@@ -942,7 +946,13 @@ export class SessionManager {
     // 与 assertInjectionBeforeLaunch 同口径：成因（凭证 id、部署配置项名）只进
     // addLog，对外只给 userMessage。
     return launch.then(result => {
-      if (outcome.kind !== "allowed" || credential.oauthGateway !== "codex-native-oauth") return result;
+      if (outcome.kind !== "allowed") return result;
+      if (credential.claudeApiKeyGateway) {
+        if (!proxyToken?.issued) throw new SessionProxyTokenIssueError("custom");
+        const baseUrl = this.axSessionTask(task.id) ? this.config.publicBaseUrl : input.proxyBaseUrl;
+        return withClaudeApiKeyGateway(result, baseUrl, outcome.resolution.credentialId, proxyToken.issued.token);
+      }
+      if (credential.oauthGateway !== "codex-native-oauth") return result;
       return withCodexOAuthGateway(result, input.proxyBaseUrl, outcome.resolution.credentialId,
         credential.oauthGateway, proxyToken?.token);
     }).catch(async (error: unknown) => {
@@ -2110,11 +2120,11 @@ export class SessionManager {
       // this launch, not just the injection.
       // OAuth 路径永远起临时容器（不传 containerName），故 retained 恒 false。
       const proxyToken = await this.issueSessionProxyToken(task, credential, { retained: false,
-        ...(credential.oauthGateway ? { session: {
+        ...(credential.oauthGateway || credential.claudeApiKeyGateway ? { session: {
           id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt,
         } } : {}),
       });
-      if (fenceDockerWorkspace) issuedGatewayTokenHash = proxyToken.issued?.tokenHash;
+      if (fenceDockerWorkspace || credential.claudeApiKeyGateway) issuedGatewayTokenHash = proxyToken.issued?.tokenHash;
       const providerLaunch = await this.providerLaunchFor(task, credential, proxyToken);
       const providerInjection = providerLaunch.injection;
       const proxyTokenDelivery = await this.deliverSessionProxyToken(task, proxyToken, {
@@ -2182,7 +2192,7 @@ export class SessionManager {
       return process;
     } catch (error) {
       // 启动失败的会话不会有 close 走到撤销点：就地作废，否则令牌要一直挂到 24h TTL。
-      if (fenceDockerWorkspace) {
+      if (fenceDockerWorkspace || issuedGatewayTokenHash) {
         // A competing Docker owner may have won the workspace bind. Revoke only this attempt.
         if (issuedGatewayTokenHash) await this.credentialDelivery?.revoke({ tokenHash: issuedGatewayTokenHash }).catch(() => undefined);
       } else await this.releaseSessionProxyToken(taskId);
@@ -2315,7 +2325,8 @@ export class SessionManager {
             ...(credential.oauthGateway === "codex-native-oauth" ? { codexNativeOAuthGateway: true as const } : {}),
             ...(routedThroughProxy(provider.resolved.provider) && proxy.issued
               ? { proxyTokenHash: proxy.issued.tokenHash, ...(proxy.issued.renewableOAuth ? { renewableOAuth: true } : {}) } : {}),
-            nativeMethod: !credential.oauthGateway && method === "oauth" ? "oauth" : method === "apikey" ? "apiKey" : "unknown",
+            nativeMethod: credential.claudeApiKeyGateway ? "unknown"
+              : !credential.oauthGateway && method === "oauth" ? "oauth" : method === "apikey" ? "apiKey" : "unknown",
             // 2.9 R5: an AX Session gets the AX egress proxy under the rollout too (runner-options.ts axProxyEnv).
             env: { ...runnerEnvForSession(this.config, user, credential.injection, true), ...provider.injection.env },
             command: { executable: runnerExecutables(this.config)[task.agent], extraArgs: provider.injection.extraArgs,
