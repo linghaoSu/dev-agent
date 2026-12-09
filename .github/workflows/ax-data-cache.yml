@@ -751,15 +751,20 @@ jobs:
           kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter logs \
             -l ate.dev/worker-pool=counter -c ateom --tail=-1 |
             jq -Rc '
-              fromjson? | select(.msg == "Strict stop witness timing" and .ready == true) |
-              .elapsedMs | select(keys == ["containerWitnesses","reaperFence","rootState","rootWitness","runtimeAssets"]) |
-              select(all(.[]; type == "number" and . >= 0))
+              fromjson? |
+              select(.msg == "Strict stop witness timing" and (.ready | type == "boolean") and (.elapsedMs | type == "object")) |
+              {ready, elapsedMs: (.elapsedMs | with_entries(select(
+                (.key | IN("containerWitnesses", "reaperFence", "rootState", "rootWitness", "runtimeAssets")) and
+                (.value | type == "number" and . >= 0)
+              )))}
             ' > "$receipt/strict-stop-witness-timings.jsonl"
           if [[ "$AX_FIXTURE_STATUS" == success ]]; then
             minimum=1
             if [[ "$AX_FIXTURE_SCENARIO" == webtty ]]; then minimum=2; fi
-            jq -ces --argjson minimum "$minimum" 'select(length >= $minimum) | {strictStopWitnesses: length}' \
-              "$receipt/strict-stop-witness-timings.jsonl"
+            jq -ces --argjson minimum "$minimum" '
+              map(select(.ready and (.elapsedMs | length == 5))) |
+              select(length >= $minimum) | {strictStopWitnesses: length}
+            ' "$receipt/strict-stop-witness-timings.jsonl"
           fi
 
       - name: Record the failed AX cluster bootstrap
