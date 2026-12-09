@@ -8,6 +8,14 @@ Use the repository's GitHub Actions workflows to run tests. Do not run tests or
 Docker builds on the workstation. Keep database integration and image builds
 in isolated remote CI.
 
+## Product design
+
+Use Open Design for Dev Agent's new interfaces, redesigns, and prototypes.
+Reuse the Dev Agent design project and the console's existing components and
+styles. Export the prototype or key screens for review under `docs/design/`
+before implementing the approved design. Use synthetic data in any exported
+prototype or screenshot.
+
 ## Review scope and defensive checks
 
 - Fix regressions in supported workflows and concrete paths to authorization
