@@ -2087,8 +2087,6 @@ describe("copilot catalog preflight and reasoning effort", () => {
       .toEqual({ args: ["--model", "p/m", "--variant", "max"], codexConfigOverrides: [] });
     expect(modelInjection("codex", { model: "m", effort: "low" }))
       .toEqual({ args: [], codexConfigOverrides: ["model=m", "model_reasoning_effort=low"] });
-    expect(modelInjection("cursor", { model: "cursor-model", effort: "ignored-legacy-value" }))
-      .toEqual({ args: ["--model", "cursor-model"], codexConfigOverrides: [] });
     // Effort alone (no model) is a legitimate choice.
     expect(modelInjection("claude", { effort: "low" })).toEqual({ args: ["--effort", "low"], codexConfigOverrides: [] });
 
@@ -2122,8 +2120,6 @@ describe("copilot catalog preflight and reasoning effort", () => {
       opencode: { effort: "fast_2" },
     });
     await expect(setModelSelection(input, "opencode", { effort: "not a variant" }))
-      .rejects.toMatchObject({ statusCode: 400 });
-    await expect(setModelSelection(input, "cursor", { effort: "high" }))
       .rejects.toMatchObject({ statusCode: 400 });
     // A rejected patch never reaches disk.
     await expect(getModelSelection(input)).resolves.toMatchObject({ opencode: { effort: "fast_2" } });

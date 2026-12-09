@@ -183,7 +183,6 @@ const RUNNER_DISPLAY_NAMES: Record<Task["agent"], string> = {
   codex: "Codex",
   claude: "Claude Code",
   opencode: "opencode",
-  cursor: "Cursor",
 };
 
 export function labelForAgent(agent: Task["agent"]): string {

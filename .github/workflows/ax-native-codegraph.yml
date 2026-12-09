@@ -20,7 +20,6 @@ on:
       - "packages/runner/src/agents/**"
       - "packages/shared/src/agent-transcript.ts"
       - "packages/shared/src/agents/claude-transcript.ts"
-      - "packages/shared/src/agents/cursor-transcript.ts"
       - "packages/shared/src/agents/opencode-transcript.ts"
       - "packages/shared/src/transcript-format.ts"
       - "packages/shared/src/ansi.ts"
@@ -102,7 +101,7 @@ jobs:
           COPY fixtures/ax-native-codegraph/guest.mjs fixtures/ax-native-codegraph/launches.json tests/helpers/codex-responses-fixture.mjs /fixture/
           COPY packages/shared/src/agent-transcript.ts packages/shared/src/ansi.ts packages/shared/src/review-payload.ts packages/shared/src/terminal-logs.ts /fixture/shared/
           COPY packages/shared/src/transcript-format.ts /fixture/shared/
-          COPY packages/shared/src/agents/claude-transcript.ts packages/shared/src/agents/cursor-transcript.ts packages/shared/src/agents/opencode-transcript.ts /fixture/shared/agents/
+          COPY packages/shared/src/agents/claude-transcript.ts packages/shared/src/agents/opencode-transcript.ts /fixture/shared/agents/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
           docker push "$image"

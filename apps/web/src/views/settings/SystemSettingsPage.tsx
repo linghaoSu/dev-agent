@@ -39,7 +39,7 @@ export function SystemSettingsPage() {
     onReloadOverview();
   };
 
-  // codex / claude publish fixed enums; Cursor has none; opencode's variants belong to the saved
+  // codex / claude publish fixed enums; opencode's variants belong to the saved
   // model, so they come from the server's own catalog lookup. Until the auth
   // sources arrive there is no catalog at all — an empty array here would be
   // read as "this model has no tiers", which is a claim, not a loading state.
@@ -52,7 +52,6 @@ export function SystemSettingsPage() {
       codex: WEB_AGENT_EFFORT_OPTIONS.codex,
       claude: WEB_AGENT_EFFORT_OPTIONS.claude,
       opencode: opencodeSource?.effortOptions ?? [],
-      cursor: WEB_AGENT_EFFORT_OPTIONS.cursor,
     }
     : undefined;
 

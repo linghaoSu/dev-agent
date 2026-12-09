@@ -14,7 +14,7 @@ const allowed = new Set([
   "BACKEND_TEST_BASE_URL", "BACKEND_TEST_TOKEN", "VUE_APP_API_URL", "VUE_APP_AUTH",
   "CI_AGENT_PROXY_TOKEN_FILE", "CI_AGENT_PROXY_TOKEN_ENV", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CI_AGENT_AX_SOCKS_PROXY_FILE",
 ]);
-const legacyDirectories = new Set(["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "CURSOR_CONFIG_DIR"]);
+const legacyDirectories = new Set(["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"]);
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const fail = () => { throw new Error("invalid_controlled_task_environment"); };
 const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));

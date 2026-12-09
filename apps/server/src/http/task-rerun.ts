@@ -49,7 +49,7 @@ export function parseReviewRerunRequestBody(body: unknown): ReviewRerunOptions {
   const options: ReviewRerunOptions = {};
   if (record.agent !== undefined) {
     if (typeof record.agent !== "string" || !agentNames.has(record.agent as AgentName)) {
-      throw new Error("agent must be codex, claude, opencode, or cursor");
+      throw new Error("agent must be codex, claude, or opencode");
     }
     options.agent = record.agent as AgentName;
   }
@@ -85,7 +85,7 @@ export function parseTaskRerunRequestBody(body: unknown): TaskRerunOptions {
     return {};
   }
   if (typeof record.agent !== "string" || !agentNames.has(record.agent as AgentName)) {
-    throw new Error("agent must be codex, claude, opencode, or cursor");
+    throw new Error("agent must be codex, claude, or opencode");
   }
   return { agent: record.agent as AgentName };
 }

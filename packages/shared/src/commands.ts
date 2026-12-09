@@ -1,6 +1,6 @@
 import type { AgentName, ReviewScope, SlashCommand, SlashHelpTopic } from "./types.ts";
 
-const AGENTS = new Set<AgentName>(["codex", "claude", "opencode", "cursor"]);
+const AGENTS = new Set<AgentName>(["codex", "claude", "opencode"]);
 const SCOPES = new Set<ReviewScope>(["diff", "full"]);
 
 export const DEFAULT_FIX_INSTRUCTION = "未提供具体修复指令，请基于当前 MR diff、有效评论和失败上下文制定必要修复计划。";
@@ -257,7 +257,7 @@ function parsePlan(parts: string[], rest: string): SlashCommand {
 
 function parseAgentValue(value: string | undefined): AgentName {
   if (!value || !AGENTS.has(value as AgentName)) {
-    throw new Error("--agent must be codex, claude, opencode, or cursor");
+    throw new Error("--agent must be codex, claude, or opencode");
   }
   return value as AgentName;
 }

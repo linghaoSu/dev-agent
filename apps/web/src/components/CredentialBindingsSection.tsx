@@ -20,7 +20,7 @@ import { InlineNotice } from "./ui/inline-notice.tsx";
 
 type RunnerAgent = NonNullable<CredentialView["agent"]>;
 
-export const RUNNER_AGENTS: readonly RunnerAgent[] = ["codex", "claude", "opencode", "cursor"];
+export const RUNNER_AGENTS: readonly RunnerAgent[] = ["codex", "claude", "opencode"];
 
 export function cancelModelMapping(event: Pick<SyntheticEvent, "preventDefault">, busy: boolean, onCancel: () => void): void {
   if (busy) event.preventDefault();

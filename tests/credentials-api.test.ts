@@ -310,7 +310,7 @@ describe("POST /api/credentials", () => {
 
   it("reserves the native migration labels too, on both create and rename", async () => {
     harness = await credentialsApp();
-    for (const label of ["migrated-codex", "migrated-claude", "migrated-opencode", "migrated-cursor"]) {
+    for (const label of ["migrated-codex", "migrated-claude", "migrated-opencode"]) {
       const created = await harness.app.inject({
         method: "POST",
         url: "/api/credentials",
@@ -354,13 +354,16 @@ describe("POST /api/credentials", () => {
 
   it("rejects an unknown agent and a blank value", async () => {
     harness = await credentialsApp();
-    const badAgent = await harness.app.inject({
-      method: "POST",
-      url: "/api/credentials",
-      headers: harness.headers,
-      payload: { agent: "gemini", method: "apikey", label: "ok", value: "sk-1" },
-    });
-    expect(badAgent.json().code).toBe("invalid_agent");
+    for (const agent of ["gemini", "cursor"]) {
+      const badAgent = await harness.app.inject({
+        method: "POST",
+        url: "/api/credentials",
+        headers: harness.headers,
+        payload: { agent, method: "apikey", label: "ok", value: "sk-1" },
+      });
+      expect(badAgent.statusCode).toBe(400);
+      expect(badAgent.json().code).toBe("invalid_agent");
+    }
     const badValue = await harness.app.inject({
       method: "POST",
       url: "/api/credentials",

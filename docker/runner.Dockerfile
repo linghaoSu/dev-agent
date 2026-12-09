@@ -38,8 +38,8 @@ FROM playwright-browser AS runner-base
 
 # Each ARG is declared right before the first step that uses it. An ARG's value
 # is part of the cache key of every RUN after its declaration, so declaring the
-# floating npm CLI versions up here re-ran every download below (Cursor alone is
-# ~180 MB) whenever an agent CLI release was resolved.
+# floating npm CLI versions up here re-ran every download below whenever an
+# agent CLI release was resolved.
 ARG DEBIAN_REPOSITORY_HOST=deb.debian.org
 ARG NPM_REGISTRY=https://registry.npmjs.org
 # GitHub Dev releases refresh the package-install layers each UTC day.
@@ -218,7 +218,7 @@ RUN pnpm config set registry ${NPM_REGISTRY} \
   && /usr/local/bin/codex --version \
   && /usr/local/bin/opencode --version \
   && /usr/local/bin/codegraph version \
-  && rm -rf /root/.codex /root/.claude /root/.claude.json /root/.cursor /root/.config/cursor /root/.config/opencode /root/.local/share/opencode /root/.cache/opencode
+  && rm -rf /root/.codex /root/.claude /root/.claude.json /root/.config/opencode /root/.local/share/opencode /root/.cache/opencode
 
 # The runner is rebuilt to pick up CLI upgrades; in-container self-update would
 # race the pinned version labels below and needs writable global node_modules.

@@ -54,10 +54,6 @@ describe("writeCredentialMaterial", () => {
     await writeCredentialMaterial(claude, "claude", "json", '{"claudeAiOauth":{"accessToken":"fake-access-token-000000000000000"}}');
     expect(await mode(path.join(claude, ".credentials.json"))).toBe(0o600);
 
-    const cursor = dir("cursor");
-    await writeCredentialMaterial(cursor, "cursor", "apiKey", "cursor-key");
-    expect(await readFile(path.join(cursor, "api-key"), "utf8")).toBe("cursor-key\n");
-    expect(await mode(path.join(cursor, "api-key"))).toBe(0o600);
   });
 
   it("creates a missing credential directory with 0700 and leaves an existing mode alone", async () => {
@@ -91,14 +87,6 @@ describe("writeCredentialMaterial", () => {
       .toEqual({ model: "opus", env: { FOO: "bar", ANTHROPIC_API_KEY: "sk-ant-1" } });
   });
 
-  it("replaces Cursor browser login state with an API key", async () => {
-    const target = dir("cursor-switch");
-    await mkdir(path.join(target, "cursor"), { recursive: true });
-    await writeFile(path.join(target, "cursor", "auth.json"), JSON.stringify({ accessToken: "old-token" }));
-    await writeCredentialMaterial(target, "cursor", "apiKey", "new-key");
-    await expect(stat(path.join(target, "cursor", "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await readFile(path.join(target, "api-key"), "utf8")).toBe("new-key\n");
-  });
 
   it("strips only the API key when switching back to oauth", async () => {
     const target = dir("claude-back");
@@ -164,7 +152,7 @@ describe("credentialFingerprintForDir", () => {
   });
 
   it("gives the same fingerprint from files on disk and from the same files in memory", async () => {
-    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+    for (const agent of ["codex", "claude", "opencode"] as const) {
       const names = credentialFilesFor(agent);
       // Every subset of the agent's files present: all, none, and each one missing.
       const subsets = [names, [], ...names.map((missing) => names.filter((name) => name !== missing))];
@@ -174,7 +162,7 @@ describe("credentialFingerprintForDir", () => {
         const files = new Map<string, Buffer>();
         for (const name of present) {
           const content = Buffer.from(`${agent}:${name}:content`);
-          // opencode and cursor keep files in subdirectories (data/, cursor/).
+          // opencode keeps its auth file in a subdirectory (data/).
           await mkdir(path.dirname(path.join(target, name)), { recursive: true });
           await writeFile(path.join(target, name), content);
           files.set(name, content);
@@ -244,17 +232,6 @@ describe("readCredentialTokenFields", () => {
     expect(new Set(await readCredentialTokenFields(target, "opencode"))).toEqual(new Set(["fake-shared", "fake-access"]));
   });
 
-  it("reads Cursor API-key and browser-login secrets", async () => {
-    const target = dir("tok-cursor");
-    await writeCredentialMaterial(target, "cursor", "apiKey", "cursor-key");
-    await mkdir(path.join(target, "cursor"), { recursive: true });
-    await writeFile(path.join(target, "cursor", "auth.json"), JSON.stringify({
-      accessToken: "cursor-access",
-      refreshToken: "cursor-refresh",
-    }));
-    expect(new Set(await readCredentialTokenFields(target, "cursor")))
-      .toEqual(new Set(["cursor-key", "cursor-access", "cursor-refresh"]));
-  });
 
   it("reads claude tokens from both files without collecting non-secret fields", async () => {
     const target = dir("tok-claude");
@@ -332,10 +309,8 @@ describe("removeCredentialDir", () => {
       claudeConfigHost: "/opt/fe-agent/secrets/claude",
       opencodeConfigDir: dir("opencode"),
       opencodeConfigHost: "/opt/fe-agent/secrets/opencode",
-      cursorConfigDir: dir("cursor"),
-      cursorConfigHost: "/opt/fe-agent/secrets/cursor",
     };
-    for (const name of ["codex-home", "claude", "opencode", "cursor"]) {
+    for (const name of ["codex-home", "claude", "opencode"]) {
       const target = dir(name);
       await writeCredentialMaterial(target, "codex", "apiKey", "sk-1");
       await expect(removeCredentialDir(config, name)).rejects.toBeInstanceOf(AgentAuthError);

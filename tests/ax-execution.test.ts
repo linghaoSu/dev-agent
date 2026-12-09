@@ -558,7 +558,7 @@ describe("AX execution checkpoint coordinator", () => {
     expect(starts).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["codex", "claude", "opencode", "cursor"] as const)("uses shared %s argv and private prompt, environment and credential files", async (agent) => {
+  it.each(["codex", "claude", "opencode"] as const)("uses shared %s argv and private prompt, environment and credential files", async (agent) => {
     const input = await claimedTask();
     const executable = path.join(fileRoot, "fake agent");
     const repository = path.join(fileRoot, "repo");

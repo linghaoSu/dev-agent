@@ -2269,7 +2269,7 @@ export interface PreferenceDraft {
   perAgent: Record<AgentName, PreferenceDraftChoice>;
 }
 
-export const PREFERENCE_AGENTS: readonly AgentName[] = ["codex", "claude", "opencode", "cursor"];
+export const PREFERENCE_AGENTS: readonly AgentName[] = ["codex", "claude", "opencode"];
 
 /**
  * The one place a preference scope becomes a URL. A group ref is a `full_path`
@@ -2357,7 +2357,6 @@ export function emptyPreferenceDraft(): PreferenceDraft {
       codex: { model: "", effort: "" },
       claude: { model: "", effort: "" },
       opencode: { model: "", effort: "" },
-      cursor: { model: "", effort: "" },
     },
   };
 }

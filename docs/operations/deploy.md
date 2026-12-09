@@ -37,6 +37,11 @@ done
 
 Use the [same database, migration and health-check steps as the source build](../guide/getting-started.md#start-and-check-the-stack).
 Back up PostgreSQL, credentials and persistent directories before upgrades.
+When upgrading a release that supported Cursor, select a supported default agent
+before switching versions. Update any saved console selection as well as the
+deployment default. The database migration reports an error and rolls back if Cursor tasks, sessions,
+usage, credentials, bindings or preferences are still present. Archive and resolve
+any such data explicitly before retrying the migration.
 Keep the previous image references and check migration compatibility before
 rolling back. Replacing application images alone does not undo a database
 migration.
@@ -113,7 +118,7 @@ allow-list for your own cluster. Do not reuse a previously created actor for a
 new image. A private deployment system may verify and consume the release
 manifest outside this GitHub repository.
 
-For a deployment that selects Claude Code or Cursor, see
+For a deployment that selects Claude Code, see
 [operator-built agent images](agent-addons.md) before changing runner digests.
 
 

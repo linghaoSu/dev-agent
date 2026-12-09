@@ -63,8 +63,7 @@ export interface AppConfig {
   runnerImages?: Partial<Record<AgentName, string>>;
   /**
    * Per-agent CLI versions injected by the deployment that built the image
-   * (CODEX_CLI_VERSION / CLAUDE_CLI_VERSION / OPENCODE_CLI_VERSION /
-   * CURSOR_CLI_VERSION). Absent
+   * (CODEX_CLI_VERSION / CLAUDE_CLI_VERSION / OPENCODE_CLI_VERSION). Absent
    * entries surface as null rather than being inferred from the image tag.
    */
   runnerVersions?: Partial<Record<AgentName, string>>;
@@ -141,16 +140,12 @@ export interface AppConfig {
   claudeConfigHost?: string;
   opencodeConfigDir?: string;
   opencodeConfigHost?: string;
-  cursorConfigDir?: string;
-  cursorConfigHost?: string;
   codexExecutable?: string;
   codexExecutableHost?: string;
   claudeExecutable?: string;
   claudeExecutableHost?: string;
   opencodeExecutable?: string;
   opencodeExecutableHost?: string;
-  cursorExecutable?: string;
-  cursorExecutableHost?: string;
   pnpmStoreHost?: string;
   pnpmStoreDir?: string;
   /**
@@ -825,8 +820,6 @@ const RETIRED_ENV_NAMES: ReadonlyArray<readonly [retired: string, current: strin
   ["CLAUDE_BIN_HOST", "CLAUDE_EXECUTABLE_HOST"],
   ["OPENCODE_BIN", "OPENCODE_EXECUTABLE"],
   ["OPENCODE_BIN_HOST", "OPENCODE_EXECUTABLE_HOST"],
-  ["CURSOR_BIN", "CURSOR_EXECUTABLE"],
-  ["CURSOR_BIN_HOST", "CURSOR_EXECUTABLE_HOST"],
 ];
 
 function assertNoRetiredEnvNames(env: NodeJS.ProcessEnv): void {
@@ -941,13 +934,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       codex: env.CODEX_RUNNER_IMAGE,
       claude: env.CLAUDE_RUNNER_IMAGE,
       opencode: env.OPENCODE_RUNNER_IMAGE,
-      cursor: env.CURSOR_RUNNER_IMAGE,
     }),
     runnerVersions: parseAgentMap({
       codex: env.CODEX_CLI_VERSION,
       claude: env.CLAUDE_CLI_VERSION,
       opencode: env.OPENCODE_CLI_VERSION,
-      cursor: env.CURSOR_CLI_VERSION,
     }),
     redisUrl: env.REDIS_URL,
     taskQueueConcurrency: parsePositiveInteger(env.TASK_QUEUE_CONCURRENCY, 1),
@@ -1050,16 +1041,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     claudeConfigHost: env.CLAUDE_CONFIG_HOST,
     opencodeConfigDir: env.OPENCODE_CONFIG_DIR ?? "/run/secrets/opencode",
     opencodeConfigHost: env.OPENCODE_CONFIG_HOST,
-    cursorConfigDir: env.CURSOR_CONFIG_DIR ?? "/run/secrets/cursor",
-    cursorConfigHost: env.CURSOR_CONFIG_HOST,
     codexExecutable: env.CODEX_EXECUTABLE,
     codexExecutableHost: env.CODEX_EXECUTABLE_HOST,
     claudeExecutable: env.CLAUDE_EXECUTABLE,
     claudeExecutableHost: env.CLAUDE_EXECUTABLE_HOST,
     opencodeExecutable: env.OPENCODE_EXECUTABLE,
     opencodeExecutableHost: env.OPENCODE_EXECUTABLE_HOST,
-    cursorExecutable: env.CURSOR_EXECUTABLE,
-    cursorExecutableHost: env.CURSOR_EXECUTABLE_HOST,
     pnpmStoreHost: env.PNPM_STORE_HOST,
     pnpmStoreDir: env.PNPM_STORE_DIR ?? "/pnpm-store",
     // Left undefined when unset rather than defaulted here: the consumption
@@ -1306,7 +1293,7 @@ function parseIntegrationParamConfig(
 }
 
 function parseAgent(value: string | undefined): AgentName {
-  if (value === "claude" || value === "opencode" || value === "cursor") {
+  if (value === "claude" || value === "opencode") {
     return value;
   }
   return "codex";
@@ -1316,7 +1303,7 @@ function parseOptionalAgent(value: string | undefined): AgentName | undefined {
   if (!value) {
     return undefined;
   }
-  return value === "codex" || value === "claude" || value === "opencode" || value === "cursor" ? value : undefined;
+  return value === "codex" || value === "claude" || value === "opencode" ? value : undefined;
 }
 
 function parseMergeRequestReviewTrigger(value: string | undefined): MergeRequestReviewTriggerField {

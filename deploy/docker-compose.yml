@@ -94,11 +94,9 @@ services:
       CODEX_RUNNER_IMAGE: ${CODEX_RUNNER_IMAGE:-}
       CLAUDE_RUNNER_IMAGE: ${CLAUDE_RUNNER_IMAGE:-}
       OPENCODE_RUNNER_IMAGE: ${OPENCODE_RUNNER_IMAGE:-}
-      CURSOR_RUNNER_IMAGE: ${CURSOR_RUNNER_IMAGE:-}
       CODEX_CLI_VERSION: ${CODEX_CLI_VERSION:-}
       CLAUDE_CLI_VERSION: ${CLAUDE_CLI_VERSION:-}
       OPENCODE_CLI_VERSION: ${OPENCODE_CLI_VERSION:-}
-      CURSOR_CLI_VERSION: ${CURSOR_CLI_VERSION:-}
       RUNNER_DOCKER_NETWORK: ${RUNNER_DOCKER_NETWORK:-fe-agent_default}
       PLAYWRIGHT_BROWSER_POLICY: ${PLAYWRIGHT_BROWSER_POLICY:-}
       SELENIUM_REMOTE_URL: ${SELENIUM_REMOTE_URL:-http://selenium:4444/wd/hub}
@@ -133,7 +131,6 @@ services:
       INTERACTIVE_LOGIN_COMMAND_CODEX: ${INTERACTIVE_LOGIN_COMMAND_CODEX:-}
       INTERACTIVE_LOGIN_COMMAND_CLAUDE: ${INTERACTIVE_LOGIN_COMMAND_CLAUDE:-}
       INTERACTIVE_LOGIN_COMMAND_OPENCODE: ${INTERACTIVE_LOGIN_COMMAND_OPENCODE:-}
-      INTERACTIVE_LOGIN_COMMAND_CURSOR: ${INTERACTIVE_LOGIN_COMMAND_CURSOR:-}
       STORE_RETENTION_PROXY_TASK_TOKEN_DAYS: ${STORE_RETENTION_PROXY_TASK_TOKEN_DAYS:-}
       # MR review view (docs/design/review-view-design.md §2.1). Empty = server default (enabled).
       REVIEW_VIEW_ENABLED: ${REVIEW_VIEW_ENABLED:-}
@@ -247,8 +244,6 @@ services:
       CLAUDE_CONFIG_HOST: ${CLAUDE_CONFIG_HOST:-/opt/fe-agent/secrets/claude}
       OPENCODE_CONFIG_DIR: ${OPENCODE_CONFIG_DIR:-/run/secrets/opencode}
       OPENCODE_CONFIG_HOST: ${OPENCODE_CONFIG_HOST:-/opt/fe-agent/secrets/opencode}
-      CURSOR_CONFIG_DIR: ${CURSOR_CONFIG_DIR:-/run/secrets/cursor}
-      CURSOR_CONFIG_HOST: ${CURSOR_CONFIG_HOST:-/opt/fe-agent/secrets/cursor}
       # Root of the per-credential directories (#82): one directory per
       # AgentCredential row, mounted individually into runners under enforce.
       # Create it as 0700 before the first deploy; otherwise docker makes it
@@ -261,8 +256,6 @@ services:
       CLAUDE_EXECUTABLE_HOST: ${CLAUDE_EXECUTABLE_HOST:-}
       OPENCODE_EXECUTABLE: ${OPENCODE_EXECUTABLE:-}
       OPENCODE_EXECUTABLE_HOST: ${OPENCODE_EXECUTABLE_HOST:-}
-      CURSOR_EXECUTABLE: ${CURSOR_EXECUTABLE:-}
-      CURSOR_EXECUTABLE_HOST: ${CURSOR_EXECUTABLE_HOST:-}
       STORE_RETENTION_WORKSPACE_DAYS: ${STORE_RETENTION_WORKSPACE_DAYS:-30}
       STORE_RETENTION_CLOSED_WORKSPACE_HOURS: ${STORE_RETENTION_CLOSED_WORKSPACE_HOURS:-24}
       STORE_RETENTION_TERMINAL_TASK_DAYS: ${STORE_RETENTION_TERMINAL_TASK_DAYS:-30}
@@ -341,7 +334,6 @@ services:
       - ${CODEX_HOME_HOST:-/opt/fe-agent/secrets/codex-home}:${CODEX_HOME:-/run/secrets/codex-home}
       - ${CLAUDE_CONFIG_HOST:-/opt/fe-agent/secrets/claude}:${CLAUDE_CONFIG_DIR:-/run/secrets/claude}
       - ${OPENCODE_CONFIG_HOST:-/opt/fe-agent/secrets/opencode}:${OPENCODE_CONFIG_DIR:-/run/secrets/opencode}
-      - ${CURSOR_CONFIG_HOST:-/opt/fe-agent/secrets/cursor}:${CURSOR_CONFIG_DIR:-/run/secrets/cursor}
       # Read-write: CLIs refresh tokens inside the credential dir, same as codex-home.
       # Run `mkdir -p -m 700 /opt/fe-agent/secrets/credentials` before the first
       # deploy; without it docker creates the dir as root (0755), which the server

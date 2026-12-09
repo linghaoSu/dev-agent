@@ -1,7 +1,7 @@
 import type { ProfileInjectionRecord } from "./project-profile.ts";
 import type { ReviewViewFindingDiscussion } from "./review-view.ts";
 
-export type AgentName = "codex" | "claude" | "opencode" | "cursor";
+export type AgentName = "codex" | "claude" | "opencode";
 
 export type ReviewScope = "diff" | "full";
 

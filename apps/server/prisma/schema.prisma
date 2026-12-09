@@ -53,7 +53,6 @@ enum AgentName {
   codex
   claude
   opencode
-  cursor
 }
 
 model Task {
@@ -574,7 +573,7 @@ model CodexGatewayHistoryPin {
 
 model AgentCredential {
   id                String   @id @default(cuid())
-  /// codex | claude | opencode | cursor; must be null when method = copilot, because one
+  /// codex | claude | opencode; must be null when method = copilot, because one
   /// Copilot credential serves both claude and codex. The schema cannot express
   /// that conditional constraint, so the store layer enforces it.
   agent             String?
@@ -606,7 +605,7 @@ model CredentialBinding {
   id            String          @id @default(cuid())
   credentialId  String
   credential    AgentCredential @relation(fields: [credentialId], references: [id], onDelete: Cascade)
-  /// codex | claude | opencode | cursor. Nullable only for compatibility with rows
+  /// codex | claude | opencode. Nullable only for compatibility with rows
   /// created before runner-level routing was introduced.
   runnerAgent   String?
   /// Provider model slot overrides for this runner binding. Null uses the
@@ -661,7 +660,7 @@ model RunPreference {
   /// null for system scope.
   scopeRef        String?
   defaultAgent    String?
-  /// { codex:{model?,reasoningEffort?}, claude:{model?,effort?}, opencode:{model?,variant?}, cursor:{model?} }
+  /// { codex:{model?,reasoningEffort?}, claude:{model?,effort?}, opencode:{model?,variant?} }
   perAgent        Json?
   updatedByUserId Int?
   createdAt       DateTime @default(now())

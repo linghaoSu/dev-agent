@@ -16,18 +16,18 @@ describe("AX native credential transfer", () => {
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
   // Enforce: the files come from the resolved credential's own server directory
   // (here `root`), handed over as the injection, never from a global home.
-  const config = () => ({ ...loadConfig({ CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, OPENCODE_CONFIG_DIR: root, CURSOR_CONFIG_DIR: root }),
+  const config = () => ({ ...loadConfig({ CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, OPENCODE_CONFIG_DIR: root }),
     credentialsRoot: root, credentialsRootHost: "/host/credentials" });
-  const injectionFor = (agent: "codex" | "claude" | "opencode" | "cursor") => ({ credentialId: `enforce-system-${agent}`, agent,
+  const injectionFor = (agent: "codex" | "claude" | "opencode") => ({ credentialId: `enforce-system-${agent}`, agent,
     method: "oauth" as const, hostDir: `/host/credentials/enforce-system-${agent}`, serverDir: root });
-  const input = (agent: "codex" | "claude" | "opencode" | "cursor" = "codex") => ({ config: config(), agent, injection: injectionFor(agent),
+  const input = (agent: "codex" | "claude" | "opencode" = "codex") => ({ config: config(), agent, injection: injectionFor(agent),
     executionRoot: `${root}/runtime`, executionId: "agent-1", actualProvider: "native" });
   async function put(file: string, content = "private-auth") {
     await mkdir(path.dirname(`${root}/${file}`), { recursive: true });
     await writeFile(`${root}/${file}`, content);
   }
 
-  it.each(["codex", "claude", "opencode", "cursor"] as const)("maps only %s auth into a private HOME that its CLI can read", async (agent) => {
+  it.each(["codex", "claude", "opencode"] as const)("maps only %s auth into a private HOME that its CLI can read", async (agent) => {
     for (const file of credentialFilesFor(agent)) await put(file);
     await put("sessions/unrelated.json", "other-user-history");
     await put("plugins/unrelated/config.json", "other-plugin-key");
@@ -40,16 +40,15 @@ describe("AX native credential transfer", () => {
     await mkdir(directory, { recursive: true });
     const probe = `const fs=require('node:fs');const p=require('node:path');
 const agent=${JSON.stringify(agent)};const env=process.env;
-const file=agent==='codex'?p.join(env.CODEX_HOME,'auth.json'):agent==='claude'?p.join(env.CLAUDE_CONFIG_DIR,'settings.json'):agent==='opencode'?p.join(env.XDG_DATA_HOME,'opencode/auth.json'):p.join(env.XDG_CONFIG_HOME,'cursor/auth.json');
+const file=agent==='codex'?p.join(env.CODEX_HOME,'auth.json'):agent==='claude'?p.join(env.CLAUDE_CONFIG_DIR,'settings.json'):p.join(env.XDG_DATA_HOME,'opencode/auth.json');
 const content=fs.readFileSync(file,'utf8');
-console.log(JSON.stringify({content,mode:fs.statSync(file).mode&511,dirMode:fs.statSync(p.dirname(file)).mode&511,key:env.CURSOR_API_KEY}));`;
+console.log(JSON.stringify({content,mode:fs.statSync(file).mode&511,dirMode:fs.statSync(p.dirname(file)).mode&511}));`;
     const requestPath = `${root}/request.json`;
     await writeFile(requestPath, JSON.stringify({ version: 1, executionId: "agent-1", command: [process.execPath, "-e", probe], cwd: root,
       env: { HOME: home, ...transferred.env }, files: transferred.privateFiles.map((file) => ({ path: file.path, content: Buffer.from(file.content).toString("base64") })),
     }));
     const { stdout } = await promisify(execFile)(process.execPath, [path.resolve("docker/ax-execute.mjs"), requestPath, directory]);
     expect(JSON.parse(stdout)).toEqual({ content: "private-auth", mode: 0o600, dirMode: 0o700,
-      ...(agent === "cursor" ? { key: "private-auth" } : {}),
     });
   });
 

@@ -444,7 +444,7 @@ describe("AX guest process contract", () => {
     expect(starts).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["codex", "claude", "opencode", "cursor"] as const)("uses shared %s argv and private prompt, environment and credential files", async (agent) => {
+  it.each(["codex", "claude", "opencode"] as const)("uses shared %s argv and private prompt, environment and credential files", async (agent) => {
     const input = await claimedTask();
     const executable = path.join(fileRoot, "fake agent");
     const repository = path.join(fileRoot, "repo");
@@ -472,7 +472,7 @@ describe("AX guest process contract", () => {
     await expect(prepareAxAgentExecution(client, task, { ...options, executionRoot: repository })).rejects.toThrow("outside the repository");
   });
 
-  it.each(["codex", "claude", "opencode", "cursor"] as const)("prepares owned %s terminal argv with private credentials outside the repository", async (agent) => {
+  it.each(["codex", "claude", "opencode"] as const)("prepares owned %s terminal argv with private credentials outside the repository", async (agent) => {
     const options = { agent, executionId: "interactive-1", workspace: path.join(fileRoot, "repo"), executionRoot: fileRoot,
       projectPath: "test/project", env: { GITLAB_TOKEN: "private-oauth-value", HOME: "/wrong" },
       privateFiles: [{ path: ".codex/auth.json", content: "private-auth-value" }],

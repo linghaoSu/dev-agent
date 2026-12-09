@@ -54,7 +54,7 @@ case "$component" in
     docker run --rm --add-host server:127.0.0.1 "$image" nginx -t
     ;;
   runner)
-    docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; if command -v claude || command -v cursor-agent || test -e /opt/cursor-agent; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'
+    docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; if command -v claude; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'
     ;;
   ci-tools)
     docker run --rm "$image" sh -ec 'node --version; git --version; command -v sshpass; nginx -v'

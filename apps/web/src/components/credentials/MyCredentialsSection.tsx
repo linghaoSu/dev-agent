@@ -22,7 +22,7 @@ import {
 import { CredentialAuditDrawer } from "./CredentialAuditDrawer.tsx";
 import { InteractiveLoginDialog } from "./InteractiveLoginDialog.tsx";
 
-type CredentialAgent = "codex" | "claude" | "opencode" | "cursor";
+type CredentialAgent = "codex" | "claude" | "opencode";
 type CreateMethod = "apikey" | "oauth";
 type CredentialSource = "pasted" | "interactive" | "copilot" | "custom";
 
@@ -47,7 +47,6 @@ export const AGENT_LABEL: Record<CredentialAgent, string> = {
   codex: "Codex",
   claude: "Claude Code",
   opencode: "opencode",
-  cursor: "Cursor",
 };
 
 export const METHOD_LABEL: Record<CredentialMethod, string> = {
@@ -61,7 +60,7 @@ export const METHOD_LABEL: Record<CredentialMethod, string> = {
 };
 
 type CredentialGroup = CredentialAgent | "copilot" | "custom";
-const GROUP_ORDER: readonly CredentialGroup[] = ["codex", "claude", "opencode", "cursor", "copilot", "custom"];
+const GROUP_ORDER: readonly CredentialGroup[] = ["codex", "claude", "opencode", "copilot", "custom"];
 
 /**
  * Bucketing and its order, as a function rather than a `filter` inlined in the
@@ -159,7 +158,7 @@ const LOGIN_VERDICT_POLL_ATTEMPTS = 5;
 const LOGIN_VERDICT_POLL_INTERVAL_MS = 1_000;
 
 /** Labels minted by the startup migration (`migrationLabelFor` + `MIGRATED_COPILOT_LABEL`). */
-const MIGRATED_LABEL_PATTERN = /^migrated-(codex|claude|opencode|cursor|copilot)$/;
+const MIGRATED_LABEL_PATTERN = /^migrated-(codex|claude|opencode|copilot)$/;
 
 /** The deployment-level Copilot row; reserved server-side, so the match is exact. */
 const MIGRATED_COPILOT_LABEL = "migrated-copilot";
@@ -177,7 +176,6 @@ const INTERACTIVE_LOGIN_HINT: Record<CredentialAgent, string> = {
   codex: "codex login --device-auth",
   claude: "claude setup-token",
   opencode: "opencode auth login",
-  cursor: "agent login",
 };
 
 /**
@@ -204,10 +202,6 @@ const VALUE_PLACEHOLDER: Record<CredentialAgent, Record<CreateMethod, string>> =
   opencode: {
     apikey: "",
     oauth: '粘贴 ~/.local/share/opencode/auth.json 内容，如 {"anthropic":{"type":"api","key":"sk-ant-…"}}',
-  },
-  cursor: {
-    apikey: "key_••••••••••••••••",
-    oauth: "请使用交互式登录",
   },
 };
 
@@ -1068,9 +1062,7 @@ export function CredentialDialog({
       ? source === "opencode" ? "oauth" : "apikey"
       : source === "opencode" && kind === "apikey"
         ? "oauth"
-        : source === "cursor" && kind === "oauth"
-          ? "interactive"
-          : kind;
+        : kind;
     if (nextKind === "interactive" && interactiveCreateBlockReason(source)) nextKind = "oauth";
     onChange(withDialogKind({
       ...state,
@@ -1140,9 +1132,8 @@ export function CredentialDialog({
           <button
             aria-pressed={kind === "oauth"}
             className={kind === "oauth" ? "selected" : undefined}
-            disabled={locked || state.agent === "cursor"}
+            disabled={locked}
             onClick={() => onChange(withDialogKind(state, "oauth"))}
-            title={state.agent === "cursor" ? "Cursor 登录产物由 CLI 管理，请使用交互式登录" : undefined}
             type="button"
           >
             {METHOD_LABEL.oauth}

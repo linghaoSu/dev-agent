@@ -176,7 +176,7 @@ describe("runner commands", () => {
     ).toEqual(["codex", "--yolo", "exec", "-C", "/work", "resume", "a", "--json", "-"]);
   });
 
-  it.each(["claude", "opencode", "cursor"] as const)("keeps Codex continuation out of %s launches", (agent) => {
+  it.each(["claude", "opencode"] as const)("keeps Codex continuation out of %s launches", (agent) => {
     const launch = { agent, mode: "nonInteractive" as const, workspace: "/work", executable: "/opt/bin/custom-agent",
       extraArgs: ["--model", "fixture-model"] };
     expect(buildRunnerCommand({ ...launch, codexResumeSessionId: "resume-only", codexForkSessionId: "fork-only",
@@ -293,23 +293,8 @@ describe("runner commands", () => {
         executable: "/opt/bin/opencode",
       })[0],
     ).toBe("/opt/bin/opencode");
-    expect(buildRunnerCommand({
-      agent: "cursor",
-      mode: "nonInteractive",
-      workspace: "/work",
-      executable: "/opt/bin/agent",
-    })[0]).toBe("/opt/bin/agent");
   });
 
-  it("builds Cursor interactive and stream-json commands", () => {
-    expect(buildRunnerCommand({ agent: "cursor", mode: "interactive", workspace: "/work", extraArgs: ["--model", "m"] }))
-      .toEqual(["agent", "--disable-auto-update", "--workspace", "/work", "--model", "m"]);
-    expect(buildRunnerCommand({ agent: "cursor", mode: "nonInteractive", workspace: "/work", extraArgs: ["--model", "m"] }))
-      .toEqual([
-        "agent", "--disable-auto-update", "--workspace", "/work", "--model", "m", "--print", "--force", "--trust",
-        "--sandbox", "disabled", "--output-format", "stream-json",
-      ]);
-  });
 
   it("builds the Claude Code and opencode non-interactive commands the runner image accepts", () => {
     // Verified against @anthropic-ai/claude-code 2.1.260: `-p --output-format
@@ -376,17 +361,12 @@ describe("runner commands", () => {
     expect(opencode[2]).toContain('"$0" auth list');
     expect(opencode[2]).toContain("no credentials saved");
     expect(opencode[3]).toBe("/opt/bin/opencode");
-    expect(buildAuthCheckCommand("cursor")).toEqual(["agent", "--disable-auto-update", "models"]);
-    expect(buildAuthCheckCommand("cursor", "/opt/bin/agent")).toEqual([
-      "/opt/bin/agent", "--disable-auto-update", "models",
-    ]);
   });
 
   it("selects supported CLI probes without involving a sandbox backend", async () => {
     expect(agentProbeCommand({ agent: "codex", kind: "auth", live: true, executable: "/opt/codex" }))
       .toEqual(["node", "-e", expect.stringContaining("account/rateLimits/read"), "/opt/codex"]);
     expect(agentProbeCommand({ agent: "claude", kind: "auth", live: true })).toEqual(["claude", "doctor"]);
-    expect(agentProbeCommand({ agent: "cursor", kind: "auth" })).toEqual(["agent", "--disable-auto-update", "models"]);
     expect(agentProbeCommand({ agent: "opencode", kind: "models" })).toEqual(["opencode", "models", "--verbose"]);
     await expect(new DockerAgentRunner().listModels({
       agent: "codex", runnerImage: "unused", taskId: "unsupported-catalog",
@@ -1111,7 +1091,6 @@ describe("runner commands", () => {
       "/run/secrets/codex-home",
       "/run/secrets/claude",
       "/run/secrets/opencode",
-      "/run/secrets/cursor",
     ];
 
     // 不排除：期望的四条全局目录一条都不在容器上 → 重建。

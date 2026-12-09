@@ -441,7 +441,7 @@ describe("buildPrompt", () => {
     expect(fixPrompt).not.toContain("--force-with-lease");
   });
 
-  it.each(["codex", "claude", "opencode", "cursor"] satisfies AgentName[])(
+  it.each(["codex", "claude", "opencode"] satisfies AgentName[])(
     "pre-authorizes default subagent use for %s while preserving bounded session writes",
     (agent) => {
       const prompt = buildPrompt({ ...createReviewTask("MR_UPDATED_REVIEW"), agent }, []);

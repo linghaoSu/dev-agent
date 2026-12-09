@@ -16,7 +16,7 @@ describe("controlled task environment", () => {
   });
   it("replaces old credential mounts and does not expose other agent directories", () => {
     const value = createCodexControlledEnvironment({ CODEX_HOME: "/shared/codex", CLAUDE_CONFIG_DIR: "/shared/claude",
-      OPENCODE_CONFIG_DIR: "/shared/opencode", CURSOR_CONFIG_DIR: "/shared/cursor" }, scope);
+      OPENCODE_CONFIG_DIR: "/shared/opencode" }, scope);
     expect(value.env).toEqual({ HOME: scope.home, CODEX_HOME: `${scope.home}/.codex`, CI_AGENT_RUNNER_AGENT: "codex" });
   });
   it.each(["PATH", "HOME", "NODE_OPTIONS", "LD_PRELOAD", "SHELL", "TMPDIR"])("rejects %s injection without reflecting the value", key => {

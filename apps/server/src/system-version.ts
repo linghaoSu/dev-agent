@@ -70,7 +70,6 @@ const CLI_LABEL: Record<AgentName, string> = {
   codex: "io.dev-agent.codex-cli.version",
   claude: "io.dev-agent.claude-cli.version",
   opencode: "io.dev-agent.opencode-cli.version",
-  cursor: "io.dev-agent.cursor-cli.version",
 };
 const CODEGRAPH_LABEL = "io.dev-agent.codegraph.version";
 

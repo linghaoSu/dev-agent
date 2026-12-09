@@ -2,7 +2,7 @@ import type { AgentName } from "@ci-agent/shared";
 import { createTaskRedactor } from "@ci-agent/shared";
 import type { AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { credentialFilesFor, CURSOR_API_KEY_FILE } from "../../../credential-storage.ts";
+import { credentialFilesFor } from "../../../credential-storage.ts";
 import { axCredentialPrivatePath } from "../credentials/ax-credential-files.ts";
 import type { AxGitMatch } from "./git-redaction.ts";
 
@@ -37,13 +37,10 @@ export function createAxSessionOutput(input: {
         if (error && typeof error === "object" && "code" in error && error.code === 5) continue;
         throw new Error("AX Session output credential refresh is unavailable");
       }
-      if (input.agent === "cursor" && file === CURSOR_API_KEY_FILE) secrets.add(raw.toString("utf8").trim());
-      else {
-        let value: unknown;
-        try { value = JSON.parse(raw.toString("utf8")); }
-        catch { throw new Error("AX Session output credential refresh is invalid"); }
-        collectSecrets(value, secrets);
-      }
+      let value: unknown;
+      try { value = JSON.parse(raw.toString("utf8")); }
+      catch { throw new Error("AX Session output credential refresh is invalid"); }
+      collectSecrets(value, secrets);
     }
     if (secrets.size > 10_000 || [...secrets].reduce((size, value) => size + Buffer.byteLength(value), 0) > 8 * 1024 * 1024) {
       throw new Error("AX Session credential redaction set exceeds its size limit");

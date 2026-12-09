@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { AgentLog, Task } from "@ci-agent/shared";
+import type { Task } from "@ci-agent/shared";
 import type { AgentRunner } from "@ci-agent/runner";
 import { isAxReadFileNotFoundError } from "../../packages/runner/src/ax/execution.ts";
 import { setTimeout as delay } from "node:timers/promises";
@@ -18,7 +18,6 @@ import { createWorkerPreparationDependencies, type WorkerPreparationDependencies
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
-import type { ReviewPayloadComment } from "../../packages/shared/src/review-payload.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
 import { stockOpenCodeModel, stockOpenCodeVersion, type startStockOpenCodeUpstream } from "./opencode.mts";
 import { assertRecoveredReviewOutcome } from "./recovery-outcome.mts";
@@ -47,7 +46,6 @@ interface IncrementalFixtureInput {
   cancelLostStart?: boolean;
   codegraph?: true;
   opencode?: Awaited<ReturnType<typeof startStockOpenCodeUpstream>>;
-  assertStockCursorReview?: (task: Task, logs: AgentLog[]) => ReviewPayloadComment;
 }
 
 /** Compose the actual HTTP, review context, queue and Worker shared by the
@@ -86,7 +84,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     ...(runtime.kind === "ax" ? { ax: runtime.ax } : {}),
   });
   const worker = await createWorker();
-  const stockReview = input.assertStockCursorReview ?? input.opencode?.assertReview;
+  const stockReview = input.opencode?.assertReview;
   const recovery = runtime.kind === "ax" && input.scenario === "indexed" && !input.codegraph && !stockReview
     ? { guest: runtime.ax.guest, worker: await createWorker() }
     : undefined;
@@ -247,8 +245,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       const finding = stockReview(previousReview, await store.getLogs(taskId), note);
       await gitlabFixture.assertReportedFinding(previousReview, finding);
       assert.equal(gitlabFixture.countCompletedReports(taskId), 1);
-      console.log(input.assertStockCursorReview ? "Stock Cursor read the pinned fixture file and reported one structured inline finding"
-        : `Stock OpenCode ${stockOpenCodeVersion} on ${runtime.kind} published the structured inline review of ${previousReview.headSha}`);
+      console.log(`Stock OpenCode ${stockOpenCodeVersion} on ${runtime.kind} published the structured inline review of ${previousReview.headSha}`);
       if (runtime.kind === "ax") {
         assert(originalPreparation && firstReviewId === taskId && previousReview.workspacePath);
         assert.deepEqual(originalPreparation.task, taskAxSandboxRef(previousReview));

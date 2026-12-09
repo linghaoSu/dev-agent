@@ -27,7 +27,6 @@ const labels = (overrides: Record<string, string> = {}) => ({
   "io.dev-agent.codex-cli.version": "0.130.0",
   "io.dev-agent.claude-cli.version": "2.1.90",
   "io.dev-agent.opencode-cli.version": "1.14.2",
-  "io.dev-agent.cursor-cli.version": "2026.09.18-9a7762b",
   "io.dev-agent.codegraph.version": "1.1.1",
   ...overrides,
 });
@@ -44,11 +43,11 @@ async function fixture(): Promise<Pick<SystemVersionDeps, "buildInfoPath" | "mig
 
 function deps(overrides: Partial<SystemVersionDeps> = {}): SystemVersionDeps {
   return {
-    config: { runnerBackend: "docker", runnerImage: "registry/runner:abc1234", runnerImages: { cursor: "registry/cursor:def" } },
+    config: { runnerBackend: "docker", runnerImage: "registry/runner:abc1234", runnerImages: { claude: "registry/claude:def" } },
     store: { appliedMigrations: async () => ({ count: 81, latest: "20261110000000_earlier" }) },
     runner: {
       imageId: async (reference) => `sha256:${reference.length}`,
-      imageLabels: async (reference) => (reference === "registry/cursor:def" ? { "io.dev-agent.cursor-cli.version": "2026.10.01-x" } : labels()),
+      imageLabels: async (reference) => (reference === "registry/claude:def" ? labels({ "io.dev-agent.claude-cli.version": "2.1.91" }) : labels()),
     },
     gitlab: { getVersion: async () => ({ version: "18.4.1-ee", revision: "1a2b3c" }) },
     ...overrides,
@@ -70,10 +69,8 @@ describe("createSystemVersionReader", () => {
     expect(info.server.startedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(info.runners).toEqual([
       { agent: "codex", image: "registry/runner:abc1234", imageId: "sha256:23", cliVersion: "0.130.0" },
-      { agent: "claude", image: "registry/runner:abc1234", imageId: "sha256:23", cliVersion: "2.1.90" },
+      { agent: "claude", image: "registry/claude:def", imageId: "sha256:19", cliVersion: "2.1.91" },
       { agent: "opencode", image: "registry/runner:abc1234", imageId: "sha256:23", cliVersion: "1.14.2" },
-      // Each agent reads its own image's label.
-      { agent: "cursor", image: "registry/cursor:def", imageId: "sha256:19", cliVersion: "2026.10.01-x" },
     ]);
   });
 
@@ -117,7 +114,7 @@ describe("createSystemVersionReader", () => {
     const read = createSystemVersionReader(deps({ ...(await fixture()), now: () => now, runner: { imageLabels }, gitlab: { getVersion } }));
     await read();
     await read();
-    // Two distinct images (the default and cursor's), each inspected once.
+    // Two distinct images (the default and Claude's), each inspected once.
     expect(imageLabels).toHaveBeenCalledTimes(2);
     expect(getVersion).toHaveBeenCalledTimes(1);
     now += 5 * 60_000;

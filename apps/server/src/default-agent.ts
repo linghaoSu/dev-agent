@@ -25,7 +25,7 @@ import { serializeFileWrites, writeJsonFileAtomic } from "./file-write-queue.ts"
 
 const SELECTION_FILE = "default-agent.json";
 
-export const AGENT_NAMES: readonly AgentName[] = ["codex", "claude", "opencode", "cursor"];
+export const AGENT_NAMES: readonly AgentName[] = ["codex", "claude", "opencode"];
 
 export function isAgentName(value: unknown): value is AgentName {
   return typeof value === "string" && (AGENT_NAMES as readonly string[]).includes(value);

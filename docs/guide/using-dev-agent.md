@@ -64,7 +64,7 @@ CLI's `--help` for authorization and disconnect behavior.
 ## Deployment limits
 
 Start with Docker, Codex, and a disposable GitLab project. The public runner
-also includes OpenCode. Claude Code and Cursor need
+also includes OpenCode. Claude Code needs
 [operator-built agent images](../operations/agent-addons.md). AX needs a separate
 cluster and configuration, and deployment-specific features such as browser
 tools and annotations have extra requirements.

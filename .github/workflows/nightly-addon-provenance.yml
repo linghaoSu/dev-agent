@@ -20,10 +20,6 @@ on:
         description: Published Nightly or full-commit Dev tag to verify on Docker and AX
         required: true
         type: string
-      verify-cursor:
-        description: Check the pinned Cursor CLI in the full add-on as well as Claude
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -64,13 +60,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build and check the optional executables offline
+      - name: Build and check the Claude executable offline
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_TAG: ${{ inputs.nightly-tag }}
           ADDON_BACKEND: ${{ matrix.backend }}
-          VERIFY_CURSOR: ${{ inputs.verify-cursor }}
         run: |
-          extra=()
-          if [[ "$VERIFY_CURSOR" == true ]]; then extra=(cursor); fi
-          bash scripts/build-nightly-claude-addon.sh --verify-only "$NIGHTLY_TAG" "$ADDON_BACKEND" "${extra[@]}"
+          bash scripts/build-nightly-claude-addon.sh --verify-only "$NIGHTLY_TAG" "$ADDON_BACKEND"

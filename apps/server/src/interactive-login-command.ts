@@ -27,7 +27,6 @@ const DEFAULT_LOGIN_COMMANDS: Record<AuthConfigurableAgent, readonly string[]> =
   codex: ["login", "--device-auth"],
   claude: ["setup-token"],
   opencode: ["auth", "login"],
-  cursor: ["login"],
 };
 
 /**
@@ -36,7 +35,7 @@ const DEFAULT_LOGIN_COMMANDS: Record<AuthConfigurableAgent, readonly string[]> =
  * logs in with the same binary its tasks run.
  */
 export function loginCommandFor(agent: AuthConfigurableAgent, config: AppConfig): string[] {
-  const executable = runnerExecutables(config)[agent] ?? (agent === "cursor" ? "agent" : agent);
+  const executable = runnerExecutables(config)[agent] ?? agent;
   const args = config.interactiveLoginCommands?.[agent] ?? DEFAULT_LOGIN_COMMANDS[agent];
   return [executable, ...args];
 }

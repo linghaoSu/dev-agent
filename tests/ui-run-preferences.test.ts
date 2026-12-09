@@ -170,7 +170,6 @@ describe("draft ↔ wire conversion", () => {
         codex: { model: " gpt-5 ", effort: "" },
         claude: { model: "", effort: "high" },
         opencode: { model: "", effort: "" },
-        cursor: { model: "", effort: "" },
       },
     };
     expect(preferenceBodyFromDraft(draft, "project")).toEqual({
@@ -179,7 +178,6 @@ describe("draft ↔ wire conversion", () => {
         codex: { model: "gpt-5", effort: null },
         claude: { model: null, effort: "high" },
         opencode: null,
-        cursor: null,
       },
     });
   });
@@ -201,7 +199,7 @@ describe("draft ↔ wire conversion", () => {
     expect(draft.perAgent.claude).toEqual({ model: "", effort: "" });
     expect(preferenceBodyFromDraft(draft, "project")).toEqual({
       defaultAgent: "opencode",
-      perAgent: { codex: { model: "gpt-5", effort: null }, claude: null, opencode: null, cursor: null },
+      perAgent: { codex: { model: "gpt-5", effort: null }, claude: null, opencode: null },
     });
     expect(preferenceDraftFromView(view())).toEqual(emptyPreferenceDraft());
   });
@@ -245,7 +243,6 @@ describe("preference API client", () => {
         codex: { model: "gpt-5", effort: "high" },
         claude: { model: "", effort: "" },
         opencode: { model: "", effort: "" },
-        cursor: { model: "", effort: "" },
       },
     }, "system"));
 
@@ -604,7 +601,7 @@ describe("run preference block", () => {
     ]) {
       const html = renderForm({ ...props, ...unknown });
       expect(html).toMatch(/<input[^>]*data-testid="run-preference-effort-opencode"/);
-      const opencodeRow = html.slice(html.indexOf("<strong>opencode"), html.indexOf("<strong>Cursor"));
+      const opencodeRow = html.slice(html.indexOf("<strong>opencode"));
       expect(opencodeRow).not.toContain("该模型无推理档位");
     }
   });
@@ -945,7 +942,7 @@ describe("settings pages wiring", () => {
     // Rendering 「该模型无推理档位」 on the first frame states a conclusion the
     // page has not reached.
     const loading = renderSystemPage({ overview: null, runners: null });
-    const opencodeRow = (html: string) => html.slice(html.indexOf("<strong>opencode"), html.indexOf("<strong>Cursor"));
+    const opencodeRow = (html: string) => html.slice(html.indexOf("<strong>opencode"));
     expect(opencodeRow(loading)).not.toContain("该模型无推理档位");
 
     const loaded = renderSystemPage({ overview: authSourcesOverview(), runners: null });
@@ -960,7 +957,7 @@ describe("settings pages wiring", () => {
 
     const html = renderSystemPage({ overview, runners: null });
     expect(html).toMatch(/<input[^>]*data-testid="run-preference-effort-opencode"/);
-    expect(html.slice(html.indexOf("<strong>opencode"), html.indexOf("<strong>Cursor")))
+    expect(html.slice(html.indexOf("<strong>opencode")))
       .not.toContain("该模型无推理档位");
   });
 

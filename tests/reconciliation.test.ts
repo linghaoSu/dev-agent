@@ -264,7 +264,6 @@ describe("startup lifecycle reconciliation", () => {
       codexHomeHost: "/host/codex-home",
       claudeConfigHost: "/host/claude-home",
       opencodeConfigHost: "/host/opencode-home",
-      cursorConfigHost: "/host/cursor-home",
     };
 
     await reconcileOpenMergeRequestLifecycles({ store, runner, config: enforce });
@@ -272,7 +271,7 @@ describe("startup lifecycle reconciliation", () => {
     const options = (runner.ensurePersistentContainer as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     // 零条凭证挂载、零个凭证目录变量：万一容器真的不存在而由对账新建，它也不会带上
     // 任何全局凭证材料。
-    for (const destination of ["/run/secrets/codex-home", "/run/secrets/claude", "/run/secrets/opencode", "/run/secrets/cursor"]) {
+    for (const destination of ["/run/secrets/codex-home", "/run/secrets/claude", "/run/secrets/opencode"]) {
       expect(options.volumeMounts).not.toContainEqual(expect.objectContaining({ destination }));
     }
     expect(options.volumeMounts).not.toContainEqual(
@@ -281,13 +280,11 @@ describe("startup lifecycle reconciliation", () => {
     expect(options.env.CODEX_HOME).toBeUndefined();
     expect(options.env.CLAUDE_CONFIG_DIR).toBeUndefined();
     expect(options.env.OPENCODE_CONFIG_DIR).toBeUndefined();
-    expect(options.env.CURSOR_CONFIG_DIR).toBeUndefined();
-    // 排除集合覆盖四个容器内目录 + codex 的宿主路径别名。
+    // 排除集合覆盖三个容器内目录 + codex 的宿主路径别名。
     expect(options.ignoredMountDestinations).toEqual(expect.arrayContaining([
       "/run/secrets/codex-home",
       "/run/secrets/claude",
       "/run/secrets/opencode",
-      "/run/secrets/cursor",
       "/host/codex-home",
     ]));
   });

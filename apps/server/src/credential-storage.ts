@@ -19,9 +19,9 @@ import type { AppConfig } from "./config.ts";
  * (see below).
  */
 
-export type AuthConfigurableAgent = "codex" | "claude" | "opencode" | "cursor";
+export type AuthConfigurableAgent = "codex" | "claude" | "opencode";
 
-export const AUTH_CONFIGURABLE_AGENTS: readonly AuthConfigurableAgent[] = ["codex", "claude", "opencode", "cursor"];
+export const AUTH_CONFIGURABLE_AGENTS: readonly AuthConfigurableAgent[] = ["codex", "claude", "opencode"];
 
 /**
  * opencode's credential store lives under XDG_DATA_HOME, not its config dir.
@@ -29,8 +29,6 @@ export const AUTH_CONFIGURABLE_AGENTS: readonly AuthConfigurableAgent[] = ["code
  * `~/.local/share/opencode`, so this is the path both sides agree on.
  */
 export const OPENCODE_AUTH_FILE = path.join("data", "auth.json");
-export const CURSOR_API_KEY_FILE = "api-key";
-export const CURSOR_AUTH_FILE = path.join("cursor", "auth.json");
 
 export class AgentAuthError extends Error {
   constructor(readonly statusCode: number, message: string) {
@@ -50,8 +48,7 @@ export type CredentialStorageMethod = "apiKey" | "json";
 export function credentialFilesFor(agent: AuthConfigurableAgent): readonly string[] {
   if (agent === "codex") return ["auth.json"];
   if (agent === "claude") return [".credentials.json", "settings.json"];
-  if (agent === "opencode") return [OPENCODE_AUTH_FILE];
-  return [CURSOR_API_KEY_FILE, CURSOR_AUTH_FILE];
+  return [OPENCODE_AUTH_FILE];
 }
 
 /**
@@ -84,19 +81,9 @@ export async function writeCredentialMaterial(
     await writeCodexAuth(dir, method, value);
   } else if (agent === "claude") {
     await writeClaudeAuth(dir, method, value);
-  } else if (agent === "opencode") {
-    await writeOpencodeAuth(dir, method, value);
   } else {
-    await writeCursorAuth(dir, method, value);
+    await writeOpencodeAuth(dir, method, value);
   }
-}
-
-async function writeCursorAuth(dir: string, method: CredentialStorageMethod, value: string): Promise<void> {
-  if (method !== "apiKey") {
-    throw new AgentAuthError(400, "Cursor login state must be created with interactive login; pasted JSON is not supported");
-  }
-  await writeSecretFile(path.join(dir, CURSOR_API_KEY_FILE), `${assertBareSecret(value)}\n`);
-  await rm(path.join(dir, CURSOR_AUTH_FILE), { force: true });
 }
 
 async function writeCodexAuth(dir: string, method: CredentialStorageMethod, value: string): Promise<void> {
@@ -269,18 +256,6 @@ export async function readCredentialTokenFields(dir: string, agent: AuthConfigur
     if (env) {
       pushString(found, env.ANTHROPIC_API_KEY);
     }
-  } else {
-    try {
-      pushString(found, (await readFile(path.join(dir, CURSOR_API_KEY_FILE), "utf8")).trim());
-    } catch {
-      // API-key login is optional; browser login stores tokens below instead.
-    }
-    const credentials = await readJsonRecord(path.join(dir, CURSOR_AUTH_FILE));
-    if (credentials) {
-      pushString(found, credentials.accessToken);
-      pushString(found, credentials.refreshToken);
-      pushString(found, credentials.apiKey);
-    }
   }
   return [...new Set(found)];
 }
@@ -337,12 +312,10 @@ export async function removeCredentialDir(
     config.codexHome,
     config.claudeConfigDir,
     config.opencodeConfigDir,
-    config.cursorConfigDir,
     config.credentialsRoot,
     config.codexHomeHost,
     config.claudeConfigHost,
     config.opencodeConfigHost,
-    config.cursorConfigHost,
     config.credentialsRootHost,
   ]) {
     if (!legacy) continue;
@@ -360,11 +333,9 @@ export type RemoveCredentialDirConfig = Pick<
   | "codexHome"
   | "claudeConfigDir"
   | "opencodeConfigDir"
-  | "cursorConfigDir"
   | "codexHomeHost"
   | "claudeConfigHost"
   | "opencodeConfigHost"
-  | "cursorConfigHost"
   | "credentialsRootHost"
 >;
 

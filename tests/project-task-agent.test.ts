@@ -16,7 +16,7 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 const PROJECT = { id: 42, pathWithNamespace: "org/team/sub/app" };
 const enforce = { defaultAgent: "codex" as const };
 
-async function storeWith(rows: Array<[{ scopeKind: "project" | "group" | "system"; scopeRef?: string }, "codex" | "claude" | "opencode" | "cursor"]>) {
+async function storeWith(rows: Array<[{ scopeKind: "project" | "group" | "system"; scopeRef?: string }, "codex" | "claude" | "opencode"]>) {
   const store = new InMemoryStore();
   for (const [scope, agent] of rows) {
     await store.upsertRunPreference(scope, { defaultAgent: agent });
@@ -27,14 +27,14 @@ async function storeWith(rows: Array<[{ scopeKind: "project" | "group" | "system
 describe("resolveProjectTaskAgent", () => {
   it("takes the harvest settings' override over every layer", async () => {
     const store = await storeWith([[{ scopeKind: "project", scopeRef: "42" }, "claude"]]);
-    expect(await resolveProjectTaskAgent({ store, config: enforce }, { project: PROJECT, override: "cursor" }))
-      .toEqual({ agent: "cursor", source: { source: "explicit" } });
+    expect(await resolveProjectTaskAgent({ store, config: enforce }, { project: PROJECT, override: "codex" }))
+      .toEqual({ agent: "codex", source: { source: "explicit" } });
   });
 
   it("takes the project's run preference before any group or the system", async () => {
     const store = await storeWith([
       [{ scopeKind: "system" }, "opencode"],
-      [{ scopeKind: "group", scopeRef: "org" }, "cursor"],
+      [{ scopeKind: "group", scopeRef: "org" }, "codex"],
       [{ scopeKind: "project", scopeRef: "42" }, "claude"],
     ]);
     expect(await resolveProjectTaskAgent({ store, config: enforce }, { project: PROJECT }))
@@ -44,14 +44,14 @@ describe("resolveProjectTaskAgent", () => {
   it("walks the group chain nearest first", async () => {
     const store = await storeWith([
       [{ scopeKind: "system" }, "opencode"],
-      [{ scopeKind: "group", scopeRef: "org" }, "cursor"],
+      [{ scopeKind: "group", scopeRef: "org" }, "codex"],
       [{ scopeKind: "group", scopeRef: "org/team" }, "claude"],
     ]);
     expect(await resolveProjectTaskAgent({ store, config: enforce }, { project: PROJECT }))
       .toMatchObject({ agent: "claude", source: { source: "group", ref: "org/team" } });
-    const outer = await storeWith([[{ scopeKind: "system" }, "opencode"], [{ scopeKind: "group", scopeRef: "org" }, "cursor"]]);
+    const outer = await storeWith([[{ scopeKind: "system" }, "opencode"], [{ scopeKind: "group", scopeRef: "org" }, "codex"]]);
     expect(await resolveProjectTaskAgent({ store: outer, config: enforce }, { project: PROJECT }))
-      .toMatchObject({ agent: "cursor", source: { source: "group", ref: "org" } });
+      .toMatchObject({ agent: "codex", source: { source: "group", ref: "org" } });
   });
 
   it("falls to the system row, then to the deployment default when no layer sets an agent", async () => {
@@ -87,7 +87,7 @@ describe("enqueueing project-level tasks", () => {
     const agentOf = (result: Awaited<ReturnType<typeof enqueueProfileHarvest>>) => ("refused" in result ? result.refused : result.task.agent);
     expect(agentOf(await enqueueProfileHarvest(deps, { state: { projectId: PROJECT.id }, now }))).toBe("claude");
     expect(agentOf(await enqueueProfileHarvest(deps, { state: { projectId: PROJECT.id }, now, backfill: { batch: 1, attempt: 0 } }))).toBe("claude");
-    expect(agentOf(await enqueueProfileHarvest(deps, { state: { projectId: PROJECT.id, modelOverride: { agent: "cursor" } }, now, manual: {} }))).toBe("cursor");
+    expect(agentOf(await enqueueProfileHarvest(deps, { state: { projectId: PROJECT.id, modelOverride: { agent: "codex" } }, now, manual: {} }))).toBe("codex");
   });
 
   it("creates a change notice with the project's agent under enforce", async () => {

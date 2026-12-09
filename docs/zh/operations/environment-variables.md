@@ -71,12 +71,6 @@
 | `CREDENTIAL_OWNER_SWEEP_ENABLED` | kernel.credential |
 | `CREDENTIAL_OWNER_SWEEP_INITIAL_DELAY_MS` | kernel.credential |
 | `CREDENTIAL_OWNER_SWEEP_INTERVAL_MS` | kernel.credential |
-| `CURSOR_CLI_VERSION` | kernel.runner |
-| `CURSOR_CONFIG_DIR` | kernel.credential |
-| `CURSOR_CONFIG_HOST` | kernel.credential |
-| `CURSOR_EXECUTABLE` | kernel.runner |
-| `CURSOR_EXECUTABLE_HOST` | kernel.runner |
-| `CURSOR_RUNNER_IMAGE` | kernel.runner |
 | `DATABASE_URL` | kernel.storage |
 | `DEFAULT_AGENT` | kernel.runPreference |
 | `DEFAULT_BRANCH` | kernel.workspace |
@@ -94,7 +88,6 @@
 | `INTEGRATION_PARAM_PREFIXES` | kernel.runner |
 | `INTERACTIVE_LOGIN_COMMAND_CLAUDE` | kernel.credential |
 | `INTERACTIVE_LOGIN_COMMAND_CODEX` | kernel.credential |
-| `INTERACTIVE_LOGIN_COMMAND_CURSOR` | kernel.credential |
 | `INTERACTIVE_LOGIN_COMMAND_OPENCODE` | kernel.credential |
 | `INTERACTIVE_LOGIN_TIMEOUT_MS` | kernel.credential |
 | `ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED` | plan |

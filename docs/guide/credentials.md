@@ -1,18 +1,18 @@
 # Credentials (Users)
 
-When the bot runs a task it calls a model as some agent (Codex / Claude Code / opencode / Cursor), which needs a **credential**. Each person enters and manages their own; nobody else can see the secret. For a task to use a credential it must be **bound** to a project, a group, or the system level.
+When the bot runs a task it calls a model as some agent (Codex / Claude Code / opencode), which needs a **credential**. Each person enters and manages their own; nobody else can see the secret. For a task to use a credential it must be **bound** to a project, a group, or the system level.
 
 This page covers: entering a credential, the ways to do so (including logging in directly in the browser), and how a task picks a credential.
 
 ## Step 1: enter a credential
 
-Go to **Personal settings → My credentials → New credential** and first pick the credential source. Codex, Claude Code, opencode, Cursor, GitHub Copilot and Custom Provider are peers; after choosing a native runner, pick its credential type:
+Go to **Personal settings → My credentials → New credential** and first pick the credential source. Codex, Claude Code, opencode, GitHub Copilot and Custom Provider are peers; after choosing a native runner, pick its credential type:
 
 | Type | For | What you do |
 | --- | --- | --- |
-| **API Key** | Codex, Claude, Cursor | Paste the key. No spaces, quotes or line breaks |
-| **Login JSON** | People who already logged in with the CLI locally | Paste the Codex, Claude or opencode credential file; Cursor login artifacts cannot be pasted |
-| **Interactive login** | Codex, opencode, Cursor | Just a name; click "Save and log in", then finish the login in the browser (below) |
+| **API Key** | Codex, Claude | Paste the key. No spaces, quotes or line breaks |
+| **Login JSON** | People who already logged in with the CLI locally | Paste the Codex, Claude or opencode credential file |
+| **Interactive login** | Codex, opencode | Just a name; click "Save and log in", then finish the login in the browser (below) |
 | **GitHub Copilot** | Driving Codex / Claude with a Copilot subscription | Choose Copilot in the same "New credential" dialog and enter the device code on GitHub as prompted |
 | **Custom Provider** | Connecting a compatible model gateway | Choose OpenAI Responses, OpenAI Chat Completions or Anthropic Messages; enter the endpoint including its version path (usually `/v1`) and API key, then optionally click "Test and fetch models" |
 
@@ -21,7 +21,7 @@ Go to **Personal settings → My credentials → New credential** and first pick
 If you don't want to install the CLI locally or copy JSON around, log in right in the console:
 
 1. When creating the credential choose **Interactive login** and click "Save and log in". The credential is created with an empty directory and the login starts immediately.
-2. To renew later, click "Interactive login" on the credential row. Both entry points do the same thing: the console starts a temporary container that **mounts only this credential's directory**, runs the agent's own login command inside it (`codex login --device-auth` for Codex, `opencode auth login` for opencode, `agent login` for Cursor), and shows the terminal output in a dialog.
+2. To renew later, click "Interactive login" on the credential row. Both entry points do the same thing: the console starts a temporary container that **mounts only this credential's directory**, runs the agent's own login command inside it (`codex login --device-auth` for Codex and `opencode auth login` for opencode), and shows the terminal output in a dialog.
 3. Follow the terminal prompts — usually open a link and enter a device code. You can do that on your phone; a session lasts at most 10 minutes, and if you close the browser tab you can reconnect within 30 seconds.
 4. When the login succeeds click "Finish and close". The console **verifies the credential automatically** and shows the verdict on the row ("verified OK" / "last verification failed").
 
@@ -88,7 +88,7 @@ Keep the full versioned endpoint for Anthropic Messages, for example `https://ga
 
 ## Step 2: bind it to a target
 
-After entering, the credential is still not used by any task. Go to **Project settings**, choose a project or group under "Scope", then select a credential for each of the Codex, Claude Code, opencode and Cursor rows under **Runner credential routing**. Administrators get the same four deployment-fallback rows under "System".
+After entering, the credential is still not used by any task. Go to **Project settings**, choose a project or group under "Scope", then select a credential for each of the Codex, Claude Code and opencode rows under **Runner credential routing**. Administrators get the same three deployment-fallback rows under "System".
 
 - Each selector contains credentials already bound to the scope plus your own credentials that can be added. Selecting one makes it first priority for that runner at this layer.
 - You need **Developer or higher** access on the target project or group. You can add only your own credentials and, by default, unbind only bindings you created. A project or group **Maintainer / Owner** can also unbind someone else's binding.

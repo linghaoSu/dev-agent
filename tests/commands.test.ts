@@ -196,7 +196,8 @@ describe("parseSlashCommand", () => {
   });
 
   it("rejects --agent where it has no effect or names an unknown runner", () => {
-    expect(() => parseSlashCommand("/fix --agent gemini x")).toThrow(/--agent must be codex, claude, opencode, or cursor/);
+    expect(() => parseSlashCommand("/fix --agent gemini x")).toThrow(/--agent must be codex, claude, or opencode/);
+    expect(() => parseSlashCommand("/review --agent cursor")).toThrow(/--agent must be codex, claude, or opencode/);
     expect(() => parseSlashCommand("/fix --agent")).toThrow(/--agent must be/);
     expect(() => parseSlashCommand("/session close --agent claude")).toThrow(/only applies to \/session open/);
     expect(parseSlashCommand("/help --agent claude")).toEqual({
