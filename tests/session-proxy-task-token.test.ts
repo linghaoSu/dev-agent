@@ -240,6 +240,7 @@ describe("Codex OAuth WebTTY gateway", () => {
       generation: 1, status: "OPEN", headSha: task.headSha!, containerId: "", workspacePath: task.workspacePath! });
     const config = baseConfig({ runnerBackend: backend, ...oauthConfigOverrides() });
     const tokens = createProxyTaskTokenService(store);
+    const issue = vi.spyOn(tokens, "issue");
     const custom = createCustomCredentialDelivery({ tokens, config });
     const runner = interactiveRunner();
     vi.spyOn(runner, "imageLabels").mockResolvedValue({ [DOCKER_NATIVE_TERMINAL_IMAGE_LABEL]: "1",
@@ -303,6 +304,8 @@ describe("Codex OAuth WebTTY gateway", () => {
       hasProjectAccess.mockResolvedValue(true);
       await sessions.close(task.id);
       expect((await request()).statusCode).toBe(401);
+      const { tokenHash } = await issue.mock.results[0]!.value;
+      expect(await store.getProxyTaskToken(tokenHash)).toMatchObject({ revokedAt: expect.any(String) });
       expect(providerAccess).toHaveBeenCalledTimes(1);
       expect(upstream).toHaveBeenCalledTimes(1);
     } finally {
