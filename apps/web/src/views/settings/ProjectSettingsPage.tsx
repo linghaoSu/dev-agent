@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
 import { ProjectConnectSection } from "../../components/ProjectConnectSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
+import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { RunPreferenceSection, parentGroupPath } from "../../components/RunPreferenceSection.tsx";
@@ -91,6 +92,8 @@ export function ProjectSettingsPage() {
               : {})}
           />
         ) : null}
+
+        {target?.kind === "project" ? <ProjectPromptSettingSection key={target.ref} projectId={target.ref} /> : null}
 
         {/* Same scope as the blocks above: the group / project layers of §14.8. */}
         {target && targetItem && target.kind === "project" ? (

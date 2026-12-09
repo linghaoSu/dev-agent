@@ -22,6 +22,17 @@ import { defineSettingsRegistry } from "./registry.ts";
  * tests/settings-registry.test.ts holds both to that.
  */
 export const settingsRegistry = defineSettingsRegistry([
+  {
+    key: "kernel.task.projectPrompt",
+    owner: "kernel.task",
+    layer: "scoped",
+    scopes: ["project"],
+    default: { value: null },
+    visibility: "internal",
+    merge: "replace",
+    storage: [{ model: "ProjectSetting", field: "projectPrompt" }],
+    effect: "项目 Maintainer 设置的跨任务提示词。对该项目后续任务生效。",
+  },
   ...kernelDeploymentSettings,
   ...kernelRuntimeSettings,
   ...runPreferenceSettings,

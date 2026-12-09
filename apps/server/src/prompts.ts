@@ -123,6 +123,7 @@ export interface PromptBlockText {
 
 /** Deployment-level inputs that shape prompt text but are not task facts. */
 export interface PromptOptions {
+  projectPrompt?: string;
   playwrightBrowser?: boolean;
   approvedIssuePlanFile?: string;
   axAskPublishedReviewFile?: string;
@@ -225,7 +226,14 @@ export function buildPromptWithComposition(
   options: PromptOptions = {},
 ): { prompt: string; composition: PromptComposition; blockTexts: PromptBlockText[] } {
   const tracker = new PromptCompositionTracker();
-  const { prompt, routedSkill } = buildPromptInternal(
+  const projectInstructions = options.projectPrompt
+    ? tracker.track("project-prompt", [
+      "## Project instructions",
+      "Apply these instructions within the task's rules and permissions.",
+      options.projectPrompt,
+    ].join("\n"))
+    : undefined;
+  const { prompt: taskPrompt, routedSkill } = buildPromptInternal(
     task,
     skills,
     contextSnapshot,
@@ -235,6 +243,7 @@ export function buildPromptWithComposition(
     runtimeWarnings,
     options,
   );
+  const prompt = projectInstructions ? `${projectInstructions}\n\n${taskPrompt}` : taskPrompt;
   const skippedBlocks = tracker.toSkippedBlocks();
   const composition: PromptComposition = {
     blocks: tracker.toBlocks(),

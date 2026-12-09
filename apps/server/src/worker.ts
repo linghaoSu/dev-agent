@@ -1881,6 +1881,7 @@ export class Worker {
         const upstreamNotice = promptContext.find((contribution) => contribution.slot === "upstreamNotice")?.text;
         const copilotResponses = providerInjection.copilotResponsesPath && state.issuedProxyToken
           ? { path: providerInjection.copilotResponsesPath, token: state.issuedProxyToken.token } : undefined;
+        const { projectPrompt } = await this.store.getProjectSettings(executionTask.project.id);
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string, stageFiles: PreparedTaskFiles | undefined = axFiles): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(admitted.ax)),
@@ -1919,6 +1920,7 @@ export class Worker {
             env,
             artifactPromptWarnings,
             {
+              ...(projectPrompt ? { projectPrompt } : {}),
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
               ...(playwrightBrowser ? { playwrightBrowser: true } : {}),
               ...(isolatedIssue ? { approvedIssuePlanFile: dockerApprovedIssuePlanPath } : {}),

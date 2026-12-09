@@ -78,6 +78,7 @@ import { registerRequestGuards } from "./http/request-guards.ts";
 import { registerCopilotCredentialRoutes } from "./http/copilot-credentials.ts";
 import { discoverCustomProviderModels, isCustomProviderMethod, loadCustomProvider } from "./custom-provider.ts";
 import { registerPreferenceRoutes } from "./http/preferences.ts";
+import { registerProjectPromptRoutes } from "./http/project-prompt.ts";
 import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
 import { registerSystemVersionRoutes } from "./http/system-version.ts";
 import { createSystemVersionReader } from "./system-version.ts";
@@ -542,6 +543,7 @@ export async function createServerApp({
     ...(credentialCache ? { credentialCache } : {}),
   });
   registerCopilotCredentialRoutes(fastify, { store, config, userAuth, copilot: copilotAuth });
+  registerProjectPromptRoutes(fastify, { store, userAuth });
   registerSettingsEffectiveRoutes(fastify, {
     store,
     config,
