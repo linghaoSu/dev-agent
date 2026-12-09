@@ -273,7 +273,8 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
   it.each([false, true])("launches ordinary AX MR tasks through public ChatGPT OAuth ingress (fix: %s)", async fix => {
     vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
     const { issue, store, task, docker } = await rolloutRun("chatgpt_oauth", { registry: true, fix });
-    expect(issue).toHaveBeenCalledExactlyOnceWith({ taskId: task.id, credentialId: "cred-chatgpt_oauth" });
+    expect(issue).toHaveBeenCalledTimes(1);
+    expect(issue).toHaveBeenCalledWith({ taskId: task.id, credentialId: "cred-chatgpt_oauth" });
     expect(remote.providerRun).toHaveBeenCalledOnce();
     expect(remote.run).not.toHaveBeenCalled();
     expect(docker.executePrompt).not.toHaveBeenCalled();
