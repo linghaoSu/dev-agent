@@ -1430,7 +1430,9 @@ integration("AX Session durable ownership", () => {
       const input = { task, template, actorUid, generation, client, save, assertOwned: async () => {} };
       await expect(retireAxBorrowedSessionGuest({ ...input, save: interruptedSave })).rejects.toThrow();
       expect(retirement).toMatchObject({ phase: "dispatched", identity: coordinates });
-      const identity = retirement!.identity;
+      const savedStop = retirement!;
+      if (savedStop.pristine) throw new Error("The Worker-bound regression requires a strict stop receipt");
+      const identity = savedStop.identity;
       expect(client.stopTaskBackend).toHaveBeenCalledTimes(interruption === "before dispatch" ? 0 : 1);
       client.readBackendStopReceipt.mockResolvedValue({ identity, completed: true });
       await retireAxBorrowedSessionGuest({ ...input, retirement });
