@@ -22,7 +22,7 @@ import { startCredentialOwnerSweep } from "./credential-owner-sweep.ts";
 import { createCredentialContainerInvalidator } from "./credential-container-invalidation.ts";
 import { cancelActiveMergeRequestTasks } from "./http/task-enqueue.ts";
 import { createProxyTaskTokenService } from "./proxy-task-token.ts";
-import { createCodexApiKeyCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry, createCustomCredentialDelivery } from "./credential-delivery.ts";
+import { createCodexApiKeyCredentialDelivery, createCodexNativeOAuthCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry, createCustomCredentialDelivery } from "./credential-delivery.ts";
 import { DefaultAgentSelection, bindDefaultAgent } from "./default-agent.ts";
 import { GitLabReporter } from "./reporter.ts";
 import { resolveSystemDefaultAgent } from "./run-preference.ts";
@@ -110,6 +110,7 @@ const credentialDeliveries = createCredentialDeliveryRegistry([
   credentialDelivery,
   createCustomCredentialDelivery({ tokens: proxyTaskTokens, config }),
   createCodexApiKeyCredentialDelivery({ tokens: proxyTaskTokens, config }),
+  createCodexNativeOAuthCredentialDelivery({ tokens: proxyTaskTokens, config }),
 ]);
 // The AX module graph is imported only inside loadAxBackend (startup-steps.ts):
 // a Docker deployment without RUNNER_AX_PROJECTS never loads it, opens its

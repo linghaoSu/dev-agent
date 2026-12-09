@@ -67,6 +67,7 @@ interface Metadata {
   nativeMethod: InteractiveSessionLaunch["nativeMethod"];
   actualProvider?: InteractiveSessionLaunch["actualProvider"];
   proxyTokenHash?: string;
+  codexNativeOAuthGateway?: true;
   renewableOAuth?: true;
   injection?: CredentialInjection;
   archive?: Omit<AxHistoryArchiveBinding, "execution">;
@@ -231,7 +232,9 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         provider: launch.actualProvider ?? "default", credentialId: launch.injection?.credentialId };
       const scopeKey = axHistoryArchiveKey(historyScope);
       const stockTerminal = (!launch.command.executable || launch.command.executable === "codex") && !launch.command.extraArgs?.length;
-      const pairSource = userAuth && stockTerminal && launch.nativeMethod === "oauth" && historyScope.provider === "default" && historyScope.credentialId
+      const nativeOAuth = launch.nativeMethod === "oauth" && historyScope.provider === "default";
+      const gatewayOAuth = launch.codexNativeOAuthGateway === true && historyScope.provider === "custom" && Boolean(launch.proxyTokenHash);
+      const pairSource = userAuth && stockTerminal && (nativeOAuth || gatewayOAuth) && historyScope.credentialId
         ? await pairedAxReviewSource({ store, attached: input.task, gitlabUserId: input.user.id, credentialId: historyScope.credentialId }) : undefined;
       let template: (AxTaskRef & { uid: string }) | undefined;
       const observeTemplate = (source: Task, signal: AbortSignal) => observePairedAxReviewTemplate({ source, client, guest, signal,
@@ -250,7 +253,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         let historySource: Task | undefined;
         const history = await prepareAxSessionHistory({ ...historyScope, store, guest, task: input.task,
           sessionId: input.sessionId, workspace: SOURCE_HISTORY_CWD, headSha: input.task.headSha ?? "",
-          nativeMethod: launch.nativeMethod, currentSecrets: axHistorySecrets({ env: launch.env, files: [] }), signal,
+          nativeMethod: launch.nativeMethod, codexNativeOAuthGateway: launch.codexNativeOAuthGateway, currentSecrets: axHistorySecrets({ env: launch.env, files: [] }), signal,
           readSource: (source, read) => {
             historySource = source;
             return readAxSourceForSession({ ...sourceOptions, source }, async signal => {
@@ -294,6 +297,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       const privateHome = `${axExecutionDirectory("/workspace", credentialAttempt)}/private`;
       metadata = { sessionId: input.sessionId, gitlabUserId: input.user.id, agent: input.task.agent, nativeMethod: launch.nativeMethod, actualProvider: launch.actualProvider ?? "default",
         ...(launch.proxyTokenHash ? { proxyTokenHash: launch.proxyTokenHash } : {}),
+        ...(launch.codexNativeOAuthGateway ? { codexNativeOAuthGateway: true } : {}),
         ...(launch.renewableOAuth ? { renewableOAuth: true } : {}),
         ...(launch.injection ? { injection: launch.injection } : {}) };
       if (input.task.agent === "codex") metadata.archive = { version: 1, taskId: input.task.id,
@@ -422,7 +426,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           : `AX Session 新建 Codex 会话，未继承历史：${history.reason}`);
         startupSignal.throwIfAborted();
         await measure("upload", () => uploadAxExecution(guest, upload, startupSignal));
-        if (companion && reservations.credential && credentialId && pairedDeadline !== undefined) {
+        if (companion && credentialId && pairedDeadline !== undefined) {
           const deadline = pairedDeadline;
           pairedTransport = await measure("paired_transport", () => startAxPairedTransport({ db, client, guest, claim,
             workspace: workspace.workspacePath, threadId: metadata.history?.sessionId, credentialId, deadline, signal: startupSignal,
@@ -759,8 +763,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         }
         const { execution } = appServer;
         const { metadata } = await this.readRequest(execution, claim);
-        if (metadata.agent !== "codex" || metadata.nativeMethod !== "oauth" || metadata.actualProvider !== "default" ||
-            !metadata.injection || (native && native.key !== axNativeCredentialKey("codex", metadata.injection.credentialId))) {
+        const expectedNativeKey = metadata.actualProvider === "default" && metadata.nativeMethod === "oauth" && metadata.injection
+          ? axNativeCredentialKey("codex", metadata.injection.credentialId) : undefined;
+        if (metadata.agent !== "codex" || (!expectedNativeKey && !metadata.codexNativeOAuthGateway) ||
+            (native && native.key !== expectedNativeKey)) {
           throw new Error("AX paired Session credential reservation changed");
         }
         await this.archiveExited(task, claim, metadata, execution);
@@ -973,6 +979,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     }
     if (metadata.actualProvider !== undefined && !["default", "copilot", "custom"].includes(metadata.actualProvider)) {
       throw new Error("AX Session sealed provider is invalid");
+    }
+    if (metadata.codexNativeOAuthGateway !== undefined && (metadata.codexNativeOAuthGateway !== true || metadata.agent !== "codex" ||
+        metadata.actualProvider !== "custom" || !metadata.proxyTokenHash || metadata.injection?.method !== "oauth")) {
+      throw new Error("AX Session sealed Codex OAuth route is invalid");
     }
     if (metadata.terminalHandoff !== undefined && (metadata.agent !== "codex" ||
         typeof metadata.terminalHandoff !== "string" || !/^[a-f0-9]{32}$/.test(metadata.terminalHandoff))) {

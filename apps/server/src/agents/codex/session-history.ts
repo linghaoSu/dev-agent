@@ -1,4 +1,4 @@
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentLog } from "@ci-agent/shared";
 
@@ -7,6 +7,7 @@ export interface PromoteCodexExecSessionInput {
   cwd: string;
   binding?: CodexExecSessionBinding;
   scope?: { binding: CodexExecSessionBinding; unboundSessionId?: string };
+  destinationHome?: string;
 }
 
 export type PromoteCodexExecSessionResult =
@@ -83,7 +84,7 @@ export async function promoteLatestCodexExecSession(
     const firstLine = newlineIndex >= 0 ? raw.slice(0, newlineIndex) : raw;
     const rest = newlineIndex >= 0 ? raw.slice(newlineIndex) : "";
     const parsed = parseSessionMeta(firstLine);
-    if (!isPromotableCodexExecSession(parsed, input.cwd)) {
+    if (!isPromotableCodexExecSession(parsed, input.cwd, input.destinationHome !== undefined)) {
       continue;
     }
     const sessionId = stringValue(parsed.payload.id);
@@ -103,9 +104,22 @@ export async function promoteLatestCodexExecSession(
         sessionId: binding.sessionId ?? sessionId,
       });
     }
-    await writeFile(filePath, `${JSON.stringify(parsed)}${rest}`, "utf8");
+    const outputPath = input.destinationHome
+      ? path.join(input.destinationHome, path.relative(input.codexHome, filePath))
+      : filePath;
+    const contents = `${JSON.stringify(parsed)}${rest}`;
+    if (input.destinationHome) {
+      await mkdir(path.dirname(outputPath), { recursive: true, mode: 0o700 });
+      try {
+        await writeFile(outputPath, contents, { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    } else {
+      await writeFile(outputPath, contents, "utf8");
+    }
     const model = codexRolloutModel(rest);
-    return { status: "promoted", filePath, sessionId, ...(model ? { model } : {}) };
+    return { status: "promoted", filePath: outputPath, sessionId, ...(model ? { model } : {}) };
   }
 
   return { status: "skipped", reason: `No Codex exec session found for ${input.cwd}` };
@@ -245,10 +259,11 @@ function parseSessionMeta(line: string): CodexSessionMetaLine | undefined {
 function isPromotableCodexExecSession(
   meta: CodexSessionMetaLine | undefined,
   cwd: string,
+  copyInteractive: boolean,
 ): meta is PromotableCodexSessionMetaLine {
   return meta?.payload?.cwd === cwd &&
-    meta.payload.originator === "codex_exec" &&
-    meta.payload.source === "exec";
+    ((meta.payload.originator === "codex_exec" && meta.payload.source === "exec") ||
+     (copyInteractive && meta.payload.originator === "codex-tui" && meta.payload.source === "cli"));
 }
 
 function sessionBinding(meta: CodexSessionMetaLine): CodexExecSessionBinding {

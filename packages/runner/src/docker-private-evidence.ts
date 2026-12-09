@@ -51,7 +51,7 @@ type EvidenceDockerRuntime = {
     }; stateless?: never; authorizeResponses?: never }
   | ({ nativeOAuth?: never; authorizeResponses(identity: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal):
         Promise<DockerPrivateResponsesGrant | null> } & (
-      { network: string; responsesBaseUrl: string; stateless?: never } | { stateless: { socketPath: string; model: string } }))
+      { network: string; responsesBaseUrl: string; stateless?: never } | { stateless: { socketPath: string; model: string; stream?: true } }))
 );
 
 type ExecutionGrant = { prefix?: string; secrets: readonly string[]; revoke(): Promise<void> };
@@ -201,7 +201,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     }
     transportArgs = ["--network", "none", "--mount",
       `type=bind,source=${socketPath},target=/run/private-evidence.sock,readonly`];
-    executionArgs = ["/usr/local/bin/node", "/opt/ci-agent/private-evidence-responses.mjs", model];
+    executionArgs = ["/usr/local/bin/node", "/opt/ci-agent/private-evidence-responses.mjs", model, ...(runtime.stateless.stream ? ["--stream"] : [])];
   } else {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(runtime.network)) throw new Error("Invalid private Docker evidence network");
     let endpoint: URL;

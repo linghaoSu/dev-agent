@@ -1,6 +1,7 @@
 import type { PrismaTaskStoreClient } from "../../prisma-store.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../review-question/public-task.ts";
 import type { OpenMergeRequestSession } from "../../store.ts";
+import { dockerSessionWorkspaceKey } from "./mr-workspace-fence.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
 
 type Approval = {
@@ -66,7 +67,7 @@ export async function bindDockerLiveTurnNote(db: Pick<PrismaTaskStoreClient, "$e
       JOIN "AgentCredential" c ON c.id = ${credentialId}
       WHERE s.id = ${sessionId} AND s."taskId" = ${taskId} AND s."createdAt" = ${new Date(sessionCreatedAt)}
         AND s."gitlabUserId" = ${gitlabUserId} AND s.status = 'OPEN' AND s."expiresAt" > clock_timestamp()
-        AND r.key = ${nativeCredentialKey("codex", credentialId)} AND r.backend = 'docker' AND r."attemptId" = ${attemptId}
+        AND r.key IN (${nativeCredentialKey("codex", credentialId)}, ${dockerSessionWorkspaceKey(attemptId)}) AND r.backend = 'docker' AND r."attemptId" = ${attemptId}
         AND r."executionJson" = ${execution}::jsonb
         AND c."ownerGitlabUserId" = ${gitlabUserId} AND c.agent = 'codex' AND c.method = 'oauth' AND c."disabledReason" IS NULL
       FOR UPDATE OF s, r, c

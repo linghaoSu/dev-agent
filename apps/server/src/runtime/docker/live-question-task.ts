@@ -1,6 +1,7 @@
 import type { Task } from "@ci-agent/shared";
 import type { PrismaClient } from "@prisma/client";
 import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, readAxLiveQuestionRequest } from "../../review-question/public-task.ts";
+import { dockerSessionWorkspaceKey } from "./mr-workspace-fence.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
 import type { rootedDockerTurn } from "./live-question-note.ts";
 
@@ -62,7 +63,7 @@ export async function checkpointDockerLiveQuestion(db: PrismaClient, input: { ta
         JOIN "AgentCredential" c ON c.id = ${pin.credentialId}
         WHERE s.id = ${sessionId} AND s."taskId" = ${pin.sourceTaskId} AND s."createdAt" = ${new Date(sessionCreatedAt)}
           AND s."gitlabUserId" = ${pin.gitlabUserId} AND s.status = 'OPEN' AND s."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
-          AND r.key = ${nativeCredentialKey("codex", pin.credentialId)} AND r.backend = 'docker' AND r."attemptId" = ${attemptId}
+          AND r.key IN (${nativeCredentialKey("codex", pin.credentialId)}, ${dockerSessionWorkspaceKey(attemptId)}) AND r.backend = 'docker' AND r."attemptId" = ${attemptId}
           AND r."executionJson" = ${sourceExecution}::jsonb AND c."ownerGitlabUserId" = ${pin.gitlabUserId}
           AND c.agent = 'codex' AND c.method = 'oauth' AND c."disabledReason" IS NULL
           AND origin."payloadJson"->(${DOCKER_LIVE_TURN_APPROVAL_KEY}::text) = ${JSON.stringify(source)}::jsonb

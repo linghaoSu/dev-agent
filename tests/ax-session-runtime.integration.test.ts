@@ -1135,7 +1135,7 @@ integration("AX Session durable ownership", () => {
     expect(await first.agentLog.count({ where: { taskId: h.f.task.id } })).toBe(1);
   });
 
-  it("seals the Workspace and Credential Guest under their exact separate Actors", async () => {
+  it.each(["native", "gateway"] as const)("seals the Workspace and Credential Guest under their exact separate Actors with %s OAuth", async mode => {
     const h = await workspaceHarness(true);
     const template = { name: "approved-review-template", atespace: h.input.atespace, uid: "10000000-0000-4000-8000-000000000001" };
     const actorUid = "10000000-0000-4000-8000-000000000002";
@@ -1231,9 +1231,11 @@ integration("AX Session durable ownership", () => {
     expect(credentialClient.resumeBorrowedSessionTask).toHaveBeenCalledOnce();
     const attemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "app-server");
     const agentAttemptId = axSessionExecutionId(h.f.session.id, h.f.identity.gitlabUserId, "agent");
-    const reservation = await acquireAxCredentialReservation(first, { ...claim, attemptId,
-      key: axNativeCredentialKey("codex", "fixture-native-credential"), session: h.f.identity });
-    expect(reservation).toBeDefined();
+    const key = axNativeCredentialKey("codex", "fixture-native-credential");
+    const reservation = mode === "native"
+      ? await acquireAxCredentialReservation(first, { ...claim, attemptId, key, session: h.f.identity })
+      : undefined;
+    if (mode === "native") expect(reservation).toBeDefined();
     const plan = (task: typeof credential.task, executionId: string) => planAxExecution(task, {
       executionId, workspace: "/workspace", cwd: "/workspace", command: ["fixture"], privateFiles: [],
     });
@@ -1246,12 +1248,13 @@ integration("AX Session durable ownership", () => {
       const state = await h.saved();
       expect(state.phase).toBe("prepared");
       expect(state.credentialGuest?.appServer).toMatchObject({ phase: "starting", execution: { executionId: attemptId, task } });
-      const bound = await first.axCredentialReservation.findUnique({ where: { key: reservation!.key } });
-      expect(bound?.executionJson).toEqual(state.credentialGuest?.appServer?.execution);
+      const bound = await first.axCredentialReservation.findUnique({ where: { key } });
+      if (mode === "native") expect(bound?.executionJson).toEqual(state.credentialGuest?.appServer?.execution);
+      else expect(bound).toBeNull();
       return { processId: "credential-app-server", state: "PROCESS_STATE_RUNNING", exitCode: 0 };
     });
     await expect(startAxCredentialAppServer({ ...options, upload: plan(credential.task, attemptId),
-      reservation: reservation!, guest: { writeFile: h.input.guest.writeFile, startProcess: start } })).resolves.toMatchObject({
+      reservation, guest: { writeFile: h.input.guest.writeFile, startProcess: start } })).resolves.toMatchObject({
       phase: "running", processId: "credential-app-server",
     });
     expect(start).toHaveBeenCalledOnce();
@@ -1315,7 +1318,7 @@ integration("AX Session durable ownership", () => {
     expect(stopTaskBackend).not.toHaveBeenCalled();
     expect(deleteTask).not.toHaveBeenCalled();
     expect((await h.saved()).credentialGuest?.appServer).toEqual(appServer);
-    expect(await first.axCredentialReservation.count({ where: { key: reservation!.key } })).toBe(1);
+    expect(await first.axCredentialReservation.count({ where: { key } })).toBe(mode === "native" ? 1 : 0);
 
     await second.axSessionRuntime.update({ where: { sessionId: claim.sessionId }, data: { runClaimUntil: new Date(0) } });
     const cleanupOwner = await claimAxSessionRuntime(second, { ...h.f.identity, allowClosed: true });

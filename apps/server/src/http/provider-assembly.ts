@@ -16,12 +16,15 @@ import { createCredentialDeliveryAudit, type CredentialDelivery } from "../crede
 import type { ModelUpstream } from "../outbound-http.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
 import { registerCodexApiKeyGateway, registerGatewayProxy } from "./gateway-proxy.ts";
+import type { GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { registerProviderProxy } from "./provider-proxy.ts";
+import { authorizeChatGptSessionModel } from "./route-access.ts";
 
 export interface ProviderAssemblyDeps {
   fastify: FastifyInstance;
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
+  userAuth?: GitLabUserAuth;
   /** 转发鉴权用的凭证交付（1.6 C4）；app.ts 交来的是与吊销同一个实例。 */
   credentialDelivery: CredentialDelivery;
   /** 测试装配注入的 Copilot 认证管理器；不传时按部署配置新建。 */
@@ -31,7 +34,7 @@ export interface ProviderAssemblyDeps {
   nativeCodexRefreshDb?: PrismaClient;
 }
 
-export async function createProviderAssembly({ fastify, config, store, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb }: ProviderAssemblyDeps) {
+export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb }: ProviderAssemblyDeps) {
   // The legacy proxy token is persisted next to the provider credentials only
   // when the deployment still accepts it.
   if (config.providerProxyLegacyToken !== false) {
@@ -89,16 +92,23 @@ export async function createProviderAssembly({ fastify, config, store, credentia
 
   const nativeCodexAuthorization = createNativeCodexModelAuthorization({ config, store, db: nativeCodexRefreshDb,
     fetcher: modelUpstream?.fetch ?? fetch });
+  const authorizeChatGptSession = userAuth?.enabled ? authorizeChatGptSessionModel(store, userAuth) : undefined;
   await registerCodexApiKeyGateway(fastify, {
     store,
     config,
     taskTokens: credentialDelivery,
     modelUpstream: modelUpstream ?? { fetch },
     async getNativeCodexOAuth(credential, scope) {
-      if (scope.sessionId) return;
-      const task = await store.getTask(scope.taskId);
-      const provider = task && providerResolvedFromTask(task);
-      if (provider?.gateway !== "codex-native-oauth" || provider.credentialId !== credential.id) return;
+      if (scope.sessionId) {
+        const session = await store.getSession(scope.taskId);
+        if (session?.id !== scope.sessionId || session.gitlabUserId === undefined ||
+            !await authorizeChatGptSession?.({ taskId: scope.taskId,
+              sessionId: scope.sessionId, gitlabUserId: session.gitlabUserId })) return;
+      } else {
+        const task = await store.getTask(scope.taskId);
+        const provider = task && providerResolvedFromTask(task);
+        if (provider?.gateway !== "codex-native-oauth" || provider.credentialId !== credential.id) return;
+      }
       return nativeCodexAuthorization(credential);
     },
   });

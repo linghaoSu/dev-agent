@@ -2,6 +2,10 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import type { Task } from "@ci-agent/shared";
 import { mergeRequestLeaseKey } from "../../workspace-lease.ts";
 
+export function dockerSessionWorkspaceKey(attemptId: string): string {
+  return `docker-mr-session:${attemptId}`;
+}
+
 export async function lockDockerMrWorkspace(tx: Prisma.TransactionClient, projectId: number, iid: number): Promise<void> {
   await tx.$queryRaw`SELECT 1::int FROM pg_advisory_xact_lock(hashtext(${mergeRequestLeaseKey(projectId, iid)}))`;
 }

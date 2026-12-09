@@ -186,12 +186,13 @@ describe("2.9 callback base through the production wiring", () => {
     // and the Docker case below.
   });
 
-  it("a Session's provider input reads the base off the Session's own task, as the worker's does (2.9 R5)", async () => {
+  it("a Session uses public ingress for AX ChatGPT OAuth and its task's callback base otherwise (2.9 R5)", async () => {
     const file = await parse("session.ts");
-    expect(find(file, property("proxyBaseUrl")).map((base) => base.initializer.getText())).toEqual(["runnerCallbackBaseUrl(this.config, task)"]);
-    // Both launch routes (an allowed credential, or none) hand providerInput the Session's task.
+    const [base] = find(file, property("proxyBaseUrl"));
+    expectOAuthCallbackBase(base, "task");
+    // The shared launch input receives the Session's task before credential routing.
     const calls = find(file, (node): node is ts.CallExpression => ts.isCallExpression(node) && node.expression.getText() === "this.providerInput");
-    expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["task", "task"]);
+    expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["task"]);
   });
 
   it("a Docker write task under the rollout gets its git askpass URL from the deployment's address, at the use point", async () => {

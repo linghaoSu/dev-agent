@@ -5,6 +5,7 @@ const maxPromptBytes = 128 * 1024;
 const maxResponseBytes = 1024 * 1024;
 const axRelay = process.argv[2] === "--ax-relay" ? new URL(process.argv[3]) : undefined;
 const model = process.argv[2];
+const streaming = !axRelay && process.argv[3] === "--stream";
 const chunks = [];
 let bytes = 0;
 for await (const chunk of process.stdin) {
@@ -21,15 +22,21 @@ if (axRelay ? !/^aq1\.[A-Za-z0-9_-]{43}$/.test(bearer) :
       Buffer.byteLength(prompt) > maxPromptBytes || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(model ?? "")) {
   process.exit(1);
 }
-const body = axRelay ? undefined : JSON.stringify({ model, input: prompt, store: false });
+const body = axRelay ? undefined : JSON.stringify(streaming ? {
+  model, store: false, stream: true,
+  instructions: "Answer only from the approved context supplied in this request.",
+  input: [{ type: "message", role: "user", content: [{ type: "input_text", text: prompt }] }],
+} : { model, input: prompt, store: false });
 const headers = { Authorization: `Bearer ${bearer}`,
+  ...(streaming ? { Accept: "text/event-stream" } : {}),
   ...(body === undefined ? {} : { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }),
 };
 try {
   const answer = await new Promise((resolve, reject) => {
     const options = { method: "POST", signal: AbortSignal.timeout(120_000), headers };
     const onResponse = response => {
-      if (response.statusCode !== 200 || !/^application\/json(?:;|$)/i.test(response.headers["content-type"] ?? "")) {
+      const responseType = streaming ? /^text\/event-stream(?:;|$)/i : /^application\/json(?:;|$)/i;
+      if (response.statusCode !== 200 || !responseType.test(response.headers["content-type"] ?? "")) {
         response.destroy();
         return reject(new Error());
       }
@@ -41,8 +48,19 @@ try {
           if (size > maxResponseBytes) throw new Error();
           received.push(chunk);
         }
-        const result = JSON.parse(Buffer.concat(received, size).toString("utf8"));
-        if (result.status !== "completed" || !Array.isArray(result.output)) throw new Error();
+        const payload = Buffer.concat(received, size).toString("utf8");
+        let result;
+        if (streaming) {
+          for (const frame of payload.split(/\r?\n\r?\n/)) {
+            const data = frame.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+            if (!data || data === "[DONE]") continue;
+            const event = JSON.parse(data);
+            if (event.type === "response.completed") result = event.response;
+          }
+        } else {
+          result = JSON.parse(payload);
+        }
+        if (result?.status !== "completed" || !Array.isArray(result.output)) throw new Error();
         const texts = [];
         for (const item of result.output) {
           if (item?.type === "reasoning") continue;
