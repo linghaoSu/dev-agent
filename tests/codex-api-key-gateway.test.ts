@@ -3,6 +3,7 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createNativeCodexModelAuthorization } from "../apps/server/src/agents/codex/native-oauth-gateway.ts";
 import { createCodexApiKeyCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
@@ -47,20 +48,24 @@ async function fixture(reply = () => Response.json({ id: "resp_mock" }), legacy 
 
 describe("native Codex API-key gateway draft (N9a)", () => {
   it("reuses an unchanged native OAuth binding for two scoped requests at the original Codex endpoint", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "native-codex-oauth-gateway-"));
+    const config = { credentialsRoot: root };
     const store = new InMemoryStore();
     const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "legacy fixture",
       ownerGitlabUserId: 1, ownerUsername: "alice" });
     const tokens = createProxyTaskTokenService(store);
     const first = await tokens.issue({ taskId: "synthetic-docker-task", credentialId: credential.id });
     const second = await tokens.issue({ taskId: "synthetic-ax-task", credentialId: credential.id });
-    const bearer = "test-native-provider-bearer";
+    const bearer = `fixture.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 300 })).toString("base64url")}.signature`;
+    await writeCredentialMaterial(path.join(root, credential.id), "codex", "json", JSON.stringify({ auth_mode: "chatgpt",
+      tokens: { access_token: bearer, refresh_token: "synthetic-unused-refresh", account_id: "fixture-workspace" } }));
     const upstream = vi.fn<typeof fetch>(async () => new Response("data: complete\n\n", {
       headers: { "content-type": "text/event-stream" },
     }));
     const app = Fastify();
     close = () => app.close();
-    await registerCodexApiKeyGateway(app, { store, config: {}, taskTokens: tokens, modelUpstream: { fetch: upstream },
-      getNativeCodexOAuth: async (row) => row.id === credential.id ? { bearer, accountId: "fixture-workspace" } : undefined });
+    await registerCodexApiKeyGateway(app, { store, config, taskTokens: tokens, modelUpstream: { fetch: upstream },
+      getNativeCodexOAuth: createNativeCodexModelAuthorization({ store, config, fetcher: upstream }) });
     const payload = { model: "fixture-model", stream: true, store: false, input: [], prompt_cache_key: "fixture-prefix" };
     const post = (token: string) => app.inject({ method: "POST", url: `/proxy/openai/${credential.id}/v1/responses`, payload,
       headers: { authorization: `Bearer ${token}`, "chatgpt-account-id": "do-not-use" } });
