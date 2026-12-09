@@ -183,6 +183,8 @@ See [Interactive sessions](session.md) for details. Key points: when OAuth is en
 
 Has the agent answer a question inside the MR workspace; read-only, it neither changes code nor pushes. With an active session it uses that session's agent, and an `--agent` that differs from the session is rejected.
 
+An ordinary successful reply shows the answer first. Expand **Task details** below it to see run metadata, token usage, and the link to the full record.
+
 On Docker, when the webhook or GitLab verifies the comment, redelivery reuses the original question task. Post a new comment to ask again, even if the question text is the same.
 
 **`/ask` is not supported on Issues**: it gets no reply at all (see the top of this page). To investigate on an Issue you can:

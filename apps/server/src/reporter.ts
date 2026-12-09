@@ -1388,32 +1388,35 @@ export function formatGitLabTaskNote(input: {
   );
   const modelLine = modelNoteLine(resolvedProvider);
   const effortLine = effortNoteLine(input.task, resolvedProvider);
+  const askAnswer = input.task.trigger === "SESSION_ASK" && input.status === "COMPLETED"
+    ? finalAssistantMessage(transcript)?.trim()
+    : undefined;
   const digest = buildGitLabDigest(transcript, new Set(input.hiddenFindingIndexes ?? []),
-    triggerTraits(input.task.trigger).mrContext === "review");
-  const body = [
+    triggerTraits(input.task.trigger).mrContext === "review", !askAnswer);
+  const markers = [
     `<!-- ci-agent:comment-kind=status trigger=${input.task.trigger} -->`,
     ...(input.zeroFindings && input.task.headSha ? [zeroFindingsStatusMarker(input.task)] : []),
-    "",
-    `### ${localizedTaskTitle(input.title)}`,
-    "",
-    ...[
-      `- 目标: ${target}`,
-      `- 触发器: \`${input.task.trigger}\``,
-      input.task.triggerActor ? `- 由 @${input.task.triggerActor.username} 触发` : "",
-      credentialLine,
-      `- Agent：${input.task.agent}`,
-      modelLine,
-      effortLine,
-      `- 状态: \`${input.status}\``,
-      shaLine,
-      `- 完整任务记录: ${input.taskUrl}`,
-      input.reviewViewUrl ? `- 审查视图: ${input.reviewViewUrl}${input.reviewViewDeferred ? ` ${REVIEW_VIEW_DEFERRED_NOTE_HINT}` : ""}` : "",
-      planArtifactLinks.planHash ? `- 计划哈希: \`${planArtifactLinks.planHash}\`` : "",
-      planArtifactLinks.archiveUrl ? `- 计划归档: ${planArtifactLinks.archiveUrl}` : "",
-      planArtifactLinks.annotationUrl ? `- 批注链接: ${planArtifactLinks.annotationUrl}` : "",
-      planApprovalHint,
-      nativeResumeWarning,
-    ].filter(Boolean),
+  ].join("\n");
+  const taskDetails = [
+    `- 目标: ${target}`,
+    `- 触发器: \`${input.task.trigger}\``,
+    input.task.triggerActor ? `- 由 @${input.task.triggerActor.username} 触发` : "",
+    credentialLine,
+    `- Agent：${input.task.agent}`,
+    modelLine,
+    effortLine,
+    `- 状态: \`${input.status}\``,
+    shaLine,
+    `- 完整任务记录: ${input.taskUrl}`,
+    input.reviewViewUrl ? `- 审查视图: ${input.reviewViewUrl}${input.reviewViewDeferred ? ` ${REVIEW_VIEW_DEFERRED_NOTE_HINT}` : ""}` : "",
+    planArtifactLinks.planHash ? `- 计划哈希: \`${planArtifactLinks.planHash}\`` : "",
+    planArtifactLinks.archiveUrl ? `- 计划归档: ${planArtifactLinks.archiveUrl}` : "",
+    planArtifactLinks.annotationUrl ? `- 批注链接: ${planArtifactLinks.annotationUrl}` : "",
+    planApprovalHint,
+    nativeResumeWarning,
+  ].filter(Boolean);
+  const diagnostics = [
+    ...taskDetails,
     "",
     ...formatTokenUsageBlock(tokenUsage),
     "",
@@ -1421,6 +1424,17 @@ export function formatGitLabTaskNote(input: {
     ...(input.footerLines?.length ? ["", ...input.footerLines] : []),
   ].join("\n");
 
+  if (askAnswer) {
+    const detailsStart = "\n\n<details>\n<summary>任务详情</summary>\n\n";
+    const detailsEnd = "\n\n</details>";
+    const answer = renderPublicAskAnswer(askAnswer);
+    const remaining = MAX_NOTE_LENGTH - markers.length - detailsStart.length - detailsEnd.length - 2;
+    const details = clipText(diagnostics, 8_000).value;
+    const visibleAnswer = clipText(answer, remaining - details.length - 3).value;
+    return `${markers}\n\n${visibleAnswer}${detailsStart}${details}${detailsEnd}`;
+  }
+
+  const body = `${markers}\n\n### ${localizedTaskTitle(input.title)}\n\n${diagnostics}`;
   if (body.length <= MAX_NOTE_LENGTH && !digest.truncated) {
     return body;
   }
@@ -1537,7 +1551,7 @@ function linesToLogs(lines: string[]): Array<{ message: string; stream: LogStrea
 }
 
 function buildGitLabDigest(transcript: AgentTranscriptItem[], hidden: ReadonlySet<number> = new Set(),
-  reviewContext = false): { lines: string[]; truncated: boolean } {
+  reviewContext = false, includeAnswer = true): { lines: string[]; truncated: boolean } {
   if (transcript.length === 0) {
     return { lines: ["未捕获输出。"], truncated: false };
   }
@@ -1550,7 +1564,7 @@ function buildGitLabDigest(transcript: AgentTranscriptItem[], hidden: ReadonlySe
       .map((item) => ({ message: item.message })),
   );
   const assistantMessage = reviewContext ? reviewTranscriptOutcome(transcript, true).message : finalAssistantMessage(transcript);
-  if (assistantMessage !== undefined) {
+  if (includeAnswer && assistantMessage !== undefined) {
     const summary = summarizeFinalAssistantMessage(assistantMessage, hidden);
     const clipped = clipText(summary.value, FINAL_SUMMARY_LENGTH);
     truncated ||= clipped.truncated;
