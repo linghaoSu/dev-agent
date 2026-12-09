@@ -612,6 +612,9 @@ export class DockerAgentRunner implements AgentRunner {
     if (ownedPeer && (!options.nativeTerminal || options.containerName || !options.reserveDisposableCredential || options.agent !== "codex")) {
       throw new Error("Docker Codex peer requires an owned disposable native terminal");
     }
+    if (options.fenceDockerWorkspace && (options.containerName || !options.reserveDisposableCredential)) {
+      throw new Error("Docker workspace fencing requires an owned disposable terminal");
+    }
     const terminalCommand = options.nativeTerminal ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
     const command = terminalCommand(
       resolveInteractiveAgentCommand(options, workspace),
@@ -629,7 +632,7 @@ export class DockerAgentRunner implements AgentRunner {
       return this.startReservedInteractive(
         this.buildDockerArgs(options, "interactive", startupMarker, undefined, false, true, name),
         options.reserveDisposableCredential, name, startupMarker, options.abortSignal, ownedPeer, options.captureDockerCodexAccess,
-        options.prepareOwnedDockerWorkspace,
+        options.prepareOwnedDockerWorkspace, options.fenceDockerWorkspace,
       );
     }
     const invocation = options.containerName
@@ -665,13 +668,14 @@ export class DockerAgentRunner implements AgentRunner {
     invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
     name: string, startupMarker?: string, signal?: AbortSignal, ownedPeer = false,
     captureAccess?: InteractiveSessionOptions["captureDockerCodexAccess"],
-    prepareOwnedWorkspace?: InteractiveSessionOptions["prepareOwnedDockerWorkspace"],
+    prepareOwnedWorkspace?: InteractiveSessionOptions["prepareOwnedDockerWorkspace"], fenceWorkspace = false,
   ): Promise<InteractiveProcess> {
-    const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal, ownedPeer);
+    const leaseOwner = ownedPeer || fenceWorkspace;
+    const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal, leaseOwner);
     let retirement: Promise<void> | undefined;
     const retire = () => retirement ??= prepared.retire();
     try {
-      if (ownedPeer) {
+      if (leaseOwner) {
         signal?.throwIfAborted();
         if (!await prepared.ownsBoundSession?.() || await disposableDockerEngineId() !== prepared.engineId) {
           throw new Error("Disposable Docker terminal ownership changed before start");
@@ -684,9 +688,7 @@ export class DockerAgentRunner implements AgentRunner {
       signal?.throwIfAborted();
       const child = spawnDocker({ args: ["start", "--attach", "--interactive", prepared.containerId] }, "pipe");
       const process = Object.assign(new InteractiveProcess(child, retire, startupMarker, ownedPeer), { confirmCredentialStopped: retire });
-      if (!ownedPeer) return process;
-      process.once("close", () => { snapshot = undefined; });
-      const renew = prepared.renewBoundSession;
+      const renew = leaseOwner ? prepared.renewBoundSession : undefined;
       if (renew) {
         let renewing = false;
         const heartbeat = setInterval(() => {
@@ -697,6 +699,8 @@ export class DockerAgentRunner implements AgentRunner {
         heartbeat.unref();
         process.once("close", () => clearInterval(heartbeat));
       }
+      if (!ownedPeer) return process;
+      process.once("close", () => { snapshot = undefined; });
       const currentOwner = async () => {
         if (retirement || await disposableDockerEngineId() !== prepared.engineId) return false;
         const live = await new DockerCliContainerClient().inspectContainer(prepared.containerId);

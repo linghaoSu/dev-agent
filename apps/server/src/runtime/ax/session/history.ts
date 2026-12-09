@@ -62,6 +62,7 @@ export async function prepareAxSessionHistory(input: {
   store: Pick<TaskStore, "getTask" | "getMergeRequestLifecycle">; guest: AxGuestClient;
   task: Task; gitlabUserId: number; sessionId: string; workspace: string; headSha: string;
   provider: "default" | "copilot" | "custom"; credentialId?: string; nativeMethod?: "apiKey" | "oauth" | "unknown";
+  codexNativeOAuthGateway?: true;
   currentSecrets: string[]; signal?: AbortSignal;
   readSource?: (source: Task, read: (signal: AbortSignal) => Promise<AxSessionHistory>) => Promise<AxSessionHistory>;
 }): Promise<AxSessionHistory> {
@@ -77,7 +78,9 @@ export async function prepareAxSessionHistory(input: {
   if (!input.credentialId || !provider?.credentialId) return fresh("source_credential_binding_unknown");
   const sameCodexKey = provider.actual === "custom" && provider.gateway === "codex-apikey" &&
     input.provider === "default" && input.nativeMethod === "apiKey";
-  if ((provider.actual !== input.provider && !sameCodexKey) || provider.credentialId !== input.credentialId) {
+  const sameMigratedCodexOAuth = input.codexNativeOAuthGateway && input.provider === "custom" &&
+    provider.actual === "default" && provider.nativeMethod === "oauth";
+  if ((provider.actual !== input.provider && !sameCodexKey && !sameMigratedCodexOAuth) || provider.credentialId !== input.credentialId) {
     return fresh("source_credential_or_provider_differs");
   }
   if (!source.headSha || source.headSha !== input.headSha) return fresh("source_head_differs_or_unknown");

@@ -12,6 +12,7 @@ export interface RunnerVolumeMount {
 export interface InteractiveSessionOptions {
   nativeTerminal?: boolean;
   ownedNativeCodexPeer?: true;
+  fenceDockerWorkspace?: true;
   captureDockerCodexAccess?: () => Promise<DockerCodexAccessSnapshot | undefined>;
   /** Prepare the stock terminal checkout only after durable ownership has bound its container. */
   prepareOwnedDockerWorkspace?: () => Promise<void>;

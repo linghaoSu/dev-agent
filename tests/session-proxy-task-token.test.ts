@@ -23,7 +23,9 @@ import {
   PROXY_TASK_TOKEN_PREFIX,
   type ProxyTaskTokenService,
 } from "../apps/server/src/proxy-task-token.ts";
-import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry, createCustomCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
+import { authorizeChatGptSessionModel } from "../apps/server/src/http/route-access.ts";
 import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
 import { COPILOT_API_BASE, CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { copilotModelsForAgent } from "../apps/server/src/provider-config.ts";
@@ -189,6 +191,10 @@ function interactiveCall(runner: DockerAgentRunner) {
   return (runner.startInteractive as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
     env: Record<string, string>;
     volumeMounts: Array<{ source: string; destination: string }>;
+    command?: string[];
+    fenceDockerWorkspace?: true;
+    reserveDisposableCredential?: unknown;
+    ownedNativeCodexPeer?: true;
   } | undefined;
 }
 
@@ -216,6 +222,89 @@ function sessionsFor(
     proxyTaskTokens && createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config }),
   );
 }
+
+describe("Codex OAuth WebTTY gateway", () => {
+  it.each(["docker", "ax"] as const)("binds ordinary %s OAuth WebTTY to the current Session", async backend => {
+    const store = new InMemoryStore();
+    const owner = oauthUser(7, "alice");
+    const credentialOwner = oauthUser(8, "bob");
+    const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "Synthetic Codex credential",
+      ownerGitlabUserId: credentialOwner.id, ownerUsername: credentialOwner.username });
+    await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: String(PROJECT_ID), boundByUserId: owner.id });
+    const task = backend === "ax" ? await confirmedAxBusinessTask(store) : await store.createTask({
+      ...sessionTaskInput(), agent: "codex", trigger: "SESSION_OPEN", payload: {},
+    });
+    await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: task.mergeRequest!.iid,
+      generation: 1, status: "OPEN", headSha: task.headSha!, containerId: "", workspacePath: task.workspacePath! });
+    const config = baseConfig({ runnerBackend: backend, ...oauthConfigOverrides() });
+    const tokens = createProxyTaskTokenService(store);
+    const custom = createCustomCredentialDelivery({ tokens, config });
+    const runner = interactiveRunner();
+    let axLaunch: InteractiveSessionLaunch | undefined;
+    const startAx = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
+      axLaunch = await input.resolveLaunch();
+      return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(axLaunch.env)) };
+    });
+    const sessions = new SessionManager(store, config, runner, undefined, undefined,
+      createCredentialScopeGateRunner(gateDeps(store)), custom, backend === "ax" ? { start: startAx } : undefined,
+      createCredentialDeliveryRegistry([custom, createCodexNativeOAuthCredentialDelivery({ tokens, config })]), undefined,
+      async () => { throw new Error("runner fixture must not start Docker"); });
+    const app = Fastify();
+    const hasProjectAccess = vi.fn(async () => true);
+    const providerAccess = vi.fn(async () => "synthetic-server-only-access");
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ id: "resp_fixture" }));
+    const authorizeSession = authorizeChatGptSessionModel(store, { authenticateUserId: async () => owner, hasProjectAccess });
+    await registerCodexApiKeyGateway(app, { store, config, taskTokens: custom, modelUpstream: { fetch: upstream },
+      async getNativeCodexOAuth(row, scope) {
+        if (row.id !== credential.id || !scope.sessionId || !await authorizeSession({
+          taskId: scope.taskId, sessionId: scope.sessionId, gitlabUserId: owner.id,
+        })) return;
+        return { bearer: await providerAccess() };
+      },
+    });
+    try {
+      await sessions.open(task, backend === "ax" ? owner : undefined);
+      await sessions.attach(task.id, owner, new FakeSocket());
+      const env = backend === "ax" ? axLaunch?.env : interactiveCall(runner)?.env;
+      const token = env?.CODEX_API_KEY;
+      expect(token).toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
+      expect(Object.values(env ?? {})).not.toContain("synthetic-server-only-access");
+      if (backend === "ax") {
+        expect(axLaunch?.nativeMethod).toBe("unknown");
+        expect(axLaunch?.injection).not.toHaveProperty("hostDir");
+        expect(axLaunch?.injection).not.toHaveProperty("serverDir");
+      } else {
+        expect(interactiveCall(runner)?.volumeMounts).toEqual([]);
+        expect(interactiveCall(runner)).toMatchObject({ fenceDockerWorkspace: true, reserveDisposableCredential: expect.any(Function) });
+        expect(interactiveCall(runner)).not.toHaveProperty("ownedNativeCodexPeer");
+      }
+      const launch = backend === "ax" ? axLaunch?.command.commandConfig : interactiveCall(runner)?.command;
+      expect(JSON.stringify(launch)).toContain("model_provider=ci_agent_chatgpt_oauth");
+      expect(await tokens.resolve(token!)).toEqual({ taskId: task.id, sessionId: (await store.getSession(task.id))?.id, credentialId: credential.id });
+      const request = () => app.inject({ method: "POST", url: `/proxy/openai/${credential.id}/v1/responses`,
+        headers: { authorization: `Bearer ${token}` }, payload: {
+          model: "fixture", input: [{ role: "user", content: "synthetic" }], stream: true, store: false,
+        },
+      });
+      expect((await request()).statusCode).toBe(200);
+      expect(upstream.mock.calls[0]?.[0]).toBe("https://chatgpt.com/backend-api/codex/responses");
+      expect(new Headers(upstream.mock.calls[0]?.[1]?.headers).get("authorization")).toBe("Bearer synthetic-server-only-access");
+      await sessions.attach(task.id, owner, new FakeSocket());
+      const starts = backend === "ax" ? startAx : runner.startInteractive;
+      expect(starts).toHaveBeenCalledTimes(1);
+      hasProjectAccess.mockResolvedValue(false);
+      expect((await request()).statusCode).toBe(401);
+      hasProjectAccess.mockResolvedValue(true);
+      await sessions.close(task.id);
+      expect((await request()).statusCode).toBe(401);
+      expect(providerAccess).toHaveBeenCalledTimes(1);
+      expect(upstream).toHaveBeenCalledTimes(1);
+    } finally {
+      await sessions.close(task.id);
+      await app.close();
+    }
+  });
+});
 
 describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
   it.each([false, true])("AX OAuth Copilot uses Session scoped injection and preserves business tokens (ambiguous=%s)", async ambiguous => {

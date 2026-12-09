@@ -250,7 +250,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         let historySource: Task | undefined;
         const history = await prepareAxSessionHistory({ ...historyScope, store, guest, task: input.task,
           sessionId: input.sessionId, workspace: SOURCE_HISTORY_CWD, headSha: input.task.headSha ?? "",
-          nativeMethod: launch.nativeMethod, currentSecrets: axHistorySecrets({ env: launch.env, files: [] }), signal,
+          nativeMethod: launch.nativeMethod, codexNativeOAuthGateway: launch.codexNativeOAuthGateway, currentSecrets: axHistorySecrets({ env: launch.env, files: [] }), signal,
           readSource: (source, read) => {
             historySource = source;
             return readAxSourceForSession({ ...sourceOptions, source }, async signal => {
