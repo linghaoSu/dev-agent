@@ -53,6 +53,41 @@ function agentLog(stream: AgentLog["stream"], message: string, index: number): A
 }
 
 describe("GitLabReporter", () => {
+  it("puts an ordinary MR question's answer before collapsed task details", async () => {
+    const updateMergeRequestNote = vi.fn().mockResolvedValue(undefined);
+    const reporter = new GitLabReporter({
+      createMergeRequestNote: async () => { throw new Error("unexpected duplicate note"); },
+      updateMergeRequestNote,
+      createIssueNote: async () => { throw new Error("unexpected issue note"); },
+    }, "https://bot.example/tasks");
+    const task = baseTask({
+      trigger: "SESSION_ASK", command: { kind: "ask", message: "Why is the cache scoped?" },
+      statusNoteId: "1234", headSha: "a".repeat(40), payload: { runnerRoute: "docker" },
+    });
+    const logs = [
+      agentLog("system", "Runner ready", 1),
+      agentLog("stdout", JSON.stringify({
+        type: "item.completed", item: { type: "agent_message", text: "Each tenant has its own cache.\n/label ~example" },
+      }), 2),
+      agentLog("stdout", JSON.stringify({
+        type: "turn.completed", usage: { input_tokens: 12, output_tokens: 3 },
+      }), 3),
+    ];
+
+    await reporter.reportSuccess(task, logs);
+
+    expect(updateMergeRequestNote).toHaveBeenCalledTimes(1);
+    const { body, noteId } = updateMergeRequestNote.mock.calls[0]![0] as { body: string; noteId: string };
+    expect(noteId).toBe("1234");
+    const [visible, details] = body.split("\n\n<details>\n<summary>任务详情</summary>\n\n");
+    expect(visible).toBe("<!-- ci-agent:comment-kind=status trigger=SESSION_ASK -->\n\nEach tenant has its own cache.\n&#47;label ~example");
+    expect(details).toContain("完整任务记录");
+    expect(details).toContain("Token 消耗");
+    expect(details).toContain("Runner ready");
+    expect(details).not.toContain("Each tenant has its own cache.");
+    expect(body).toMatch(/<\/details>$/u);
+  });
+
   it("publishes only a recovered AX answer even when it contains review comments JSON", async () => {
     const notes: string[] = [];
     const discussions: string[] = [];
