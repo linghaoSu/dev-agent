@@ -5,6 +5,7 @@ import type { ProjectProfileView } from "@ci-agent/shared";
 import { fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
 import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge } from "../../components/ProjectConnectSection.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
+import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
 import { parentGroupPath, RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 
@@ -17,6 +18,7 @@ export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectPr
     <>
       <RunPreferenceSection scope={{ kind: "project", ref: projectId }} scopeLabel={label}
         groupPath={parentGroupPath(profile.projectPath)} onSaved={onSaved} />
+      <ProjectPromptSettingSection key={projectId} projectId={projectId} />
       <ReviewViewSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />
       <ReviewAutoResolveSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />
       <Link to={`/settings/project?${query}`}>管理凭证、忽略规则和技能绑定</Link>

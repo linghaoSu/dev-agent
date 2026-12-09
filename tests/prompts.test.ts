@@ -22,6 +22,21 @@ import {
 import { MODULE_PROMPT_OPTIONS } from "./helpers/module-prompts.ts";
 
 describe("buildPrompt", () => {
+  it.each([createReviewTask("MR_ASSIGNED_REVIEW"), createAskTask(), createIssuePlanTask()])(
+    "adds project instructions before the original task contract for $trigger",
+    (task) => {
+      const projectPrompt = "Use the project migration guide.";
+      const existing = buildPromptWithComposition(task, []);
+      const configured = buildPromptWithComposition(task, [], undefined, undefined, undefined, [], { projectPrompt });
+
+      expect(configured.prompt).toContain(projectPrompt);
+      expect(configured.prompt.endsWith(existing.prompt)).toBe(true);
+      expect(configured.composition.blocks[0]?.id).toBe("project-prompt");
+      expect(configured.composition.promptHash).not.toBe(existing.composition.promptHash);
+      expect(configured.blockTexts[0]).toMatchObject({ blockId: "project-prompt", content: expect.stringContaining(projectPrompt) });
+    },
+  );
+
   it.each([
     "MR_ASSIGNED_REVIEW",
     "MR_UPDATED_REVIEW",

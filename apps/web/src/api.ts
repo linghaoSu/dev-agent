@@ -2926,6 +2926,28 @@ export async function saveReviewViewSettings<Scope extends ReviewViewSettingsSco
   return response.json() as Promise<ReviewViewSettingsOf<Scope>>;
 }
 
+export interface ProjectPromptSettings {
+  prompt: string;
+  canEdit: boolean;
+}
+
+export async function fetchProjectPrompt(projectId: string): Promise<ProjectPromptSettings> {
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/prompt`, { credentials: "same-origin" });
+  if (!response.ok) throw await codedError(response, "无法读取项目全局提示词");
+  return response.json() as Promise<ProjectPromptSettings>;
+}
+
+export async function saveProjectPrompt(projectId: string, prompt: string): Promise<ProjectPromptSettings> {
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/prompt`, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ prompt }),
+  });
+  if (!response.ok) throw await codedError(response, "保存项目全局提示词失败");
+  return response.json() as Promise<ProjectPromptSettings>;
+}
+
 /** §20.2 `PUT …/review-view/timing`; answers with the layer's whole settings, like the switch. */
 export function reviewViewTimingPath(scope: ReviewViewSettingsScope): string {
   const settings = reviewViewSettingsPath(scope);

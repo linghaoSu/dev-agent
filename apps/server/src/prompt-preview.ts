@@ -31,12 +31,12 @@ import type { SkillRegistryStore } from "./store.ts";
 type BlockInput = Pick<PromptBlockText, "ordinal" | "blockId" | "content">;
 
 /**
- * Top-level blocks the prompt places at fixed spots although they are built
- * before the trigger body: the header and the three blocks after it lead, the
- * contract-precedence close ends. Every other top-level block is tracked
+ * The project prompt, when configured, precedes the header and its common
+ * opening blocks. The contract-precedence block closes the prompt.
+ * Every other top-level block is tracked
  * where its trigger array splices it, so its ordinal is its place.
  */
-const LEADING_BLOCKS = ["header", "skill-prompt", "final-output-instructions", "runner-context-reuse"];
+const LEADING_BLOCKS = ["project-prompt", "header", "skill-prompt", "final-output-instructions", "runner-context-reuse"];
 const TRAILING_BLOCKS = ["contract-precedence"];
 
 function parentOf(block: BlockInput, present: ReadonlySet<string>): string | undefined {

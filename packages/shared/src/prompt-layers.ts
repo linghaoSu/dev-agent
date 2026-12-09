@@ -170,6 +170,12 @@ export const PROMPT_BLOCKS: Readonly<Record<string, PromptBlockMeta>> = {
     summary: "本 MR 改动的 proto 接口里被下游使用的部分：变化类别、生效时机与受影响的下游数量（只写数量，不写项目名）",
     condition: "评审任务改动了本项目接口根下的 .proto，且有下游受影响时",
   },
+  "project-prompt": {
+    layer: "context",
+    label: "项目全局提示词",
+    summary: "项目维护者为该项目自动化任务设置的通用指令",
+    condition: "项目配置了全局提示词时",
+  },
   "project-profile": {
     layer: "context",
     label: "项目画像",

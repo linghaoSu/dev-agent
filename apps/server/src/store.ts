@@ -1011,6 +1011,7 @@ function compareCredentialBindings(a: CredentialBindingRecord, b: CredentialBind
  */
 export interface ProjectSettingsRecord {
   projectId: number;
+  projectPrompt?: string;
   reviewViewMode: ReviewViewScopeMode;
   /** §18.2: this project's own ignore rules. */
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
@@ -1025,6 +1026,7 @@ export interface ProjectSettingsRecord {
 
 /** A missing key leaves the field alone. */
 export interface ProjectSettingsPatch {
+  projectPrompt?: string | null;
   reviewViewMode?: ReviewViewScopeMode;
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewScopeMode;
@@ -4217,9 +4219,11 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
+      ...(typeof patch.projectPrompt === "string" ? { projectPrompt: patch.projectPrompt } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
       updatedAt: new Date().toISOString(),
     };
+    if (patch.projectPrompt === null) delete next.projectPrompt;
     this.projectSettings.set(projectId, next);
     return { ...next };
   }

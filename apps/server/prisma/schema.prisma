@@ -1109,6 +1109,7 @@ model ProjectSetting {
   reviewAutoResolveMode String   @default("inherit")
   /// docs/design/review-view-design.md §20.2: inherit | immediate | on_open.
   reviewViewTiming      String   @default("inherit")
+  projectPrompt         String?
   updatedByUserId       Int?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt

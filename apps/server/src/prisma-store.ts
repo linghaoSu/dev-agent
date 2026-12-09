@@ -2656,6 +2656,7 @@ export class PrismaTaskStore implements TaskStore {
     updatedByUserId?: number,
   ): Promise<ProjectSettingsRecord> {
     const data = {
+      ...(patch.projectPrompt !== undefined ? { projectPrompt: patch.projectPrompt } : {}),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
@@ -7154,6 +7155,7 @@ function ignoreRulesFromColumn(value: unknown, allowOff: boolean): ReviewViewIgn
 function projectSettingsFromRow(row: PrismaProjectSettingRow): ProjectSettingsRecord {
   return {
     projectId: row.projectId,
+    ...(row.projectPrompt !== null ? { projectPrompt: row.projectPrompt } : {}),
     reviewViewMode: parseReviewViewScopeMode(row.reviewViewMode),
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, true),
     reviewAutoResolveMode: parseReviewViewScopeMode(row.reviewAutoResolveMode),
