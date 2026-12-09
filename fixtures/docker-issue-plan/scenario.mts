@@ -182,7 +182,7 @@ const config = loadConfig({
   RUNNER_AX_PROJECTS: mixedAxBrowser ? "1" : "", TASK_CONTROL_ENABLED: controlledRebase ? "true" : "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: runnerDockerNetwork, CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
-  ...(browserSocksFile ? { AX_SOCKS_PROXY_FILE: browserSocksFile } : {}),
+  ...(browserSocksFile ? { AX_SOCKS_PROXY_FILE: browserSocksFile, AX_HTTP_PROXY: "" } : {}),
   PLAYWRIGHT_BROWSER_POLICY: browserProxyUrl
     ? JSON.stringify({ proxyUrl: browserProxyUrl, projectOrigins: { 1: [fixtureBrowserOrigin] } }) : "",
   ...(playwright ? {
