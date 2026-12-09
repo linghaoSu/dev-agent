@@ -29,6 +29,7 @@ Usage:
   ci-agent remote add <name> <http(s)://server>
   ci-agent remote use <name>
   ci-agent remote list
+  ci-agent siwc authorize --host-id <urn:uuid:...> --output <new-file>
   ci-agent --version
   ci-agent --licenses
 
@@ -149,6 +150,13 @@ func (a *application) run(ctx context.Context, args []string) error {
 	}
 	if args[0] == "remote" {
 		return a.remote(args[1:])
+	}
+	if args[0] == "siwc" {
+		browser := a.browser
+		if browser == nil {
+			browser = openBrowser
+		}
+		return authorizeSIWC(ctx, args[1:], browser, a.out)
 	}
 	if len(args) < 2 || (args[0] != "attach" && args[0] != "connect") {
 		return fmt.Errorf("expected attach or connect <task-id> --server <URL>; use --help")
