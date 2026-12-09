@@ -36,7 +36,7 @@ import {
   type CustomProviderSecret,
 } from "./custom-provider.ts";
 import { getGateway, registerGateway, type GatewayProfile } from "./gateway-launch-registry.ts";
-import { codexApiKeyGatewayOverrides } from "./agents/codex/gateway-options.ts";
+import { codexApiKeyGatewayOverrides, codexChatGptOAuthGatewayOverrides } from "./agents/codex/gateway-options.ts";
 
 export { codexApiKeyGatewayOverrides } from "./agents/codex/gateway-options.ts";
 
@@ -441,7 +441,7 @@ export type { ProviderDegradedReason };
  */
 export interface ResolvedLaunchProvider {
   provider: ProviderName;
-  gateway?: "codex-apikey";
+  gateway?: "codex-apikey" | "codex-chatgpt-oauth";
   requested?: Exclude<ProviderName, "custom">;
   degradedReason?: ProviderDegradedReason;
 }
@@ -717,6 +717,24 @@ export async function providerLaunchForResolved(
   preference?: LaunchPreferenceContext,
 ): Promise<ProviderLaunchResult> {
   const agent = resolved.agent;
+  if (resolved.method === "chatgpt_oauth") {
+    if (agent !== "codex" || !input.taskProxyTokenExpected) {
+      throw new UnroutableCredentialError(resolved.credentialId, resolved.method, agent);
+    }
+    const launch = await launchFor(input, agent, { provider: "default" }, preference);
+    return {
+      ...launch,
+      resolved: { provider: "custom", gateway: "codex-chatgpt-oauth" },
+      injection: {
+        ...launch.injection,
+        codexConfigOverrides: [
+          ...launch.injection.codexConfigOverrides,
+          ...codexChatGptOAuthGatewayOverrides(input.proxyBaseUrl, resolved.credentialId),
+        ],
+        proxyTokenEnvKey: "CODEX_API_KEY",
+      },
+    };
+  }
   if (isCustomProviderMethod(resolved.method)) {
     if (!customProviderSupportsRunner(resolved.method, agent)) {
       throw new UnroutableCredentialError(resolved.credentialId, resolved.method, agent);
@@ -1181,7 +1199,7 @@ function copilotCatalogMissModelMessage(model: string, catalogIds: string[]): st
  */
 export interface ProviderResolvedRecord {
   actual: ProviderName;
-  gateway?: "codex-apikey";
+  gateway?: ResolvedLaunchProvider["gateway"];
   requested?: Exclude<ProviderName, "custom">;
   degradedReason?: ProviderDegradedReason;
   /**
@@ -1413,7 +1431,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
   const preferenceRecord = preferenceFromRaw(preference);
   return {
     actual,
-    ...(gateway === "codex-apikey" ? { gateway } : {}),
+    ...(gateway === "codex-apikey" || gateway === "codex-chatgpt-oauth" ? { gateway } : {}),
     ...(requested === "copilot" || requested === "default" ? { requested } : {}),
     ...(degradedReason === "copilot_not_connected" || degradedReason === "proxy_token_unavailable"
       || degradedReason === "copilot_token_invalid" || degradedReason === "copilot_unreachable"

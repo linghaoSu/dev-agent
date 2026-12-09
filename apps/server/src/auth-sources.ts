@@ -558,7 +558,7 @@ export function taskAuthSource(
   const agent: AuthConfigurableAgent = task.agent;
   return {
     actual: recorded.actual,
-    ...(recorded.gateway === "codex-apikey" ? { gateway: recorded.gateway } : {}),
+    ...(recorded.gateway ? { gateway: recorded.gateway } : {}),
     ...(recorded.requested ? { requested: recorded.requested } : {}),
     ...(recorded.degradedReason ? { degradedReason: recorded.degradedReason } : {}),
     // The recorded model is the fact about THIS run; the built-in default is

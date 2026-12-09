@@ -797,6 +797,7 @@ export interface GitLabUserCredential {
 export type CredentialMethod =
   | "apikey"
   | "oauth"
+  | "chatgpt_oauth"
   | "copilot"
   | "openai_responses"
   | "openai_chat"
@@ -806,7 +807,7 @@ export type CredentialTargetKind = "project" | "group" | "system";
 
 export interface AgentCredentialRecord {
   id: string;
-  /** Present only for runner-native (`apikey` / `oauth`) credentials. */
+  /** Present for runner-native credentials and application-authorized Codex OAuth. */
   agent?: AgentName;
   method: CredentialMethod;
   label: string;

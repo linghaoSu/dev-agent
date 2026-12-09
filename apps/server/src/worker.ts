@@ -1477,6 +1477,20 @@ export class Worker {
               throw new Error(credentialLookupErrorNoRetryMessage());
             });
         const routableCredential = credential && hasMethod(credential) ? credential : undefined;
+        const preResolved = providerPreResolvedFromTask(executionTask);
+        const recorded = providerResolvedFromTask(executionTask);
+        const pinnedGrant = recorded?.gateway === "codex-chatgpt-oauth" ? recorded
+          : preResolved?.method === "chatgpt_oauth" ? preResolved : undefined;
+        const chatGptOAuthGateway = routableCredential?.method === "chatgpt_oauth";
+        if (!axResumedExecution && pinnedGrant &&
+            (!chatGptOAuthGateway || routableCredential.credentialId !== pinnedGrant.credentialId)) {
+          throw new Error("这次任务原先选定的 ChatGPT OAuth 授权不可用，请重新授权后发起审查。");
+        }
+        const controlled = (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend;
+        if (chatGptOAuthGateway && (executionTask.agent !== "codex" || controlled !== undefined ||
+            !executionTask.mergeRequest || (executionTask.trigger !== "SLASH_REVIEW" && !isAutomaticMergeRequestReviewTask(executionTask)))) {
+          throw new Error("ChatGPT OAuth 授权目前仅用于普通 Codex 合并请求审查。");
+        }
         // 代理令牌的交付方式：四条与 provider 无关的事实先算出「上限」，copilot 分支
         // 内部再与 provider / 令牌是否到手合取。镜像探测只在确实可能走文件交付时才
         // 真的调 docker，native 热路径不多一次 inspect。
@@ -1490,8 +1504,8 @@ export class Worker {
         // phase2 2.8 N7b: the delivery that issues this task's token, by the credential's method (Copilot, custom gateway).
         // Existing controlled sandboxes and sealed native executions retain their launch contract.
         const codexApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "codex"
-          && (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend === undefined;
-        const deliveredMethod = codexApiKeyGateway ? "codex-apikey" : routableCredential
+          && controlled === undefined;
+        const deliveredMethod = codexApiKeyGateway ? "codex-apikey" : chatGptOAuthGateway ? "custom" : routableCredential
           ? deliveredMethodOf(routableCredential.method)
           : copilotCredentialIdForTask(executionTask) ? "copilot" as const : undefined;
         const issuingDelivery = !deliveredMethod ? undefined
@@ -1520,7 +1534,8 @@ export class Worker {
             { store: this.store },
           ),
           // 2.9: a rollout AX run calls back through PUBLIC_BASE_URL (Copilot and gateway proxies alike).
-          proxyBaseUrl: runnerCallbackBaseUrl(this.config, executionTask),
+          proxyBaseUrl: chatGptOAuthGateway && admitted.ax
+            ? this.config.publicBaseUrl : runnerCallbackBaseUrl(this.config, executionTask),
           proxyTokenDeliveryCapability: proxyTokenCapability,
           taskProxyTokenExpected,
           loadCustomProvider: (credentialId: string) =>
@@ -1693,7 +1708,7 @@ export class Worker {
         // Not on AX recovery (phase2 2.8 N4): the sealed execution already carries its token, and issuing rotates (revokes)
         // the Task's older tokens, the one that execution is using among them.
         const gatewayRoute = providerLaunch.resolved.provider === "copilot" || providerLaunch.resolved.provider === "custom";
-        const tokenKind = codexApiKeyGateway ? "Codex API key gateway"
+        const tokenKind = codexApiKeyGateway ? "Codex API key gateway" : chatGptOAuthGateway ? "ChatGPT OAuth gateway"
           : providerLaunch.resolved.provider === "custom" ? "custom gateway" : "Copilot";
         if (proxyCredentialId && gatewayRoute && issuingDelivery && !axResumedExecution) {
           try {
@@ -1723,7 +1738,9 @@ export class Worker {
           // token, and the real key must not reach the runner (2.8 N7 decision, 2026-12-01): the task fails here instead.
           if (providerLaunch.resolved.provider === "custom" && !state.issuedProxyToken) {
             // Nothing was sealed for this attempt. A prepared AX sandbox alone must not retain the failed task.
-            const failure = codexApiKeyGateway ? "Codex API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试" : CUSTOM_GATEWAY_TOKEN_FAILED;
+            const failure = codexApiKeyGateway ? "Codex API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试"
+              : chatGptOAuthGateway ? "ChatGPT OAuth 网关代理令牌签发失败，本次任务未启动，请稍后重试"
+                : CUSTOM_GATEWAY_TOKEN_FAILED;
             if (admitted.ax) throw new AxDeterministicRefusalError(failure);
             throw new Error(failure);
           }

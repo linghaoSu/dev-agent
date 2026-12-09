@@ -71,7 +71,7 @@ export function assertInjectionUnderEnforce(
       !injection.hostDir && !injection.serverDir) {
     return;
   }
-  if (injection.method === "copilot" || isCustomProviderMethod(injection.method)) {
+  if (injection.method === "copilot" || injection.method === "chatgpt_oauth" || isCustomProviderMethod(injection.method)) {
     // copilot 没有凭证目录，令牌走 provider 注入，缺 hostDir 是正常形态——
     // 前提是本次确实走代理路由。
     const expectedProvider = injection.method === "copilot" ? "copilot" : "custom";
@@ -140,7 +140,7 @@ export async function resolveCredentialInjection(
     credentialId,
     agent,
     method: credential.method,
-    ...(credential.method === "copilot" || isCustomProviderMethod(credential.method) ||
+    ...(credential.method === "copilot" || credential.method === "chatgpt_oauth" || isCustomProviderMethod(credential.method) ||
       (input.codexApiKeyGateway && agent === "codex" && credential.method === "apikey") ? {} : {
       hostDir: credentialHostDir(config, storageDir),
       serverDir: credentialServerDir(config, storageDir),

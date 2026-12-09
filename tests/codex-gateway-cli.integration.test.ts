@@ -14,8 +14,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { codexApiKeyGatewayOverrides } from "../apps/server/src/provider-config.ts";
+import { codexChatGptOAuthGatewayOverrides } from "../apps/server/src/agents/codex/gateway-options.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
-import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
+import { encrypt } from "../apps/server/src/token-cipher.ts";
+import { buildCodexCommand, buildCodexEvidenceCommand } from "../packages/runner/src/agents/codex.ts";
 import { responseStream as syntheticResponseStream } from "./helpers/codex-responses-fixture.mjs";
 import { buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 
@@ -113,6 +115,61 @@ async function fixtureTls(root: string) {
 }
 
 describe.skipIf(!codex)("Codex gateway history compatibility", () => {
+  it("uses a task token for stock Codex HTTP inference through the ChatGPT OAuth gateway", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "codex-chatgpt-gateway-cli-"));
+    const codexHome = path.join(root, ".codex");
+    const credentialId = "credential-chatgpt-fixture";
+    const marker = "synthetic complete review from ChatGPT OAuth gateway";
+    const upstreamAccess = "synthetic-oauth-server-access";
+    const encryptionKey = Buffer.alloc(32, 8);
+    const encryptedMaterial = Buffer.from(encrypt(JSON.stringify({
+      version: 1, accessToken: upstreamAccess, expiresAt: "2099-01-01T00:00:00.000Z",
+      scopes: ["chatgpt.tokens.use.direct"],
+    }), encryptionKey));
+    const app = Fastify();
+    const upstream = vi.fn<typeof fetch>(async (_url, _init) =>
+      new Response(responseStream(marker), { headers: { "content-type": "text/event-stream" } }));
+    try {
+      await registerCodexApiKeyGateway(app, {
+        store: { getCredential: async () => ({
+          id: credentialId, agent: "codex", method: "chatgpt_oauth", label: "fixture",
+          ownerGitlabUserId: 1, ownerUsername: "fixture", createdAt: "", updatedAt: "", encryptedMaterial,
+        }) },
+        encryptionKey, config: { credentialsRoot: root },
+        taskTokens: { resolve: async token => token === businessBearer ? { taskId: "task-fixture", credentialId } : undefined },
+        modelUpstream: { fetch: upstream },
+      });
+      const server = await app.listen({ host: "127.0.0.1", port: 0 });
+      const env = {
+        PATH: process.env.PATH, HOME: root, CODEX_HOME: codexHome, CODEX_API_KEY: businessBearer,
+        HTTP_PROXY: "http://127.0.0.1:1", HTTPS_PROXY: "http://127.0.0.1:1", ALL_PROXY: "http://127.0.0.1:1",
+        NO_PROXY: "127.0.0.1,localhost",
+      };
+      const [, ...args] = buildCodexCommand({ agent: "codex", mode: "nonInteractive", workspace: root, commandConfig: {
+        agent: "codex", overrides: [`model=${model}`, ...codexChatGptOAuthGatewayOverrides(server, credentialId)],
+      } });
+      expect((await runCodex(["--version"], { env, timeout: 10_000 })).stdout.trim()).toBe(`codex-cli ${codexVersion}`);
+      await exec("git", ["init", "-q"], { cwd: root });
+      const prompt = "Review synthetic fixture";
+      const result = await runCodex(args, { cwd: root, env, timeout: 40_000 }, prompt);
+      expect(result.stdout).toContain(marker);
+      expect(result.stdout).not.toContain(upstreamAccess);
+      expect(upstream).toHaveBeenCalledOnce();
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(url).toBe("https://api.openai.com/v1/responses");
+      expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${upstreamAccess}`);
+      const body = Buffer.from(init!.body as Uint8Array).toString("utf8");
+      expect(body).toContain(prompt);
+      expect(body).not.toContain(upstreamAccess);
+      expect(body).not.toContain(businessBearer);
+      expect(JSON.parse(body)).toMatchObject({ model, store: false, stream: true, input: expect.any(Array) });
+      await expect(readFile(path.join(codexHome, "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 55_000);
+
   it.each(["api-key", "oauth"] as const)("advertises no content-reading tools for an evidence question with %s auth", async mode => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-public-question-"));
     const codexHome = path.join(root, ".codex");

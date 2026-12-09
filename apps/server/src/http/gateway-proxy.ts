@@ -21,7 +21,8 @@ import { readNativeCodexApiKey } from "../credential-storage.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
-import type { AgentCredentialStore } from "../store.ts";
+import type { AgentCredentialRecord, AgentCredentialStore } from "../store.ts";
+import { decrypt } from "../token-cipher.ts";
 import { headerValue, tokensEqual } from "./operator-auth.ts";
 
 /**
@@ -84,18 +85,18 @@ const UPSTREAM_HEADERS_TIMEOUT_MS = 120_000;
 const HEADERS_TIMEOUT_SENTINEL = Symbol("gateway-headers-timeout");
 
 /** Accept only a live task or session token bound to the credential named by the route. */
-async function taskTokenNamesCredential(
+async function resolveGatewayTaskToken(
   taskTokens: Pick<CredentialDelivery, "resolve"> | undefined,
   presented: string,
   credentialId: string,
   log: FastifyBaseLogger,
-): Promise<boolean> {
-  if (!taskTokens) return false;
+): ReturnType<CredentialDelivery["resolve"]> {
+  if (!taskTokens) return undefined;
   const hit = await taskTokens.resolve(presented).catch((error: unknown) => {
     log.warn({ err: error }, "gateway task token lookup failed; refusing the request");
     return undefined;
   });
-  return Boolean(hit && tokensEqual(hit.credentialId, credentialId));
+  return hit && tokensEqual(hit.credentialId, credentialId) ? hit : undefined;
 }
 
 type GatewayProvider = Awaited<ReturnType<typeof loadCustomProvider>>;
@@ -119,7 +120,7 @@ async function authorizeGatewayRequest(
   presented: string | undefined,
   log: FastifyBaseLogger,
 ): Promise<{ ok: true; provider: GatewayProvider } | { ok: false; statusCode: number; error: string }> {
-  if (!presented || !await taskTokenNamesCredential(deps.taskTokens, presented, credentialId, log)) {
+  if (!presented || !await resolveGatewayTaskToken(deps.taskTokens, presented, credentialId, log)) {
     return { ok: false, statusCode: 401, error: "Invalid gateway credential" };
   }
   let provider: GatewayProvider;
@@ -407,14 +408,17 @@ async function registerOpenAIPassthrough(fastify: FastifyInstance, deps: Gateway
   });
 }
 
-/** Codex API-key gateway with a fixed Responses upstream. */
+/** Codex task gateway with a fixed Responses upstream. */
 export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps: {
   store: Pick<AgentCredentialStore, "getCredential">;
   config: Pick<AppConfig, "credentialsRoot">;
+  encryptionKey?: Buffer;
+  getChatGptOAuthAccess?: (credential: AgentCredentialRecord, encryptionKey: Buffer | undefined) =>
+    string | undefined | Promise<string | undefined>;
   taskTokens: Pick<CredentialDelivery, "resolve">;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }): Promise<void> {
-  const authenticated = new WeakMap<FastifyRequest, { apiKey: string; presented: string }>();
+  const authenticated = new WeakMap<FastifyRequest, { bearer: string; presented: string; chatGptOAuth: boolean }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
   await fastify.register(async (scope) => {
     registerRawBodyParser(scope);
@@ -428,34 +432,87 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
       onRequest: async (request, reply) => {
         const { credentialId } = request.params as { credentialId: string };
         const presented = bearerValue(headerValue(request.headers.authorization));
-        if (!presented || !await taskTokenNamesCredential(deps.taskTokens, presented, credentialId, request.log)) {
+        const bound = presented ? await resolveGatewayTaskToken(deps.taskTokens, presented, credentialId, request.log) : undefined;
+        if (!presented || !bound) {
           return reply.code(401).send({ error: "Invalid gateway credential" });
         }
-        let apiKey: string | undefined;
+        let bearer: string | undefined;
+        let chatGptOAuth = false;
         try {
           const row = await deps.store.getCredential(credentialId);
-          if (row?.agent === "codex" && row.method === "apikey" && row.disabledReason === undefined) {
-            apiKey = await readNativeCodexApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
+          if (row?.agent === "codex" && row.disabledReason === undefined) {
+            if (row.method === "apikey") {
+              bearer = await readNativeCodexApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
+            } else if (row.method === "chatgpt_oauth" && bound.sessionId === undefined) {
+              chatGptOAuth = true;
+              const getAccess = deps.getChatGptOAuthAccess ?? chatGptOAuthAccessToken;
+              bearer = await getAccess(row, deps.encryptionKey);
+            }
           }
         } catch {
           // Do not disclose or log file contents, paths or credential metadata.
         }
-        if (!apiKey) return reply.code(401).send({ error: "Invalid gateway credential" });
-        authenticated.set(request, { apiKey, presented });
+        if (!bearer) return reply.code(401).send({
+          error: chatGptOAuth ? { message: "ChatGPT OAuth authorization is unavailable. Reconnect the credential and retry." }
+            : "Invalid gateway credential",
+        });
+        authenticated.set(request, { bearer, presented, chatGptOAuth });
       },
     }, async (request, reply) => {
       const entry = authenticated.get(request);
       if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
-      const headers: Record<string, string> = { authorization: `Bearer ${entry.apiKey}`, "content-type": "application/json" };
+      const body = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
+      if (entry.chatGptOAuth && !validChatGptResponsesRequest(body)) {
+        return reply.code(400).send({ error: {
+          message: "ChatGPT OAuth requires streaming, non-stored Responses with full input history and supported tools.",
+        } });
+      }
+      const headers: Record<string, string> = { authorization: `Bearer ${entry.bearer}`, "content-type": "application/json" };
       for (const name of PASSTHROUGH_REQUEST_HEADERS) {
         const value = headerValue(request.headers[name]);
         if (value) headers[name] = value;
       }
       return forwardPassthrough(reply, fetcher, "https://api.openai.com/v1/responses", headers,
-        new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)),
-        upstreamErrorRedactor(entry.apiKey, entry.presented), "openai");
+        new Uint8Array(body), upstreamErrorRedactor(entry.bearer, entry.presented), "openai");
     });
   });
+}
+
+function chatGptOAuthAccessToken({ encryptedMaterial: material }: AgentCredentialRecord, key: Buffer | undefined): string | undefined {
+  if (!material || !key) return undefined;
+  // Read the current grant on each request so a server-side rotation requires no runner change.
+  const grant = JSON.parse(decrypt(Buffer.from(material).toString("utf8"), key)) as {
+    version?: unknown; expiresAt?: unknown; scopes?: unknown; accessToken?: unknown;
+  } | null;
+  if (grant?.version !== 1 || !Array.isArray(grant.scopes) || !grant.scopes.includes("chatgpt.tokens.use.direct") ||
+      typeof grant.expiresAt !== "string" || !(Date.parse(grant.expiresAt) > Date.now()) ||
+      typeof grant.accessToken !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(grant.accessToken)) return undefined;
+  return grant.accessToken;
+}
+
+// Sign in with ChatGPT Preview supports HTTP/SSE with local history and a subset of Responses fields/tools.
+const CHATGPT_UNSUPPORTED_FIELDS = [
+  "background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent",
+  "previous_response_id", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs",
+  "top_p", "truncation", "user",
+];
+const CHATGPT_UNSUPPORTED_TOOLS = new Set([
+  "image_generation", "file_search", "code_interpreter", "computer_use", "computer_use_preview", "computer", "mcp",
+  "tool_search", "programmatic_tool_calling",
+]);
+
+function validChatGptResponsesRequest(body: Buffer): boolean {
+  try {
+    const request = JSON.parse(body.toString("utf8")) as {
+      store?: unknown; stream?: unknown; input?: Array<{ role?: string } | null>; tools?: Array<{ type: string } | null>;
+    } | null;
+    return request?.store === false && request.stream === true && Array.isArray(request.input) &&
+      !request.input.some(item => item?.role === "system") &&
+      !CHATGPT_UNSUPPORTED_FIELDS.some(field => Object.hasOwn(request, field)) &&
+      (!Array.isArray(request.tools) || !request.tools.some(tool => tool && CHATGPT_UNSUPPORTED_TOOLS.has(tool.type)));
+  } catch {
+    return false;
+  }
 }
 
 /**

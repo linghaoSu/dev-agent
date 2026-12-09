@@ -8,6 +8,7 @@ import { writeCredentialMaterial } from "../apps/server/src/credential-storage.t
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import { encrypt } from "../apps/server/src/token-cipher.ts";
 
 const upstreamKey = "synthetic-codex-api-key";
 let close: (() => Promise<void>) | undefined;
@@ -131,4 +132,55 @@ describe("native Codex API-key gateway draft (N9a)", () => {
     expect(response.body).not.toContain(upstreamKey);
     expect(response.body).not.toContain(token);
   });
+});
+
+it("scopes ChatGPT OAuth to the task and reads the current authorized grant on each request", async () => {
+  const store = new InMemoryStore();
+  const app = Fastify();
+  close = () => app.close();
+  const encryptionKey = Buffer.alloc(32, 7);
+  const first = "synthetic-first-access-token";
+  const replacement = "synthetic-replacement-access-token";
+  const material = (accessToken: string, expiresAt = "2099-01-01T00:00:00.000Z") => Buffer.from(encrypt(JSON.stringify({
+    version: 1, accessToken, scopes: ["chatgpt.tokens.use.direct"], expiresAt,
+  }), encryptionKey));
+  const credential = await store.createCredential({
+    method: "chatgpt_oauth", agent: "codex", label: "fixture", ownerGitlabUserId: 1, ownerUsername: "alice",
+    encryptedMaterial: material(first),
+  });
+  const tokens = createProxyTaskTokenService(store);
+  const { token } = await tokens.issue({ taskId: "task-1", credentialId: credential.id });
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ id: "resp_fixture" }));
+  await registerCodexApiKeyGateway(app, {
+    store, config: {}, encryptionKey, modelUpstream: { fetch: fetcher },
+    taskTokens: { resolve: candidate => candidate === "fixture-session"
+      ? Promise.resolve({ taskId: "task-1", sessionId: "session-1", credentialId: credential.id })
+      : tokens.resolve(candidate) },
+  });
+  const approved = { model: "fixture-model", input: [{ role: "user", content: "fixture review" }], stream: true, store: false };
+  const post = (bearer = token, payload: Record<string, unknown> = approved, credentialId = credential.id) => app.inject({
+    method: "POST", url: `/proxy/openai/${credentialId}/v1/responses`, payload,
+    headers: { authorization: `Bearer ${bearer}` },
+  });
+  expect((await post(first)).statusCode).toBe(401);
+  expect((await post("fixture-session")).statusCode).toBe(401);
+  expect((await post(token, approved, "another-credential")).statusCode).toBe(401);
+  expect((await post(token, { ...approved, previous_response_id: "resp_other" })).statusCode).toBe(400);
+  expect((await post(token, { ...approved, tools: [{ type: "tool_search" }] })).statusCode).toBe(400);
+  expect((await post(token, { ...approved, store: true })).statusCode).toBe(400);
+  expect(fetcher).not.toHaveBeenCalled();
+
+  expect((await post()).statusCode).toBe(200);
+  expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(`Bearer ${first}`);
+  await store.updateCredential(credential.id, { encryptedMaterial: material(replacement, "2020-01-01T00:00:00.000Z") });
+  const expired = await post();
+  expect(expired.statusCode).toBe(401);
+  expect(expired.body).toContain("Reconnect");
+  expect(expired.body).not.toContain(replacement);
+  await store.updateCredential(credential.id, { encryptedMaterial: material(replacement) });
+  expect((await post()).statusCode).toBe(200);
+  expect(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get("authorization")).toBe(`Bearer ${replacement}`);
+  await tokens.revoke({ taskId: "task-1" });
+  expect((await post()).statusCode).toBe(401);
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });

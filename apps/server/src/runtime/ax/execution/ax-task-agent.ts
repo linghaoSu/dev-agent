@@ -18,7 +18,7 @@ import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCr
 import { AxDeterministicRefusalError, axRefusal } from "../task/refusal.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { providerResolvedFromTask, type ProviderResolvedRecord } from "../../../provider-config.ts";
-import { matchesCodexApiKeyGatewayOverrides } from "../../../agents/codex/gateway-options.ts";
+import { matchesCodexApiKeyGatewayOverrides, matchesCodexChatGptOAuthGatewayOverrides } from "../../../agents/codex/gateway-options.ts";
 import { prepareAxCredentialFiles } from "../credentials/ax-credential-files.ts";
 import { axProxyEnv } from "../../../runner-options.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
@@ -442,9 +442,9 @@ export async function runTaskAxProviderAgent(input: {
       !(Date.parse(task.runClaimUntil ?? "") > (await databaseClock(input.db)).getTime())) throw new Error("AX agent requires a live Task claim");
   const resolved = providerResolvedFromTask(task);
   if (!isAxProviderRoute(resolved)) throw new Error("AX provider agent requires a credential-bound Copilot or custom gateway route");
-  const codexGateway = resolved.gateway === "codex-apikey";
+  const codexGateway = resolved.gateway;
   if (codexGateway && (resolved.actual !== "custom" || task.agent !== "codex")) {
-    throw new Error("AX Codex API-key gateway requires a Codex provider route");
+    throw new Error("AX Codex gateway requires a Codex provider route");
   }
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.stage) || input.options.taskId !== task.id || input.options.agent !== task.agent ||
       !task.workspacePath?.startsWith(`${AX_WORKSPACE_ROOT}/repositories/`) || input.options.workspaceContainerPath !== task.workspacePath ||
@@ -507,11 +507,13 @@ export async function runTaskAxProviderAgent(input: {
         const credential = await input.store.getCredential(resolved.credentialId);
         const token = input.options.env?.CODEX_API_KEY;
         const bound = token ? await createProxyTaskTokenService(input.store).resolve(token) : undefined;
-        if (credential?.agent !== "codex" || credential.method !== "apikey" || credential.disabledReason !== undefined ||
+        const method = codexGateway === "codex-apikey" ? "apikey" : "chatgpt_oauth";
+        const matchesOverrides = codexGateway === "codex-apikey" ? matchesCodexApiKeyGatewayOverrides : matchesCodexChatGptOAuthGatewayOverrides;
+        if (credential?.agent !== "codex" || credential.method !== method || credential.disabledReason !== undefined ||
             bound?.credentialId !== resolved.credentialId || bound.taskId !== task.id || bound.sessionId !== undefined ||
-            !matchesCodexApiKeyGatewayOverrides(codexConfigOverrides ?? [], input.config.publicBaseUrl, resolved.credentialId) ||
+            !matchesOverrides(codexConfigOverrides ?? [], input.config.publicBaseUrl, resolved.credentialId) ||
             input.options.volumeMounts?.length || privateFiles.some((file) => file.path.split("/").at(-1) === "auth.json")) {
-          throw new Error("AX Codex API-key gateway launch does not match its credential and scoped token");
+          throw new Error("AX Codex gateway launch does not match its credential and scoped token");
         }
       } else if (resolved.actual === "custom" && !input.withheldSecrets.some((secret) => secret.trim().length > 0)) {
         throw new Error("AX provider agent for a custom gateway requires the upstream key it withholds");

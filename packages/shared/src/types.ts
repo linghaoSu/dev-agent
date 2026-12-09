@@ -281,7 +281,7 @@ export function preferenceOriginSuffix(field: TaskPreferenceField | undefined): 
  */
 export interface TaskAuthSource {
   actual: "copilot" | "default" | "custom";
-  gateway?: "codex-apikey";
+  gateway?: "codex-apikey" | "codex-chatgpt-oauth";
   requested?: "copilot" | "default";
   degradedReason?: ProviderDegradedReason;
   /**
