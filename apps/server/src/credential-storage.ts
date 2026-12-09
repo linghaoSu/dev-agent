@@ -356,6 +356,18 @@ export async function readNativeCodexApiKey(dir: string): Promise<string | undef
   return typeof record?.OPENAI_API_KEY === "string" ? assertBareSecret(record.OPENAI_API_KEY) : undefined;
 }
 
+/** The native Claude API-key form stores only a key for Anthropic's own API. */
+export async function readNativeClaudeApiKey(dir: string): Promise<string | undefined> {
+  const content = await readPrivateSourceFile(dir, "settings.json");
+  const record = content ? asRecord(JSON.parse(content.toString("utf8")) as unknown) : undefined;
+  const env = asRecord(record?.env);
+  const base = env?.ANTHROPIC_BASE_URL;
+  if (typeof base === "string" && base.trim() && base.trim().replace(/\/$/, "") !== "https://api.anthropic.com") {
+    return undefined;
+  }
+  return typeof env?.ANTHROPIC_API_KEY === "string" ? assertBareSecret(env.ANTHROPIC_API_KEY) : undefined;
+}
+
 /** Read-only, failure-free counterpart of readJsonFileStrict. */
 async function readJsonRecord(file: string): Promise<Record<string, unknown> | undefined> {
   try {

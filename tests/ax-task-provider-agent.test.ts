@@ -14,7 +14,7 @@ import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-wo
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
-import { providerCommandConfig, withCodexApiKeyGateway } from "../apps/server/src/provider-config.ts";
+import { providerCommandConfig, withClaudeApiKeyGateway, withCodexApiKeyGateway } from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
@@ -141,6 +141,33 @@ function saved(executionId: string, exitCode = 0) {
 }
 
 describe("runTaskAxProviderAgent", () => {
+  it("seals Claude model and effort alongside only the scoped Messages token", async () => {
+    const store = new InMemoryStore();
+    const credentialId = "cred-anthropic";
+    await store.createCredential({ id: credentialId, agent: "claude", method: "apikey", label: "Messages fixture",
+      ownerGitlabUserId: 1, ownerUsername: "owner" });
+    const current = task({ agent: "claude", payload: { providerResolved: { actual: "custom", gateway: "claude-apikey", credentialId } } });
+    vi.spyOn(store, "getTask").mockResolvedValue(current as unknown as Awaited<ReturnType<InMemoryStore["getTask"]>>);
+    const tokens = createProxyTaskTokenService(store);
+    const { token } = await tokens.issue({ taskId: current.id, credentialId });
+    const gateway = withClaudeApiKeyGateway({ resolved: { provider: "default" }, preferenceResolved: true, preferenceEffective: true,
+      model: "fixture-model", injection: { env: {}, codexConfigOverrides: [], extraArgs: ["--model", "fixture-model", "--effort", "high"] },
+    }, "https://bot.example", credentialId);
+    const launch = input(current, { store, config: { publicBaseUrl: "https://bot.example" } as AppConfig,
+      options: options(current, { commandConfig: undefined, extraArgs: gateway.injection.extraArgs,
+        env: { ...gateway.injection.env, ANTHROPIC_API_KEY: token } }), withheldSecrets: [] });
+
+    expect(await runTaskAxProviderAgent(launch)).toBe(0);
+    expect(h.prepare.mock.calls[0]?.[2]).toMatchObject({ env: { ANTHROPIC_API_KEY: token,
+      ANTHROPIC_BASE_URL: "https://bot.example/proxy/gateway/cred-anthropic/claude" }, extraArgs: ["--model", "fixture-model", "--effort", "high"] });
+    expect(h.acquireReservation).not.toHaveBeenCalled();
+    expect(h.credentialFiles).not.toHaveBeenCalled();
+
+    await expect(runTaskAxProviderAgent({ ...launch, privateFiles: [{ path: "home/settings.json", content: "{}" }] }))
+      .rejects.toThrow("does not match its credential and scoped token");
+    expect(h.prepare).toHaveBeenCalledOnce();
+  });
+
   it.each(["codex-native-oauth"] as const)(
     "seals %s with the exact scoped bearer without opening a native credential reservation", async gateway => {
     const launch = await codexGatewayLaunch(undefined, gateway);

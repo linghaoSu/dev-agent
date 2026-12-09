@@ -67,7 +67,8 @@ export function assertInjectionUnderEnforce(
       userMessage(undefined),
     );
   }
-  if (injection.agent === "codex" && (injection.method === "apikey" || injection.method === "oauth") && actualProvider === "custom" &&
+  if (((injection.agent === "codex" && (injection.method === "apikey" || injection.method === "oauth")) ||
+    (injection.agent === "claude" && injection.method === "apikey")) && actualProvider === "custom" &&
       !injection.hostDir && !injection.serverDir) {
     return;
   }
@@ -116,6 +117,7 @@ export interface ResolveCredentialInjectionInput {
   credentialId: string | undefined;
   codexApiKeyGateway?: boolean;
   codexNativeOAuthGateway?: boolean;
+  claudeApiKeyGateway?: boolean;
   getCredential: (id: string) => Promise<{ method: CredentialMethod; storageDir?: string; id?: string } | undefined>;
 }
 
@@ -143,7 +145,8 @@ export async function resolveCredentialInjection(
     method: credential.method,
     ...(credential.method === "copilot" || isCustomProviderMethod(credential.method) ||
       (agent === "codex" && ((input.codexApiKeyGateway && credential.method === "apikey") ||
-        (input.codexNativeOAuthGateway && credential.method === "oauth"))) ? {} : {
+        (input.codexNativeOAuthGateway && credential.method === "oauth"))) ||
+      (agent === "claude" && input.claudeApiKeyGateway && credential.method === "apikey") ? {} : {
       hostDir: credentialHostDir(config, storageDir),
       serverDir: credentialServerDir(config, storageDir),
     }),

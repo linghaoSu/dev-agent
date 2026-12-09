@@ -441,7 +441,7 @@ export type { ProviderDegradedReason };
  */
 export interface ResolvedLaunchProvider {
   provider: ProviderName;
-  gateway?: "codex-apikey" | "codex-native-oauth";
+  gateway?: "codex-apikey" | "codex-native-oauth" | "claude-apikey";
   requested?: Exclude<ProviderName, "custom">;
   degradedReason?: ProviderDegradedReason;
 }
@@ -778,6 +778,23 @@ export function withCodexOAuthGateway(
         ...codexChatGptOAuthGatewayOverrides(proxyBaseUrl, credentialId),
       ],
       proxyTokenEnvKey: "CODEX_API_KEY",
+    },
+  };
+}
+
+export function claudeApiKeyGatewayBaseUrl(proxyBaseUrl: string, credentialId: string): string {
+  return `${proxyBaseUrl.replace(/\/$/, "")}/proxy/gateway/${encodeURIComponent(credentialId)}/claude`;
+}
+
+/** Keep native Claude model and effort selection while sending inference through the scoped Messages gateway. */
+export function withClaudeApiKeyGateway(launch: ProviderLaunchResult, proxyBaseUrl: string, credentialId: string): ProviderLaunchResult {
+  return {
+    ...launch,
+    resolved: { provider: "custom", gateway: "claude-apikey" },
+    injection: {
+      ...launch.injection,
+      env: { ...launch.injection.env, ANTHROPIC_BASE_URL: claudeApiKeyGatewayBaseUrl(proxyBaseUrl, credentialId) },
+      proxyTokenEnvKey: "ANTHROPIC_API_KEY",
     },
   };
 }
@@ -1435,7 +1452,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
   const preferenceRecord = preferenceFromRaw(preference);
   return {
     actual,
-    ...(gateway === "codex-apikey" || gateway === "codex-native-oauth" ? { gateway } : {}),
+    ...(gateway === "codex-apikey" || gateway === "codex-native-oauth" || gateway === "claude-apikey" ? { gateway } : {}),
     ...(requested === "copilot" || requested === "default" ? { requested } : {}),
     ...(degradedReason === "copilot_not_connected" || degradedReason === "proxy_token_unavailable"
       || degradedReason === "copilot_token_invalid" || degradedReason === "copilot_unreachable"
