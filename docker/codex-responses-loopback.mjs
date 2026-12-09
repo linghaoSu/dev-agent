@@ -5,8 +5,9 @@ import { constants } from "node:os";
 
 const oauthConnect = process.argv[2] === "--oauth-connect";
 const [executable, ...args] = process.argv.slice(oauthConnect ? 3 : 2);
-const provider = args.findLast((arg, index) => args[index - 1] === "-c" && arg.startsWith("model_provider="));
-const baseUrlKey = provider === "model_provider=ci_agent_copilot" ? "model_providers.ci_agent_copilot.base_url" : "openai_base_url";
+const provider = args.findLast((arg, index) => args[index - 1] === "-c" && arg.startsWith("model_provider="))?.slice("model_provider=".length);
+const baseUrlKey = provider === "ci_agent_copilot" || provider === "ci_agent_chatgpt_oauth"
+  ? `model_providers.${provider}.base_url` : "openai_base_url";
 const endpoint = args.findLastIndex((arg, index) => args[index - 1] === "-c" && arg.startsWith(`${baseUrlKey}=`));
 if (!executable || (!oauthConnect && endpoint < 0)) throw new Error("Missing Codex gateway command");
 const socketPath = oauthConnect ? "/run/ci-agent-codex-oauth.sock" : "/run/ci-agent-codex-responses.sock";

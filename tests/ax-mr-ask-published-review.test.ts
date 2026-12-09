@@ -99,6 +99,28 @@ describe("public AX MR ask review context", () => {
     expect(f.gitlab.getMergeRequestDiscussion).toHaveBeenCalledOnce();
   });
 
+  it("rechecks the original gateway review attribution before returning pinned public evidence", async () => {
+    const f = fixture();
+    const actor = { gitlabUserId: 9, username: "fixture" };
+    const providerResolved = { actual: "custom", gateway: "codex-native-oauth", credentialId: "owner-oauth" };
+    const source = { ...report, triggerActor: actor, payload: { providerResolved },
+      publishedReviewDiscussions: [view.findingDiscussions![0]!] };
+    const input = { ...f, reviewTaskId: source.id, task: {
+      ...task, triggerActor: actor, command: { kind: "ask" as const, message: "What changed?" },
+      payload: { axPublicMrQuestion: { reviewTaskId: source.id, credentialId: "owner-oauth", gitlabUserId: 9, noteId: 292 } },
+    } };
+    f.store.getTask.mockResolvedValue(source);
+    expect((await loadAxMrAskPublishedReview(input))?.text).toContain("published finding");
+
+    const otherCredential = { ...source, payload: { providerResolved: { ...providerResolved, credentialId: "other-oauth" } } };
+    f.store.getTask.mockResolvedValueOnce(otherCredential);
+    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+
+    const changedGateway = { ...source, payload: { providerResolved: { ...providerResolved, actual: "default", gateway: undefined, nativeMethod: "oauth" } } };
+    f.store.getTask.mockResolvedValueOnce(source).mockResolvedValueOnce(changedGateway);
+    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+  });
+
   it("uses only the diff after verifying an original public zero-findings receipt", async () => {
     const f = fixture();
     const source = { ...report, statusNoteId: "30", publishedReviewDiscussions: [] };

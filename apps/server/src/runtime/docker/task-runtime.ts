@@ -45,7 +45,7 @@ export function isolatedCodexIssueBinding(
     return { target: { kind: "copilot" as const, path: copilot.path }, token: copilot.token };
   }
   const token = options.env?.CODEX_API_KEY;
-  if (provider.actual === "custom" && provider.gateway === "codex-apikey" && token) {
+  if (provider.actual === "custom" && provider.gateway && token) {
     return { target: { kind: "api-key" as const, credentialId: provider.credentialId }, token };
   }
 }

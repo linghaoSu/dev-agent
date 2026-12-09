@@ -465,7 +465,7 @@ export async function createServerApp({
     playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
     readSubagentThreads: createCodexTaskSubagentReader(async task => {
       const route = providerResolvedFromTask(task);
-      return route?.gateway === "codex-apikey" && route.credentialId
+      return route?.gateway && route.credentialId
         ? codexGatewayHistory?.homeForTask(route.credentialId, task.id).catch(() => undefined)
         : codexHistoryDirForTask(config, task);
     }),
