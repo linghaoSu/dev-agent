@@ -72,6 +72,10 @@ The legacy-token setting applies to the entire deployment. Before changing it, c
 
 In a cutover rehearsal, send the same synthetic legacy request before and after the restart. Expect HTTP 200 before the change and 401 afterward, with no additional legacy upstream call. Check the bound account's model catalog and, for projects using profile embeddings, confirm the selected embedding model and a scoped embedding response.
 
+### Codex login through the gateway
+
+Ordinary Docker and AX tasks can use an existing Codex OAuth binding through the gateway. Dev Agent assigns each run its own token and uses the existing ChatGPT access token and workspace upstream. The project keeps its current binding. The service renews the provider token when it is about to expire.
+
 ### ChatGPT gateway authorization
 
 On eligible self-hosted installations, generate and retain a random `urn:uuid:` host ID for the Dev Agent instance. Run `ci-agent siwc authorize --host-id <host-id> --output grant.json` on the computer with your browser and sign in to the ChatGPT account and workspace you intend to use. In **Personal settings → My credentials → New credential**, choose **ChatGPT gateway authorization** and import that file. Remove the temporary local copy after the import succeeds. Dev Agent handles token renewal on the server.

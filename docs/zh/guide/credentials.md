@@ -87,6 +87,10 @@ Claude Code 通过绑定的 Copilot 凭证使用 MAI Code 2 等模型时，服�
 
 在切换演练中，重启前后发送同一条使用合成旧令牌的请求。预期重启前返回 HTTP 200，重启后返回 401，且旧令牌不再触发上游调用。检查已绑定账号的模型目录。使用画像 embedding 的项目还应确认所选 embedding 模型和绑定凭证的 embedding 响应。
 
+### Codex 登录凭证经网关使用
+
+Docker 和 AX 上的普通任务可通过网关使用现有 Codex OAuth 绑定。Dev Agent 为每次运行签发独立任务令牌，并用现有 ChatGPT access token 和工作区请求上游。项目沿用当前绑定，由服务端在凭证即将过期时续期。
+
 ### ChatGPT 网关授权
 
 在支持该授权的自托管部署上，为 Dev Agent 实例生成并保存一个随机的 `urn:uuid:` 主机标识。在有浏览器的电脑运行 `ci-agent siwc authorize --host-id <主机标识> --output grant.json`，登录要使用的 ChatGPT 账号和工作区。打开 **个人设置 → 我的凭证 → 新建凭证**，选择 **ChatGPT 网关授权** 并导入文件。导入成功后删除临时文件。后续令牌由服务端续期。

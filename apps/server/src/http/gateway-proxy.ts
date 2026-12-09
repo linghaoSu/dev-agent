@@ -18,6 +18,7 @@ import { claudeAnthropicBaseUrl, CustomProviderError, isBlockedAddress, loadCust
 import type { CredentialDelivery } from "../credential-delivery.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
 import { readNativeCodexApiKey } from "../credential-storage.ts";
+import type { NativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
@@ -416,10 +417,13 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
   getChatGptOAuthAccess?: (credential: AgentCredentialRecord, encryptionKey: Buffer | undefined) =>
     string | undefined | Promise<string | undefined>;
   authorizeChatGptSession?: (scope: { taskId: string; sessionId: string; gitlabUserId: number }) => Promise<boolean>;
+  getNativeCodexOAuth?: (credential: AgentCredentialRecord, scope: { taskId: string; sessionId?: string }) =>
+    Promise<NativeCodexModelAuthorization | undefined>;
   taskTokens: Pick<CredentialDelivery, "resolve">;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }): Promise<void> {
-  const authenticated = new WeakMap<FastifyRequest, { bearer: string; presented: string; chatGptOAuth: boolean }>();
+  const authenticated = new WeakMap<FastifyRequest, { bearer: string; presented: string; chatGptOAuth: boolean;
+    nativeOAuth?: NativeCodexModelAuthorization }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
   await fastify.register(async (scope) => {
     registerRawBodyParser(scope);
@@ -439,11 +443,15 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
         }
         let bearer: string | undefined;
         let chatGptOAuth = false;
+        let nativeOAuth: NativeCodexModelAuthorization | undefined;
         try {
           const row = await deps.store.getCredential(credentialId);
           if (row?.agent === "codex" && row.disabledReason === undefined) {
             if (row.method === "apikey") {
               bearer = await readNativeCodexApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
+            } else if (row.method === "oauth") {
+              nativeOAuth = await deps.getNativeCodexOAuth?.(row, bound);
+              bearer = nativeOAuth?.bearer;
             } else if (row.method === "chatgpt_oauth" && (bound.sessionId === undefined ||
                 (row.ownerGitlabUserId !== undefined && await deps.authorizeChatGptSession?.({
                   taskId: bound.taskId, sessionId: bound.sessionId, gitlabUserId: row.ownerGitlabUserId,
@@ -460,7 +468,7 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
           error: chatGptOAuth ? { message: "ChatGPT OAuth authorization is unavailable. Reconnect the credential and retry." }
             : "Invalid gateway credential",
         });
-        authenticated.set(request, { bearer, presented, chatGptOAuth });
+        authenticated.set(request, { bearer, presented, chatGptOAuth, nativeOAuth });
       },
     }, async (request, reply) => {
       const entry = authenticated.get(request);
@@ -476,7 +484,15 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
         const value = headerValue(request.headers[name]);
         if (value) headers[name] = value;
       }
-      return forwardPassthrough(reply, fetcher, "https://api.openai.com/v1/responses", headers,
+      if (entry.nativeOAuth?.accountId) headers["chatgpt-account-id"] = entry.nativeOAuth.accountId;
+      if (entry.nativeOAuth) {
+        for (const name of ["originator", "session_id", "conversation_id", "openai-beta"] as const) {
+          const value = headerValue(request.headers[name]);
+          if (value) headers[name] = value;
+        }
+      }
+      const endpoint = entry.nativeOAuth ? "https://chatgpt.com/backend-api/codex/responses" : "https://api.openai.com/v1/responses";
+      return forwardPassthrough(reply, fetcher, endpoint, headers,
         new Uint8Array(body), upstreamErrorRedactor(entry.bearer, entry.presented), "openai");
     });
   });
