@@ -13,9 +13,10 @@ import type { TaskQueueStore } from "../../../store.ts";
 
 const MANIFEST = "/opt/ci-agent/codex-controlled-image-pins.json";
 const GUEST = "/usr/local/bin/ax-task-runner";
-// The pinned native Codex ELF can exceed 290 MB. The Guest deadline covers
-// the whole stream, including cold reads and transport through the router.
-const IMAGE_EXECUTABLE_READ_TIMEOUT_MS = 30_000;
+// The Guest deadline covers the whole stream, including router contention
+// from concurrent attestations. Even the small manifest and helpers can wait
+// behind a large native executable read.
+const IMAGE_ATTESTATION_READ_TIMEOUT_MS = 30_000;
 const ANCHOR = Object.freeze(["/usr/local/bin/node", "-e", "setInterval(()=>{},2147483647)"]);
 const HELPERS = { bridgeModuleHash: "codex-controlled-bridge.mjs", censusModuleHash: "codex-controlled-quiescence.mjs",
   environmentModuleHash: "codex-controlled-environment.mjs", executeModuleHash: "ax-execute.mjs" } as const;
@@ -269,7 +270,7 @@ async function readImage(input: Scope, ref: AxTaskRef): Promise<{ manifest: Imag
   try { manifest = JSON.parse(bytes.toString("utf8")); } catch { fail("invalid_image_manifest"); }
   validateManifest(manifest);
   for (const identity of Object.values(manifest.executables)) {
-    if (await readDigest(input, ref, identity.path, 512 * 1024 * 1024, IMAGE_EXECUTABLE_READ_TIMEOUT_MS) !== identity.sha256) fail("image_executable_hash_changed");
+    if (await readDigest(input, ref, identity.path, 512 * 1024 * 1024) !== identity.sha256) fail("image_executable_hash_changed");
   }
   for (const [key, filename] of Object.entries(HELPERS)) {
     if (await readDigest(input, ref, `/opt/ci-agent/${filename}`, 1024 * 1024) !== manifest.helpers[key as keyof typeof HELPERS]) fail("image_helper_hash_changed");
@@ -290,15 +291,15 @@ function readFailure(error: unknown, filename: string): never {
 }
 async function readBounded(input: Scope, ref: AxTaskRef, filename: string, limit: number): Promise<Buffer> {
   const chunks: Buffer[] = []; let bytes = 0;
-  try { for await (const chunk of input.guest.readFile(ref, filename, input.signal)) {
+  try { for await (const chunk of input.guest.readFile(ref, filename, input.signal, IMAGE_ATTESTATION_READ_TIMEOUT_MS)) {
     bytes += chunk.length; if (bytes > limit) fail("image_file_limit"); chunks.push(Buffer.from(chunk));
   } } catch (error) { readFailure(error, filename); }
   if (!bytes) fail("empty_image_file");
   return Buffer.concat(chunks);
 }
-async function readDigest(input: Scope, ref: AxTaskRef, filename: string, limit: number, timeoutMs?: number): Promise<string> {
+async function readDigest(input: Scope, ref: AxTaskRef, filename: string, limit: number): Promise<string> {
   const hash = createHash("sha256"); let bytes = 0;
-  try { for await (const chunk of input.guest.readFile(ref, filename, input.signal, timeoutMs)) {
+  try { for await (const chunk of input.guest.readFile(ref, filename, input.signal, IMAGE_ATTESTATION_READ_TIMEOUT_MS)) {
     bytes += chunk.length; if (bytes > limit) fail("image_file_limit"); hash.update(chunk);
   } } catch (error) { readFailure(error, filename); }
   if (!bytes) fail("empty_image_file");

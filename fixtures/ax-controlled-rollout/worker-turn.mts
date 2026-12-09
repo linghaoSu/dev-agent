@@ -323,9 +323,16 @@ try {
     };
   }
   async function observeCompletion(terminal: Task) {
-    const control = await backend!.worker.controlled!.store.get(task.id);
+    const control = await backend!.worker.controlled!.store.get(terminal.id);
+    const reason = (terminal.payload as { axRecoveryRetention?: { reason?: string } } | undefined)?.axRecoveryRetention?.reason ?? "";
+    const transportCode = /(?:^|: )(\d{1,2}) (CANCELLED|UNKNOWN|DEADLINE_EXCEEDED|NOT_FOUND|RESOURCE_EXHAUSTED|INTERNAL|UNAVAILABLE)(?=:|$)/.exec(reason);
+    const completionProblem = [/ended without an exit receipt/i, /start is unconfirmed/i, /workspace preparation/i]
+      .find(pattern => pattern.test(reason))?.source;
+    const reservationCount = await prisma.axCredentialReservation.count({ where: { taskId: terminal.id } });
+    const issuedGrants = await prisma.proxyTaskToken.count({ where: { taskId: terminal.id } });
     console.error("Worker fixture completion evidence", JSON.stringify({
-      status: terminal.status, executionPhase: terminal.runnerExecution?.phase,
+      iid: terminal.mergeRequest?.iid, status: terminal.status, executionPhase: terminal.runnerExecution?.phase,
+      transportCode: transportCode?.[1], completionProblem, reservationCount, issuedGrants,
       exitCode: terminal.runnerExecution?.exitCode, initial: control?.initial?.phase,
       turn: control?.activeTurn?.status, completion: Boolean(control?.completion),
       wire: await readWire(),
@@ -383,11 +390,16 @@ try {
         }
       }
       last = state;
-      if (!["PENDING", "RUNNING"].includes(current.status)) return current;
+      if (!["PENDING", "RUNNING"].includes(current.status)) {
+        if (id !== task.id && current.status !== "COMPLETED") {
+          await observeCompletion(current).catch(() => console.error("Worker completion evidence unavailable"));
+        }
+        return current;
+      }
       await sleep(1000);
     }
     if (latest && id === task.id) await failureSamples;
-    if (latest && id === task.id) await observeCompletion(latest).catch(() => console.error("Worker completion evidence unavailable"));
+    if (latest) await observeCompletion(latest).catch(() => console.error("Worker completion evidence unavailable"));
     throw new Error("Synthetic Worker task did not reach a terminal state");
   };
   stage = "listed task completion";
