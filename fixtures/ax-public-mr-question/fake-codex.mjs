@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 
 if (process.argv.includes("--version")) {
   console.log("codex-cli 0.174.0");
@@ -9,6 +9,10 @@ if (process.argv.includes("--version")) {
 assert(process.argv.includes("--ephemeral") && process.argv.includes("read-only"));
 assert.equal(process.env.GITLAB_TOKEN, undefined);
 assert.equal(process.env.GL_TOKEN, undefined);
+if (process.env.CODEX_API_KEY) {
+  assert(statSync(process.env.CODEX_HOME).isDirectory(), "Codex requires its configured home directory");
+  assert(!readdirSync(process.env.CODEX_HOME).includes("auth.json"), "Scoped OAuth must not write an upstream auth file");
+}
 assert.deepEqual(readdirSync(process.cwd()), []);
 let input = "";
 for await (const chunk of process.stdin) input += chunk;

@@ -121,7 +121,7 @@ export function prepareAxCodexEvidenceExecution(
   const cleanEnv = ['exec env -i PATH=/usr/local/bin:/usr/bin:/bin DISABLE_AUTOUPDATER=1', ...allowed.map(key => key + '="$' + key + '"'), '"$@"'].join(" ");
   return prepareAxExecution(guest, task, {
     executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, prompt: input.prompt,
-    command: ["/bin/sh", "-c", cleanEnv, "ax-codex-question",
+    command: ["/bin/sh", "-c", `umask 077; mkdir -p "$CODEX_HOME" && ${cleanEnv}`, "ax-codex-question",
       ...buildCodexEvidenceCommand({
         executable: input.executable, workspace: input.workspace, config: input.modelConfig,
         gatewayOverrides: input.gateway?.routingOverrides,
