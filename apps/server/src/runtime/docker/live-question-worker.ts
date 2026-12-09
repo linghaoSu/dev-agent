@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmod } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
@@ -17,6 +17,7 @@ import { matchesAxPublicMrQuestionCommand, readAxLiveQuestionRequest } from "../
 import type { SessionManager } from "../../session.ts";
 import type { TaskStore } from "../../store.ts";
 import { rootedDockerTurn } from "./live-question-note.ts";
+import { startCodexResponsesRelay } from "./codex-responses-relay.ts";
 import { checkpointDockerLiveQuestion, readDockerLiveQuestionExecution, readDockerLiveQuestionPin,
   type DockerLiveQuestionExecution, type DockerLiveQuestionPin } from "./live-question-task.ts";
 
@@ -28,7 +29,7 @@ export function buildDockerLiveQuestionPrompt(question: string, preview: CodexCo
 export function createDockerLiveQuestionWorker(input: {
   db: PrismaClient;
   store: TaskStore;
-  config: Pick<AppConfig, "gitlabUrl" | "workspaceRoot">;
+  config: Pick<AppConfig, "gitlabUrl" | "workspaceRoot" | "port">;
   sessions: Pick<SessionManager, "ownsDockerLiveQuestionOpening" | "readDockerLiveQuestionTurn">;
   userAuth: GitLabUserAuth;
   resolveCredentialAttribution: CredentialAttributionResolver;
@@ -109,7 +110,7 @@ export function createDockerLiveQuestionWorker(input: {
       const context = await sessions.readDockerLiveQuestionTurn(source, pin.approvalId, () => authorized(task, signal));
       if (context.state === "elsewhere") return "wait";
       if (context.state !== "ready" || !permitsDefaultLocalDockerEndpoint() ||
-          await localPrivateDockerEngineId() !== context.binding.engineId || !await context.borrowOAuth()) throw missing();
+          await localPrivateDockerEngineId() !== context.binding.engineId || (!context.gateway && !await context.borrowOAuth())) throw missing();
       const closed = new AbortController();
       const stopWatching = context.onExit(() => closed.abort());
       const active = AbortSignal.any([signal, closed.signal]);
@@ -117,15 +118,19 @@ export function createDockerLiveQuestionWorker(input: {
         if (active.aborted) return false;
         const latest = await store.getTask(task.id);
         return latest?.status === "RUNNING" && latest.runOwner === runOwner && Date.parse(latest.runClaimUntil ?? "") > Date.now() &&
-          Boolean(await context.borrowOAuth()) && !active.aborted;
+          await context.isCurrent() && (context.gateway !== undefined || Boolean(await context.borrowOAuth())) && !active.aborted;
       };
-      let relay: Awaited<ReturnType<typeof startDockerCodexOAuthEgress>> | undefined;
+      let relay: { close(): Promise<void> } | undefined;
       try {
         const prompt = buildDockerLiveQuestionPrompt(request.question, context.preview);
         const attemptId = createHash("sha256").update(JSON.stringify([task.id, runOwner, pin.approvalId])).digest("hex").slice(0, 32);
         const planned: DockerLiveQuestionExecution = { phase: "planned", attemptId, engineId: context.binding.engineId,
           imageId: context.binding.imageId, inputSha256: createHash("sha256").update(prompt).digest("hex") };
-        const ownedRelay = relay = await startDockerCodexOAuthEgress({ root: config.workspaceRoot, signal: active, stillCurrent,
+        const relayBearer = context.gateway ? `dq1.${randomBytes(32).toString("base64url")}` : undefined;
+        const ownedRelay = relay = context.gateway && relayBearer
+          ? await startCodexResponsesRelay({ root: config.workspaceRoot, port: config.port, signal: active, stillCurrent,
+            target: { kind: "api-key", credentialId: pin.credentialId }, token: relayBearer, upstreamToken: context.gateway.token })
+          : await startDockerCodexOAuthEgress({ root: config.workspaceRoot, signal: active, stillCurrent,
           async connect(origin, modelSignal) {
             if (origin !== "chatgpt.com") throw missing();
             if (input.connect) return input.connect(origin, modelSignal);
@@ -138,12 +143,22 @@ export function createDockerLiveQuestionWorker(input: {
         if (!await stillCurrent() || !await checkpointDockerLiveQuestion(db, { ...checkpoint, next: planned })) throw missing();
         let bound: DockerLiveQuestionExecution | undefined;
         try {
-          const result = await runDockerPrivateEvidence({ image: planned.imageId, dockerHost: "unix:///var/run/docker.sock",
-            nativeOAuth: { socketPath: ownedRelay.socketPath, async authorize(receipt, bounded) {
-              if (!bound || receipt.containerId !== bound.containerId || !await authorized(task, bounded) || !await stillCurrent()) return null;
+          const authorizesContainer = async (receipt: { containerId: string }, bounded: AbortSignal) =>
+            Boolean(bound && receipt.containerId === bound.containerId && await authorized(task, bounded) && await stillCurrent());
+          const transport = relayBearer ? {
+            stateless: { socketPath: ownedRelay.socketPath, model: context.gateway?.model ?? "gpt-6.2-sol", stream: true as const },
+            async authorizeResponses(receipt: { containerId: string }, bounded: AbortSignal) {
+              if (!await authorizesContainer(receipt, bounded)) return null;
+              return { bearer: relayBearer, revoke: ownedRelay.close };
+            },
+          } : {
+            nativeOAuth: { socketPath: ownedRelay.socketPath, async authorize(receipt: { containerId: string }, bounded: AbortSignal) {
+              if (!await authorizesContainer(receipt, bounded)) return null;
               const snapshot = await context.borrowOAuth();
               return snapshot ? { ...snapshot, revoke: ownedRelay.close } : null;
-            } } }, { taskId: task.id, attemptId, prompt, timeoutMs: 45_000, signal: active, async claimContainer(receipt) {
+            } },
+          };
+          const result = await runDockerPrivateEvidence({ image: planned.imageId, dockerHost: "unix:///var/run/docker.sock", ...transport }, { taskId: task.id, attemptId, prompt, timeoutMs: 45_000, signal: active, async claimContainer(receipt) {
               if (receipt.taskId !== task.id || receipt.attemptId !== attemptId || receipt.inputSha256 !== planned.inputSha256 ||
                   receipt.imageId !== planned.imageId || !await stillCurrent()) return false;
               const candidate = { ...planned, phase: "bound" as const, containerId: receipt.containerId };

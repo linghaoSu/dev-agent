@@ -39,7 +39,8 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskQueue } from "../apps/server/src/task-queue.ts";
 import { encrypt, parseEncryptionKey } from "../apps/server/src/token-cipher.ts";
 import { createWorkerForQueue } from "../apps/server/src/worker.ts";
-import type { DockerAgentRunner, ExecutePromptOptions } from "../packages/runner/src/index.ts";
+import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL,
+  type DockerAgentRunner, type ExecutePromptOptions } from "../packages/runner/src/index.ts";
 
 /**
  * #82 !121 评审 R2：enforce + copilot 凭证的交互会话必须用本次签发的任务级令牌
@@ -224,10 +225,11 @@ function sessionsFor(
 }
 
 describe("Codex OAuth WebTTY gateway", () => {
-  it.each(["docker", "ax"] as const)("binds ordinary %s OAuth WebTTY to the current Session", async backend => {
+  it.each([["docker", false], ["docker", true], ["ax", false]] as const)
+    ("binds ordinary %s OAuth WebTTY to the current Session (owns credential: %s)", async (backend, ownsCredential) => {
     const store = new InMemoryStore();
     const owner = oauthUser(7, "alice");
-    const credentialOwner = oauthUser(8, "bob");
+    const credentialOwner = ownsCredential ? owner : oauthUser(8, "bob");
     const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "Synthetic Codex credential",
       ownerGitlabUserId: credentialOwner.id, ownerUsername: credentialOwner.username });
     await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: String(PROJECT_ID), boundByUserId: owner.id });
@@ -240,6 +242,8 @@ describe("Codex OAuth WebTTY gateway", () => {
     const tokens = createProxyTaskTokenService(store);
     const custom = createCustomCredentialDelivery({ tokens, config });
     const runner = interactiveRunner();
+    vi.spyOn(runner, "imageLabels").mockResolvedValue({ [DOCKER_NATIVE_TERMINAL_IMAGE_LABEL]: "1",
+      [DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL]: "2", "io.dev-agent.codex-cli.version": "0.174.0" });
     let axLaunch: InteractiveSessionLaunch | undefined;
     const startAx = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
       axLaunch = await input.resolveLaunch();
@@ -276,7 +280,9 @@ describe("Codex OAuth WebTTY gateway", () => {
       } else {
         expect(interactiveCall(runner)?.volumeMounts).toEqual([]);
         expect(interactiveCall(runner)).toMatchObject({ fenceDockerWorkspace: true, reserveDisposableCredential: expect.any(Function) });
-        expect(interactiveCall(runner)).not.toHaveProperty("ownedNativeCodexPeer");
+        if (ownsCredential) expect(interactiveCall(runner)).toHaveProperty("ownedNativeCodexPeer", true);
+        else expect(interactiveCall(runner)).not.toHaveProperty("ownedNativeCodexPeer");
+        expect(interactiveCall(runner)).not.toHaveProperty("captureDockerCodexAccess");
       }
       const launch = backend === "ax" ? axLaunch?.command.commandConfig : interactiveCall(runner)?.command;
       expect(JSON.stringify(launch)).toContain("model_provider=ci_agent_chatgpt_oauth");

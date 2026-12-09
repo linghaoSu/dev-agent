@@ -208,6 +208,7 @@ class SessionProxyTokenIssueError extends SessionCredentialDeniedError {
 export class SessionManager {
   private catalogManager?: CopilotAuthManager;
   private readonly processes = new Map<string, InteractiveProcessHandle>();
+  private readonly dockerQuestionGateway = new WeakMap<InteractiveProcessHandle, { token: string; model?: string }>();
   /** A lost AX transport cannot reuse an input queue or an expired observer claim. */
   private readonly unconfirmedAxProcesses = new WeakSet<InteractiveProcessHandle>();
   private readonly localSessionOpenings = new Map<string, SessionOpening>();
@@ -313,7 +314,8 @@ export class SessionManager {
     };
     if (!process.readOwnedDockerCodexTurn || !await current() || !await authorized()) return { state: "invalid" } as const;
     const turn = await process.readOwnedDockerCodexTurn(approval.turnId);
-    if (!turn?.borrowOAuth || turn.binding.engineId !== approval.engineId || turn.binding.attemptId !== approval.attemptId ||
+    const gateway = this.dockerQuestionGateway.get(process);
+    if (!turn || (!turn.borrowOAuth && !gateway) || turn.binding.engineId !== approval.engineId || turn.binding.attemptId !== approval.attemptId ||
         turn.binding.imageId !== approval.imageId || turn.binding.containerId !== approval.containerId || !await current() || !turn.isCurrent()) {
       return { state: "invalid" } as const;
     }
@@ -321,7 +323,9 @@ export class SessionManager {
     const preview = { text: redactor?.redact(turn.preview.text) ?? turn.preview.text, answer: redactor?.redact(turn.preview.answer) ?? turn.preview.answer };
     if (dockerLiveTurnDigest(turn, preview) !== approval.digest) return { state: "invalid" } as const;
     return { state: "ready" as const, preview, binding: turn.binding,
-      async borrowOAuth() { return await current() ? turn.borrowOAuth!() : undefined; },
+      gateway,
+      async isCurrent() { return await current() && turn.isCurrent(); },
+      async borrowOAuth() { return await current() ? turn.borrowOAuth?.() : undefined; },
       onExit(stop: () => void) { process.once("close", stop); return () => process.off("close", stop); },
     };
   }
@@ -357,7 +361,7 @@ export class SessionManager {
      * going through `credentialDelivery` (every method shares its one token table).
      */
     private readonly credentialDeliveries?: CredentialDeliveryRegistry,
-    private readonly codexGatewayHistory?: Pick<CodexGatewayHistory, "prepare">,
+    private readonly codexGatewayHistory?: Pick<CodexGatewayHistory, "prepare"> & Partial<Pick<CodexGatewayHistory, "homeForTask">>,
     private readonly ownDockerSessionCredential?: ReturnType<typeof createDockerSessionCredentialOwner>,
   ) {}
 
@@ -2158,11 +2162,15 @@ export class SessionManager {
         ],
         dockerNetwork: this.config.runnerDockerNetwork,
       }, providerInjection, task.mergeRequest && task.agent === "codex" && this.ownDockerSessionCredential &&
-        credential.injection?.method === "oauth" && credential.injection.hostDir && providerLaunch.resolved.provider === "default" &&
+        credential.injection?.method === "oauth" &&
+        (fenceDockerWorkspace || (credential.injection.hostDir && providerLaunch.resolved.provider === "default")) &&
         !this.config.serverEgressProxy ? { credentialId: credential.injection.credentialId, gitlabUserId: user.id,
           serverDir: credential.injection.serverDir } : undefined,
       prepareOwnedWorkspace);
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
+      if (fenceDockerWorkspace && proxyToken.token) {
+        this.dockerQuestionGateway.set(process, { token: proxyToken.token, model: providerLaunch.model });
+      }
       this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
       await this.confirmDockerExecutable(task.id, session, process, signal);
       const details = this.attachDetails.get(task.id);
@@ -2551,7 +2559,7 @@ export class SessionManager {
         if (!credential || credential.disabledReason !== undefined || credential.agent !== "codex" || credential.method !== "oauth") return;
         sourceHome = credentialServerDir(this.config, credential.storageDir ?? credential.id);
       } else {
-        sourceHome = await this.codexGatewayHistory?.homeForTask(injection.credentialId, sourceTask.id);
+        sourceHome = await this.codexGatewayHistory?.homeForTask?.(injection.credentialId, sourceTask.id);
       }
       await this.promoteCodexSessionHistory(task, sourceHome, { sourceTask, credentialId: injection.credentialId }, history.home);
     };

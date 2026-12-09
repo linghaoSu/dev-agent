@@ -244,10 +244,14 @@ async function withLockedDockerCredential(db: PrismaClient, key: string, token: 
   }, { timeout: 60_000 });
 }
 
+export function dockerSessionWorkspaceKey(attemptId: string): string {
+  return `docker-mr-session:${attemptId}`;
+}
+
 function dockerWriterReservationKey(claim: DockerWriterClaim | DockerProbeClaim): string {
   // A gateway terminal never mounts the credential. Its checkout fence must not block broker refresh.
   return "workspaceOnly" in claim && claim.workspaceOnly
-    ? `docker-mr-session:${claim.attemptId}` : nativeCredentialKey("codex", claim.credentialId);
+    ? dockerSessionWorkspaceKey(claim.attemptId) : nativeCredentialKey("codex", claim.credentialId);
 }
 
 function reservationIdentity(claim: DockerCredentialReservation) {
