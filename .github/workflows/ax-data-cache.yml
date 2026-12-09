@@ -441,6 +441,16 @@ jobs:
         with:
           go-version-file: substrate/go.mod
           cache: false
+      - name: Isolate ko registry options per fetch
+        working-directory: substrate/hack/tools/ko
+        run: |
+          # The pinned ko shares a mutable option slice across concurrent image fetches.
+          ko_module=$(go mod download -json github.com/google/ko@v0.19.1 | jq -er .Dir)
+          ko_source=$(mktemp -d "$RUNNER_TEMP/ax-ci-ko.XXXXXX")
+          cp -R "$ko_module/." "$ko_source/"
+          chmod u+w "$ko_source/pkg/commands"
+          patch -d "$ko_source" -p1 < "$GITHUB_WORKSPACE/scripts/substrate-patches/ko-per-fetch-options.patch"
+          go mod edit -replace "github.com/google/ko@v0.19.1=$ko_source"
       - name: Prepare a disposable gVisor cluster
         id: cluster
         working-directory: substrate
