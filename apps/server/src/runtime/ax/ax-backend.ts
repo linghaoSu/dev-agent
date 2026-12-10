@@ -129,7 +129,9 @@ export async function createAxBackend(
           || actor.status.currentActorTemplateUid !== expected.actorTemplateUid || !assignment?.worker?.name || !assignment.workerPodUid) {
           throw new Error("AX backend stop identity is unconfirmed");
         }
-        const worker = await reader.getWorker(assignment.worker.name);
+        const worker = await reader.getWorkerForActor(assignment.worker.name, {
+          actor: ref, ...expected, workerPodUid: assignment.workerPodUid,
+        });
         if (!worker || worker.metadata.name !== assignment.worker.name || !worker.metadata.uid
           || worker.workerPodUid !== assignment.workerPodUid) throw new Error("AX backend stop identity is unconfirmed");
         return { ...expected, workerUid: worker.metadata.uid, workerPodUid: worker.workerPodUid };

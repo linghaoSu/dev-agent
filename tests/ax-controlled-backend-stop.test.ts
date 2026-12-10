@@ -4,18 +4,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertAxControlledBackendStop, stopAxCancelledPristineBootstrap, type AxBackendStopReceipt,
+import { assertAxControlledBackendStop, stopAxTerminalControlledBackend, type AxBackendStopReceipt,
   type AxControlledBackendStopAdapter } from "../apps/server/src/runtime/ax/task/ax-controlled-backend-stop.ts";
-import { nativeCredentialKey as axNativeCredentialKey } from "../apps/server/src/runtime/native-credential-key.ts";
+import { controlledAxExecutionKey, nativeCredentialKey as axNativeCredentialKey } from "../apps/server/src/runtime/native-credential-key.ts";
 import { axMergeRequestWriterKey } from "../apps/server/src/runtime/ax/workspace/writer-keys.ts";
-import { PrismaTaskControlStore, taskControlHash } from "../apps/server/src/task-control.ts";
-import { prepareControlledRuntime, CONTROLLED_BOOTSTRAP_FAILURE_PINS } from "../apps/server/src/task-control-runtime.ts";
+import { claimTaskControlInitialTurn, PrismaTaskControlStore, reduceTaskControl, registerTaskControlInitialTurn, taskControlHash } from "../apps/server/src/task-control.ts";
+import { prepareControlledRuntime, CONTROLLED_BOOTSTRAP_FAILURE_PINS, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { taskFromRow } from "../apps/server/src/prisma-store.ts";
 import { credentialFingerprintForFiles } from "../apps/server/src/credential-storage.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "../apps/server/src/credential-system-fallback.ts";
-import { syntheticIsolationPolicy } from "./helpers/controlled-runtime-fixture.ts";
+import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
 import { cleanupTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
+import { createTaskControlledRetirementAttestation } from "../apps/server/src/task-controlled-retention.ts";
 import { inertSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
 
 // Same values the AX task agent uses (ax-workspace.ts / ax-task-agent.ts).
@@ -28,7 +29,7 @@ afterEach(async () => { await Promise.all(directories.splice(0).map(dir => rm(di
 // The transaction model rolls back candidate writes on rejection. Most tests take
 // the `ax-cleanup-` lease on the row directly; the "terminal cleanup entry"
 // tests go through the real caller (cleanupTaskAxNativeAgent), which claims it.
-async function fixture() {
+async function fixture(failedReview = false) {
   const root = await mkdtemp(path.join(tmpdir(), "ax-backend-stop-")); directories.push(root);
   const taskId = randomUUID(), credentialId = "synthetic-selected", source = Buffer.from('{"synthetic":"unchanged"}\n');
   const sourceDir = path.join(root, credentialId); await mkdir(sourceDir); await writeFile(path.join(sourceDir, "auth.json"), source);
@@ -38,24 +39,27 @@ async function fixture() {
   const creationNonce = randomUUID(), anchorCommand = ["/opt/ci-agent/ax/anchor"], receiptBody = { creation: { actorUid: identity.actorUid,
     templateUid: identity.actorTemplateUid, currentTemplateUid: identity.actorTemplateUid }, manifest: {}, manifestHash: taskControlHash("synthetic-manifest") };
   const receiptHash = taskControlHash({ version: 1, taskId, ref, image, anchorCommand, creationNonce, ...receiptBody });
-  const prepared = prepareControlledRuntime({ backend: "ax", route: ref, binding: { taskId, userId: 7, credentialId, provider: "default",
-    model: "synthetic", modelProvider: "openai", cwd: `${WORKSPACE_ROOT}/repositories/bootstrap` }, executionRoot: WORKSPACE_ROOT,
+  const provider = failedReview ? "custom" : "default";
+  const prepared = prepareControlledRuntime({ backend: "ax", route: ref, binding: { taskId, userId: 7, credentialId, provider,
+    model: "synthetic", modelProvider: failedReview ? "ci_agent_chatgpt_oauth" : "openai", cwd: `${WORKSPACE_ROOT}/repositories/bootstrap` }, executionRoot: WORKSPACE_ROOT,
     executionId: agentExecutionId(taskId), executable: "/native/codex", executableHash: taskControlHash("synthetic-native"), sandbox: "read-only",
     pins: { ...CONTROLLED_BOOTSTRAP_FAILURE_PINS, censusModuleHash: taskControlHash("synthetic-census") }, isolationPolicy: syntheticIsolationPolicy("ax", receiptHash) });
-  const record = { version: 1, plan: prepared.plan, phase: "running", initialize: { state: "PLANNED" }, threadStart: { state: "PLANNED" },
-    processId: "synthetic-original-owner", ownerPid: 2 };
+  const processId = "synthetic-original-owner";
+  const record: ControlledRuntimeRecord = { version: 1, plan: prepared.plan, phase: "running", initialize: { state: "PLANNED" }, threadStart: { state: "PLANNED" },
+    processId, ownerPid: 2 };
   const row: any = { id: taskId, status: "RUNNING", agent: "codex", trigger: "SLASH_REVIEW", dedupeKey: taskId,
     projectId: 1, projectPath: "synthetic/project", mergeRequestIid: 57, issueIid: null, sourceBranch: "feature", targetBranch: "main", sourceProjectId: null,
     generation: 1, headSha: "a".repeat(40), workspacePath: prepared.plan.launch.cwd, triggerActorJson: { gitlabUserId: 7, username: "alice" }, approvalActorJson: null,
     createdAt: new Date(), completedAt: null, runOwner: "synthetic-original-claim", runClaimUntil: new Date(Date.now() + 60_000),
-    runnerExecutionJson: { backend: "ax", revision: 2, phase: "running", execution: prepared.plan.execution, processId: record.processId,
-      offsets: { stdout: 0, stderr: 0 }, controlledRuntime: record }, payloadJson: { providerResolved: { actual: "default", nativeMethod: "oauth", credentialId, model: "synthetic" },
+    runnerExecutionJson: { backend: "ax", revision: 2, phase: "running", execution: prepared.plan.execution, processId,
+      offsets: { stdout: 0, stderr: 0 }, controlledRuntime: record }, payloadJson: { providerResolved: { actual: provider, ...(failedReview ? { gateway: "codex-native-oauth" } : { nativeMethod: "oauth" }), credentialId, model: "synthetic" },
       runnerSandbox: { version: 1, backend: "ax", ...ref, image }, runnerControlledBackend: { version: 1, taskId, backend: "ax", kind: "dedicated-task-guest",
         state: "ready", ref, image, creationNonce, anchorCommand, receipt: { ...receiptBody, hash: receiptHash } } } };
   const bag = { row, control: undefined as any, sessions: 0, runtimes: 0, usage: 0, databaseSkewMs: 0,
     credential: { id: credentialId, ownerGitlabUserId: 7, agent: "codex", method: "oauth", storageDir: credentialId, fingerprint: credentialFingerprintForFiles("codex", new Map([["auth.json", source]])),
       disabledReason: null as string | null, verifiedOk: true, verifiedAt: new Date(), verificationCode: "ok" },
-    rows: [axMergeRequestWriterKey(1, 57), axNativeCredentialKey("codex", credentialId)].sort().map(key => ({ backend: "ax", key, token: randomUUID(), taskId,
+    rows: [axMergeRequestWriterKey(1, 57),
+      failedReview ? controlledAxExecutionKey(taskId, credentialId, "codex-native-oauth") : axNativeCredentialKey("codex", credentialId)].sort().map(key => ({ backend: "ax", key, token: randomUUID(), taskId,
       attemptId: prepared.plan.execution.executionId, executionJson: structuredClone(prepared.plan.execution), syncComplete: false, syncOperationToken: null as string | null })) };
   const matches = (value: any, where: any): boolean => Object.entries(where).every(([key, expected]) => {
     if (key === "OR") return (expected as any[]).some(test => matches(value, test));
@@ -88,9 +92,26 @@ async function fixture() {
       updateMany: async ({ where, data }: any) => { if (!matches(bag.credential, where)) return { count: 0 }; Object.assign(bag.credential, structuredClone(data)); return { count: 1 }; } },
     agentSession: { count: async () => bag.sessions }, axSessionRuntime: { count: async () => bag.runtimes }, tokenUsageEvent: { count: async () => bag.usage } };
   db.$transaction = async (fn: any) => { const snapshot = structuredClone(bag); try { return await fn(db); } catch (e) { Object.assign(bag, snapshot); throw e; } };
-  const controlStore = new PrismaTaskControlStore(db, Buffer.alloc(32, 1));
-  await controlStore.registerLaunch({ taskId, runOwner: bag.row.runOwner, launch: prepared.plan.launch });
-  bag.row.status = "CANCELLED"; bag.row.completedAt = new Date(); bag.row.runOwner = null; bag.row.runClaimUntil = null;
+  const key = Buffer.alloc(32, 1), controlStore = new PrismaTaskControlStore(db, key);
+  const launch = prepared.plan.launch;
+  const state = await controlStore.registerLaunch({ taskId, runOwner: bag.row.runOwner, launch });
+  if (failedReview) {
+    const nativeBirth = syntheticBirth(3), freshThreadReceiptHash = taskControlHash("synthetic fresh thread");
+    const native = { processId, pid: nativeBirth.pid, birthTime: taskControlHash(nativeBirth), threadId: "initial-thread",
+      model: launch.model, modelProvider: launch.modelProvider, cwd: launch.cwd, executableHash: launch.executableHash };
+    bag.row.runnerExecutionJson.controlledRuntime = syntheticIsolationRecord({ ...record, phase: "running",
+      initialize: { state: "ACKNOWLEDGED", receipt: { ...prepared.plan.bootstrap.initialize, kind: "initialize", state: "ACKNOWLEDGED" } },
+      threadStart: { state: "ACKNOWLEDGED", receipt: { ...prepared.plan.bootstrap.threadStart, kind: "thread-start", state: "ACKNOWLEDGED" } },
+      frozen: { daemonBirth: syntheticBirth(4), nativeBirth, native, freshThread: true, threadStartReceiptHash: freshThreadReceiptHash } });
+    const planned = registerTaskControlInitialTurn(state, { native, freshThreadReceiptHash, prompt: "synthetic review" }, key);
+    const { state: dispatching, command } = claimTaskControlInitialTurn(planned, key);
+    const acknowledged = reduceTaskControl(dispatching, { kind: "initial_turn_ack", native, bridgeOpId: command.bridgeOpId,
+      bridgeBodyHash: command.bridgeBodyHash, turnId: "initial-turn", receiptHash: taskControlHash("synthetic accepted turn") });
+    bag.control = { ...bag.control, revision: acknowledged.revision, stateJson: acknowledged };
+    bag.usage = 2;
+  }
+  bag.row.status = failedReview ? "FAILED" : "CANCELLED";
+  bag.row.completedAt = new Date(); bag.row.runOwner = null; bag.row.runClaimUntil = null;
   let remoteReceipt: AxBackendStopReceipt | undefined;
   const adapter: AxControlledBackendStopAdapter = { inspect: vi.fn(async () => identity),
     terminate: vi.fn(async (_ref, actual) => remoteReceipt = { identity: structuredClone(actual), completed: true }), readReceipt: vi.fn(async () => remoteReceipt) };
@@ -98,10 +119,10 @@ async function fixture() {
   /** Takes the exact terminal cleanup lease, as the cleanup caller would. */
   const stop = (runOwner = `ax-cleanup-${randomUUID()}`, claimUntil = new Date(Date.now() + 60_000)) => {
     bag.row.runOwner = runOwner; bag.row.runClaimUntil = claimUntil;
-    return stopAxCancelledPristineBootstrap({ db, config, taskId, runOwner, adapter });
+    return stopAxTerminalControlledBackend({ db, config, taskId, runOwner, adapter });
   };
   const guest = { startProcess: vi.fn(), stopProcess: vi.fn(), readFile: vi.fn(), getProcess: vi.fn() };
-  const store: any = { getTask: async () => taskFromRow(bag.row) };
+  const store: any = { getTask: async () => taskFromRow(bag.row), revokeProxyTaskTokens: vi.fn(async () => 1) };
   const input: any = { store, db, config, guest, taskId, timeoutMs: 1000, redactor: inertSecretRedactor, backendStop: adapter };
   return { bag, db, adapter, guest, input, taskId, source, sourceDir, stop, controlRow: () => bag.control };
 }
@@ -291,4 +312,56 @@ describe("cancelled pristine AX backend stop through the terminal cleanup entry"
     expect(f.adapter.terminate).not.toHaveBeenCalled(); expect(f.bag.rows).toHaveLength(2); expect(f.bag.credential.disabledReason).toBeNull();
     expect(Object.values(f.guest).every(fn => fn.mock.calls.length === 0)).toBe(true);
   });
+});
+
+
+describe("failed AX automatic review backend stop", () => {
+  it("releases both owned rows only after an exact physical stop and preserves task failure, usage and credentials", async () => {
+    const f = await fixture(true), before = structuredClone(f.bag);
+    expect(await cleanupTaskAxNativeAgent(f.input)).toBe("released");
+    const stopped = assertAxControlledBackendStop(taskFromRow(f.bag.row), f.bag.control);
+    expect(stopped).toMatchObject({ reason: "backend_stopped_after_failed_auto_review", state: "ACKNOWLEDGED", authRefresh: "server_owned" });
+    expect(f.input.store.revokeProxyTaskTokens).toHaveBeenCalledWith({ taskId: f.taskId });
+    expect(f.adapter.terminate).toHaveBeenCalledWith(stopped.ref, stopped.identity);
+    expect(f.bag.rows).toEqual([]);
+    expect(f.bag.credential).toEqual(before.credential);
+    expect(f.bag.usage).toBe(2);
+    expect(f.bag.row.status).toBe("FAILED");
+    expect(f.bag.row.payloadJson.axNativeResult).toBeUndefined();
+    expect(f.bag.row.runnerExecutionJson).toEqual(before.row.runnerExecutionJson);
+    expect(f.bag.control).toEqual(before.control);
+    expect(Object.values(f.guest).every(fn => fn.mock.calls.length === 0)).toBe(true);
+    const task = taskFromRow({ ...f.bag.row, runOwner: "ax-retirement-synthetic" });
+    expect(createTaskControlledRetirementAttestation(task, f.bag.control)).toMatchObject({ stopHash: stopped.hash });
+  });
+
+  it("settles a lost reply through the same operation receipt without replaying stop", async () => {
+    const f = await fixture(true), terminate = f.adapter.terminate;
+    f.adapter.terminate = vi.fn(async (ref, identity) => { await terminate(ref, identity); throw Error("synthetic lost ACK"); });
+    await expect(cleanupTaskAxNativeAgent(f.input)).rejects.toThrow("synthetic lost ACK");
+    const marker = f.bag.row.payloadJson.runnerControlledBackendStop;
+    expect(marker.state).toBe("UNKNOWN");
+    expect(f.bag.rows).toHaveLength(2);
+    expect(await cleanupTaskAxNativeAgent(f.input)).toBe("released");
+    expect(f.adapter.inspect).toHaveBeenCalledOnce();
+    expect(f.adapter.terminate).toHaveBeenCalledOnce();
+    expect(f.adapter.readReceipt).toHaveBeenCalledWith(marker.ref, marker.identity);
+    expect(f.bag.rows).toEqual([]);
+  });
+
+  it.each(["worker lookup unavailable", "different turn", "native credential", "writer task", "live session", "sync concurrent"])(
+    "retains both rows and sends no physical stop for %s", async fault => {
+      const f = await fixture(true);
+      if (fault === "worker lookup unavailable") f.adapter.inspect = vi.fn(async () => { throw Error("synthetic GetWorker unavailable"); });
+      if (fault === "different turn") f.bag.control.stateJson.activeTurn.id = "foreign-turn";
+      if (fault === "native credential") delete f.bag.row.payloadJson.providerResolved.gateway;
+      if (fault === "writer task") f.bag.row.trigger = "SLASH_FIX";
+      if (fault === "live session") f.bag.sessions = 1;
+      if (fault === "sync concurrent") f.bag.rows[0]!.syncOperationToken = randomUUID();
+      await expect(cleanupTaskAxNativeAgent(f.input)).rejects.toThrow();
+      expect(f.adapter.terminate).not.toHaveBeenCalled();
+      expect(f.bag.row.payloadJson).not.toHaveProperty("runnerControlledBackendStop");
+      expect(f.bag.rows).toHaveLength(2);
+    },
+  );
 });
