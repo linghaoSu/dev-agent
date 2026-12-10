@@ -34,6 +34,7 @@ import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId, enforceSessionGate } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceSessionManager } from "../../tests/helpers/enforce-session.ts";
+import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 import { startFixtureCodexOAuthWire } from "../docker-issue-plan/codex-oauth-wire.mts";
 import { verifyBorrowedStockReply } from "./borrowed-codex-reply.mts";
 import { openSelectedCodexItems } from "./selected-codex-items.mts";
@@ -544,6 +545,7 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
     const reporter = new GitLabReporter(bot, activeConfig.publicBaseUrl);
     const workerDependencies = { store: durableStore, config: activeConfig, runner: durableRunner, reporter,
       queue: activeQueue, ownDockerMrWorkspace: createDockerMrWorkspaceFence(db),
+      taskHandlers: defaultTaskHandlers(durableStore, activeConfig, { gitlabClient: bot }),
       credentialScopeGate: gate.credentialScopeGate, resolveCredentialAttribution: gate.resolveCredentialAttribution };
     const readDependencies = { db, store: durableStore, config: activeConfig, userAuth: activeUserAuth,
       resolveCredentialAttribution: gate.resolveCredentialAttribution, connect: wire.connect };
