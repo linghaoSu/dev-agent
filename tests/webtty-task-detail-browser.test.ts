@@ -260,7 +260,7 @@ const checkLayout = String.raw`
     await paint();
     await capture("narrow-existing-terminal");
     fixture.querySelector(".detail-panel").style.removeProperty("width");
-    await paint();
+    await waitFor(() => measure().promptReachable, "keep the live prompt visible across pane widths");
     const fixedOnOpen = mount().querySelector('[role="status"]').textContent.includes("固定尺寸终端已连接");
     const observed = [measure()];
     fixture.style.height = "600px";
