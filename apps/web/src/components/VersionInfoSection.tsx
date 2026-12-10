@@ -102,7 +102,7 @@ export function VersionInfoSection({ canManage }: { canManage: boolean }) {
     return () => { cancelled = true; };
   }, [canManage]);
 
-  // Same gate as 部署变量: the whole block goes, heading included.
+  // Detailed deployment versions are visible to system managers only.
   if (!canManage) return null;
   const rows = info ? versionInfoRows(info, webBuildCommit()) : [];
 

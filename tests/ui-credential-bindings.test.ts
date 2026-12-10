@@ -51,7 +51,7 @@ const { MemoryRouter, Outlet, Route, Routes } = require("../apps/web/node_module
 };
 
 /** The real page through the real outlet context, so the gate is exercised. */
-function renderSystemPage(context: Record<string, unknown>): string {
+function renderSystemPage(context: Record<string, unknown>, section = "deployment"): string {
   const value = {
     approvalNotificationsEnabled: false,
     canManageAgentAuth: false,
@@ -70,7 +70,7 @@ function renderSystemPage(context: Record<string, unknown>): string {
   };
   return renderToStaticMarkup(createElement(
     MemoryRouter,
-    { initialEntries: ["/settings/system"] },
+    { initialEntries: [`/settings/system?section=${section}`] },
     createElement(
       Routes,
       null,
@@ -654,7 +654,11 @@ describe("system settings page gating", () => {
 
   it("renders runner status but not the manager-only routing panel for a non-manager", () => {
     const html = renderSystemPage({ canManageAgentAuth: false });
-    expect(html).toContain("Runner 状态");
-    expect(html).not.toContain("<h3>Runner 凭证路由</h3>");
+    expect(html).toContain("Agent 运行环境");
+    const outsider = renderSystemPage({ canManageAgentAuth: false }, "credentials");
+    expect(outsider).toContain("凭证治理仅向系统管理员开放");
+    expect(outsider).not.toContain("<h3>Runner 凭证路由</h3>");
+    const manager = renderSystemPage({ canManageAgentAuth: true }, "credentials");
+    expect(manager).toContain("<h3>Runner 凭证路由</h3>");
   });
 });

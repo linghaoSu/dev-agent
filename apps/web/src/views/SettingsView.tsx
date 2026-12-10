@@ -18,20 +18,6 @@ const RUNNER_BLURBS: Record<string, string> = {
 };
 
 /**
- * Deployment variables are injected by the environment and never returned by
- * the API, so only their NAMES are known to the browser. The design renders a
- * name → value list; without a config endpoint the value column stays "由部署
- * 环境注入", which is honest about the gap instead of fabricating a value.
- */
-export const deploymentVariables = [
-  { name: "GITLAB_FE_PR_TOKEN", note: "GitLab 机器人令牌" },
-  { name: "GITLAB_FE_PR_TOKEN_NAME", note: "GitLab 机器人名称" },
-  { name: "DEV_REGISTRY_SERVER_ADDRESS", note: "镜像仓库地址" },
-  { name: "REGISTRY_USER_NAME", note: "镜像仓库用户" },
-  { name: "REGISTRY_PASSWORD", note: "镜像仓库密码" },
-];
-
-/**
  * Runner cards backed by `GET /api/runners`, read once by `SettingsLayout`.
  *
  * The read lives there rather than here because the 运行偏好 block needs the

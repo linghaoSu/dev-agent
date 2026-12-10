@@ -186,7 +186,12 @@ First choose a project or group under "Scope".
 
 ### System
 
-Deployment-level information visible only to administrators: runner status (image, tool versions, default agent), auth sources, deployment default credentials and system-layer bindings, deployment variables, and the system-layer slot skills (editable by skill admins only). This content belongs to the [operations handbook](../operations/deploy.md).
+System has four sections, each with a direct link.
+
+- **Deployment overview** shows the runner state, images and versions supplied by the deployment. Detailed version information is available to system administrators.
+- **Default behavior** holds the default agent, models, review view and its generation timing, automatic resolution, and ignore rules. The permissions shown with each setting determine who can edit.
+- **Credential governance** lets system administrators manage the system runner bindings and view credential metadata.
+- **Review methods** holds system-level slots and on-demand skills. Configuring them requires the skill package registry and its existing permissions.
 
 The 版本信息 (version information) card, also administrators only, lists what the deployment is actually running, for troubleshooting:
 - the console server's and the web front end's commits (flagged when they differ, meaning a deploy only half rolled out), the server build time, the Node version and the server start time;
