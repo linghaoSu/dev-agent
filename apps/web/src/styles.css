@@ -1596,7 +1596,12 @@ a:focus-visible {
   color: var(--accent-strong);
 }
 
-.token-project-usage-link:hover { text-decoration: underline; }
+.token-project-usage-link .token-row-label-leaf {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.token-project-usage-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .token-row-label {
   display: flex;
