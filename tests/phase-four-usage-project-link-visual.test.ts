@@ -1,0 +1,203 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+import { expect, it } from "vitest";
+
+import { DEFAULT_PROFILE_SETTINGS } from "../packages/shared/src/index.ts";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
+
+const chrome = process.env.WEBTTY_TEST_CHROMIUM;
+const visual = process.env.CONSOLE_VISUAL_ARTIFACTS;
+const webRoot = path.resolve("apps/web");
+const scenarios = [
+  { name: "global-project-link-desktop", route: "/dashboard", width: 1440, height: 900 },
+  { name: "linked-project-range-desktop", route: "/dashboard", width: 1440, height: 900 },
+] as const;
+
+const actor = {
+  user: { id: 2, username: "alice", name: "Alice", scopes: ["api"], accessTokenExpiresAt: "2027-01-01T00:00:00Z" },
+  docsUrl: "", canWrite: true, canManageArtifacts: false, canManageAgentAuth: false, skillRegistryEnabled: true,
+};
+const total = (tokens: number) => ({
+  totalTokens: tokens, inputTokens: Math.round(tokens * 0.7), outputTokens: Math.round(tokens * 0.3), cachedInputTokens: 0,
+});
+const counts = {
+  taskCount: 23, completed: 16, failed: 3, cancelled: 0, superseded: 0, active: 4,
+  successRate: 16 / 19, avgDurationMs: 172000, durationSamples: 19,
+};
+const trend = Array.from({ length: 7 }, (_, index) => ({
+  date: `2026-12-0${index + 1}`, total: total([423250, 623800, 0, 850300, 456820, 762980, 140680][index]!),
+  estimatedCostUsd: [1.02, 1.64, 0, 2.31, 0.9, 2.38, 0.3][index], unpricedTokens: 0, taskCount: 3,
+})).filter((point) => point.total.totalTokens > 0);
+const projectPath = "sample/frontend/fe-agent";
+const topTasks = [
+  { taskId: "fixture-task-205", projectPath, projectId: 42, reference: "!205", title: "修复空数据时的列宽抖动",
+    agent: "codex", model: "gpt-5.3-codex", status: "COMPLETED", ...total(850300), estimatedCostUsd: 2.31, unpricedTokens: 0 },
+  { taskId: "fixture-task-042", projectPath, projectId: 42, reference: "#42", title: "记录评审回写失败时的操作指引",
+    agent: "codex", model: "gpt-5.3-codex", status: "COMPLETED", ...total(762980), estimatedCostUsd: 2.38, unpricedTokens: 0 },
+];
+const breakdown = {
+  model: [{ key: "gpt-5.3-codex", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }],
+  agent: [{ key: "codex", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }],
+  actor: [{ key: "alice", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }],
+  project: [{ key: projectPath, projectId: 42, ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }],
+};
+const period = {
+  startAt: "2026-12-01T00:00:00+08:00", total: total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0,
+  projects: [{ projectPath, ...total(3458830) }], breakdowns: breakdown,
+};
+
+function fixtureApi(url: URL): unknown {
+  switch (url.pathname) {
+    case "/api/auth/gitlab/me": return actor;
+    case "/api/task-groups": return { groups: [], total: 0, limit: 25, offset: 0 };
+    case "/api/approvals": return { plans: [], approvals: [] };
+    case "/api/project-stars": return { projectIds: [42] };
+    case "/api/projects/42/profile": return {
+      projectId: 42, projectPath, settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "maintainer",
+    };
+    case "/api/preferences/effective": return {
+      defaultAgent: { value: "codex", source: { scopeKind: "system" } },
+      perAgent: { codex: { model: { value: "gpt-5.3-codex", source: { scopeKind: "system" } } } },
+      chain: [], layeredPreferenceEffective: true,
+    };
+    case "/api/token-usage":
+      if (url.searchParams.has("from")) {
+        const empty = url.searchParams.get("from")?.startsWith("2026-10");
+        return empty ? {
+          timeZone: "Asia/Shanghai",
+          period: { ...period, total: total(0), estimatedCostUsd: undefined, projects: [], breakdowns: { model: [], agent: [], actor: [], project: [] } },
+          operations: { range: { ...counts, taskCount: 0, completed: 0, failed: 0, active: 0, durationSamples: 0, successRate: undefined } },
+          daily: [], byTrigger: [], topTasks: [],
+        } : {
+          timeZone: "Asia/Shanghai", period, operations: { range: counts }, daily: trend,
+          byTrigger: [{ key: "ISSUE_PLAN", ...period.total, estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }], topTasks,
+        };
+      }
+      return {
+        generatedAt: "2026-12-10T06:00:00Z", timeZone: "Asia/Shanghai",
+        periods: { day: period, week: period, month: period }, daily: trend,
+        operations: { snapshot: { pending: 1, running: 2 }, periods: { day: counts, week: counts, month: counts },
+          triggers: [], agents: [], statuses: [], daily: [] },
+      };
+    default: return undefined;
+  }
+}
+
+const browserScript = String.raw`
+const scenario = new URLSearchParams(location.search).get("visual");
+const find = (selector) => document.querySelector(selector);
+async function waitFor(check, description) {
+  const deadline = performance.now() + 12000;
+  while (!check()) {
+    if (performance.now() >= deadline) throw new Error(description);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+}
+async function selectDates(from, to) {
+  const date = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  for (const [field, value] of [["from", from], ["to", to]]) {
+    const input = find('.token-custom-range input[name="' + field + '"]');
+    date.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  find(".token-custom-range button[type=submit]").click();
+}
+(async () => {
+  try {
+    await waitFor(() => find(".token-custom-range"), "Usage filter did not render");
+    await waitFor(() => find('.token-custom-presets [aria-pressed="true"]')?.textContent.includes("30"), "Default 30-day report did not render");
+    await selectDates("2026-12-01", "2026-12-07");
+    const link = () => find('.token-project-usage-link[href="/profile/42/usage?from=2026-12-01&to=2026-12-07"]');
+    await waitFor(() => link()?.textContent.includes("fe-agent"), "Global project link did not preserve its ID and dates");
+    link().focus();
+    if (document.activeElement !== link() || link().tabIndex !== 0) throw new Error("Global project link cannot be focused");
+    if (scenario.startsWith("linked-project")) {
+      link().click();
+      await waitFor(() => location.pathname === "/profile/42/usage"
+        && find(".project-summary")?.textContent.includes("fe-agent")
+        && find(".token-range-filter [role=status]")?.textContent.includes("2026-12-01 至 2026-12-07"),
+        "Linked project did not show its title and selected dates");
+    } else {
+      link().scrollIntoView({ block: "center" });
+    }
+    await waitFor(() => find(".token-trend-panel canvas"), "Usage chart did not render");
+    await document.fonts.ready;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
+  } catch (error) {
+    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario, error: String(error) }) });
+  }
+})();
+`;
+
+it.skipIf(!chrome || !visual)("captures a focused project usage link and the resulting dated project view", async () => {
+  // Use the app's actual Vite entry, router, components and processed CSS.
+  const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
+  const vite = await createViteServer({
+    root: webRoot,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    appType: "custom",
+  });
+  const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
+    .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
+  let receive: ((value: unknown) => void) | undefined;
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (url.pathname.startsWith("/api/")) {
+      const fixture = fixtureApi(url);
+      response.writeHead(fixture === undefined ? 404 : 200, { "content-type": "application/json" })
+        .end(JSON.stringify(fixture ?? { message: "Endpoint not used by usage fixture" }));
+    } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      receive?.(JSON.parse(body));
+      response.writeHead(204).end();
+    } else if (url.pathname === "/visual-fixture.js") {
+      response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
+    } else if (url.pathname === "/dashboard" || url.pathname === "/profile/42/usage") {
+      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, html));
+    } else {
+      vite.middlewares(request, response);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No browser fixture socket");
+  const origin = `http://127.0.0.1:${address.port}`;
+  try {
+    for (const { name, route, width, height } of scenarios) {
+      const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-usage-link-"));
+      const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
+      const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+        ...consoleVisualChromeArgs, `--window-size=${width},${height}`, `--user-data-dir=${profile}`,
+        `${origin}${route}?visual=${name}`], { stdio: "ignore" });
+      const closed = once(child, "close");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        expect(await Promise.race([
+          receipt,
+          closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
+        ])).toEqual({ scenario: name });
+        await captureConsoleVisual(profile, origin, "usage-project-link", `${name}.png`, undefined, { width, height, scrollTo: name.startsWith("global") ? ".token-breakdown-card" : undefined });
+      } finally {
+        clearTimeout(timer);
+        child.kill();
+        await closed.catch(() => undefined);
+        await rm(profile, { force: true, recursive: true, maxRetries: 5 });
+      }
+    }
+  } finally {
+    await vite.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 150_000);
