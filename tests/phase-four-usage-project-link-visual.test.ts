@@ -16,6 +16,8 @@ const webRoot = path.resolve("apps/web");
 const scenarios = [
   { name: "global-project-link-desktop", route: "/dashboard", width: 1440, height: 900 },
   { name: "linked-project-range-desktop", route: "/dashboard", width: 1440, height: 900 },
+  { name: "global-project-link-narrow", route: "/dashboard", width: 390, height: 844 },
+  { name: "linked-project-range-narrow", route: "/dashboard", width: 390, height: 844 },
 ] as const;
 
 const actor = {
@@ -193,7 +195,8 @@ it.skipIf(!chrome || !visual)("captures a focused project usage link and the res
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
-        await captureConsoleVisual(profile, origin, "usage-project-link", `${name}.png`, undefined, { width, height, scrollTo: name.startsWith("global") ? ".token-range-result .token-breakdown-card" : ".project-summary" });
+        await captureConsoleVisual(profile, origin, "usage-project-link", `${name}.png`, undefined, { width, height, scrollTo: name.startsWith("global") ? ".token-range-result .token-breakdown-card"
+            : width === 390 ? ".token-range-kpis" : ".project-summary" });
       } finally {
         clearTimeout(timer);
         child.kill();
