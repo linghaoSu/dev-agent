@@ -12337,6 +12337,59 @@ a.actor-badge:hover .actor-name {
 .pp-tab.active { color: var(--text); border-bottom-color: var(--accent); }
 .pp-count { font: 11px var(--mono); padding: 0 6px; border-radius: 9px; background: var(--surface-3); color: var(--text-muted); line-height: 18px; }
 .pp-count.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.pp-conventions-layout {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.pp-conventions-nav {
+  position: sticky;
+  top: 14px;
+  display: grid;
+  gap: 2px;
+}
+.pp-conventions-nav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.pp-conventions-nav a:hover { background: var(--surface-muted); color: var(--text); }
+.pp-conventions-nav a[aria-current="page"] {
+  background: var(--seg-active);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.pp-conventions-body { display: grid; gap: 14px; min-width: 0; }
+.pp-conventions-select { display: none; }
+.pp-conventions-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.pp-conventions-metrics > div {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.pp-conventions-metrics dt { color: var(--text-muted); font-size: 12px; }
+.pp-conventions-metrics dd { margin: 4px 0 0; font-size: 20px; font-weight: 600; }
+@media (max-width: 1279px) {
+  .pp-conventions-layout { grid-template-columns: minmax(0, 1fr); }
+  .pp-conventions-nav { display: none; }
+  .pp-conventions-select { display: block; justify-self: start; max-width: 100%; }
+}
+@media (max-width: 600px) {
+  .pp-conventions-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .pp-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .pp-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 18px 20px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-grad); box-shadow: var(--shadow-sm); }
 .pp-card.planned { background: var(--surface-2); border-style: dashed; }
