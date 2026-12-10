@@ -4722,6 +4722,81 @@ a.actor-badge:hover .actor-name {
   width: 100%;
 }
 
+.settings-view:has(.system-settings) {
+  max-width: none;
+}
+
+.system-settings-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--border);
+}
+
+.system-settings-nav a {
+  padding: 10px 8px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.system-settings-nav a:hover,
+.system-settings-nav a[aria-current="page"] {
+  color: var(--text);
+}
+
+.system-settings-nav a[aria-current="page"] {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.system-settings-section {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.system-settings-section > header h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.system-settings-section > header p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.system-settings-section > .inline-notice {
+  margin: 0;
+}
+
+.system-deployment {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.system-deployment > .settings-section {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.system-deployment .runner-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.system-deployment .runner-card {
+  box-shadow: none;
+}
+
 .settings-section {
   padding: 10px 0;
   border-bottom: 1px solid var(--border);

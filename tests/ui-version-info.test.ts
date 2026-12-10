@@ -115,10 +115,11 @@ describe("VersionInfoSection", () => {
     expect(html).not.toContain("复制全部");
   });
 
-  it("sits after 部署变量 on the system page, behind the same manager gate", () => {
+  it("sits in deployment overview behind the manager gate", () => {
     const page = readFileSync(new URL("../apps/web/src/views/settings/SystemSettingsPage.tsx", import.meta.url), "utf8");
     expect(page).toContain("<VersionInfoSection canManage={canManageAgentAuth} />");
-    expect(page.indexOf("<VersionInfoSection")).toBeGreaterThan(page.indexOf("<DeploymentVariablesSection"));
+    expect(page).toContain('section.id === "deployment"');
+    expect(page).not.toContain("DeploymentVariablesSection");
     expect(page.indexOf("<VersionInfoSection")).toBeLessThan(page.indexOf("<AdminCredentialsSection"));
   });
 });

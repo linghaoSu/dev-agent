@@ -281,17 +281,14 @@ describe("settings view source contract", () => {
     expect(settingsShellSource).not.toContain("updateProviderSelection");
   });
 
-  it("renders both settings groups with the agreed headings", () => {
+  it("shares the factual runner payload with the four system settings sections", () => {
     expect(personalPageSource).toContain("个人设置");
     expect(personalPageSource).toContain("本地偏好保存在当前浏览器，凭证安全存储于服务端。");
-    expect(systemPageSource).toContain("部署级操作");
-    expect(systemPageSource).toContain("AGENT_AUTH_MANAGER_USERS");
+    for (const title of ["部署概览", "默认行为", "凭证治理", "评审方法"]) {
+      expect(systemPageSource).toContain(`title: "${title}"`);
+    }
+    expect(systemPageSource).toContain("<RunnerSection authSources={overview}");
     expect(systemPageSource).toContain("分别选择三个 Runner 使用的部署级凭证");
-    // Deployment-level order: Runner 状态 → Runner 凭证路由 → 部署变量.
-    expect(systemPageSource.indexOf("<h3>Runner 状态</h3>"))
-      .toBeLessThan(systemPageSource.indexOf("<h3>Runner 凭证路由</h3>"));
-    expect(systemPageSource.indexOf("<h3>Runner 凭证路由</h3>"))
-      .toBeLessThan(systemPageSource.indexOf("<h3>部署变量</h3>"));
   });
 
   it("shows an em dash on a runner card with no auth-source entry", () => {

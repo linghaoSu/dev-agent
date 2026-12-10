@@ -1,5 +1,4 @@
 import { AdminCredentialsSection } from "../../components/AdminCredentialsSection.tsx";
-import { ConfigRow } from "../../components/ConfigRow.tsx";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { SystemReviewViewSection } from "../../components/ReviewViewSettingSection.tsx";
@@ -7,19 +6,27 @@ import { SystemReviewAutoResolveSection } from "../../components/ReviewAutoResol
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
 import { VersionInfoSection } from "../../components/VersionInfoSection.tsx";
-import { useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { InlineNotice } from "../../components/ui/inline-notice.tsx";
 import { WEB_AGENT_EFFORT_OPTIONS } from "../../agent-effort.ts";
 import type { AgentName } from "../../api.ts";
-import { RunnerSection, deploymentVariables } from "../SettingsView.tsx";
+import { RunnerSection } from "../SettingsView.tsx";
 import { useSettingsContext } from "./SettingsLayout.tsx";
+
+const SYSTEM_SECTIONS = [
+  { id: "deployment", title: "部署概览", description: "查看已部署的 Runner 和版本。运行环境由部署配置管理。" },
+  { id: "defaults", title: "默认行为", description: "配置新任务的默认 Agent、模型与审查行为。群组或项目有覆盖时使用其生效配置。" },
+  { id: "credentials", title: "凭证治理", description: "查看系统凭证元数据与 Runner 路由。系统路由在群组和项目都未指定时生效。" },
+  { id: "methods", title: "评审方法", description: "设置各任务槽位的默认方法，以及可按需加载的技能。" },
+] as const;
 
 export function SystemSettingsPage() {
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const {
     canManageAgentAuth,
     skillRegistryEnabled,
     gitlabUserId,
-    gitlabUsername,
     overview,
     overviewError,
     runners,
@@ -74,64 +81,87 @@ export function SystemSettingsPage() {
         ? ("writable" as const)
         : ("unwritable" as const);
 
+  const section = SYSTEM_SECTIONS.find(({ id }) => id === searchParams.get("section"))
+    ?? (searchParams.has("slot") ? SYSTEM_SECTIONS[3] : SYSTEM_SECTIONS[0]);
+
   return (
-    <div className="set-group">
-      <div className="set-group-head">
-        <h2>部署级操作</h2>
-        <span>
-          写入服务端，对所有用户生效 · 需要 <span className="mono">AGENT_AUTH_MANAGER_USERS</span> 白名单 + write scope
-        </span>
-      </div>
-
-      <section className="settings-section">
-        <div className="settings-label">
-          <h3>Runner 状态</h3>
-          <p>执行容器镜像与版本，由部署环境管理。凭证一行跟随下方「Runner 凭证路由」。默认 Runner 决定新任务由哪个 Agent 执行；GitLab 评论中的 <span className="mono">--agent</span> 与控制台重跑可逐任务覆盖。</p>
-        </div>
-        {overviewError ? <p className="runner-load-note" role="alert">凭证路由加载失败：{overviewError}</p> : null}
-        <RunnerSection authSources={overview} error={runnersError} overview={runners} />
+    <div className="system-settings">
+      <nav aria-label="系统设置分区" className="system-settings-nav">
+        {SYSTEM_SECTIONS.map(({ id, title }) => (
+          <Link aria-current={section.id === id ? "page" : undefined} key={id} state={location.state} to={`?section=${id}`}>
+            {title}
+          </Link>
+        ))}
+      </nav>
+      <section aria-labelledby="system-settings-section" className="system-settings-section" key={section.id}>
+        <header>
+          <h2 id="system-settings-section">{section.title}</h2>
+          <p>{section.description}</p>
+        </header>
+        {overviewError && (section.id === "deployment" || section.id === "defaults") ? (
+          <InlineNotice
+            action={<button className="btn" onClick={onReloadOverview} type="button">重试</button>}
+            title="凭证路由加载失败"
+            tone="error"
+          >
+            {overviewError}
+          </InlineNotice>
+        ) : null}
+        {section.id === "deployment" ? (
+          <div className="system-deployment">
+            <section className="settings-section">
+              <div className="settings-label"><h3>Agent 运行环境</h3></div>
+              {runnersError ? (
+                <InlineNotice
+                  action={<button className="btn" onClick={onReloadRunners} type="button">重试</button>}
+                  title="Runner 状态加载失败"
+                  tone="error"
+                >
+                  {runnersError}
+                </InlineNotice>
+              ) : <RunnerSection authSources={overview} error={null} overview={runners} />}
+            </section>
+            <VersionInfoSection canManage={canManageAgentAuth} />
+          </div>
+        ) : null}
+        {section.id === "defaults" ? (
+          <>
+            {overview?.readOnly ? <InlineNotice tone="info">当前账号可以查看系统默认值。修改需要系统管理权限。</InlineNotice> : null}
+            <RunPreferenceSection
+              providerRoutedAgents={providerRouted}
+              defaultAgentState={defaultAgentState}
+              onSaved={reloadAfterSettingsChange}
+              readOnly={systemPreferenceReadOnly(overview)}
+              refreshToken={runnersRefreshToken}
+              scope={{ kind: "system" }}
+              scopeLabel="部署"
+              {...(effortCatalog ? { effortCatalog } : {})}
+              {...(opencodeSource?.catalog ? { opencodeCatalog: opencodeSource.catalog.models } : {})}
+            />
+            <SystemReviewViewSection {...(onUnauthorized ? { onUnauthorized } : {})} />
+            <SystemReviewAutoResolveSection {...(onUnauthorized ? { onUnauthorized } : {})} />
+            <ReviewViewIgnoreRulesSection scope={{ kind: "system" }} {...(onUnauthorized ? { onUnauthorized } : {})} />
+          </>
+        ) : null}
+        {section.id === "credentials" ? (
+          canManageAgentAuth ? (
+            <>
+              <RunnerCredentialRoutesSection
+                canManage={canManageAgentAuth}
+                onChanged={reloadAfterSettingsChange}
+                refreshToken={runnersRefreshToken}
+                {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
+              />
+              <AdminCredentialsSection canManage={canManageAgentAuth} />
+            </>
+          ) : <InlineNotice tone="info">凭证治理仅向系统管理员开放。</InlineNotice>
+        ) : null}
+        {section.id === "methods" ? (
+          skillRegistryEnabled
+            ? <SkillBindingSection scope={{ kind: "system" }} scopeLabel="系统" {...skillBindingFocus(searchParams)} {...(onUnauthorized ? { onUnauthorized } : {})} />
+            : <InlineNotice tone="info">此部署使用内置任务方法。技能包登记启用后，可以在这里配置系统槽位。</InlineNotice>
+        ) : null}
       </section>
-
-      <RunnerCredentialRoutesSection
-        canManage={canManageAgentAuth}
-        onChanged={reloadAfterSettingsChange}
-        refreshToken={runnersRefreshToken}
-        {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
-      />
-
-      <DeploymentVariablesSection canManage={canManageAgentAuth} {...(gitlabUsername ? { gitlabUsername } : {})} />
-
-      {/* 系统设置 · 版本信息 (consolidation-plan-2026-11 exception): same managers as 部署变量. */}
-      <VersionInfoSection canManage={canManageAgentAuth} />
-
-      <AdminCredentialsSection canManage={canManageAgentAuth} />
-      {/*
-        `readOnly` is the SERVER's answer (`isAgentAuthManager`), not the
-        context's — the latter folds in `canManageAgentAuth`, which is false on
-        every OAuth-less deployment because `/api/auth/gitlab/me` cannot answer
-        there. Using it would lock a page that is writable today.
-      */}
-      <RunPreferenceSection
-        providerRoutedAgents={providerRouted}
-        defaultAgentState={defaultAgentState}
-        onSaved={reloadAfterSettingsChange}
-        readOnly={systemPreferenceReadOnly(overview)}
-        refreshToken={runnersRefreshToken}
-        scope={{ kind: "system" }}
-        scopeLabel="部署"
-        {...(effortCatalog ? { effortCatalog } : {})}
-        {...(overview?.agents.find((agent) => agent.agent === "opencode")?.catalog
-          ? { opencodeCatalog: overview.agents.find((agent) => agent.agent === "opencode")!.catalog!.models }
-          : {})}
-      />
-      {/* Top layer of §14.8; readable by everyone, writable by the same managers. */}
-      <SystemReviewViewSection {...(onUnauthorized ? { onUnauthorized } : {})} />
-      {/* Auto-resolve of the bot's review threads: top layer, same managers. */}
-      <SystemReviewAutoResolveSection {...(onUnauthorized ? { onUnauthorized } : {})} />
-      {/* §18.2: readable by everyone; editing and the preview are for the same managers. */}
-      <ReviewViewIgnoreRulesSection scope={{ kind: "system" }} {...(onUnauthorized ? { onUnauthorized } : {})} />
-      {/* Writes are admin-only (AGENT_AUTH_MANAGER_USERS); the server refuses others. */}
-      {skillRegistryEnabled ? <SkillBindingSection scope={{ kind: "system" }} scopeLabel="系统" {...skillBindingFocus(searchParams)} {...(onUnauthorized ? { onUnauthorized } : {})} /> : null}
     </div>
   );
 }
@@ -182,46 +212,6 @@ function RunnerCredentialRoutesSection({
         targetLabel="system"
         {...(currentUserId !== undefined ? { currentUserId } : {})}
       />
-    </section>
-  );
-}
-
-/**
- * Deployment variables, for the `AGENT_AUTH_MANAGER_USERS` allowlist only.
- *
- * The gate is `canManageAgentAuth` — the front-end projection of that allowlist —
- * and not `overview.readOnly`, which is false on an OAuth-less deployment and
- * would show the block to everyone there. Every variable row is the
- * 「由部署环境注入」 placeholder, never a real value, so hiding them costs
- * nothing; the trailing 「当前登录账号」 row does carry a real value and goes
- * with them, which is acceptable because 我的设置 states the same identity and
- * an OAuth-less deployment has no `gitlabUsername` to show in the first place.
- *
- * Defined after `SystemSettingsPage` so the 「部署变量」 heading still follows
- * 「Runner 凭证路由」 in source order, which the settings tests read.
- */
-function DeploymentVariablesSection({ canManage, gitlabUsername }: { canManage: boolean; gitlabUsername?: string }) {
-  if (!canManage) return null;
-  return (
-    <section className="settings-section">
-      <div className="settings-label">
-        <h3>部署变量</h3><span className="admin-creds-badge">仅管理员可见</span>
-        <p>只读，由部署环境注入。控制台不读取其值。</p>
-      </div>
-      <div className="settings-card">
-        {deploymentVariables.map((variable) => (
-          <ConfigRow
-            key={variable.name}
-            label={variable.name}
-            title={variable.note}
-            tone="placeholder"
-            value="由部署环境注入"
-          />
-        ))}
-        {gitlabUsername ? (
-          <ConfigRow label="当前登录账号" value={`@${gitlabUsername}`} />
-        ) : null}
-      </div>
     </section>
   );
 }

@@ -145,11 +145,9 @@ describe("skill binding client and settings wiring (stage 4b)", () => {
     ]);
   });
 
-  it("mounts the slot binding section only when the registry is enabled", () => {
+  it("mounts project slot bindings only when the registry is enabled", () => {
     const projectPage = readFileSync(new URL("../apps/web/src/views/settings/ProjectSettingsPage.tsx", import.meta.url), "utf8");
-    const systemPage = readFileSync(new URL("../apps/web/src/views/settings/SystemSettingsPage.tsx", import.meta.url), "utf8");
     expect(projectPage).toContain("skillRegistryEnabled && target && targetItem && target.kind !== \"system\" ? (");
-    expect(systemPage).toContain("{skillRegistryEnabled ? <SkillBindingSection scope={{ kind: \"system\" }}");
     expect(appSource).toContain("skillRegistryEnabled={Boolean(auth.skillRegistryEnabled)}");
   });
 

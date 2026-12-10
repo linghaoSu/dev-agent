@@ -116,7 +116,7 @@ function authSourcesOverview(overrides: Record<string, unknown> = {}) {
  * Effects do not run under `renderToStaticMarkup`, which is exactly the state
  * that matters here: nothing but the props above may decide `disabled`.
  */
-function renderSystemPage(context: Record<string, unknown>): string {
+function renderSystemPage(context: Record<string, unknown>, section = "defaults"): string {
   const value = {
     approvalNotificationsEnabled: false,
     canManageAgentAuth: false,
@@ -135,7 +135,7 @@ function renderSystemPage(context: Record<string, unknown>): string {
   };
   return renderToStaticMarkup(createElement(
     MemoryRouter,
-    { initialEntries: ["/settings/system"] },
+    { initialEntries: [`/settings/system?section=${section}`] },
     createElement(
       Routes,
       null,
@@ -998,7 +998,8 @@ describe("settings pages wiring", () => {
       overviewError: "暂时无法确认 Runner 凭证路由，请稍后重试",
       runners: { runners: [], defaultAgent: "codex", readOnly: false },
     });
-    expect(html).toContain("凭证路由加载失败：暂时无法确认 Runner 凭证路由，请稍后重试");
+    expect(html).toContain("凭证路由加载失败");
+    expect(html).toContain("暂时无法确认 Runner 凭证路由，请稍后重试");
     expect(html).not.toContain("已验证可用");
     const layout = source("views/settings/SettingsLayout.tsx");
     expect(layout).toMatch(/\.catch\(\(caught: unknown\) => \{\s*if \(cancelled\) return;\s*setOverview\(null\);\s*setOverviewError/);
@@ -1013,27 +1014,14 @@ describe("settings pages wiring", () => {
     expect(settingsViewSource).not.toContain("DefaultAgentControl");
   });
 
-  it("shows the deployment variables to an allowlisted manager only", () => {
-    const outsider = renderSystemPage({ canManageAgentAuth: false });
-    expect(outsider).not.toContain("部署变量");
-    // Only the new block hides. The two pre-existing ones lock read-only, and
-    // the old authentication-source cards have been removed.
-    expect(outsider).toContain("Runner 状态");
-    expect(outsider).not.toContain("<h3>Runner 凭证路由</h3>");
-
-    const manager = renderSystemPage({ canManageAgentAuth: true });
-    expect(manager).toContain("部署变量");
-    expect(manager).toContain("<h3>Runner 凭证路由</h3>");
-    expect(manager).toContain("仅管理员可见");
-  });
-
-  it("keeps the deployment-level headings in order after the extraction", () => {
-    // `DeploymentVariablesSection` must be declared below `SystemSettingsPage`,
-    // or the heading moves above Runner 凭证路由 in source order and the settings
-    // tests that read that order start asserting a layout nobody sees.
-    const page = source("views/settings/SystemSettingsPage.tsx");
-    expect(page.indexOf("<h3>Runner 状态</h3>")).toBeLessThan(page.indexOf("<h3>Runner 凭证路由</h3>"));
-    expect(page.indexOf("<h3>Runner 凭证路由</h3>")).toBeLessThan(page.indexOf("<h3>部署变量</h3>"));
+  it("links directly to all four sections and keeps deployment entries factual", () => {
+    const html = renderSystemPage({ canManageAgentAuth: true }, "deployment");
+    expect(html).toContain("Agent 运行环境");
+    expect(html).toContain("版本信息");
+    expect(html).not.toContain("由部署环境注入");
+    for (const section of ["deployment", "defaults", "credentials", "methods"]) {
+      expect(html).toContain(`href="/settings/system?section=${section}"`);
+    }
   });
 
   it("lets long values wrap instead of overflowing their row", () => {
