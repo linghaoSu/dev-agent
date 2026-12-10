@@ -20,7 +20,7 @@ import {
   reviewViewCompareTaskPayloadOf,
   type PreparedCompareExplanationRun,
 } from "./compare-task.ts";
-import { REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT } from "../../prompt-contract.ts";
+import { outputContractForLocale, REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT } from "../../prompt-contract.ts";
 
 export interface ReviewViewCompareTaskDeps {
   store: TaskStore;
@@ -62,7 +62,7 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
      * Was prompts.ts's MR_REVIEW_VIEW_COMPARE branch (consolidation-plan-2026-11「1.3 的 MR 拆分」H7b): review-view-design §15.3.4,
      * a cold start in the MR's container; everything it needs is in compare.json.
      */
-    prompt: (_task, kit) => [
+    prompt: (task, kit) => [
       kit.header,
       kit.skillBlock,
       kit.languageBlock,
@@ -72,7 +72,7 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
       ),
       kit.workspaceReadyNoWorktree(),
       ...kit.routedSkillBlock(),
-      kit.resultContract(REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT),
+      kit.resultContract(outputContractForLocale(REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT, task.outputLocale)),
       kit.contractPrecedence,
     ].join("\n\n"),
 

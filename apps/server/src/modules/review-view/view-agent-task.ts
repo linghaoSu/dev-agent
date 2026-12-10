@@ -18,6 +18,7 @@ import {
   REVIEW_VIEW_NO_REREVIEW_LINES,
   REVIEW_VIEW_PLAN_CONTRACT,
   REVIEW_VIEW_RESULT_CONTRACT,
+  outputContractForLocale,
   reviewViewGroupRoundLines,
 } from "../../prompt-contract.ts";
 import type { AgentTaskHandler, TaskPrecheck } from "../../ports/task-handler.ts";
@@ -127,10 +128,11 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
             "If this conversation continues the review view you just built, reuse what you already read and its evidence ids; otherwise read the code yourself.",
           ),
           kit.workspaceReadyNoWorktree(),
-          kit.resultContract(REVIEW_VIEW_COMPARE_ROUND_CONTRACT),
+          kit.resultContract(outputContractForLocale(REVIEW_VIEW_COMPARE_ROUND_CONTRACT, task.outputLocale)),
           kit.contractPrecedence,
         ].join("\n\n");
       }
+      const viewContract = outputContractForLocale(REVIEW_VIEW_RESULT_CONTRACT, task.outputLocale);
       return [
         kit.header,
         kit.skillBlock,
@@ -152,12 +154,12 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
         // Grouping hunks has no use for review preferences; building units does.
         ...(round?.kind === "plan" ? [] : kit.projectProfile()),
         round?.kind === "plan"
-          ? kit.resultContract(REVIEW_VIEW_PLAN_CONTRACT)
+          ? kit.resultContract(outputContractForLocale(REVIEW_VIEW_PLAN_CONTRACT, task.outputLocale))
           : round?.kind === "group"
-            ? kit.resultContract(REVIEW_VIEW_RESULT_CONTRACT, reviewViewGroupRoundLines(round.index, round.total, round.inputDir, round.session))
+            ? kit.resultContract(viewContract, reviewViewGroupRoundLines(round.index, round.total, round.inputDir, round.session))
             : reviewViewLayoutOf(task.payload) === "diff"
-              ? kit.resultContract(REVIEW_VIEW_RESULT_CONTRACT, REVIEW_VIEW_DIFF_LAYOUT_LINES)
-              : kit.resultContract(REVIEW_VIEW_RESULT_CONTRACT),
+              ? kit.resultContract(viewContract, REVIEW_VIEW_DIFF_LAYOUT_LINES)
+              : kit.resultContract(viewContract),
         kit.contractPrecedence,
       ].join("\n\n");
     },

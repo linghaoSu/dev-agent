@@ -61,8 +61,8 @@ const RULES: readonly Rule[] = [
   },
   {
     rule: "language",
-    keywords: ["用英文回答", "answer in English"],
-    message: "最终回答语言固定为中文",
+    keywords: ["用英文回答", "用中文回答", "answer in English", "answer in Chinese"],
+    message: "最终回答语言由系统设置决定",
   },
 ];
 

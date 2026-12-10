@@ -23,6 +23,7 @@ import {
   SKILL_PUSH_AUTHORITY_OVERRIDE,
   WORKSPACE_READY_NO_WORKTREE,
   finalOutputInstructions,
+  outputContractForLocale,
   issueContextSnapshot,
   mergeRequestContextSnapshot,
   renderApprovedPlan,
@@ -444,7 +445,7 @@ function buildPromptInternal(
   if (task.trigger === "SESSION_ASK" && task.command?.kind === "ask" && options.axAskEvidencePrompt !== undefined) {
     return { prompt: [
       track("header", "Answer a question about the pinned merge request using only the supplied evidence."),
-      track("final-output-instructions", finalOutputInstructions()),
+      track("final-output-instructions", finalOutputInstructions(task.outputLocale)),
       options.axAskEvidencePrompt,
     ].join("\n\n") };
   }
@@ -489,7 +490,7 @@ function buildPromptInternal(
   // Tracked where it is spliced, so a block's ordinal follows its place in the
   // prompt body (orderPromptBlocks in prompt-preview.ts relies on that).
   const routedSkillBlock = (): string[] => routing ? [track("routed-skill", routedSkillStatement(routing, track))] : [];
-  const languageBlock = track("final-output-instructions", finalOutputInstructions());
+  const languageBlock = track("final-output-instructions", finalOutputInstructions(task.outputLocale));
   // A harvest or a change-notice draft has no previous plan or fix to continue: its prompt carries no reuse
   // block, so none is tracked either (the handler's promptScope "project", 1.3 H7a).
   const runnerContextBlock = modulePrompt?.promptScope === "project"
@@ -619,7 +620,7 @@ function buildPromptInternal(
       ...projectProfile(),
       integration(),
       mergeRequestContext(),
-      track("review-comment-instructions", reviewCommentInstructions()),
+      track("review-comment-instructions", reviewCommentInstructions(task.outputLocale)),
       contractPrecedence,
     ].filter((part) => part !== undefined).join("\n\n"));
   }
@@ -669,7 +670,7 @@ function buildPromptInternal(
       ...projectProfile(),
       statement("Modify files as needed, run focused verification, commit, and push when you can safely handle it."),
       commitRules(),
-      resultContract(REVIEW_FOLLOWUP_RESULT_CONTRACT, "The CI Agent will reply to the original review discussion with this final result."),
+      resultContract(outputContractForLocale(REVIEW_FOLLOWUP_RESULT_CONTRACT, task.outputLocale), "The CI Agent will reply to the original review discussion with this final result."),
       contractPrecedence,
     ].join("\n\n"));
   }
@@ -712,7 +713,7 @@ function buildPromptInternal(
       ...projectProfile(),
       statement("Modify files as needed, run focused verification, commit, and push when you can safely handle it."),
       commitRules(),
-      resultContract(AUTO_FIX_RESULT_CONTRACT),
+      resultContract(outputContractForLocale(AUTO_FIX_RESULT_CONTRACT, task.outputLocale)),
       contractPrecedence,
     ].join("\n\n"));
   }
@@ -731,7 +732,7 @@ function buildPromptInternal(
       track("approved-plan", renderApprovedPlan(task)),
       mergeRequestContext(),
       commitRules(),
-      resultContract(APPROVED_PLAN_RESULT_CONTRACT),
+      resultContract(outputContractForLocale(APPROVED_PLAN_RESULT_CONTRACT, task.outputLocale)),
       contractPrecedence,
     ].join("\n\n"));
   }
@@ -755,9 +756,9 @@ function buildPromptInternal(
       track("ci-rebase-trigger-context", renderCiRebaseTriggerContext(task)),
       mergeRequestContext(),
       commitRules(),
-      resultContract(options.axRebaseCandidate
+      resultContract(outputContractForLocale(options.axRebaseCandidate
         ? "Start the final response with `rebase 候选已准备:` when the local rebase succeeded, or `无法安全 rebase:` when it did not. Describe the result in Chinese."
-        : CI_REBASE_RESULT_CONTRACT),
+        : CI_REBASE_RESULT_CONTRACT, task.outputLocale)),
       contractPrecedence,
     ].join("\n\n"));
   }

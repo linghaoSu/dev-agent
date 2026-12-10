@@ -190,7 +190,7 @@ First choose a project or group under "Scope".
 
 ### System
 
-**System language** selects Simplified Chinese or English for console navigation, sign-in and the review view’s sign-in, access and loading-error screens. The selection applies before and after login. New tasks record the language selected at creation. A retry or recovery of the same task keeps that value.
+**System language** selects Simplified Chinese or English for console navigation, sign-in and the review view’s sign-in, access and loading-error screens. The selection applies before and after login. New tasks record the language selected at creation. A retry or recovery of the same task keeps that value. Agents use the recorded language for readable reviews, plans, fixes and MR answers. Required result markers, JSON keys and enums, command names and source excerpts retain their original forms. A review view is rebuilt in full when its predecessor used a different language.
 
 Deployment-level information visible only to administrators: runner status (image, tool versions, default agent), auth sources, deployment default credentials and system-layer bindings, deployment variables, and the system-layer slot skills (editable by skill admins only). This content belongs to the [operations handbook](../operations/deploy.md).
 

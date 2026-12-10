@@ -8,7 +8,7 @@
  * worker 的 `this.store` / `this.config` / `this.preparation.*` / `this.reviewViewTasks()` 改由 ReviewViewPrepareDeps 注入，
  * 其余逐行不变。由视图的 agent 处理器（view-agent-task.ts）的 snapshotShas / prepare 调用（M8d-3 起；M8d-2 时由 worker 内联调用）。
  */
-import type { Task } from "@ci-agent/shared";
+import { DEFAULT_SYSTEM_LOCALE, type Task } from "@ci-agent/shared";
 
 import { reviewViewConfig, reviewViewHoverConfig, type AppConfig } from "../../config.ts";
 import type { TaskEnqueuePort } from "../../ports/task-enqueue.ts";
@@ -135,7 +135,7 @@ async function prepareReviewViewTaskRun(deps: ReviewViewPrepareDeps, task: Task)
   if (reviewLogs.length === 0) {
     await deps.store.addLog(task.id, "system", `Review task ${payload.reviewTaskId} has no logs; the view gets no review findings`);
   }
-  const baseline = await reviewViewBaseline(deps, view, payload.coldStart);
+  const baseline = await reviewViewBaseline(deps, view, payload.coldStart, task.outputLocale);
   // review-view-design §18.2.3: read once here; the snapshot keeps what each file matched.
   const ignoreRules = await resolveProjectIgnoreRules(deps.store, task.project);
   const browserRuns = task.mergeRequest
@@ -341,6 +341,7 @@ async function reviewViewBaseline(
   deps: ReviewViewPrepareDeps,
   view: ReviewViewRecord,
   coldStart: boolean,
+  outputLocale: Task["outputLocale"],
 ): Promise<Pick<PrepareReviewViewRunInput, "baseline" | "noBaselineReason" | "compareBaseline">> {
   const [candidate] = await deps.store.listReviewViews({
     projectId: view.projectId,
@@ -359,6 +360,10 @@ async function reviewViewBaseline(
   }
   if (coldStart) {
     return { noBaselineReason: "手动重新生成总是整份重新整理", compareBaseline: baseline };
+  }
+  const baselineTask = candidate.viewTaskId ? await deps.store.getTask(candidate.viewTaskId) : undefined;
+  if ((baselineTask?.outputLocale ?? DEFAULT_SYSTEM_LOCALE) !== (outputLocale ?? DEFAULT_SYSTEM_LOCALE)) {
+    return { noBaselineReason: "语言已切换，整份重新整理", compareBaseline: baseline };
   }
   return { baseline, compareBaseline: baseline };
 }

@@ -132,6 +132,8 @@ export async function runReviewViewRounds(input: ReviewViewRoundsInput): Promise
       store,
       prepared,
       finalAssistantMessage(parseAgentTranscript(run.logs)) ?? "",
+      undefined,
+      rounds.task().outputLocale,
     );
     let session: RoundSession = { kind: "cold" };
     if (rounds.task().agent === "codex") {

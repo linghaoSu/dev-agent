@@ -82,6 +82,23 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("中间推理过程不需要输出");
   });
 
+  it.each([
+    createReviewTask("MR_ASSIGNED_REVIEW"), createIssuePlanTask(), createReviewFollowupTask(), createAutoFixTask(),
+    createCiRebaseTask(), createApprovedImplementationTask(), createAskTask(), createReviewTask("MR_REVIEW_VIEW"),
+    createReviewTask("MR_REVIEW_VIEW_COMPARE"),
+  ])("uses the recorded English locale for $trigger and retains language-independent result keys", task => {
+    const options = { ...MODULE_PROMPT_OPTIONS, projectPrompt: "Keep references to the original English and Chinese inputs." };
+    const inherited = buildPrompt({ ...task, outputLocale: "zh-CN" }, [], undefined, undefined, undefined, [], options);
+    const english = buildPromptWithComposition({ ...task, outputLocale: "en" }, [], undefined, undefined, undefined, [], options);
+    expect(inherited).toContain("最终回答必须使用中文");
+    expect(english.blockTexts).toContainEqual(expect.objectContaining({ blockId: "final-output-instructions", content: expect.stringContaining("Write the final answer and all human-facing JSON fields in English") }));
+    expect(english.prompt).not.toMatch(/必须使用中文|explain the reason in Chinese|Describe the result in Chinese/);
+    expect(english.prompt).toContain(options.projectPrompt);
+    for (const literal of ["\"changeSummary\"", "\"comments\"", "\"category\":\"issue\"", "`已修复:`", "`无法安全修复:`", "{\"result\":\"refused\"}"]) {
+      if (inherited.includes(literal)) expect(english.prompt).toContain(literal);
+    }
+  });
+
   /**
    * The browser tool contract is injected only when a skill that owns the
    * task's role slot is in play (prompt-skill-separation-plan Q2). This
