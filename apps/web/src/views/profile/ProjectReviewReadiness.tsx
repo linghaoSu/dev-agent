@@ -40,8 +40,9 @@ function credentialValue(setting: ProjectEffectiveSettings["settings"][number] |
 
 const unknown = "暂无法确认";
 
-export function ProjectReviewReadiness({ projectId, connection }: {
+export function ProjectReviewReadiness({ projectId, connection, revision }: {
   projectId: number;
+  revision: number;
   connection: ProjectConnectPreviewItem | null | undefined;
 }) {
   const [readiness, setReadiness] = useState<Readiness>();
@@ -62,7 +63,7 @@ export function ProjectReviewReadiness({ projectId, connection }: {
       if (current) setReadiness({ effective, config, binding: result?.bindings.find(({ id: bindingId }) => bindingId === credential.bindingId) });
     });
     return () => { current = false; };
-  }, [projectId]);
+  }, [projectId, revision]);
 
   const setting = (key: string) => readiness?.effective?.settings.find((entry) => entry.key === key);
   const agentSetting = setting("runPreference.defaultAgent");

@@ -84,7 +84,7 @@ export function ProjectConnectionTab({ projectId, summary = false, canCheckConne
     return () => { live = false; };
   }, [canCheckConnection, projectId, revision]);
 
-  if (summary) return <ProjectReviewReadiness connection={status} projectId={projectId} />;
+  if (summary) return <ProjectReviewReadiness connection={status} key={revision} projectId={projectId} revision={revision} />;
   return (
     <>
       <section className="pp-card">
@@ -110,7 +110,7 @@ export function ProjectConnectionTab({ projectId, summary = false, canCheckConne
         </div>
         {fixOpen && <ProjectConnectPicker initialProjectId={projectId} onClose={() => { setFixOpen(false); recheck(); }} />}
       </section>
-      <ProjectReviewReadiness connection={status} projectId={projectId} />
+      <ProjectReviewReadiness connection={status} key={revision} projectId={projectId} revision={revision} />
     </>
   );
 }
