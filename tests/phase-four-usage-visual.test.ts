@@ -39,13 +39,22 @@ const checkNarrowFilter = `(() => {
 })()`;
 
 const checkNarrowTrend = `(() => {
-  const scroller = document.querySelector(".token-trend-data .tbl-scroll");
+  const scroller = document.querySelector(".token-trend-data .token-trend-table");
   const cost = scroller?.querySelector("tbody tr td:last-child");
-  if (!scroller || !cost) return false;
+  if (!scroller || !cost) return "Expanded trend table or cost cell did not render";
+  const before = scroller.scrollLeft;
+  scroller.focus({ preventScroll: true });
   scroller.scrollLeft = scroller.scrollWidth;
+  const after = scroller.scrollLeft;
   const cell = cost.getBoundingClientRect();
   const frame = scroller.getBoundingClientRect();
-  return cell.left >= frame.left - 1 && cell.right <= frame.right + 1 && ${checkNarrowFilter};
+  const style = getComputedStyle(scroller);
+  const inFrame = cell.left >= frame.left - 1 && cell.right <= frame.right + 1;
+  if (inFrame && ${checkNarrowFilter} && document.activeElement === scroller
+      && (scroller.scrollWidth <= scroller.clientWidth + 1 || after > before)) return true;
+  return JSON.stringify({ before, after, cost: cost.textContent, cellLeft: cell.left, cellRight: cell.right,
+    frameLeft: frame.left, frameRight: frame.right, clientWidth: scroller.clientWidth, scrollWidth: scroller.scrollWidth,
+    overflowX: style.overflowX, documentWidth: document.documentElement.scrollWidth, viewport: innerWidth });
 })()`;
 
 const actor = {

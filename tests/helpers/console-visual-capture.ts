@@ -51,7 +51,7 @@ export async function captureConsoleVisual(
         });
       }, { once: true });
       browser.addEventListener("message", (event) => {
-        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string; result?: { value?: boolean }; cssContentSize?: { x: number; y: number; width: number; height: number } }; error?: { message?: string } };
+        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string; result?: { value?: boolean | string }; cssContentSize?: { x: number; y: number; width: number; height: number } }; error?: { message?: string } };
         if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
         if (message.id === 2) return send(3, "Runtime.evaluate", {
           expression: `
@@ -62,7 +62,8 @@ export async function captureConsoleVisual(
           returnByValue: true,
         });
         if (message.id === 3) {
-          if (message.result?.result?.value !== true) return reject(new Error("Console viewport layout assertion failed"));
+          const outcome = message.result?.result?.value;
+          if (outcome !== true) return reject(new Error(`Console viewport layout assertion failed for ${screenshotName}: ${outcome}`));
           return viewport?.fullPage ? send(4, "Page.getLayoutMetrics", {}) : capture();
         }
         if (message.id === 4 && message.result?.cssContentSize) return capture(message.result.cssContentSize);
