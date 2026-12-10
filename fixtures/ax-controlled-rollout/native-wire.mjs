@@ -129,6 +129,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
   const scopedTurns = new Map();
   const bothControlledTurns = Promise.withResolvers();
   const followupRelease = Promise.withResolvers();
+  const followupThreads = new Set();
   const wire = {
     connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
     deniedExpectedModel: 0, deniedKnownTelemetry: 0, deniedAlternateModel: 0, deniedOtherHostname: 0,
@@ -136,7 +137,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     postModelMatch: 0, postResponseCreateType: 0, webttyRequests: 0, unauthorized: 0,
     rebaseToolCalls: 0, rebaseToolResults: 0,
     subagentSpawnCalls: 0, subagentInitialRequests: 0, subagentWaitCalls: 0, subagentFollowupCalls: 0,
-    subagentFollowupRequests: 0, subagentFollowupReleased: 0, subagentFollowupResults: 0, subagentParentResults: 0,
+    subagentFollowupRequests: 0, subagentFollowupThreads: 0, subagentFollowupReleased: 0, subagentFollowupResults: 0, subagentParentResults: 0,
     selectedTurnRequests: 0, selectedTurnMatches: 0, selectedTurnParentContinuations: 0,
     selectedTurnTuiModelMatches: 0, selectedTurnTuiPromptRequests: 0,
     canonicalAskRequests: 0, canonicalAskApprovedOnly: 0, canonicalAskExecutionTools: 0,
@@ -256,8 +257,13 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
         if (witness) {
           if (requestText.includes(witnessFollowupPrompt)) {
             wire.subagentFollowupRequests++;
+            const thread = request.headers["thread-id"];
+            if (typeof thread !== "string" || !/^[a-f0-9-]{36}$/i.test(thread)) return reply.writeHead(422).end();
+            followupThreads.add(thread);
+            wire.subagentFollowupThreads = followupThreads.size;
             await Promise.race([followupRelease.promise, delay(150_000, undefined, { ref: false })]);
             if (!wire.subagentFollowupReleased) return reply.writeHead(503).end();
+            if (reply.destroyed) return;
             wire.subagentFollowupResults++;
             replyText = "FIXTURE_PRIVATE_SUBAGENT_FOLLOWUP_RESULT";
           } else {
@@ -316,7 +322,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
 
   const proxy = createHttpServer((request, reply) => {
     if (subagents && request.method === "POST" && request.url === "/release-subagent-followup") {
-      if (wire.subagentFollowupRequests !== 1 || wire.subagentFollowupReleased) return reply.writeHead(409).end();
+      if (wire.subagentFollowupThreads !== 1 || wire.subagentFollowupReleased) return reply.writeHead(409).end();
       wire.subagentFollowupReleased++;
       followupRelease.resolve();
       return reply.writeHead(204).end();

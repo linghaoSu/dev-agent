@@ -38,6 +38,9 @@ import { AX_WORKSPACE_EXECUTION_PREFIX, readAxPreparedWorkspace } from "../../ap
 import { axIssueWorkspaceWriterKey, axWorkspaceWriterKey, findAxWorkspaceWriterRow } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
 import type { TaskControlledStopAttestation } from "../../apps/server/src/task-controlled-retention.ts";
 import type { ControlledRuntimeRecord } from "../../apps/server/src/task-control-types.ts";
+import { projectControlledJournal } from "../../apps/server/src/task-control-coordinator.ts";
+import type { TaskControlState } from "../../apps/server/src/task-control.ts";
+import type { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { dockerApprovedIssuePlanPath } from "../../apps/server/src/runtime/docker/task-runtime.ts";
@@ -1228,6 +1231,53 @@ async function queueRebase() {
   return queued.taskId;
 }
 
+async function controlledRebaseDiagnostic(guest: AxGuestClient, record: ControlledRuntimeRecord | undefined, control: TaskControlState | undefined) {
+  const saved = control?.journal, committed = saved?.batches.at(-1);
+  const cursor = { afterSequence: saved?.lastSequence ?? 0, afterOffset: saved?.offset ?? "0",
+    committedAfterSequence: committed?.afterSequence, committedNextSequence: committed?.nextSequence,
+    committedAfterOffset: committed?.afterOffset, committedNextOffset: committed?.nextOffset };
+  if (!record?.processId) return { cursor, journal: "missing_checkpoint" };
+  const owner = await guest.getProcess(record.plan.execution.task, record.processId, AbortSignal.timeout(3_000)).catch(() => undefined);
+  const progress = { cursor, ownerState: owner?.state, sameOwner: owner?.processId === record.processId && owner?.pid === record.ownerPid };
+  try {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for await (const chunk of guest.readFile(record.plan.execution.task, `${record.plan.root}/events.ndjson`, AbortSignal.timeout(5_000))) {
+      bytes += chunk.length;
+      if (bytes > 2 * 1024 * 1024) return { ...progress, journal: "over_fixture_budget" };
+      chunks.push(chunk);
+    }
+    const raw = Buffer.concat(chunks), completeBytes = raw.lastIndexOf(10) + 1;
+    const lines = raw.subarray(0, completeBytes).toString("utf8").split("\n").filter(Boolean);
+    const rows = lines.map(line => JSON.parse(line));
+    const watchedMethods = ["turn/started", "turn/completed", "thread/status/changed", "thread/closed", "item/started", "item/completed"];
+    const labels = rows.filter(row => row.kind === "turn-ended" || row.kind === "runtime-unknown"
+      || row.kind === "native-child-evidence" && watchedMethods.includes(row.method)
+      || ["native-notification", "controlled-notification"].includes(row.kind) && row.message?.method === "turn/completed").slice(-16)
+      .map(row => ({ sequence: row.sequence, kind: row.kind,
+        ...(watchedMethods.includes(row.method ?? row.message?.method) ? { method: row.method ?? row.message.method } : {}),
+        ...(row.kind === "runtime-unknown" && /^native_[a-z0-9_]{1,80}$/.test(row.code) ? { code: row.code } : {}),
+      }));
+    const window = rows.slice(cursor.afterSequence, cursor.afterSequence + 100);
+    let projection;
+    if (control && window.length) {
+      const end = cursor.afterSequence + window.length;
+      const nextOffset = String(Buffer.byteLength(lines.slice(0, end).join("\n")) + 1);
+      try {
+        projectControlledJournal(control, { kind: "observe", records: window, nextOffset, hasMore: end < rows.length },
+          { offset: cursor.afterOffset, sequence: cursor.afterSequence }, () => "fixture-redacted");
+        projection = { nextOffset, nextSequence: end, classification: "accepted_without_store_write" };
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        projection = { nextOffset, nextSequence: end, classification: typeof code === "string" && /^[a-z][a-z0-9_]{1,80}$/.test(code) ? code : "unclassified_failure" };
+      }
+    }
+    return { ...progress, nextSequence: rows.at(-1)?.sequence ?? 0, nextOffset: String(completeBytes), projection,
+      rootNativeTurnCompleted: rows.some(row => row.kind === "native-notification" && row.message?.method === "turn/completed"),
+      rootControlledTurnEnded: rows.some(row => row.kind === "turn-ended"), labels };
+  } catch { return { ...progress, journal: "read_or_parse_unavailable" }; }
+}
+
 async function verifyRebase() {
   assert(ax);
   const taskId = await queueRebase();
@@ -1263,7 +1313,7 @@ async function verifyRebase() {
     if (controlledSubagents && !held && task.status === "RUNNING") {
       const control = await ax.backend.worker.controlled?.store.get(taskId);
       const wire = control?.activeTurn?.status === "completed" ? await diagnostics() : undefined;
-      if (control && wire?.subagentFollowupRequests === 1) {
+      if (control && wire?.subagentFollowupThreads === 1) {
         step = "rebase-subagent-holds-original-reservations";
         const checkpoint = execution as (typeof execution & { controlledRuntime?: ControlledRuntimeRecord });
         const original = checkpoint?.controlledRuntime, writerKey = axWorkspaceWriterKey(task);
@@ -1337,7 +1387,7 @@ async function verifyRebase() {
           assert.equal(git.notes.filter(note => note.body.includes(taskId) && note.body.includes(task.reportableHeadSha!)).length, 1);
           const wire = await diagnostics();
           for (const field of ["rebaseToolCalls", "subagentSpawnCalls", "subagentInitialRequests", "subagentWaitCalls", "subagentFollowupCalls",
-            "subagentFollowupRequests", "subagentFollowupReleased", "subagentFollowupResults", "subagentParentResults"]) assert.equal(wire[field], 1, field);
+            "subagentFollowupThreads", "subagentFollowupReleased", "subagentFollowupResults", "subagentParentResults"]) assert.equal(wire[field], 1, field);
           const logs = await store.getLogs(taskId);
           assert(!logs.some(log => log.message.includes("FIXTURE_PRIVATE_SUBAGENT_")));
           console.log("Controlled AX subagent follow-up drained before the original execution stopped, released and reported once");
@@ -1390,6 +1440,12 @@ async function verifyRebase() {
         stopAttested: Boolean((task.payload as { runnerControlledStop?: unknown } | undefined)?.runnerControlledStop),
         recovery: recovery ? Object.entries(categories).find(([, pattern]) => pattern.test(recovery))?.[0] ?? "other" : "none",
       })}\n`);
+      if (controlledSubagents) {
+        const failures = [...new Set(logs.flatMap(log => /^AX execution retained for recovery:/.test(log.message)
+          ? [...log.message.matchAll(/\b(?:controlled_worker|controlled_journal|controlled_native|runtime|journal|native_child|turn)_\w{1,80}\b/g)].map(match => match[0]) : []))].slice(-8);
+        const diagnostic = await controlledRebaseDiagnostic(ax.backend.worker.guest, checkpoint?.controlledRuntime, control);
+        writeSync(1, `ax-rebase controlled journal ${JSON.stringify({ ...diagnostic, failures })}\n`);
+      }
       budget.throwIfAborted();
     }
     try {
@@ -1745,7 +1801,7 @@ try {
       .then(response => response.json()).catch(() => undefined) as Record<string, unknown> | undefined;
     if (wire) {
       const fields = ["connect", "denied", "tls", "postResponses", "unauthorized", "rebaseToolCalls", "rebaseToolResults",
-        "subagentSpawnCalls", "subagentInitialRequests", "subagentWaitCalls", "subagentFollowupCalls", "subagentFollowupRequests", "subagentFollowupResults", "subagentParentResults"];
+        "subagentSpawnCalls", "subagentInitialRequests", "subagentWaitCalls", "subagentFollowupCalls", "subagentFollowupRequests", "subagentFollowupThreads", "subagentFollowupResults", "subagentParentResults"];
       writeSync(1, `ax-rebase native-wire ${JSON.stringify(Object.fromEntries(
         fields.map(key => [key, Number.isSafeInteger(wire[key]) ? wire[key] : null]),
       ))}\n`);

@@ -195,6 +195,10 @@ on:
         description: Verify isolated AX Control, native TLS, and Worker rollout
         type: boolean
         default: false
+      controlled-subagent-rebase:
+        description: Verify the enabled controlled AX Worker with a native subagent follow-up
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -222,6 +226,7 @@ jobs:
           RUN_AX_INCREMENTAL_REVIEW: ${{ inputs.incremental-review }}
           RUN_AX_PUBLIC_ASK: ${{ inputs.public-mr-question }}
           RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
+          RUN_CONTROLLED_SUBAGENT_REBASE: ${{ inputs.controlled-subagent-rebase }}
         run: |
           controlled_inputs=(
             .github/workflows/ax-data-cache.yml
@@ -348,6 +353,14 @@ jobs:
                 scripts/substrate-patches/0004-strict-backend-stop.patch)
               ;;
             workflow_dispatch)
+              if [[ "$RUN_CONTROLLED_SUBAGENT_REBASE" == true ]]; then
+                if grep -Fq '"agents.enabled=false"' docker/codex-controlled-bridge.mjs; then
+                  echo 'The subagent scenario requires an enabled candidate' >&2
+                  exit 1
+                fi
+                printf '%s\n' 'fixtures={"include":[{"name":"isolated-controlled-ax-rebase","scenario":"controlled-rebase","artifact":"controlled-ax-rebase-evidence"}]}' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
               if [[ "$RUN_NATIVE_WEBTTY" == true ]]; then
                 printf '%s\n' 'fixtures={"include":[{"name":"isolated-native-webtty","scenario":"webtty","artifact":"ax-native-webtty-evidence"}]}' >> "$GITHUB_OUTPUT"
                 exit 0
