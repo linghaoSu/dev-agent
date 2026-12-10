@@ -22,6 +22,7 @@ const scenarios = [
   { area: "skills", name: "skills-register-narrow", route: "/skills/new", width: 390, height: 844 },
   { area: "skills", name: "skills-register-error", route: "/skills/new", width: 390, height: 844 },
   { area: "skills", name: "skills-register-result", route: "/skills/new", width: 1440, height: 900 },
+  { area: "skills", name: "skills-register-group", route: "/skills/new", width: 1440, height: 900 },
   { area: "skills", name: "skills-readonly-desktop", route: "/skills/fe-review", width: 1440, height: 900 },
   { area: "skills", name: "skills-disabled-desktop", route: "/skills", width: 1440, height: 900 },
   { area: "skills", name: "skills-search-empty", route: "/skills", width: 1440, height: 900 },
@@ -62,10 +63,15 @@ const references = [{
 
 let activeScenario = "";
 let registered = false;
+let registrationReads: Array<{ operation: string; scope?: string; groupPath?: string; location?: string }> = [];
 const registeredName = "demo-skill";
-const newPackage = { ...skill, name: registeredName };
+function newPackage() {
+  return activeScenario.includes("group")
+    ? { ...skill, name: registeredName, scope: "group", ownerGroupPath: "sample/frontend" }
+    : { ...skill, name: registeredName };
+}
 
-function fixtureApi(url: URL, method: string): { status?: number; value: unknown } {
+function fixtureApi(url: URL, method: string, requestBody: string): { status?: number; value: unknown } {
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return { value: { ...actor, skillRegistryEnabled: !activeScenario.includes("disabled") } };
     case "/api/profile/integrated": return { value: {
@@ -83,21 +89,27 @@ function fixtureApi(url: URL, method: string): { status?: number; value: unknown
     } };
     case "/api/skills/v1/sources":
       if (method === "POST") {
+        const { scope, groupPath, location } = JSON.parse(requestBody);
+        registrationReads.push({ operation: "register", scope, groupPath, location });
         registered = true;
-        return { value: newPackage };
+        return { value: newPackage() };
       }
-      return { value: { sources: url.searchParams.has("deleted") ? [] : registered ? [skill, newPackage] : [skill] } };
+      return { value: { sources: url.searchParams.has("deleted") ? [] : registered ? [skill, newPackage()] : [skill] } };
     case "/api/skills/v1/search": return { value: { hits: url.searchParams.get("q") === "vue" ? [{
       packageName: skill.name, qualifiedName: "fe-review:vue-strict", scope: "personal",
       mine: true, owner: "alice", skill: skill.skills[0],
     }] : [] } };
-    case "/api/skills/v1/sources/inspect": return activeScenario.includes("error")
-      ? { status: 400, value: { error: "模拟来源无法读取，请检查仓库地址" } }
-      : { value: { kind: "package", fetchedVersion: version, name: registeredName, registrable: true,
-        packages: [{ packageName: registeredName, hasSkills: true, skills: skill.skills, warnings: [], nameStatus: { state: "available" } }],
-      } };
+    case "/api/skills/v1/sources/inspect": {
+      const { scope, groupPath, location } = JSON.parse(requestBody);
+      registrationReads.push({ operation: "inspect", scope, groupPath, location });
+      return activeScenario.includes("error")
+        ? { status: 400, value: { error: "模拟来源无法读取，请检查仓库地址" } }
+        : { value: { kind: "package", fetchedVersion: version, name: registeredName, registrable: true,
+          packages: [{ packageName: registeredName, hasSkills: true, skills: skill.skills, warnings: [], nameStatus: { state: "available" } }],
+        } };
+    }
     case "/api/skills/v1/sources/fe-review": return { value: { ...skill, canManage: !activeScenario.includes("readonly") } };
-    case "/api/skills/v1/sources/demo-skill": return { value: newPackage };
+    case "/api/skills/v1/sources/demo-skill": return { value: newPackage() };
     case "/api/skills/v1/sources/fe-review/references": return {
       value: { name: "fe-review", currentSha: version, hiddenCount: 0, references },
     };
@@ -156,6 +168,15 @@ async function waitFor(check, description) {
       const address = form.querySelector("input");
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(address, "https://gitlab.example/sample/skills.git");
       address.dispatchEvent(new Event("input", { bubbles: true }));
+      const group = scenario.includes("group");
+      if (group) {
+        form.querySelector("select").value = "group";
+        form.querySelector("select").dispatchEvent(new Event("change", { bubbles: true }));
+        await waitFor(() => form.querySelector('input[placeholder="如 demo/platform"]'), "Group field did not appear");
+        const groupPath = form.querySelector('input[placeholder="如 demo/platform"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(groupPath, "sample/frontend");
+        groupPath.dispatchEvent(new Event("input", { bubbles: true }));
+      }
       if (!scenario.includes("narrow")) {
         await waitFor(() => !byText("button", "检查来源").disabled, "Registration source did not update");
         byText("button", "检查来源").click();
@@ -164,7 +185,8 @@ async function waitFor(check, description) {
         } else {
           await waitFor(() => byText("button", "下一步：确认") && !byText("button", "下一步：确认").disabled, "Inspection did not render");
           byText("button", "下一步：确认").click();
-          await waitFor(() => byText(".skill-wizard-foot button", "登记"), "Confirmation did not render");
+          await waitFor(() => byText(".skill-wizard-foot button", "登记")
+            && (!group || byText(".skill-wizard-foot", "归属 group sample/frontend")), "Confirmation did not render the selected scope");
           byText(".skill-wizard-foot button", "登记").click();
           await waitFor(() => location.pathname === "/skills/demo-skill" && byText(".skill-detail-facts", "当前版本"), "Registered skill did not open");
           find('nav a[href="/skills"]').click();
@@ -216,8 +238,9 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (url.pathname.startsWith("/api/")) {
-      request.resume();
-      const fixture = fixtureApi(url, request.method ?? "GET");
+      let requestBody = "";
+      for await (const chunk of request) requestBody += chunk;
+      const fixture = fixtureApi(url, request.method ?? "GET", requestBody);
       response.writeHead(fixture.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(fixture.value));
     } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
       let body = "";
@@ -241,6 +264,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
     for (const { name, route, area, width, height } of scenarios) {
       activeScenario = name;
       registered = false;
+      registrationReads = [];
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-skill-layout-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
@@ -254,6 +278,11 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
+        if (name === "skills-register-group") {
+          expect(registrationReads).toEqual(["inspect", "inspect", "register"].map((operation) => ({
+            operation, scope: "group", groupPath: "sample/frontend", location: "https://gitlab.example/sample/skills.git",
+          })));
+        }
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, { width, height });
       } finally {
         clearTimeout(timer);
