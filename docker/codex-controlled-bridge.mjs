@@ -26,6 +26,8 @@ const NATIVE_ARGS = [
 const MAX_CHILDREN = 64;
 const MAX_CHILD_RECORDS = 32;
 const CHILD_READ_RETRY_DELAYS_MS = [250, 1000, 2500];
+// The native recorder can spend two five-second Git reads before writing a fresh header.
+const CHILD_HEADER_RETRY_DELAYS_MS = [250, 1250, 9000];
 const NON_WRITING_ITEMS = ["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan", "contextCompaction"];
 const passiveChildNotice = record => record.kind === "native-child-evidence" && (record.method === "thread/closed" ||
   (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(record.status)) || (record.method === "turn/completed" && record.replay === true));
@@ -55,6 +57,15 @@ function childReadInternalFailure(message) {
   }
   if (reason.startsWith("failed to read thread id from ")) return "rollout_thread_id";
   return "stored_thread_other";
+}
+function childRolloutHeaderPending(message, threadId) {
+  if (typeof message !== "string" || message.length > 16 * 1024) return false;
+  // Both Rust layers report the same path. Only ordinary fresh rollouts use
+  // the thread UUID as the sole ID in the filename.
+  const error = /^failed to read thread: thread-store internal error: failed to read session metadata (\/[^\x00-\x1f\x7f]+): rollout at \1 is empty$/u.exec(message);
+  if (!error || error[0] !== message) return false;
+  const file = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/u.exec(path.basename(error[1]));
+  return file !== null && file[1] === threadId;
 }
 // User-message echoes are input provenance, not report output. Hash them before
 // any durable append or deferred queue, so a large initial prompt cannot double
@@ -434,14 +445,14 @@ async function daemon(root) {
     child.reading = false;
     if (Object.hasOwn(message, "error")) {
       const code = message.error?.code;
-      // Codex 0.174 thread/read reports this exact error when both its live
-      // and persisted views are missing. Only a fresh, unproven thread can retry.
       const notVisible = code === -32600 && message.error.message === `thread not loaded: ${child.id}`;
+      const emptyHeader = code === -32603 && childRolloutHeaderPending(message.error.message, child.id);
+      const delay = (emptyHeader ? CHILD_HEADER_RETRY_DELAYS_MS : CHILD_READ_RETRY_DELAYS_MS)[attempt - 1];
+      const retry = (notVisible || emptyHeader) && purpose === "ownership" && Boolean(delay) && !nativeExit && !closing;
       append("native-child-read-diagnostic", { purpose, attempt, outcome: notVisible ? "not_visible" : "rpc_error",
         ...([-32600, -32601, -32602, -32603, -32001].includes(code) ? { rpcCode: code } : {}),
-        ...(code === -32603 ? { readFailure: childReadInternalFailure(message.error.message) } : {}) });
-      const delay = CHILD_READ_RETRY_DELAYS_MS[attempt - 1];
-      if (!notVisible || purpose !== "ownership" || !delay || nativeExit || closing) fail("native_child_read_unconfirmed");
+        ...(code === -32603 ? { readFailure: childReadInternalFailure(message.error.message) } : {}), retry });
+      if (!retry) fail("native_child_read_unconfirmed");
       child.retryRead = setTimeout(() => {
         child.retryRead = undefined;
         try { readChild(child); } catch (error) {

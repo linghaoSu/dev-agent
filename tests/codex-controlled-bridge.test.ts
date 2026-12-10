@@ -75,7 +75,7 @@ count({kind:'spawn',pid:process.pid,args:process.argv.slice(2),hasBotToken:!!pro
 const send = value => process.stdout.write(JSON.stringify(value)+'\\n');
 const thread = {id:'synthetic-thread',sessionId:'synthetic-session',model:binding.model,modelProvider:binding.modelProvider,cwd:binding.cwd,status:{type:'idle'},turns:[]};
 let tool, lastTurn, deferredChild, rootReads = 0, turnCount = 0, childReadCount = 0;
-const childId = "synthetic-child", grandchildId = "synthetic-grandchild";
+const childId = scenario.childId ?? "synthetic-child", grandchildId = "synthetic-grandchild";
 const grandchildEvent = (method, params) => send({method,params:{threadId:grandchildId,...params}});
 const childTurn = () => ({id:"child-turn",rootTurnId:lastTurn.id});
 const childEvent = (method, params) => send({method,params:{threadId:childId,...params}});
@@ -85,6 +85,15 @@ const childResponse = (request) => {
   childReadCount++;
   if (scenario.childRpcInternalError) {
     send({id:request.id,error:{code:-32603,message:scenario.childRpcInternalError}});
+    return;
+  }
+  if ((scenario.childRefusal === "empty-header" && childReadCount === 1) ||
+      (scenario.childRefusal === "refresh-empty-header" && childReadCount === 2) ||
+      ["always-empty-header","wrong-header-id","different-header-path"].includes(scenario.childRefusal)) {
+    const id = scenario.childRefusal === "wrong-header-id" ? "019aa115-0abc-7111-8000-000000000002" : request.params.threadId;
+    const file = "/fixture-private-value/sessions/2026/12/10/rollout-2026-12-10T13-15-17-"+id+".jsonl";
+    const alternate = scenario.childRefusal === "different-header-path" ? "/different"+file : file;
+    send({id:request.id,error:{code:-32603,message:"failed to read thread: thread-store internal error: failed to read session metadata "+file+": rollout at "+alternate+" is empty"}});
     return;
   }
   if (scenario.childRefusal === "always-unpublished" ||
@@ -116,7 +125,7 @@ input.on('line', line => {
   if (value.method === 'thread/read') {
     if (value.params.threadId === grandchildId) { childResponse(value); return; }
     if (value.params.threadId === childId) {
-      const deferRetry = scenario.childRefusal === "early-visibility" && childReadCount === 1;
+      const deferRetry = ["early-visibility","empty-header"].includes(scenario.childRefusal) && childReadCount === 1;
       if ((scenario.deferChildRead || deferRetry) && !deferredChild && !rootReads) deferredChild = value;
       else childResponse(value);
       return;
@@ -667,8 +676,12 @@ describe("private Codex controlled bridge", () => {
     await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === "admitted-after-drain" && op.state === "ACKNOWLEDGED") === true);
   });
 
-  it("retries a fresh ownership read when the exact native thread is not loaded yet", async () => {
-    const f = fixture({ ownedChild: true, childRefusal: "early-visibility", noTool: true });
+  const stockChildId = "019aa115-0abc-7111-8000-000000000001";
+  it.each([
+    ["early-visibility", { outcome: "not_visible", rpcCode: -32600 }],
+    ["empty-header", { outcome: "rpc_error", rpcCode: -32603, readFailure: "rollout_header_empty" }],
+  ] as const)("retries a fresh ownership read only for the exact native thread (%s)", async (childRefusal, diagnostic) => {
+    const f = fixture({ ownedChild: true, childRefusal, childId: stockChildId, noTool: true });
     await f.start(); await readyThread(f);
     await f.client.startTurn("parent-turn", "synthetic input");
     const pending = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
@@ -676,14 +689,17 @@ describe("private Codex controlled bridge", () => {
     await waitFor(() => f.counts().filter(row => row.method === "thread/read"), reads => reads.length === 2);
     const unproven = await f.client.observe();
     expect(unproven.records).toContainEqual(
-      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, outcome: "not_visible", rpcCode: -32600 }));
+      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, retry: true, ...diagnostic }));
+    expect(JSON.stringify(unproven.records)).not.toContain("fixture-private-value");
     expect(unproven.records.some(row => row.kind === "native-child-bound")).toBe(false);
     expect(await f.client.startTurn("held-while-unproven", "synthetic", fenceFrom(await f.client.status())))
+      .toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    expect(await f.client.shutdown("cannot-stop-an-unproven-child", { ...fenceFrom(await f.client.status()), terminalOnly: true }))
       .toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
     await f.client.readThread("release-child-ownership");
     const bound = await waitFor(() => f.client.observe(), result => result.records.some(row => row.kind === "native-child-bound"));
     expect(bound.records).toContainEqual(
-      expect.objectContaining({ kind: "native-child-bound", threadId: "synthetic-child", parentThreadId: "synthetic-thread" }));
+      expect.objectContaining({ kind: "native-child-bound", threadId: stockChildId, parentThreadId: "synthetic-thread" }));
     expect(bound.records.filter(row => row.kind === "turn-ended")).toHaveLength(1);
     expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(3);
     for (const id of ["release-child-turn", "release-child-writer"]) {
@@ -696,32 +712,49 @@ describe("private Codex controlled bridge", () => {
     expect(f.counts().filter(row => row.method === "turn/start")).toHaveLength(2);
   });
 
-  it("fails closed after exhausting the fresh ownership retries", async () => {
-    const f = fixture({ ownedChild: true, childRefusal: "always-unpublished", noTool: true });
+  it.each(["always-unpublished", "always-empty-header"])("fails closed after exhausting the fresh ownership retries (%s)", async (childRefusal) => {
+    const f = fixture({ ownedChild: true, childRefusal, childId: stockChildId, noTool: true });
     await f.start(); await readyThread(f);
     await f.client.startTurn("parent-turn", "synthetic input");
-    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN", 8_000))
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN", 14_000))
       .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
     const observed = await f.client.observe();
-    expect(observed.records.filter(row => row.kind === "native-child-read-diagnostic").map(row => row.attempt))
-      .toEqual([1, 2, 3, 4]);
+    expect(observed.records.filter(row => row.kind === "native-child-read-diagnostic").map(row => [row.attempt, row.retry]))
+      .toEqual([[1, true], [2, true], [3, true], [4, false]]);
     expect(observed.records.some(row => row.kind === "native-child-bound")).toBe(false);
     expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(4);
     await expect(f.client.startTurn("held-after-retry-budget", "synthetic")).rejects.toThrow("runtime_unknown");
-  });
+  }, 20_000);
 
-  it("fails closed when a confirmed child's refresh reports it is not loaded", async () => {
-    const f = fixture({ ownedChild: true, ambiguousDelivery: true, childRefusal: "refresh-not-visible", noTool: true });
+  it.each([
+    ["refresh-not-visible", { outcome: "not_visible", rpcCode: -32600 }],
+    ["refresh-empty-header", { outcome: "rpc_error", rpcCode: -32603, readFailure: "rollout_header_empty" }],
+  ] as const)("fails closed when a confirmed child cannot be refreshed (%s)", async (childRefusal, diagnostic) => {
+    const f = fixture({ ownedChild: true, ambiguousDelivery: true, childRefusal, childId: stockChildId, noTool: true });
     await f.start(); await readyThread(f);
     await f.client.startTurn("parent-turn", "synthetic input");
     expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN"))
       .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
     const observed = await f.client.observe();
     expect(observed.records).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "native-child-bound", threadId: "synthetic-child" }),
-      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "refresh", attempt: 1, outcome: "not_visible", rpcCode: -32600 }),
+      expect.objectContaining({ kind: "native-child-bound", threadId: stockChildId }),
+      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "refresh", attempt: 1, retry: false, ...diagnostic }),
     ]));
     expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(2);
+  });
+
+  it.each(["wrong-header-id", "different-header-path"])("fails closed for empty header errors that do not identify the exact child (%s)", async (childRefusal) => {
+    const f = fixture({ ownedChild: true, childRefusal, childId: stockChildId, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN"))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    const observed = await f.client.observe();
+    expect(observed.records).toContainEqual(expect.objectContaining({
+      kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, rpcCode: -32603, readFailure: "rollout_header_empty", retry: false,
+    }));
+    expect(observed.records.some(row => row.kind === "native-child-bound")).toBe(false);
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(1);
   });
 
   it.each([
@@ -919,7 +952,7 @@ it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read use
   } finally { await f.stop(); await new Promise<void>((resolve) => upstream.close(() => resolve())); }
 });
 
-it.skipIf(!realExecutable)("pinned Codex can read a loaded thread after verifying the rollout header is no longer empty", async () => {
+it.skipIf(!realExecutable)("pinned Codex reproduces the empty rollout header read error", async () => {
   const f = fixture({}, realExecutable);
   const { home, cwd, model, modelProvider } = f.launch.binding;
   const codexHome = path.join(home, ".codex");

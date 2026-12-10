@@ -29,7 +29,7 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // This exception depends on these audited modules' guard-before-launch and
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
-  bridgeModuleHash: "87b05c01079b58956ee1045b8fa4708466371eff225c577a1cd57790b3258fa4",
+  bridgeModuleHash: "1339390315bed94734bfda0b02b87a8a6f1d7871b5a981680c5ae24edefb10d2",
   executeModuleHash: "661db36f54d384ecf0b76278e4d6c2274e1e94213668b560f0a4b08cc6e1d331",
   environmentModuleHash: "d49bd185343d7fba0f9ac13afc710398edc50af93b190066e3b5de3b799a717e",
 } as const;
