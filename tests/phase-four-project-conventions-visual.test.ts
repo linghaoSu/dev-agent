@@ -20,6 +20,7 @@ const scenarios = [
   { name: "repository-invalid-narrow", width: 390, height: 844 },
   { name: "repository-unavailable", width: 1440, height: 900 },
   { name: "profile-candidate-actionable", width: 1440, height: 900 },
+  { name: "profile-candidate-narrow", width: 390, height: 844 },
   { name: "profile-candidate-confirm", width: 1440, height: 900 },
   { name: "profile-candidate-reporter", width: 1440, height: 900 },
 ];
@@ -187,7 +188,7 @@ it.skipIf(!chrome || !visual)("captures the actual repository and profile conven
         ])).toEqual({ scenario: name });
         expect(accepted).toBe(name === "profile-candidate-confirm");
         await captureConsoleVisual(profile, origin, "project-conventions", `${name}.png`, undefined, {
-          width, height, scrollTo: width === 390 ? ".profile-repository-conventions" : undefined,
+          width, height, scrollTo: width === 390 ? name.includes("candidate") ? ".pp-queue-tabs" : ".profile-repository-conventions" : undefined,
         });
       } finally {
         clearTimeout(timer);
