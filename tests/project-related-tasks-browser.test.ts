@@ -103,12 +103,12 @@ async function captureQueue(profile: string, root: string, prefix = ""): Promise
         if ((lower.result as { value?: boolean }).value !== true) throw new Error("Last attention category is not visible after scrolling");
         const scrolled = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
         await writeFile(path.join(directory, `${prefix}lower-${name}.png`), Buffer.from(String(scrolled.data), "base64"));
-        await cdp("Runtime.evaluate", { expression: `
+        await cdp("Runtime.evaluate", { expression: `(() => {
           const { list, innerTop, windowTop } = window.restoreAttentionCapture;
           list.scrollTop = innerTop;
           window.scrollTo(0, windowTop);
           delete window.restoreAttentionCapture;
-        ` });
+        })()` });
       }
     }
     await writeFile(path.join(directory, `${prefix}observations.json`), JSON.stringify(frames, null, 2));
