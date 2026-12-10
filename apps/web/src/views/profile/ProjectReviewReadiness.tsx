@@ -17,7 +17,6 @@ import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.t
 type Readiness = {
   effective?: ProjectEffectiveSettings;
   config?: ProjectConnectConfig;
-  binding?: CredentialBinding;
 };
 
 function settingSource(source: ProjectSettingSource) {
@@ -40,48 +39,60 @@ function credentialValue(setting: ProjectEffectiveSettings["settings"][number] |
 
 const unknown = "暂无法确认";
 
-export function ProjectReviewReadiness({ projectId, connection, revision }: {
+export function ProjectReviewReadiness({ projectId, connection }: {
   projectId: number;
-  revision: number;
   connection: ProjectConnectPreviewItem | null | undefined;
 }) {
   const [readiness, setReadiness] = useState<Readiness>();
+  const [binding, setBinding] = useState<CredentialBinding>();
   useEffect(() => {
     let current = true;
     const id = String(projectId);
     void Promise.all([
       fetchProjectEffectiveSettings(id).catch(() => undefined),
       fetchProjectConnectConfig().catch(() => undefined),
-    ]).then(async ([effective, config]) => {
-      if (!current) return;
-      setReadiness({ effective, config });
-      const setting = effective?.settings.find(({ key }) => key === "credential.binding");
-      const credential = credentialValue(setting);
-      const target = setting && credential?.status === "resolved" ? bindingTarget(id, setting.source) : undefined;
-      if (!target || !credential?.bindingId) return;
-      const result = await fetchCredentialBindings(target).catch(() => undefined);
-      if (current) setReadiness({ effective, config, binding: result?.bindings.find(({ id: bindingId }) => bindingId === credential.bindingId) });
+    ]).then(([effective, config]) => {
+      if (current) setReadiness({ effective, config });
     });
     return () => { current = false; };
-  }, [projectId, revision]);
+  }, [projectId]);
 
-  const setting = (key: string) => readiness?.effective?.settings.find((entry) => entry.key === key);
-  const agentSetting = setting("runPreference.defaultAgent");
-  const credential = setting("credential.binding");
+  const effective = readiness?.effective;
+  const livePath = connection?.pathWithNamespace;
+  // Task history may refer to the previous namespace after a transfer.
+  const pathMatches = Boolean(effective?.projectPath && (livePath
+    ? effective.projectPath === livePath
+    : effective.projectPathSource === "gitlab"));
+  const setting = (key: string) => effective?.settings.find((entry) => entry.key === key);
+  const agentSetting = pathMatches ? setting("runPreference.defaultAgent") : undefined;
+  const credential = pathMatches ? setting("credential.binding") : undefined;
+  const selected = credentialValue(credential);
+  const bindingId = selected?.status === "resolved" ? selected.bindingId : undefined;
+  useEffect(() => {
+    let current = true;
+    const target = credential && bindingId ? bindingTarget(String(projectId), credential.source) : undefined;
+    if (target) {
+      void fetchCredentialBindings(target).then(
+        ({ bindings }) => { if (current) setBinding(bindings.find(({ id }) => id === bindingId)); },
+        () => { if (current) setBinding(undefined); },
+      );
+    }
+    return () => { current = false; };
+  }, [bindingId, credential, projectId]);
+
   const reviewView = setting("reviewView.mode");
   const timing = setting("reviewView.timing");
   const knownSource = (entry: typeof reviewView) => entry?.source.layer === "project"
-    || entry?.source.layer === "deployment" || Boolean(readiness?.effective?.projectPath);
+    || entry?.source.layer === "deployment" || pathMatches;
   const viewEnabled = knownSource(reviewView) ? reviewView?.value : undefined;
   const viewTiming = knownSource(timing) ? timing?.value : undefined;
-  const selected = credentialValue(credential);
   const agent = selected?.agent ?? agentSetting?.value;
-  const name = typeof agent === "string" && readiness?.effective?.projectPath
+  const name = typeof agent === "string" && pathMatches
     ? AGENT_LABEL[agent as keyof typeof AGENT_LABEL] ?? agent
     : "Agent";
-  const binding = readiness?.binding;
-  const credentialInvalid = binding?.disabledReason !== undefined || binding?.verifiedOk === false;
-  const credentialReady = binding?.verifiedOk === true && !credentialInvalid;
+  const activeBinding = bindingId && binding?.id === bindingId ? binding : undefined;
+  const credentialInvalid = activeBinding?.disabledReason !== undefined || activeBinding?.verifiedOk === false;
+  const credentialReady = activeBinding?.verifiedOk === true && !credentialInvalid;
   const credentialMissing = selected?.status === "none";
   const reviewTrigger = readiness?.config?.reviewTrigger;
   const botUsername = readiness?.config?.botUsername;
@@ -89,7 +100,9 @@ export function ProjectReviewReadiness({ projectId, connection, revision }: {
     : credentialInvalid ? "凭证验证失败"
       : selected?.status !== "resolved" ? unknown
         : credentialReady ? "上次验证通过" : "已找到绑定，验证状态暂无法确认";
-  const ready = connection?.status === "configured" && credentialReady;
+  const reviewUrl = connection?.status === "configured" && connection.webUrl
+    ? `${connection.webUrl.replace(/\/+$/, "")}/-/merge_requests`
+    : undefined;
   const scope = encodeURIComponent(`project:${projectId}`);
 
   return (
@@ -105,7 +118,7 @@ export function ProjectReviewReadiness({ projectId, connection, revision }: {
           <dt>{name} 凭证</dt>
           <dd>{readiness ? credentialText : "检查中…"}</dd>
           {selected?.status === "resolved" && credential && (
-            <dd className="pp-note">{binding?.label ? `${binding.label} · ` : ""}来源 {settingSource(credential.source)}</dd>
+            <dd className="pp-note">{activeBinding?.label ? `${activeBinding.label} · ` : ""}来源 {settingSource(credential.source)}</dd>
           )}
           {(credentialMissing || credentialInvalid) && <dd><Link to={`/settings/project?scope=${scope}`}>检查项目凭证</Link></dd>}
         </div>
@@ -124,10 +137,10 @@ export function ProjectReviewReadiness({ projectId, connection, revision }: {
           <dd className="pp-note">也可在合并请求中评论 <code>/review</code>。</dd>
         </div>
       </dl>
-      {ready && connection?.webUrl && (
-        <div className="pp-card-foot project-first-review">
-          <a className="text-button primary-button" href={`${connection.webUrl.replace(/\/+$/, "")}/-/merge_requests`} rel="noreferrer" target="_blank">
-            前往 GitLab 合并请求
+      {readiness && reviewUrl && !credentialMissing && !credentialInvalid && (
+        <div className={credentialReady ? "pp-card-foot project-first-review" : "pp-card-foot project-readiness-gitlab"}>
+          <a className={credentialReady ? "text-button primary-button" : "text-button"} href={reviewUrl} rel="noreferrer" target="_blank">
+            {credentialReady ? "前往 GitLab 合并请求" : "查看 GitLab 合并请求"}
           </a>
         </div>
       )}
