@@ -112,6 +112,7 @@ async function selectDates(from, to) {
 (async () => {
   try {
     await waitFor(() => find(".token-custom-range"), "Usage filter did not render");
+    await waitFor(() => find('.token-custom-presets [aria-pressed="true"]')?.textContent.includes("30"), "Default 30-day report did not render");
     if (!scenario.includes("default")) {
       const empty = scenario.includes("empty");
       await selectDates(empty ? "2026-10-01" : "2026-12-01", empty ? "2026-10-02" : "2026-12-07");
@@ -125,8 +126,13 @@ async function selectDates(from, to) {
         select.value = "model";
         select.dispatchEvent(new Event("change", { bubbles: true }));
         await waitFor(() => document.body.textContent.includes("gpt-5.3-codex"), "Model breakdown did not render");
-        select.scrollIntoView({ block: "center" });
+
       }
+    }
+    if (scenario.includes("empty")) {
+      await waitFor(() => find(".token-range-empty"), "Usage empty card did not render");
+    } else {
+      await waitFor(() => find(".token-trend-panel canvas"), "Usage trend chart did not render");
     }
     await document.fonts.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -188,6 +194,12 @@ it.skipIf(!chrome || !visual)("captures the actual usage pages in CI with synthe
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, "usage", `${name}.png`, undefined, { width, height });
+        if (width === 390) {
+          await captureConsoleVisual(profile, origin, "usage", `${name}-full-page.png`, undefined, { width, height, fullPage: true });
+          await captureConsoleVisual(profile, origin, "usage", `${name}-scrolled.png`, undefined, {
+            width, height, scrollTo: name.includes("breakdown") ? ".token-trend-panel" : ".token-range-filter",
+          });
+        }
       } finally {
         clearTimeout(timer);
         child.kill();
