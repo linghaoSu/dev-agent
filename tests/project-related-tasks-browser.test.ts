@@ -134,7 +134,7 @@ window.fetch = (input, options) => {
 
 function Project() {
   const { id } = useParams();
-  return <><Link to="/projects/456">Empty project</Link><Link data-queue-capture to="/tasks?task=mr-latest">Capture queue</Link><ProjectRelatedTasks key={id} projectId={Number(id)} /></>;
+  return <><Link to="/projects/456">Empty project</Link><Link data-queue-capture to="/tasks">Capture queue</Link><ProjectRelatedTasks key={id} projectId={Number(id)} /></>;
 }
 function Fixture() {
   const location = useLocation();

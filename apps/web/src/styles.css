@@ -943,6 +943,7 @@ a:focus-visible {
   min-height: 0;
   align-items: stretch;
 }
+.task-mobile-return { display: none; }
 
 /* ============================================================
    Token dashboard
@@ -1905,9 +1906,21 @@ a.token-top-ref:hover {
 .task-table .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 550px) {
-  .queue-caption.queue-object-grid { display: none; }
-  .task-row.group-parent.queue-object-grid { grid-template-columns: minmax(70px, 1fr) auto minmax(80px, auto); }
-  .task-row .queue-object-main { grid-column: 1 / -1; justify-content: flex-start; }
+  .queue-caption.queue-object-grid,
+  .task-row.group-parent.queue-object-grid {
+    grid-template-columns: minmax(0, 1fr) 58px 32px 72px;
+    gap: 5px;
+    padding-inline: 10px;
+  }
+  .task-row .queue-object-main { justify-content: flex-start; }
+  .task-row.group-parent .queue-object-id { display: block; }
+}
+
+@media (max-width: 800px) {
+  .tasks-body:not(.mobile-detail-open) .detail-panel,
+  .tasks-body.mobile-detail-open .queue-panel { display: none; }
+  .tasks-body.mobile-detail-open .task-mobile-return { display: inline-flex; justify-self: start; }
+  .tasks-body .queue-panel { min-height: min(600px, 75vh); max-height: none; }
 }
 
 .task-group {

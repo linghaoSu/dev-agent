@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { useState } from "react";
 
 import { TaskDetail } from "../components/TaskDetail.tsx";
 import { TaskQueuePanel, type QueueProjectScope } from "../components/TaskQueuePanel.tsx";
@@ -44,6 +45,7 @@ export function TasksView({
   onSessionChange,
   currentUsername,
 }: TasksViewProps) {
+  const [mobileDetail, setMobileDetail] = useState(Boolean(selectedId));
   const rerunInProgress = selectedTask ? rerunningTaskId === selectedTask.id : false;
   const detailLoading = Boolean(selectedId) && !detail;
   // Whole-queue totals; unknown (a skeleton, not a 0) until the first page lands.
@@ -60,7 +62,7 @@ export function TasksView({
           {" · "}<Link to="/tasks?scope=all">查看全部项目任务</Link>
         </div>
       ) : null}
-      <div className="tasks-body">
+      <div className={`tasks-body${mobileDetail ? " mobile-detail-open" : ""}`}>
         <TaskQueuePanel
           attention={attention}
           expanded={queue.expanded}
@@ -79,11 +81,15 @@ export function TasksView({
           unloadedKeys={queue.unloadedKeys}
           onDismissLocatedNotice={queue.dismissLocatedNotice}
           onFilterChange={onFilterChange}
-          onGroupClick={queue.clickGroup}
+          onGroupClick={(group) => {
+            queue.clickGroup(group);
+            if (group.kind === "task") setMobileDetail(true);
+          }}
           onLoadMore={() => void queue.loadMore()}
           onRetry={() => void queue.refresh()}
-          onSelectTask={onSelectTask}
+          onSelectTask={(taskId) => { onSelectTask(taskId); setMobileDetail(true); }}
         />
+        <button className="text-button task-mobile-return" type="button" onClick={() => setMobileDetail(false)}>返回任务队列</button>
         <TaskDetail
           detail={detail}
           loading={detailLoading}
