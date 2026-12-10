@@ -21,9 +21,14 @@ import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { App } from "./src/App.tsx";
 
 const reads = [];
+const repositoryRequests = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
-const source = { scopeKind: "group", scopeRef: "sample" };
+const projectPaths = {
+  123: "ndx/frontend-engineering/vue-cli-plugins/fe-agent",
+  456: "infra/platform/gateway",
+};
+const source = { scopeKind: "group", scopeRef: "ndx/frontend-engineering" };
 const since = "2026-10-25T00:00:00.000Z";
 const reviewDecision = { enabled: false, source: { layer: "system", mode: "default_off" } };
 const reviewSettings = { scope: "project", projectId: 123, systemMode: "default_off", mode: "inherit",
@@ -35,7 +40,7 @@ const objects = {
 };
 const preference = {
   defaultAgent: { value: "codex", source },
-  perAgent: { codex: { model: { value: "test-default", source } } },
+  perAgent: { codex: { model: { value: "gpt-5.3-codex", source } } },
   chain: [source], layeredPreferenceEffective: true,
 };
 window.fetch = (input, options) => {
@@ -52,13 +57,23 @@ window.fetch = (input, options) => {
   }
   const profile = /^\/api\/projects\/(123|456)\/profile$/.exec(url.pathname);
   if (profile) return Promise.resolve(Response.json({
-    projectId: Number(profile[1]), projectPath: "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
-    settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "developer",
+    projectId: Number(profile[1]), projectPath: projectPaths[profile[1]],
+    settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "maintainer",
   }));
+  if (url.pathname.endsWith("/repository-conventions")) {
+    repositoryRequests.push(options?.method ?? "GET");
+    return Promise.resolve(Response.json({
+      branch: "main", commit: "a".repeat(40),
+      files: [
+        { path: "AGENTS.md", state: "available", text: "# 仓库说明\n<script>window.repositoryScriptRan = true</script>" },
+        { path: "CLAUDE.md", state: "missing" },
+      ],
+    }));
+  }
   const profileTool = /^\/api\/projects\/(123|456)\/profile\/(harvest|output-filter)$/.exec(url.pathname);
   if (profileTool) {
     const projectId = Number(profileTool[1]);
-    const role = "developer";
+    const role = "maintainer";
     if (profileTool[2] === "harvest") return Promise.resolve(Response.json({
       projectId, role, schedulerEnabled: true, runs: [], outcomeCounts: { accepted: 0, rejected: 0, ignored: 0, since },
       state: { projectId, enabled: false, monthTokens: 0, monthlyTokenCap: 100000, runInputTokenCap: 20000, consecutiveFailures: 0 },
@@ -69,11 +84,11 @@ window.fetch = (input, options) => {
     }));
   }
   if (url.pathname === "/api/projects/123/profile/dependencies") return Promise.resolve(Response.json({
-    projectId: 123, role: "developer", published: [], upstream: [], downstream: [], hiddenDownstream: 0,
+    projectId: 123, role: "maintainer", published: [], upstream: [], downstream: [], hiddenDownstream: 0,
     scan: { integrated: true, noAccess: 0, lastScannedAt: null },
   }));
   if (url.pathname === "/api/projects/123/profile/notices") return Promise.resolve(Response.json({
-    projectId: 123, role: "developer", generatable: [], own: [], inbox: [],
+    canEdit: true, generatable: [], own: [], inbox: [],
   }));
   if (url.pathname === "/api/preferences/project/123") return Promise.resolve(Response.json({
     scopeKind: "project", scopeRef: "123", defaultAgent: null, perAgent: null,
@@ -95,16 +110,17 @@ window.fetch = (input, options) => {
   }
   if (url.pathname === "/api/gitlab/projects/connect-status") {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
-    return Promise.resolve(Response.json({ projects: [{ id: 123, status: "configured", missing: [], botAccessLevel: 30 }] }));
+    return Promise.resolve(Response.json({ projects: [{ id: 123, pathWithNamespace: projectPaths[123], webUrl: "https://gitlab.example.com/" + projectPaths[123],
+      status: "configured", missing: [], botAccessLevel: 30 }] }));
   }
   if (url.pathname === "/api/profile/integrated") return Promise.resolve(Response.json({
     projects: [
-      { projectId: 123, path: "sample/frontend/project-123" },
-      { projectId: 456, path: "sample/backend/project-456" },
+      { projectId: 123, path: projectPaths[123] },
+      { projectId: 456, path: projectPaths[456] },
     ],
   }));
   if (url.pathname === "/api/credential-targets") return Promise.resolve(Response.json({
-    targets: [{ kind: "project", ref: "123", label: "sample/frontend/project-123", accessLevel: 30, bindingCount: 0 }],
+    targets: [{ kind: "project", ref: "123", label: projectPaths[123], accessLevel: 40, bindingCount: 0 }],
     truncated: false,
   }));
   if (url.pathname === "/api/task-groups") {
@@ -134,7 +150,7 @@ async function capture(page) {
 }
 
 try {
-  await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
+  await waitFor(() => summary()?.textContent.includes("gpt-5.3-codex") && document.body.textContent.includes("37"), "Direct project usage did not load");
   const first = summary();
   const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
   await waitFor(() => !first.querySelector(".project-star").disabled, "Project header star did not load");
@@ -147,7 +163,16 @@ try {
   ]) {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
-    tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
+    if (path === "/rules") {
+      await waitFor(() => document.querySelector('.profile-repository-conventions summary'), "Repository conventions did not load");
+      document.querySelector('.profile-repository-conventions summary').click();
+      const card = document.querySelector('.profile-repository-conventions');
+      if (!card.querySelector("details").open || !card.textContent.includes("来自仓库文件")
+        || !card.textContent.includes("CLAUDE.md · 未找到") || window.repositoryScriptRan) {
+        throw new Error("Repository conventions did not show literal read-only text and missing state");
+      }
+    }
+    tabs.push([path, summary() === first && first.textContent.includes(projectPaths[123])]);
     if (frame === "overview") {
       await waitFor(() => document.body.textContent.includes("输出侧过滤") &&
         document.querySelector('a[href="/tasks?project=123&task=mr-205"]') &&
@@ -165,12 +190,12 @@ try {
     await capture("tab-" + frame);
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
-  await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
-  const scoped = !summary().textContent.includes("sample/frontend/project-123");
+  await waitFor(() => summary()?.textContent.includes(projectPaths[456]) && document.body.textContent.includes("59"), "Second project usage did not load");
+  const scoped = !summary().textContent.includes(projectPaths[123]);
   summary().querySelector('a[href="/projects"]').click();
   const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
   await waitFor(() => catalogLink(), "Grouped project directory did not load");
-  const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
+  const catalog = catalogLink().closest("details").querySelector("summary").textContent === "vue-cli-plugins";
   const catalogRow = catalogLink().closest("li");
   const catalogSharedStar = pressed(catalogRow) === "true";
   await waitFor(() => !document.querySelector(".target-picker [aria-busy='true']"), "Project picker did not settle");
@@ -179,9 +204,9 @@ try {
   catalogRow.querySelector(".project-star").click();
   await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
   catalogLink().click();
-  await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
+  await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes(projectPaths[123]), "Catalog project link did not open the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), reads,
+    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 ndx/frontend-engineering"), repositoryRequests, reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -246,7 +271,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true,
+      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
     });
   } finally {
