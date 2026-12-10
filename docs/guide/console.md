@@ -2,7 +2,9 @@
 
 The console address is provided by your administrator (in the form `https://<host>/`). Log in with your GitLab account; what you see depends on your permissions in the corresponding GitLab project: **Reporter and above can view, Developer and above can operate**.
 
-Left navigation: Tasks, Projects, Token usage, Approvals, Artifact sources, Skill packages, Settings (Personal settings / Project settings / System).
+The main navigation opens Tasks, Projects, Usage and Skill packages. On narrow screens, **更多导航** opens Approvals, Settings and any additional destinations available to your account. Skill packages and Artifact sources appear when the deployment and your permissions allow them. Administrators see **系统管理**. Other users can check the read-only **部署状态**.
+
+Open your avatar menu to jump directly to **偏好** or **凭证**. Use **返回** in Settings to return to the page and filters you were viewing.
 
 The “文档” (Docs) button in the top action bar includes an external-link icon and opens the documentation site in a new tab. Administrators configure its destination with the server-side `DOCS_URL` variable.
 

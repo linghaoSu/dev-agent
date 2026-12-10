@@ -1,0 +1,202 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
+
+const require = createRequire(import.meta.url);
+const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
+  build(options: Record<string, unknown>): Promise<{ outputFiles: Array<{ text: string }> }>;
+};
+const chrome = process.env.WEBTTY_TEST_CHROMIUM;
+
+const fixture = String.raw`
+import { createRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router-dom";
+import { App } from "./src/App.tsx";
+
+const manager = location.pathname === "/skills";
+const networkFetch = window.fetch.bind(window);
+const responses = {
+  "/api/auth/gitlab/me": {
+    user: { id: manager ? 43 : 42, username: manager ? "bob" : "alice", profileUrl: "https://gitlab.example.com/alice" },
+    canWrite: manager, canManageAgentAuth: manager, canManageArtifacts: manager, skillRegistryEnabled: !manager,
+    docsUrl: "https://example.com/docs",
+  },
+  "/api/approvals": { approvals: [] },
+  "/api/project-stars": { projectIds: [] },
+  "/api/task-groups": { groups: [] },
+  "/api/profile/integrated": { projects: [] },
+  "/api/auth-sources": { agents: [], readOnly: !manager },
+  "/api/runners": { runners: [], defaultAgent: "codex", readOnly: !manager },
+  "/api/credentials": { credentials: [] },
+  "/api/skills/v1/sources": { sources: [] },
+};
+window.fetch = (input, options) => {
+  const pathname = new URL(input, location.origin).pathname;
+  if (!pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (pathname in responses) return Promise.resolve(Response.json(responses[pathname]));
+  return Promise.resolve(Response.json({ error: "Unconfigured fixture endpoint" }, { status: 404 }));
+};
+createRoot(document.getElementById("root")).render(<BrowserRouter><App /></BrowserRouter>);
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+async function waitFor(check, description) {
+  const deadline = performance.now() + 4000;
+  while (!check()) {
+    if (performance.now() >= deadline) throw new Error(description);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+}
+async function capture(name) {
+  const response = await fetch("/capture/" + name);
+  if (!response.ok) throw new Error(await response.text());
+}
+const nav = () => document.querySelector(".nav-list");
+const navLink = (path) => nav().querySelector('a[href^="' + path + '"]');
+const account = () => document.querySelector(".operator-identity");
+const accountLink = (hash) => document.querySelector('#account-links a[href$="' + hash + '"]');
+const pathname = () => location.pathname;
+const returnLink = () => document.querySelector(".settings-return");
+const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+try {
+  await waitFor(() => nav() && pathname() === "/tasks", "Task navigation did not load or disabled direct link failed");
+  check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
+  check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
+  nav().querySelector(".nav-parent").click();
+  await waitFor(() => navLink("/settings/system")?.textContent.trim() === (manager ? "系统管理" : "部署状态"), "System navigation did not show the role-specific destination");
+  nav().querySelector(".nav-parent").click();
+  if (!manager) {
+    const origin = location.pathname + location.search + location.hash;
+    await capture("desktop-dark");
+    account().focus();
+    account().click();
+    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open");
+    check([...document.querySelectorAll("#account-links a")].map((a) => a.textContent.trim()).join(" ") === "偏好 凭证", "Account destinations did not match the design");
+    await capture("desktop-account");
+    accountLink("#preferences").focus();
+    keyEscape(accountLink("#preferences"));
+    await waitFor(() => account().getAttribute("aria-expanded") === "false" && document.activeElement === account(), "Escape did not restore account trigger focus");
+    account().click();
+    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not reopen");
+    accountLink("#credentials").click();
+    await waitFor(() => location.hash === "#credentials" && document.activeElement?.id === "credentials", "Credentials did not open and focus the target");
+    check(returnLink().getAttribute("href") === origin, "Settings did not preserve the URL search and hash");
+    returnLink().click();
+    await waitFor(() => location.pathname + location.search + location.hash === origin, "Settings did not return to the original URL");
+    history.back();
+    await waitFor(() => pathname() === "/settings/personal" && location.hash === "#credentials", "Browser Back did not re-open credentials");
+    history.forward();
+    await waitFor(() => location.pathname + location.search + location.hash === origin, "Browser Forward did not restore tasks");
+
+    document.querySelector('button[aria-label="切换到浅色主题"]').click();
+    await waitFor(() => document.documentElement.dataset.theme === "light", "Light theme did not apply");
+    await capture("narrow-light");
+    if (innerWidth === 390) {
+      const links = [...nav().querySelectorAll(":scope > a")];
+      const [top] = links.map((link) => link.getBoundingClientRect().top);
+      check(links.length === 4 && links.every((link) => link.getBoundingClientRect().top === top), "Primary destinations wrapped on the narrow viewport");
+      check(nav().getBoundingClientRect().height <= 48, "Narrow navigation took more than a single row");
+      const more = nav().querySelector(".nav-more");
+      more.focus();
+      more.click();
+      const approvals = navLink("/approvals");
+      await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reveal approvals");
+      approvals.focus();
+      keyEscape(approvals);
+      await waitFor(() => more.getAttribute("aria-expanded") === "false" && document.activeElement === more, "Escape did not restore More trigger focus");
+      more.click();
+      await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reopen");
+      await capture("narrow-utilities");
+      approvals.click();
+      await waitFor(() => pathname() === "/approvals", "Approvals did not open from More");
+    }
+    navLink("/projects").click();
+    await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page", "Projects did not open from primary navigation");
+    account().click();
+    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open in Projects");
+    accountLink("#preferences").click();
+    await waitFor(() => location.hash === "#preferences" && document.activeElement?.id === "preferences", "Preferences did not open and focus the target");
+    check(returnLink().getAttribute("href").startsWith("/projects"), "Return link did not update after navigating projects");
+  }
+  await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+} catch (error) {
+  await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
+}
+`;
+
+it.skipIf(!chrome).each([
+  ["/tasks?scope=all&filter=failed#queue", false],
+  ["/skills", true],
+] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
+  const bundle = await esbuild.build({
+    bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
+    define: { "import.meta.env.DEV": "false" }, alias: { "@": path.resolve("apps/web/src") },
+    stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") },
+  });
+  const profile = await mkdtemp(path.join(os.tmpdir(), "console-shell-chromium-"));
+  const [stylesheet, darkLogo, lightLogo] = await Promise.all([
+    readFile("apps/web/src/styles.css", "utf8"), readFile("apps/web/public/logo-dark.svg"), readFile("apps/web/public/logo.svg"),
+  ]);
+  let report!: (value: unknown) => void;
+  const receipt = new Promise<unknown>((resolve) => { report = resolve; });
+  const server = createServer(async (request, response) => {
+    const url = request.url ?? "/";
+    if (url === "/fixture.js") {
+      response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
+    } else if (url === "/console.css") {
+      response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
+    } else if (url === "/logo.svg" || url === "/logo-dark.svg") {
+      response.writeHead(200, { "content-type": "image/svg+xml" }).end(url === "/logo.svg" ? lightLogo : darkLogo);
+    } else if (url.startsWith("/capture/")) {
+      const frame = url.slice("/capture/".length);
+      const viewport = frame.startsWith("narrow") ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+      try {
+        await captureConsoleVisual(profile, origin, "shell", frame + ".png", undefined, viewport);
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
+    } else if (url === "/receipt" && request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      report(JSON.parse(body));
+      response.writeHead(204).end();
+    } else {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        .end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/console.css"><main id="root"></main><script type="module" src="/fixture.js"></script>');
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No shell fixture socket");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const child = spawn(chrome!, [
+    "--headless", "--no-sandbox", "--disable-dev-shm-usage", ...consoleVisualChromeArgs,
+    `--user-data-dir=${profile}`, origin + entry,
+  ], { stdio: "ignore" });
+  const closed = once(child, "close");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    expect(await Promise.race([
+      receipt,
+      closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No shell fixture receipt")), 24_000); }),
+    ])).toEqual({ manager });
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+    await closed.catch(() => undefined);
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}, 30_000);
