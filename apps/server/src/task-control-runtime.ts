@@ -6,7 +6,7 @@ import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, withAxNodeGypCache, planAxExecution, uploadAxExecution, startAxExecution, isAxReadFileNotFoundError, type AxExecutionUpload, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
-import { CodexControlledBridgeClient, codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeBinding, type CodexBridgeLaunch,
+import { CodexControlledBridgeClient, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeBinding, type CodexBridgeLaunch,
   type CodexBridgeJournalRecord, type CodexBridgeOperation, type CodexBridgeProcessBirth, type CodexBridgeStatus, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeExecutionExit } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
 import { assertRunnerExecutionCheckpoint, type TaskQueueStore } from "./store.ts";
 import { isBootstrapNotification, taskControlHash, type PrismaTaskControlStore, type TaskControlClaim, type TaskControlLaunch, type TaskControlNative } from "./task-control.ts";
@@ -29,7 +29,7 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // This exception depends on these audited modules' guard-before-launch and
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
-  bridgeModuleHash: "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e",
+  bridgeModuleHash: CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
   executeModuleHash: "661db36f54d384ecf0b76278e4d6c2274e1e94213668b560f0a4b08cc6e1d331",
   environmentModuleHash: "d49bd185343d7fba0f9ac13afc710398edc50af93b190066e3b5de3b799a717e",
 } as const;
@@ -42,7 +42,8 @@ function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
     "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
     "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
   ];
-  if (pins.bridgeModuleHash !== CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash) return false;
+  if (pins.bridgeModuleHash !== CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash &&
+      pins.bridgeModuleHash !== "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e") return false;
   if (pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash ||
       pins.environmentModuleHash === "dc59cd51d06d96de94960b1ab3474c59b16e952041d383e25babd8d9d638adb2") {
     return pins.executeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash;
@@ -440,7 +441,7 @@ function assertIsolationRoles(record: ControlledRuntimeRecord): void {
     || !!roles.anchor !== !!policy.anchor) fail("invalid_isolation_roles");
   const expected: Array<[ControlledProcessReference, readonly string[], string]> = [
     [roles.pid1.reference, policy.pid1.command, policy.pid1.executableHash],
-    [roles.native, codexControlledNativeCommand(record.plan.bridgeLaunch.executable), record.plan.launch.executableHash],
+    [roles.native, codexControlledNativeCommand(record.plan.bridgeLaunch.executable, record.plan.pins.bridgeModuleHash), record.plan.launch.executableHash],
     [roles.daemon, ["node", BRIDGE, "daemon", "--root", record.plan.root], policy.nodeExecutableHash],
     [roles.executionWrapper, ownerCommand(record.plan), policy.nodeExecutableHash],
     ...(policy.anchor ? [[roles.anchor!, policy.anchor.command, policy.anchor.executableHash] as [ControlledProcessReference, readonly string[], string]] : []),
@@ -736,7 +737,7 @@ export class ControlledTaskRuntimeFactory {
       || !same(status.native.birth, expectedBirth)) fail("bootstrap_native_changed");
     const started = records.filter(row => row.kind === "native-started");
     if (started.length !== 1 || started[0].pid !== status.native.pid || !same(started[0].birth, expectedBirth)
-      || started[0].argvHash !== taskControlHash(codexControlledNativeCommand(this.plan.bridgeLaunch.executable))) fail("journal_launch_identity_unconfirmed");
+      || started[0].argvHash !== taskControlHash(codexControlledNativeCommand(this.plan.bridgeLaunch.executable, this.plan.pins.bridgeModuleHash))) fail("journal_launch_identity_unconfirmed");
     const intent = this.plan.bootstrap[stage], kind = stage === "initialize" ? "initialize" : "thread-start";
     const observed = status.operations?.find(row => row.opId === intent.opId);
     if (observed && (observed.kind !== kind || observed.bodyHash !== intent.bodyHash || ["REJECTED", "UNKNOWN"].includes(observed.state))) fail("bootstrap_not_acknowledged");
@@ -793,8 +794,18 @@ export class ControlledTaskRuntimeFactory {
 
   private async freezeObserved(snapshot: ControlledRuntimeSnapshot): Promise<ControlledRuntimeSnapshot> {
     const client = this.client(), status = await client.status();
+    const savedNative = snapshot.record.frozen;
+    if (savedNative && status.runtime === "UNKNOWN" && status.code === "bridge_unavailable") fail("bridge_unavailable");
+    if (savedNative && status.runtime === "UNKNOWN" && status.threadId === savedNative.native.threadId &&
+      status.native?.pid === savedNative.native.pid && validBirth(status.native.birth) && same(status.native.birth, savedNative.nativeBirth)) {
+      // A fault on the original, already frozen runtime is distinct from an
+      // unconfirmed bootstrap. Preserve the reason without authorizing replay.
+      if (status.code === "native_turn_binding_mismatch" || status.code === "unsupported_native_server_request") fail(status.code);
+      if (status.native.exit) fail("controlled_native_exited");
+      fail("controlled_runtime_unknown");
+    }
     if (status.runtime !== "LIVE" || status.native?.exit || !validBirth(status.native?.birth) || status.native?.pid !== status.native?.birth.pid
-      || !status.threadId || (!snapshot.record.frozen && status.activeTurnId)) fail("bootstrap_identity_unconfirmed");
+      || !status.threadId || (!savedNative && status.activeTurnId)) fail("bootstrap_identity_unconfirmed");
     const observedNative = status.native!;
     if (snapshot.record.frozen && (!same(observedNative.birth, snapshot.record.frozen.nativeBirth)
       || status.threadId !== snapshot.record.frozen.native.threadId)) fail("native_identity_changed");
@@ -816,7 +827,7 @@ export class ControlledTaskRuntimeFactory {
       && value.bodyHash === this.plan.bootstrap.threadStart.bodyHash && value.state === "ACKNOWLEDGED" && value.threadId === status.threadId);
     const daemonBirth = ready?.daemon as CodexBridgeProcessBirth | undefined;
     if (!validBirth(daemonBirth) || !threadReceipt || !started || started.pid !== observedNative.pid || !same(started.birth, observedNative.birth)
-      || started.argvHash !== taskControlHash(codexControlledNativeCommand(this.plan.bridgeLaunch.executable))) fail("journal_launch_identity_unconfirmed");
+      || started.argvHash !== taskControlHash(codexControlledNativeCommand(this.plan.bridgeLaunch.executable, this.plan.pins.bridgeModuleHash))) fail("journal_launch_identity_unconfirmed");
     const native: TaskControlNative = { processId: record.processId!, pid: observedNative.pid, birthTime: taskControlHash(observedNative.birth),
       threadId: status.threadId, model: this.plan.launch.model, modelProvider: this.plan.launch.modelProvider, cwd: this.plan.launch.cwd,
       executableHash: this.plan.launch.executableHash };
@@ -897,7 +908,7 @@ export class ControlledTaskRuntimeFactory {
     const receipt = await this.transport.censusPair(this.plan);
     const { pair, first, a, b, fixed, policy, pid1, anchor, collectorRef, collector } = parseCensus(this.plan, receipt);
     const frozen = snapshot.record.frozen!;
-    const native = stopped?snapshot.record.isolationRoles!.native:fixed(frozen.native.pid, codexControlledNativeCommand(this.plan.bridgeLaunch.executable), this.plan.launch.executableHash);
+    const native = stopped?snapshot.record.isolationRoles!.native:fixed(frozen.native.pid, codexControlledNativeCommand(this.plan.bridgeLaunch.executable, this.plan.pins.bridgeModuleHash), this.plan.launch.executableHash);
     const daemon = stopped?snapshot.record.isolationRoles!.daemon:fixed(frozen.daemonBirth.pid, ["node", BRIDGE, "daemon", "--root", this.plan.root], policy.nodeExecutableHash);
     if (!same(native.birth, frozen.nativeBirth) || !same(daemon.birth, frozen.daemonBirth)) fail("native_identity_changed");
     const wrappers = a.filter(row => row.commandHash === taskControlHash(ownerCommand(this.plan)));

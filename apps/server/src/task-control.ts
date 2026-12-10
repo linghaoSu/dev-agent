@@ -336,7 +336,7 @@ function assertRuntimeIsolation(record: ControlledRuntimeRecord, launch: TaskCon
     || !!roles.anchor !== !!policy.anchor || !isDeepStrictEqual(record.executionWrapper, roles.executionWrapper)) fail("invalid_runtime_isolation_roles");
   const expected = [
     { ref: roles.pid1.reference, command: policy.pid1.command, exe: policy.pid1.executableHash },
-    { ref: roles.native, command: codexControlledNativeCommand(record.plan.bridgeLaunch.executable), exe: launch.executableHash },
+    { ref: roles.native, command: codexControlledNativeCommand(record.plan.bridgeLaunch.executable, record.plan.pins.bridgeModuleHash), exe: launch.executableHash },
     { ref: roles.daemon, command: ["node", "/opt/ci-agent/codex-controlled-bridge.mjs", "daemon", "--root", record.plan.root], exe: policy.nodeExecutableHash },
     { ref: roles.executionWrapper, command: ["node", "/opt/ci-agent/ax-execute.mjs", record.plan.execution.requestPath, record.plan.execution.directory, record.plan.execution.requestHash], exe: policy.nodeExecutableHash },
     ...(policy.anchor ? [{ ref: roles.anchor!, command: policy.anchor.command, exe: policy.anchor.executableHash }] : []),
