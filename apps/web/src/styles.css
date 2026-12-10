@@ -5325,6 +5325,7 @@ a.actor-badge:hover .actor-name {
 }
 
 .repo-section .btn,
+.repo-picker .btn,
 .repo-confirm .btn {
   min-height: 32px;
   padding: 6px 14px;
@@ -5337,18 +5338,21 @@ a.actor-badge:hover .actor-name {
 }
 
 .repo-section .btn:active:not(:disabled),
+.repo-picker .btn:active:not(:disabled),
 .repo-confirm .btn:active:not(:disabled),
 .repo-fold-btn:active {
   transform: translateY(1px);
 }
 
 .repo-section .btn:disabled,
+.repo-picker .btn:disabled,
 .repo-confirm .btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
 .repo-section .btn-primary,
+.repo-picker .btn-primary,
 .repo-confirm .btn-primary {
   border-color: var(--accent);
   background: var(--accent);
@@ -5636,23 +5640,35 @@ a.actor-badge:hover .actor-name {
 .project-readiness-items .invalid dt svg { color: var(--warn-fg); }
 .project-readiness-items dd { margin: 0; }
 .project-review-readiness .pp-card-foot { margin-top: 12px; }
-.repo-picker { width: min(620px, calc(100vw - 24px)); }
+.repo-picker { width: min(580px, calc(100vw - 20px)); max-width: calc(100% - 20px); }
+.repo-picker > .skill-dialog-head { padding-block: 12px; }
+.repo-picker > .skill-dialog-body { padding-block: 12px; }
 .repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 16px; }
 .repo-picker .repo-card { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.repo-picker .repo-bar { position: relative; grid-template-columns: minmax(0, 1fr); }
+.repo-picker .repo-pattern { padding-inline-start: 30px; }
+.repo-picker .repo-search-icon {
+  position: absolute;
+  inset-inline-start: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
 .repo-picker .repo-table-wrap {
   max-height: min(44vh, 420px);
   margin-inline: 0;
   overflow: auto;
 }
 .repo-picker .repo-row:has(input:checked) { background: var(--ac-bg); }
-.repo-picker .repo-foot { position: sticky; bottom: 0; background: var(--surface-2); }
+.repo-picker .repo-foot { position: sticky; bottom: 0; flex-wrap: wrap; margin-top: 0; padding-block: 10px 0; background: var(--surface-2); }
+.repo-picker .repo-notice > .btn { flex: none; white-space: nowrap; }
+.repo-picker .repo-notice > span { min-width: 0; overflow-wrap: anywhere; }
 .repo-other-results { margin: 8px 0; padding-inline-start: 20px; color: var(--text-muted); font-size: 12px; }
 .repo-picker .repo-table { min-width: 0; table-layout: fixed; }
 .repo-picker .repo-table thead,
 .repo-picker .repo-missing,
 .repo-picker .repo-bot,
 .repo-picker .repo-actions { display: none; }
-.repo-picker .repo-table td { padding: 8px; vertical-align: middle; }
+.repo-picker .repo-table td { padding: 6px 8px; vertical-align: middle; }
 .repo-picker .repo-table td.repo-check { width: 36px; padding-left: 8px; }
 .repo-picker .repo-table td.repo-status { width: 82px; }
 .repo-picker .repo-status .repo-conn-retry { display: block; margin-top: 4px; }
