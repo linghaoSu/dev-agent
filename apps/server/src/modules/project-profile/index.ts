@@ -48,6 +48,7 @@ export function createProjectProfileModule(deps: ProjectProfileModuleDeps): Capa
         store,
         config,
         userAuth,
+        viewerGitLab: (user) => ports.gitlab.asUser(user),
         ...(gitlab ? { gitlab } : {}),
         tasks: ports.tasks,
         outputFilter: deps.outputFilter,

@@ -1,14 +1,15 @@
 import { Link } from "react-router-dom";
+import { useState } from "react";
 
 import { TaskDetail } from "../components/TaskDetail.tsx";
 import { TaskQueuePanel, type QueueProjectScope } from "../components/TaskQueuePanel.tsx";
-import { StatusTile } from "../components/status.tsx";
-import type { AgentLog, Task, TaskDetail as TaskDetailData, TaskStatusCounts } from "../api.ts";
+import type { AgentLog, ApprovalItem, Task, TaskDetail as TaskDetailData } from "../api.ts";
 import type { Filter } from "../task-status.ts";
 import type { TaskGroupQueue } from "../use-task-groups.ts";
 
 export interface TasksViewProps {
   detail: TaskDetailData | null;
+  attention: ApprovalItem[];
   filter: Filter;
   logs: AgentLog[];
   projectId?: number;
@@ -28,6 +29,7 @@ export interface TasksViewProps {
 
 export function TasksView({
   detail,
+  attention,
   filter,
   logs,
   projectId,
@@ -43,10 +45,11 @@ export function TasksView({
   onSessionChange,
   currentUsername,
 }: TasksViewProps) {
+  const [mobileDetail, setMobileDetail] = useState(Boolean(selectedId));
   const rerunInProgress = selectedTask ? rerunningTaskId === selectedTask.id : false;
   const detailLoading = Boolean(selectedId) && !detail;
   // Whole-queue totals; unknown (a skeleton, not a 0) until the first page lands.
-  const statusCounts: TaskStatusCounts | null = queue.statusCounts;
+  const statusCounts = queue.statusCounts;
   const tableState = !queue.loaded ? "loading" : queue.error && queue.groups.length === 0 ? "error" : "ready";
   const totalCount = statusCounts ? (filter === "all" ? statusCounts.all : statusCounts[filter]) : null;
   const selectedRow = queue.selectedRow;
@@ -59,15 +62,9 @@ export function TasksView({
           {" · "}<Link to="/tasks?scope=all">查看全部项目任务</Link>
         </div>
       ) : null}
-      <section className="stats-row" aria-label="任务状态汇总">
-        <StatusTile label="运行中" value={statusCounts?.running ?? null} tone="teal" />
-        <StatusTile label="认证阻塞" value={statusCounts?.blocked ?? null} tone="amber" />
-        <StatusTile label="失败" value={statusCounts?.failed ?? null} tone="red" />
-        <StatusTile label="已完成" value={statusCounts?.completed ?? null} tone="gray" />
-      </section>
-
-      <div className="tasks-body">
+      <div className={`tasks-body${mobileDetail ? " mobile-detail-open" : ""}`}>
         <TaskQueuePanel
+          attention={attention}
           expanded={queue.expanded}
           projectScope={projectScope}
           filter={filter}
@@ -84,11 +81,15 @@ export function TasksView({
           unloadedKeys={queue.unloadedKeys}
           onDismissLocatedNotice={queue.dismissLocatedNotice}
           onFilterChange={onFilterChange}
-          onGroupClick={queue.clickGroup}
+          onGroupClick={(group) => {
+            queue.clickGroup(group);
+            if (group.kind === "task") setMobileDetail(true);
+          }}
           onLoadMore={() => void queue.loadMore()}
           onRetry={() => void queue.refresh()}
-          onSelectTask={onSelectTask}
+          onSelectTask={(taskId) => { onSelectTask(taskId); setMobileDetail(true); }}
         />
+        <button className="text-button task-mobile-return" type="button" onClick={() => setMobileDetail(false)}>返回任务队列</button>
         <TaskDetail
           detail={detail}
           loading={detailLoading}

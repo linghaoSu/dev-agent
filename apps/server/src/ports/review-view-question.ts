@@ -47,14 +47,18 @@ export type PrivateQuestionExecution = {
   task: { atespace: string; name: string };
 };
 
+export interface PrivateReviewQuestionPromptInput {
+  question: string;
+  projectPromptSnapshot?: string | null;
+}
+
 export interface PrivateReviewQuestionTask {
-  load(taskId: string, runOwner: string): Promise<{
+  load(taskId: string, runOwner: string): Promise<(PrivateReviewQuestionPromptInput & {
     questionId: string;
     gitlabUserId: number;
-    question: string;
     selection: ReviewViewAskSelection;
     stagedExecution: PrivateQuestionExecution | null;
-  } | undefined>;
+  }) | undefined>;
   stage(taskId: string, runOwner: string, execution: PrivateQuestionExecution, answer: string): Promise<boolean>;
   settle(taskId: string, runOwner: string, execution: PrivateQuestionExecution): Promise<boolean>;
   fail(taskId: string, runOwner: string, outcome: { beforeDispatch: true } | { execution: PrivateQuestionExecution }): Promise<boolean>;

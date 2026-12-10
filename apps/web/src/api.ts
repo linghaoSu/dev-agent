@@ -532,6 +532,7 @@ export interface BrowserArtifactOperation {
 
 export interface ApprovalItem {
   id: string;
+  needsYourReview?: boolean;
   type: "issue" | "merge_request";
   approvalStatus: "PENDING";
   planHash: string;
@@ -3162,6 +3163,11 @@ export interface ProjectEffectiveSettings {
 export const fetchProjectEffectiveSettings = (projectId: string) =>
   profileJson<ProjectEffectiveSettings>(
     `/api/projects/${encodeURIComponent(projectId)}/settings/effective`, "无法读取生效设置",
+  );
+
+export const fetchProfileRepositoryConventions = (projectId: string) =>
+  profileJson<import("@ci-agent/shared").ProfileRepositoryConventions>(
+    `/api/projects/${encodeURIComponent(projectId)}/profile/repository-conventions`, "无法读取仓库约定",
   );
 
 export const fetchProjectProfile = (projectId: string | number) =>

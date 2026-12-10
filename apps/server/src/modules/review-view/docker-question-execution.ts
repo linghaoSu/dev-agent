@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chmod, mkdir, realpath, rm, stat } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { DockerPrivateEvidenceFailedError, localPrivateDockerEngineId, removePrivateDockerQuestionAttempt, runDockerPrivateEvidence } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
-import { buildReviewQuestionPrompt } from "../../review-question-prompt.ts";
+import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { DispatchDockerPrivateQuestion } from "../../ports/review-view-question.ts";
 import type { TaskStore } from "../../store.ts";
 import { dispatchDockerPrivateQuestion } from "./docker-question-dispatch.ts";
@@ -72,7 +73,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           if (!claimed || !question) return "retained" as const;
           const evidence = await readAuthorizedPrivateQuestionEvidence(deps, {
             task: claimed, gitlabUserId: scope.gitlabUserId, selection: scope.selection, signal,
-            stillCurrent: async () => (await deps.questions.readClaimedDockerQuestion(scope)) === question,
+            stillCurrent: async () => isDeepStrictEqual(await deps.questions.readClaimedDockerQuestion(scope), question),
           });
           if (evidence === undefined) return "retained" as const;
           const relay = await createRelay?.(scope, deps.grants, signal);
@@ -80,7 +81,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           const socketPath = path.join(directory, "s");
           if (Buffer.byteLength(socketPath) > 107) return "retained" as const;
           const input: Parameters<typeof runDockerPrivateEvidence>[1] = {
-            taskId: scope.taskId, attemptId, prompt: buildReviewQuestionPrompt(question, evidence),
+            taskId: scope.taskId, attemptId, prompt: buildPrivateReviewQuestionPrompt(question, evidence),
             timeoutMs: 45_000, signal, claimContainer: identity => deps.receipts.claim(scope, identity),
           };
           await mkdir(directory, { mode: 0o700 });
