@@ -48,7 +48,8 @@ async function captureQueue(profile: string, root: string): Promise<void> {
           const bounds = panel.getBoundingClientRect();
           resolve({ viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth,
             queue: [bounds.x, bounds.y, bounds.width, bounds.height], scopes: [...panel.querySelectorAll('[aria-label="任务项目范围"] button')].map(e => [e.textContent, e.getAttribute('aria-pressed')]),
-            groups: [...panel.querySelectorAll('.queue-object-grid.group-parent')].map(e => [e.innerText, e.getAttribute('aria-expanded')]),
+            groups: [...panel.querySelectorAll('.queue-object-grid.group-parent')].map(e => [e.innerText, e.getAttribute('aria-expanded'), e.classList.contains('contains-current')]),
+            nested: [...panel.querySelectorAll('.nested-view-row')].map(e => [e.innerText, Math.round(e.getBoundingClientRect().y)]),
             attention: panel.querySelector('.queue-attention-toggle').innerText });
         }))))` });
       frames.push({ name, observation: (dom.result as { value?: unknown }).value });
@@ -83,6 +84,7 @@ const recent = run("mr-latest", "05", "COMPLETED", { mergeRequest: mr });
 const older = run("mr-older", "01", "FAILED", { mergeRequest: mr });
 const issueRun = run("issue-latest", "03", "FAILED", { issue });
 const nested = { ...run("review-view", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW" };
+const comparison = { ...run("review-comparison", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW_COMPARE" };
 const galleryRunning = run("gallery-running", "08", "RUNNING", { issue: { iid: 88, title: "表单校验规则抽成可复用组合" } });
 const galleryBlocked = run("gallery-blocked", "07", "BLOCKED_AUTH", { mergeRequest: { iid: 214, title: "feat(gateway): 支持按租户限流" } });
 const summaries = (filter) => {
@@ -120,13 +122,17 @@ window.fetch = (input, options) => {
   }
   if (url.pathname.startsWith("/api/task-groups/")) {
     const key = decodeURIComponent(url.pathname).split("/")[3];
-    const review = { task: recent, viewTasks: [{ task: nested, kind: "view", status: "READY" }] };
-    const tasks = key.startsWith("issue:") ? [{ task: issueRun }]
+    const review = { task: recent, viewTasks: [
+      { task: nested, kind: "view", status: "READY" },
+      { task: comparison, kind: "compare", status: "READY" },
+    ] };
+    const tasks = key === "issue:123:88" ? [{ task: galleryRunning }]
+      : key.startsWith("issue:") ? [{ task: issueRun }]
       : url.searchParams.get("filter") === "failed" ? [{ task: older }] : [review, { task: older }];
     return Promise.resolve(Response.json({ tasks }));
   }
   if (url.pathname.startsWith("/api/tasks/")) {
-    const task = [recent, older, issueRun, nested, galleryRunning, galleryBlocked].find((item) => url.pathname.endsWith("/" + item.id));
+    const task = [recent, older, issueRun, nested, comparison, galleryRunning, galleryBlocked].find((item) => url.pathname.endsWith("/" + item.id));
     if (task) return Promise.resolve(Response.json({ task, logs: [] }));
   }
   if (url.pathname !== "/api/task-groups") return networkFetch(input, options);
@@ -210,8 +216,12 @@ try {
   await waitFor(() => parents().length === 4, "Visual queue mix did not load");
   const galleryReview = parents().find((row) => row.textContent.includes(mr.title));
   if (galleryReview.getAttribute("aria-expanded") !== "true") galleryReview.click();
+  await waitFor(() => galleryReview.classList.contains("contains-current"), "The expanded selected object did not keep its highlight");
+  const galleryTop = parents().find((row) => row.textContent.includes(galleryRunning.issue.title));
+  if (galleryTop.getAttribute("aria-expanded") === "true") galleryTop.click();
   await waitFor(() => document.querySelector('[aria-label="任务项目范围"] button[aria-pressed="true"]')?.textContent === "星标项目" &&
-    document.querySelector('[data-task-id="review-view"]'), "Starred queue or expanded review missing in visual state");
+    document.querySelector('[data-task-id="review-view"]') && document.querySelector('[data-task-id="review-comparison"]'),
+    "Starred queue, selected review or its nested comparison missing in visual state");
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
   await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests });

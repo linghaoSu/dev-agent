@@ -2100,8 +2100,8 @@ a.token-top-ref:hover {
 }
 
 .task-row.child-row.active {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent-border);
+  background: var(--surface-3);
+  box-shadow: none;
 }
 
 /* A review's view / comparison tasks, one level under the review row. */
@@ -7504,6 +7504,9 @@ a.actor-badge:hover .actor-name {
   .task-row.group-parent.queue-object-grid { padding-block: 8px; }
   .task-row.group-parent .queue-object-main { justify-content: flex-start; }
   .task-row.group-parent .group-title { line-height: 1.3; }
+  .task-row.group-parent > .queue-object-activity { white-space: nowrap; gap: 3px; font-size: 11px; }
+  .task-row.child-row { display: grid; gap: 6px; }
+  .task-row.child-row.nested-view-row { padding-inline-start: 42px; }
 
   .task-row {
     display: flex;
