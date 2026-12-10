@@ -22,6 +22,8 @@ const scenarios = [
   { name: "project-empty-narrow", route: "/profile/42/usage", width: 390, height: 844 },
   { name: "project-error-narrow", route: "/profile/42/usage", width: 390, height: 844 },
   { name: "project-breakdown-narrow", route: "/profile/42/usage", width: 390, height: 844 },
+  { name: "project-top-tasks-narrow", route: "/profile/42/usage", width: 390, height: 844 },
+  { name: "global-long-range-desktop", route: "/dashboard", width: 1440, height: 900 },
 ] as const;
 
 const actor = {
@@ -36,15 +38,21 @@ const counts = {
   successRate: 16 / 19, avgDurationMs: 172000, durationSamples: 19,
 };
 const trend = Array.from({ length: 7 }, (_, index) => ({
-  date: `2026-12-0${index + 1}`, total: total([423250, 623800, 201000, 850300, 456820, 762980, 140680][index]!),
-  estimatedCostUsd: [1.02, 1.64, 0.44, 2.31, 0.9, 2.38, 0.3][index], unpricedTokens: 0, taskCount: 3,
-}));
+  date: `2026-12-0${index + 1}`, total: total([423250, 623800, 0, 850300, 456820, 762980, 140680][index]!),
+  estimatedCostUsd: [1.02, 1.64, 0, 2.31, 0.9, 2.38, 0.3][index], unpricedTokens: 0, taskCount: 3,
+})).filter((point) => point.total.totalTokens > 0);
 const projectPath = "sample/frontend/fe-agent";
+const topTasks = [
+  { taskId: "fixture-task-205", projectPath, projectId: 42, reference: "!205", title: "修复空数据时的列宽抖动",
+    agent: "codex", model: "gpt-5.3-codex", status: "COMPLETED", ...total(850300), estimatedCostUsd: 2.31, unpricedTokens: 0 },
+  { taskId: "fixture-task-042", projectPath, projectId: 42, reference: "#42", title: "记录评审回写失败时的操作指引",
+    agent: "codex", model: "gpt-5.3-codex", status: "COMPLETED", ...total(762980), estimatedCostUsd: 2.38, unpricedTokens: 0 },
+];
 const breakdown = {
-  model: [{ key: "gpt-5.3-codex", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0 }],
-  agent: [{ key: "codex", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0 }],
-  actor: [{ key: "alice", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0 }],
-  project: [{ key: projectPath, ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0 }],
+  model: [{ key: "gpt-5.3-codex", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }],
+  agent: [{ key: "codex", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }],
+  actor: [{ key: "alice", ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }],
+  project: [{ key: projectPath, ...total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }],
 };
 const period = {
   startAt: "2026-12-01T00:00:00+08:00", total: total(3458830), estimatedCostUsd: 9.62, unpricedTokens: 0,
@@ -75,7 +83,7 @@ function fixtureApi(url: URL): unknown {
           daily: [], byTrigger: [], topTasks: [],
         } : {
           timeZone: "Asia/Shanghai", period, operations: { range: counts }, daily: trend,
-          byTrigger: [{ key: "ISSUE_PLAN", ...period.total, estimatedCostUsd: 9.62, unpricedTokens: 0 }], topTasks: [],
+          byTrigger: [{ key: "ISSUE_PLAN", ...period.total, estimatedCostUsd: 9.62, unpricedTokens: 0, taskCount: 23 }], topTasks,
         };
       }
       return {
@@ -115,8 +123,10 @@ async function selectDates(from, to) {
     await waitFor(() => find('.token-custom-presets [aria-pressed="true"]')?.textContent.includes("30"), "Default 30-day report did not render");
     if (!scenario.includes("default")) {
       const empty = scenario.includes("empty");
-      await selectDates(empty ? "2026-10-01" : "2026-12-01", empty ? "2026-10-02" : "2026-12-07");
-      await waitFor(() => document.body.textContent.includes(empty ? "2026-10-01 至 2026-10-02" : "2026-12-01 至 2026-12-07"), "Selected range did not render");
+      const from = empty ? "2026-10-01" : scenario.includes("long") ? "2026-01-01" : "2026-12-01";
+      const to = empty ? "2026-10-02" : scenario.includes("long") ? "2026-12-31" : "2026-12-07";
+      await selectDates(from, to);
+      await waitFor(() => document.body.textContent.includes(from + " 至 " + to), "Selected range did not render");
       if (scenario.includes("error")) {
         await selectDates("2026-12-08", "2026-12-07");
         await waitFor(() => find("[role=alert]")?.textContent.includes("结束日期"), "Invalid range did not render");
@@ -125,7 +135,8 @@ async function selectDates(from, to) {
         const select = find(".token-custom-range-dimension select");
         select.value = "model";
         select.dispatchEvent(new Event("change", { bubbles: true }));
-        await waitFor(() => document.body.textContent.includes("gpt-5.3-codex"), "Model breakdown did not render");
+        await waitFor(() => find(".token-range-result .token-breakdown-card .token-rows")?.textContent.includes("gpt-5.3-codex")
+          && find(".token-range-result .token-breakdown-card .token-rows")?.textContent.includes("23 个任务"), "Model breakdown counts did not render");
 
       }
     }
@@ -133,6 +144,15 @@ async function selectDates(from, to) {
       await waitFor(() => find(".token-range-empty"), "Usage empty card did not render");
     } else {
       await waitFor(() => find(".token-trend-panel canvas"), "Usage trend chart did not render");
+    }
+    if (scenario.includes("top-tasks")) {
+      await waitFor(() => find(".token-range-result .token-top-table")?.textContent.includes("修复空数据时的列宽抖动"), "Usage top tasks did not render");
+    }
+    if (scenario.includes("long")) {
+      const points = [...document.querySelectorAll(".token-trend-data tbody th")].map((row) => row.textContent);
+      if (points.length > 40 || !points[0]?.startsWith("2026-01-01") || !points.at(-1)?.endsWith("2026-12-31")) {
+        throw new Error("Chart did not preserve endpoints in bounded buckets");
+      }
     }
     await document.fonts.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -197,7 +217,8 @@ it.skipIf(!chrome || !visual)("captures the actual usage pages in CI with synthe
         if (width === 390) {
           await captureConsoleVisual(profile, origin, "usage", `${name}-full-page.png`, undefined, { width, height, fullPage: true });
           await captureConsoleVisual(profile, origin, "usage", `${name}-scrolled.png`, undefined, {
-            width, height, scrollTo: name.includes("breakdown") ? ".token-trend-panel" : ".token-range-filter",
+            width, height, scrollTo: name.includes("top-tasks") ? ".token-range-result .token-top-tasks"
+              : name.includes("breakdown") ? ".token-range-result .token-trend-panel" : ".token-range-filter",
           });
         }
       } finally {
