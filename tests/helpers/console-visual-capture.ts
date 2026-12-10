@@ -14,7 +14,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
   clip?: { x: number; y: number; width: number; height: number },
-  viewport?: { width: number; height: number; fullPage?: boolean; scrollTo?: string },
+  viewport?: { width: number; height: number; scrollTo?: string; check?: string; fullPage?: boolean },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -46,21 +46,25 @@ export async function captureConsoleVisual(
       });
       browser.addEventListener("open", () => {
         if (!viewport) return capture();
-        send(2, "Emulation.setDeviceMetricsOverride", { ...viewport, deviceScaleFactor: 1, mobile: false });
+        send(2, "Emulation.setDeviceMetricsOverride", {
+          width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false,
+        });
       }, { once: true });
       browser.addEventListener("message", (event) => {
-        const message = JSON.parse(String(event.data)) as {
-          id?: number;
-          result?: { data?: string; cssContentSize?: { x: number; y: number; width: number; height: number } };
-          error?: { message?: string };
-        };
+        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string; result?: { value?: boolean }; cssContentSize?: { x: number; y: number; width: number; height: number } }; error?: { message?: string } };
         if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
         if (message.id === 2) return send(3, "Runtime.evaluate", {
-          expression: `document.querySelector(${JSON.stringify(viewport?.scrollTo ?? "html")})?.scrollIntoView({ block: "start" });
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`,
+          expression: `
+            ${viewport?.scrollTo ? `document.querySelector(${JSON.stringify(viewport.scrollTo)}).scrollIntoView({ block: "center" });` : ""}
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(${viewport?.check ?? "true"}))))
+          `,
           awaitPromise: true,
+          returnByValue: true,
         });
-        if (message.id === 3) return viewport?.fullPage ? send(4, "Page.getLayoutMetrics", {}) : capture();
+        if (message.id === 3) {
+          if (message.result?.result?.value !== true) return reject(new Error("Console viewport layout assertion failed"));
+          return viewport?.fullPage ? send(4, "Page.getLayoutMetrics", {}) : capture();
+        }
         if (message.id === 4 && message.result?.cssContentSize) return capture(message.result.cssContentSize);
         if (message.id !== 1) return;
         if (message.result?.data) resolve(message.result.data);
