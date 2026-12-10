@@ -5,6 +5,7 @@ import type { Task } from "../packages/shared/src/types.ts";
 import { loadReviewQuestionContext } from "../apps/server/src/review-question-context.ts";
 import { prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
+import { buildDockerLiveQuestionPrompt } from "../apps/server/src/runtime/docker/live-question-worker.ts";
 import { buildPrompt } from "../apps/server/src/prompts.ts";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
@@ -41,6 +42,20 @@ function fixture() {
   };
   return { task, gitlab, stillCurrent: vi.fn(async () => true) };
 }
+
+describe("Project prompt for an approved terminal reply", () => {
+  it("preserves the quoted turn and uses the current project's instructions before the reply contract", () => {
+    const question = "Why did the guard run?";
+    const preview = { text: "synthetic terminal input", answer: "synthetic terminal answer" };
+    const existing = buildDockerLiveQuestionPrompt(question, preview);
+    const updated = buildDockerLiveQuestionPrompt(question, preview, "Describe guards using the project glossary.");
+    expect(updated).toMatch(/^## Project instructions\n/);
+    expect(updated).toContain("Describe guards using the project glossary.");
+    expect(updated.endsWith(existing)).toBe(true);
+    expect(buildDockerLiveQuestionPrompt(question, preview, "")).toBe(existing);
+    expect(JSON.parse(existing.split("\n")[1]!)).toEqual({ question, approvedTerminalTurn: preview });
+  });
+});
 
 describe("AX MR /ask diff context", () => {
   const view: ReviewViewRecord = {

@@ -19,7 +19,7 @@ export interface AxLiveQuestionScope extends AxLiveQuestionSelection {
 export interface AxLiveQuestionChannel {
   runOwner: string;
   /** The final assistant text, projected and redacted inside the owner channel. */
-  answer(question: string, options: { stillAuthorized(): Promise<boolean>; signal: AbortSignal }): Promise<string>;
+  answer(question: string, options: { stillAuthorized(): Promise<boolean>; signal: AbortSignal; projectPrompt?: string }): Promise<string>;
 }
 
 export interface InteractiveSessionLaunch {
