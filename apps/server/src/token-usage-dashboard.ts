@@ -591,7 +591,7 @@ function computeOperations<Period extends string>(
   const snapshot = { pending: 0, running: 0 };
   const periods = Object.keys(starts) as Period[];
   const periodStats = Object.fromEntries(periods.map((period) => [period, emptyPeriodStats()])) as Record<Period, OperationsPeriodStats>;
-  const durations = Object.fromEntries(periods.map((period) => [period, []])) as Record<Period, number[]>;
+  const durations = Object.fromEntries<number[]>(periods.map((period) => [period, []])) as Record<Period, number[]>;
   const triggers = new Map<string, number>();
   const agents = new Map<string, number>();
   const statuses = new Map<string, number>();
