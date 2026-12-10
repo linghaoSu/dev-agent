@@ -172,7 +172,10 @@ input.on('line', line => {
     send({method:'turn/completed',params:{threadId:thread.id,turn:{id:value.params.turnId,status:'interrupted'}}}); return;
   }
 });
-input.on('close',()=>{count({kind:'eof'});if(scenario.ignoreEof){setInterval(()=>{},1000);return;}if(tool)tool.kill('SIGTERM');process.exit(scenario.exitCode||0);});
+input.on('close',()=>{count({kind:'eof'});
+  if(scenario.lateToolOnEof && lastTurn) send({method:"item/started",params:{threadId:thread.id,turnId:lastTurn.id,
+    item:{id:"late-eof-writer",type:"commandExecution",command:"synthetic-only"}}});
+  if(scenario.ignoreEof){setInterval(()=>{},1000);return;}if(tool)tool.kill('SIGTERM');process.exit(scenario.exitCode||0);});
 `;
 
 interface Fixture {
@@ -634,6 +637,20 @@ describe("private Codex controlled bridge", () => {
     await f.client.startTurn("admitted-after-drain", "synthetic", fenceFrom(await f.client.status()));
     expect(f.counts().filter(row => row.method === "turn/start").length).toBeLessThanOrEqual(2);
     await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === "admitted-after-drain" && op.state === "ACKNOWLEDGED") === true);
+  });
+
+  it("drains native stdout before accepting the stop receipt", async () => {
+    const f = fixture({ fastTurn: true, lateToolOnEof: true, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    const completed = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect(await f.client.shutdown("stop-before-late-frame", fenceFrom(completed))).toMatchObject({ state: "DISPATCHING" });
+    const stopped = await waitFor(() => f.client.observe(), result => result.records
+      .some(row => row.kind === "operation-receipt" && row.opId === "stop-before-late-frame"));
+    const last = stopped.records.find(row => row.kind === "operation-receipt" && row.opId === "stop-before-late-frame");
+    expect(last).toMatchObject({ state: "UNKNOWN", code: "native_exit_unconfirmed" });
+    const late = stopped.records.find(row => row.kind === "controlled-notification" && JSON.stringify(row).includes("late-eof-writer"));
+    expect(late?.sequence).toBeLessThan(last!.sequence);
   });
 
   it("verifies a nested child through the pending ancestor back to the root", async () => {

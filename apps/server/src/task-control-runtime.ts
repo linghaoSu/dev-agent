@@ -1034,8 +1034,14 @@ export class ControlledTaskRuntimeFactory {
         const summaries=observed.records.filter(record=>record.kind==="native-stderr-summary");
         if(nativeExits.length!==1 || acknowledgements.length!==1 || summaries.length>1
           || summaries.some(record=>!Number.isSafeInteger(record.bytes)||Number(record.bytes)<0||!digest(record.sha256))
-          || observed.records.some(record=>!["operation-intent","bridge-stopping","native-exit","operation-receipt","native-stderr-summary"].includes(record.kind)
-            || (record.kind==="operation-intent"&&record!==intent) || (record.kind==="operation-receipt"&&record.opId!==identity.opId))) return pending();
+          || observed.records.some(record => {
+            const harmlessChildTail = record.kind === "native-child-evidence" && (
+              record.method === "thread/closed" || record.method === "turn/completed" ||
+              (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(String(record.status)))
+            );
+            return (!harmlessChildTail && !["operation-intent","bridge-stopping","native-exit","operation-receipt","native-stderr-summary"].includes(record.kind))
+            || (record.kind==="operation-intent"&&record!==intent) || (record.kind==="operation-receipt"&&record.opId!==identity.opId);
+          })) return pending();
         const nativeExit=nativeExits[0],ack=acknowledgements[0];
         if(nativeExit.pid!==snapshot.record.frozen!.native.pid || !same(nativeExit.birth,snapshot.record.frozen!.nativeBirth) || nativeExit.code!==0 || nativeExit.signal!==null
           || ack.kind!=="operation-receipt" || ack.state!=="ACKNOWLEDGED" || ack.bodyHash!==identity.bodyHash || ack.threadId!==input.quietFence.threadId || ack.turnId!==input.quietFence.turnId

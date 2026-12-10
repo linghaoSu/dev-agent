@@ -289,9 +289,13 @@ async function daemon(root) {
   };
   native.on("error", () => markUnknown("native_process_error"));
   native.stdin.on("error", () => markUnknown("native_input_unknown"));
-  native.on("exit", (code, signal) => {
-    nativeExit = { code, signal }; const receipt=append("native-exit", {...nativeExit,pid:native.pid,birth:nativeBirth});
-    if (pending.size) markUnknown("native_exit_with_pending_operation");
+  // Stop accepting commands at exit, but acknowledge a clean stop only after
+  // both pipes drain. A late notification may still reveal a writer.
+  native.on("exit", (code, signal) => { nativeExit = { code, signal }; });
+  native.on("close", (code, signal) => {
+    nativeExit ??= { code, signal };
+    const receipt=append("native-exit", {...nativeExit,pid:native.pid,birth:nativeBirth});
+    if (pending.size || childReads.size) markUnknown("native_exit_with_pending_operation");
     if(shutdownPending && shutdownPending.state==="DISPATCHING"){
       shutdownPending.state=code===0 && signal===null && !fault && !activeToolItems.size && !unknownNativeRequests && !busyChildren() ? "ACKNOWLEDGED":"UNKNOWN";
       if(shutdownPending.state==="UNKNOWN") shutdownPending.code="native_exit_unconfirmed";
@@ -438,6 +442,9 @@ async function daemon(root) {
     const child = childFor(id);
     const params = message.params, method = message.method;
     const event = { method };
+    const shutdownNotice = method === "thread/closed" || (method === "thread/status/changed" && ["idle", "notLoaded"].includes(params.status?.type)) ||
+      (method === "turn/completed" && child.turns.get(params.turn?.id)?.ended);
+    if (closing && (!child.verified || !shutdownNotice)) fail("native_child_after_quiet_fence");
     if (method === "thread/status/changed" || method === "thread/closed") {
       child.status = method === "thread/closed" ? "notLoaded" : childStatus(params.status);
       child.statusVersion++;
