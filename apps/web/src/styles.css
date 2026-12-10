@@ -4045,12 +4045,14 @@ a.actor-badge:hover .actor-name {
    ============================================================ */
 .provenance-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 26px;
   padding: 24px;
 }
 
 .provenance-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   min-width: 0;
 }
@@ -4086,7 +4088,22 @@ a.actor-badge:hover .actor-name {
 .prompt-block-source { min-width: 0; }
 .prompt-composition-technical { border-block: 1px solid var(--border); }
 .prompt-composition-technical > summary { padding: 10px 0; cursor: pointer; color: var(--text-muted); }
-.prompt-composition-technical .provenance-hash { margin-bottom: 8px; }
+.prompt-composition-hashes {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 10px;
+}
+
+.prompt-composition-hash dt { color: var(--text-muted); font-size: 11px; }
+
+.prompt-composition-hash dd { margin: 2px 0 0; }
+
+.prompt-composition-hash code {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 11.5px;
+  user-select: text;
+}
 .prompt-composition-technical .provenance-flag { margin-bottom: 10px; }
 
 /* The head's `?` belongs to the heading, so it sits next to it rather than

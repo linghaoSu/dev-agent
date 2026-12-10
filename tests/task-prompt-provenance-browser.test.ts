@@ -18,14 +18,16 @@ const fixture = String.raw`
   import { createRoot } from "react-dom/client";
   import { TaskDetail } from "./src/components/TaskDetail.tsx";
   const panel = document.querySelector("#fixture");
+  const fullPromptHash = "a".repeat(64);
+  const hashForBlock = index => String(index).repeat(64);
   const task = {
     id: "synthetic-task", agent: "codex", status: "COMPLETED", trigger: "MR_ASSIGNED_REVIEW",
     createdAt: "2026-12-03T00:00:00Z",
     mergeRequest: { iid: 205, title: "修复表格的列宽抖动", sourceBranch: "feature", targetBranch: "main" },
     project: { id: 1, path: "project", pathWithNamespace: "fixture/project" },
-    promptComposition: { promptHash: "fixture-prompt-hash",
+    promptComposition: { promptHash: fullPromptHash,
       routedSkill: { role: "review", skill: "fixture-review:team-guidance", outcome: "used" },
-      blocks: ["task-statement", "project-prompt", "routed-skill", "project-profile", "merge-request-context"].map(id => ({ id, hash: "synthetic-hash" })),
+      blocks: ["task-statement", "project-prompt", "routed-skill", "project-profile", "merge-request-context"].map((id, index) => ({ id, hash: hashForBlock(index) })),
     },
   };
   const root = createRoot(panel);
@@ -44,8 +46,12 @@ const fixture = String.raw`
     }
   }
   async function capture(name, container) {
-    const { x, y, width, height } = container.getBoundingClientRect();
-    const response = await fetch("/capture/" + name + ".png", { method: "POST", body: JSON.stringify({ x, y, width, height }) });
+    const screen = container ? (() => {
+      const { x, y, width, height } = container.getBoundingClientRect();
+      return { clip: { x, y, width, height } };
+    })() : { viewport: { width: 390, height: 844,
+      check: "document.querySelector('.detail-body').scrollWidth === document.querySelector('.detail-body').clientWidth && document.documentElement.scrollWidth <= innerWidth" } };
+    const response = await fetch("/capture/" + name + ".png", { method: "POST", body: JSON.stringify(screen) });
     if (!response.ok) throw new Error(await response.text());
   }
   async function run() {
@@ -79,12 +85,27 @@ const fixture = String.raw`
     await waitFor(() => document.querySelector(".prompt-text-unavailable")?.textContent.includes("正文未保留或已过期"));
     document.querySelector(".prompt-composition-technical summary").click();
     const expiredSources = [...document.querySelectorAll(".prompt-block-source")].map(node => node.textContent.trim());
+    const hashRows = [...document.querySelectorAll(".prompt-composition-hash")];
     const expiredHasHashes = [...document.querySelectorAll(".prompt-block-main small")]
-      .every(node => node.title === "synthetic-hash") && Boolean(document.querySelector('code[title="fixture-prompt-hash"]'));
+      .every((node, index) => node.title === hashForBlock(index)) && hashRows.every((row, index) =>
+        row.querySelector("code").textContent === (index === 0 ? fullPromptHash : hashForBlock(index - 1)));
+    const expiredHashesSelectable = [fullPromptHash, hashForBlock(4)].every((hash, index) => {
+      const code = hashRows[index === 0 ? 0 : 5].querySelector("code");
+      const selection = document.getSelection();
+      selection.selectAllChildren(code);
+      const canCopy = selection.toString() === hash && getComputedStyle(code).userSelect === "text";
+      selection.removeAllRanges();
+      return canCopy;
+    });
     const expiredHasOnlyMetadata = !document.querySelector(".prompt-block.openable, [data-testid=prompt-full-text]");
+    const detail = document.querySelector(".detail-body");
+    const expiredHasNoHorizontalScroll = detail.scrollWidth === detail.clientWidth;
     await capture("narrow-expired", document.querySelector(".detail-panel"));
+    detail.scrollTop = detail.scrollHeight;
+    await capture("narrow-expired-hashes");
     await fetch("/receipt", { method: "POST", body: JSON.stringify({
-      sources, receipts, fullTextOrder, layerColors: layerColors.size, expiredSources, expiredHasHashes, expiredHasOnlyMetadata,
+      sources, receipts, fullTextOrder, layerColors: layerColors.size, expiredSources, expiredHasHashes, expiredHashesSelectable,
+      expiredHasNoHorizontalScroll, expiredHasOnlyMetadata,
     }) });
   }
   run().catch(error => fetch("/receipt", { method: "POST", body: JSON.stringify({ error: error.message }) }));
@@ -107,7 +128,7 @@ describe.skipIf(!browser)("task prompt provenance in Chromium", () => {
       if (req.url === "/fixture.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(script);
       if (req.url === "/api/tasks/synthetic-task/prompt-blocks/1") {
         return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-          ordinal: 1, blockId: "project-prompt", contentHash: "synthetic-hash", content: "优先使用项目术语。\n按变更范围给出结果。",
+          ordinal: 1, blockId: "project-prompt", contentHash: "1".repeat(64), content: "优先使用项目术语。\n按变更范围给出结果。",
         }));
       }
       if (req.url === "/api/tasks/synthetic-task/prompt-segments") {
@@ -126,7 +147,8 @@ describe.skipIf(!browser)("task prompt provenance in Chromium", () => {
         let body = "";
         req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
           if (screenshot) {
-            void captureConsoleVisual(profile, origin, "provenance", screenshot + ".png", JSON.parse(body)).then(
+            const { clip, viewport } = JSON.parse(body);
+            void captureConsoleVisual(profile, origin, "provenance", screenshot + ".png", clip, viewport).then(
               () => res.writeHead(204).end(), error => res.writeHead(500).end(String(error)),
             );
           } else {
@@ -138,6 +160,7 @@ describe.skipIf(!browser)("task prompt provenance in Chromium", () => {
       }
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8">
         <link rel="stylesheet" href="/console.css"><style>#fixture { width: 720px; margin: 12px auto; } #fixture .detail-panel { height: 710px; }</style>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
         <main id="fixture"></main><script type="module" src="/fixture.js"></script>`);
     });
     server.listen(0, "127.0.0.1");
@@ -161,6 +184,8 @@ describe.skipIf(!browser)("task prompt provenance in Chromium", () => {
         layerColors: 3,
         expiredSources: ["任务约定", "项目全局 Prompt", "技能包", "项目画像", "GitLab 上下文"],
         expiredHasHashes: true,
+        expiredHashesSelectable: true,
+        expiredHasNoHorizontalScroll: true,
         expiredHasOnlyMetadata: true,
       });
     } finally {

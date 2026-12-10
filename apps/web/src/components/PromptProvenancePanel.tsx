@@ -427,6 +427,10 @@ export function PromptCompositionPanel({
 }) {
   const [openBlock, setOpenBlock] = useState<number | null>(null);
   const [fullText, setFullText] = useState(false);
+  const hashes = [
+    { label: "提示词哈希", hash: composition.promptHash },
+    ...composition.blocks.map((block, index) => ({ label: `${index + 1}. ${block.id}`, hash: block.hash })),
+  ];
   const textId = useId();
   return (
     <section className="provenance-section prompt-composition">
@@ -510,10 +514,14 @@ export function PromptCompositionPanel({
       ) : null}
       <details className="prompt-composition-technical">
         <summary>哈希与技术标识</summary>
-        <div className="provenance-hash">
-          <span>提示词哈希</span>
-          <code title={composition.promptHash}>{shortHash(composition.promptHash)}</code>
-        </div>
+        <dl className="prompt-composition-hashes">
+          {hashes.map(({ label, hash }) => (
+            <div className="prompt-composition-hash" key={label}>
+              <dt>{label}</dt>
+              <dd><code>{hash}</code></dd>
+            </div>
+          ))}
+        </dl>
         <RoutingFlag composition={composition} />
       </details>
       {fullText && taskId ? <PromptFullTextDialog onClose={() => setFullText(false)} taskId={taskId} /> : null}
