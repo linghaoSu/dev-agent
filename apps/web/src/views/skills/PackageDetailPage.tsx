@@ -112,8 +112,7 @@ function SkillFilePreview({
 /**
  * One package (redesign brief §6), at `/skills/:name` so slot settings and
  * task provenance can link here: its skills and where each is bound, where
- * the package is bound per scope, its source settings and danger zone, and
- * its source, version and last sync on the side.
+ * the package is bound per scope, with its source, version, and sync status.
  */
 export function PackageDetailPage({
   userId,
@@ -135,6 +134,10 @@ export function PackageDetailPage({
   const [references, setReferences] = useState<SkillPackageReferences | null>(null);
   const [referencesError, setReferencesError] = useState(false);
   const loadEpoch = useRef(0);
+  const bindingHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (tab === "bindings" && item) bindingHeading.current?.focus();
+  }, [item, tab]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<PageNotice | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -336,21 +339,24 @@ export function PackageDetailPage({
         ) : null}
       </div>
 
-      <div className="skill-detail">
-        <section className="panel">
-          <div aria-label="包详情页签" className="detail-tabs" role="tablist">
-            <button aria-selected={tab === "skills"} className="detail-tab" onClick={() => setTab("skills")} role="tab" type="button">
-              技能 <span className="tab-count">{item.skills.length}</span>
-            </button>
-            <button aria-selected={tab === "bindings"} className="detail-tab" onClick={() => setTab("bindings")} role="tab" type="button">
-              绑定去向 {references ? <span className="tab-count">{visibleBindings} 处</span> : null}
-            </button>
-            <button aria-selected={tab === "settings"} className="detail-tab" onClick={() => setTab("settings")} role="tab" type="button">
-              来源设置
-            </button>
-          </div>
+      <dl className="skill-detail-facts">
+        <div><dt>归属</dt><dd>{skillOwnerLabel(item)}</dd></div>
+        <div><dt>来源</dt><dd><code>{item.location}</code><CopyButton label="复制地址" value={item.location} /></dd></div>
+        <div><dt>同步状态</dt><dd>{item.lastSyncedAt ? dateTimeFormatter.format(new Date(item.lastSyncedAt)) : state.label}</dd></div>
+        <div><dt>当前版本</dt><dd>{item.currentSha ? <><code>{shortVersion(item.currentSha)}</code><CopyButton label="复制完整版本号" value={item.currentSha} /></> : "还没有版本"}</dd></div>
+        <div><dt>绑定</dt><dd>
+          <button aria-controls="skill-detail-bindings" aria-expanded={tab === "bindings"} className="text-link"
+            onClick={() => setTab(tab === "bindings" ? "skills" : "bindings")} type="button">
+            绑定去向{references ? ` · ${visibleBindings} 处` : ""}
+          </button>
+        </dd></div>
+      </dl>
 
-          {tab === "skills" ? (
+      {tab !== "settings" ? (
+        <>
+        <section aria-labelledby="skills-in-package" className="skill-detail-content">
+          <h3 className="skill-section-title" id="skills-in-package">包含技能</h3>
+          {(
             item.skills.length === 0 ? (
               <div className="empty-state">
                 <div className="empty-title">还没有版本</div>
@@ -410,7 +416,7 @@ export function PackageDetailPage({
                           </>
                         ) : null}
                       </div>
-                      <div className="skill-item-binds">
+                      <div className="skill-item-binds" hidden={!open}>
                         {bound.length > 0 ? (
                           <>
                             <span className="label">绑定于</span>
@@ -439,8 +445,11 @@ export function PackageDetailPage({
                 })}
               </ul>
             )
-          ) : tab === "bindings" ? (
-            referencesError ? (
+          )}
+        </section>
+        <section className="skill-detail-content" hidden={tab !== "bindings"} id="skill-detail-bindings">
+          <h3 className="skill-section-title" ref={bindingHeading} tabIndex={-1}>绑定清单{references ? ` · ${visibleBindings} 处` : ""}</h3>
+          {tab === "bindings" && (referencesError ? (
               <div className="notice warning" role="status">
                 绑定去向加载失败。 <button className="text-link" onClick={() => void load()} type="button">重试</button>
               </div>
@@ -449,7 +458,7 @@ export function PackageDetailPage({
                 {references.references.length === 0 ? (
                   <div className="empty-state">
                     <div className="empty-title">{references.hiddenCount > 0 ? "你能查看的范围里没有绑定" : "还没有任何范围绑定这个包"}</div>
-                    <div className="empty-hint">在技能页签点「去绑定…」，或到项目设置 / 系统管理的槽位技能里选择它的技能。</div>
+                    <div className="empty-hint">展开技能后点击「去绑定…」，或在项目设置 / 系统管理的槽位里选择技能。</div>
                   </div>
                 ) : (
                   <ul className="skill-bind-list" aria-label="可见绑定">
@@ -486,9 +495,13 @@ export function PackageDetailPage({
                   <p className="skill-bind-foot">另有 {references.hiddenCount} 处在你无权查看的项目或群组中。</p>
                 ) : null}
               </>
-            )
-          ) : (
-            <SourceSettings
+            ))}
+        </section>
+        </>
+      ) : (
+        <section className="panel">
+          <button className="text-link skill-section-title" onClick={() => setTab("skills")} type="button">返回技能</button>
+          <SourceSettings
               item={item}
               onChanged={(message) => {
                 setNotice({ tone: "success", message });
@@ -500,12 +513,17 @@ export function PackageDetailPage({
               canAdmin={canAdmin}
               groupTarget={groupTarget}
             />
-          )}
         </section>
+      )}
 
-        <aside className="skill-side">
+      <details className="skill-side skill-detail-secondary">
+        <summary>查看来源设置与同步详情</summary>
+        <div className="skill-detail-secondary-body">
           <section className="panel" aria-labelledby="skill-source-heading">
-            <div className="panel-head"><h2 id="skill-source-heading">来源与版本</h2></div>
+            <div className="panel-head">
+              <h2 id="skill-source-heading">来源与版本</h2>
+              {tab !== "settings" && <button className="text-link" onClick={() => setTab("settings")} type="button">来源设置</button>}
+            </div>
             <dl className="skill-kv">
               <dt>归属</dt>
               <dd><span className="val">{skillOwnerLabel(item)}<small>{item.scope === "group" ? `@${item.owner} 登记 · 该 group 的 Maintainer 可管理` : item.scope === "global" ? "系统管理员管理" : item.canManage ? "你的个人包" : `@${item.owner} 的个人包`}</small></span></dd>
@@ -564,8 +582,8 @@ export function PackageDetailPage({
               ) : null}
             </div>
           </section>
-        </aside>
-      </div>
+        </div>
+      </details>
 
       {action ? (
         <PackageActionDialog
