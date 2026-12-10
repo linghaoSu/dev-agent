@@ -258,7 +258,7 @@ describe("prompt provenance panel rendering", () => {
       }),
     );
 
-    expect(html).toContain("提示词构成");
+    expect(html).toContain("本次 Prompt");
     expect(html).toContain("提示头部");
     expect(html).toContain("技能索引");
     // Unknown block ids stay visible instead of vanishing behind a label lookup.
