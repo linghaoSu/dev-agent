@@ -255,12 +255,11 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
   useEffect(() => () => pending.current?.abort(), []);
 
   async function applyRange(next: typeof dates) {
-    pending.current?.abort();
-    setLoading(false);
     if (!next.from || !next.to || next.from > next.to) {
       setError("请输入有效的起止日期，结束日期须等于或晚于开始日期。");
       return;
     }
+    pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
     setError("");
