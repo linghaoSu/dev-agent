@@ -8681,9 +8681,10 @@ a.actor-badge:hover .actor-name {
   .credential-list .cred-row {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
     grid-template-areas: "main main" "state binding" "acts acts" "note note" "detail detail";
-    row-gap: 5px;
   }
-  .credential-list .cred-acts { justify-self: start; margin: 3px 0 0; }
+  .credential-list :is(.credential-state, .credential-binding) { margin-block-start: 5px; }
+  .credential-list .cred-acts { justify-self: stretch; margin: 8px 0 0; }
+  .credential-list .credential-row-menu { margin-inline-start: auto; }
 }
 
 .credential-row-menu { position: relative; }

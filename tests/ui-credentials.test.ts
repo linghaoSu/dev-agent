@@ -155,10 +155,10 @@ describe("credentialLabelError", () => {
 describe("credential row layout", () => {
   it("gives the verify notice and the probe detail separate grid rows", () => {
     const css = readFileSync(new URL("../apps/web/src/styles.css", import.meta.url), "utf8");
-    const rule = css.slice(css.indexOf(".cred-row {"), css.indexOf("}", css.indexOf(".cred-row {")));
     // 验证 writes rowNotice AND probeDetail together; two children in one named
     // area would stack and hide the notice under the <pre>.
-    expect(rule).toContain('"dot main acts" "dot note note" "dot detail detail"');
+    expect(css).toMatch(/\.credential-list \.cred-row \{\s*grid-template-areas: "main state binding acts" "note note note note" "detail detail detail detail"/);
+    expect(css).toMatch(/"main main" "state binding" "acts acts" "note note" "detail detail"/);
     expect(css).toMatch(/\.cred-row > \.cred-note \{\s*grid-area: note;/);
     expect(css).toMatch(/\.cred-row > \.cred-detail \{\s*grid-area: detail;/);
   });
@@ -170,8 +170,9 @@ describe("credential row layout", () => {
    */
   it("spaces note and detail with margins rather than a row-gap that empty rows would keep", () => {
     const css = readFileSync(new URL("../apps/web/src/styles.css", import.meta.url), "utf8");
-    const rule = css.slice(css.indexOf(".cred-row {"), css.indexOf("}", css.indexOf(".cred-row {")));
-    expect(rule).not.toMatch(/^\s*row-gap:/m);
+    const layouts = [...css.matchAll(/\.credential-list \.cred-row \{([^}]+)\}/g)];
+    expect(layouts.length).toBeGreaterThanOrEqual(2);
+    for (const [, layout] of layouts) expect(layout).not.toMatch(/^\s*row-gap:/m);
     expect(css).toMatch(/\.cred-row > \.cred-note \{\s*grid-area: note;\s*margin: 6px 0 0;/);
     expect(css).toMatch(/\.cred-row > \.cred-detail \{\s*grid-area: detail;\s*margin: 6px 0 0;/);
   });
