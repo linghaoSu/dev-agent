@@ -19,6 +19,8 @@ const scenarios = [
   { area: "readiness", name: "first-review-ready-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-partial-narrow", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-repair-narrow", route: "/projects", width: 390, height: 844 },
+  { area: "readiness", name: "first-review-credentials-missing", route: "/projects", width: 1440, height: 900 },
+  { area: "readiness", name: "first-review-credentials-unknown", route: "/projects", width: 1440, height: 900 },
 ] as const;
 
 const actor = {
@@ -27,7 +29,7 @@ const actor = {
 };
 const repoConfig = {
   oauthEnabled: true, gitlabUrl: "https://gitlab.example", publicBaseUrl: "https://console.example",
-  webhookUrl: "https://console.example/gitlab/webhook", botUsername: "fixture-bot",
+  webhookUrl: "https://console.example/gitlab/webhook", botUsername: "fixture-bot", reviewTrigger: "reviewer",
   sslVerification: true, requiredEvents: ["merge_requests_events", "issues_events", "note_events", "pipeline_events"],
 };
 const repositories = [
@@ -35,6 +37,7 @@ const repositories = [
   { id: 43, name: "fe-sdk", pathWithNamespace: "sample/frontend/fe-sdk" },
   { id: 44, name: "fe-icons", pathWithNamespace: "sample/ui/fe-icons" },
 ].map((repo) => ({ ...repo, webUrl: `https://gitlab.example/${repo.pathWithNamespace}` }));
+let activeScenario = "";
 let submitted = false;
 let writes = 0;
 
@@ -59,6 +62,26 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
     case "/api/preferences/effective": return { value: {
       defaultAgent: { value: "codex", source: { scopeKind: "system" } }, perAgent: {}, chain: [], layeredPreferenceEffective: true,
     } };
+    case "/api/projects/43/settings/effective":
+    case "/api/projects/44/settings/effective": {
+      if (activeScenario.includes("unknown")) return { status: 403, value: { error: "暂无法读取设置" } };
+      const id = Number(url.pathname.split("/")[3]);
+      const repo = repositories.find((item) => item.id === id)!;
+      const missing = id === 44 || activeScenario.includes("missing");
+      return { value: {
+        projectPath: repo.pathWithNamespace,
+        settings: [
+          { key: "runPreference.defaultAgent", value: "codex", source: { layer: "system" } },
+          { key: "credential.binding", value: missing ? { agent: "codex", status: "none" }
+            : { agent: "codex", status: "resolved", bindingId: "fixture-review-binding" },
+            source: missing ? { layer: "default" } : { layer: "group", groupPath: "sample/frontend" } },
+          { key: "reviewView.mode", value: id === 43, source: { layer: "project" } },
+          { key: "reviewView.timing", value: "on_open", source: { layer: "system" } },
+        ],
+      } };
+    }
+    case "/api/groups/sample%2Ffrontend/credential-bindings":
+      return { value: { bindings: [{ id: "fixture-review-binding", label: "fe-codex", verifiedOk: true }] } };
     case "/api/gitlab/connect-config": return { value: repoConfig };
     case "/api/gitlab/projects/connect-candidates": {
       const pattern = url.searchParams.get("pattern");
@@ -110,11 +133,24 @@ async function waitFor(check, description) {
     await waitFor(() => byText("dialog button", "确认接入 2 个"), "Exact confirmation did not render");
     byText("dialog button", "确认接入 2 个").click();
     await waitFor(() => byText(".repo-other-results a", "检查缺失项"), "Partial result did not show a project link");
-    if (scenario.includes("ready")) {
+    if (scenario.includes("ready") || scenario.includes("credentials")) {
       byText(".repo-other-results a", "检查首评审").click();
       await waitFor(() => location.pathname === "/profile/43/connection" && byText(".project-summary h1", "fe-sdk")
-        && find('.project-first-review a[href="https://gitlab.example/sample/frontend/fe-sdk/-/merge_requests"]'),
-        "Ready project did not show the first review path");
+        && byText(".project-review-readiness", "机器人权限和 Webhook 已就绪"), "Successful project did not show its connection");
+      if (scenario.includes("missing")) {
+        await waitFor(() => byText(".project-review-readiness", "未找到可用凭证")
+          && find(".project-review-readiness a"), "Missing credential did not show a repair path");
+        if (find(".project-first-review")) throw new Error("Missing credential was shown as ready");
+      } else if (scenario.includes("unknown")) {
+        await waitFor(() => byText(".project-review-readiness", "暂无法确认"), "Unknown effective settings were not shown");
+        if (find(".project-first-review")) throw new Error("Unknown credentials were shown as ready");
+      } else {
+        await waitFor(() => byText(".project-review-readiness", "上次验证通过")
+          && byText(".project-review-readiness", "开启 · 打开时生成")
+          && byText(".project-review-readiness", "设为评审人")
+          && find('.project-first-review a[href="https://gitlab.example/sample/frontend/fe-sdk/-/merge_requests"]'),
+          "Ready project did not show all three settings and the review path");
+      }
     } else if (scenario.includes("partial") || scenario.includes("repair")) {
       byText(".repo-other-results a", "检查缺失项").click();
       await waitFor(() => location.pathname === "/profile/44/connection" && byText(".project-summary h1", "fe-icons")
@@ -173,6 +209,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
   const origin = `http://127.0.0.1:${address.port}`;
   try {
     for (const { name, route, area, width, height } of scenarios) {
+      activeScenario = name;
       submitted = false;
       writes = 0;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-review-readiness-"));
@@ -190,7 +227,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
         ])).toEqual({ scenario: name });
         expect(writes).toBe(1);
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, scrollTo: name.includes("partial") ? ".pp-card" : undefined,
+          width, height, scrollTo: name.includes("first-review") && !name.includes("repair") ? ".project-review-readiness" : undefined,
         });
       } finally {
         clearTimeout(timer);
