@@ -16,13 +16,15 @@ const webRoot = path.resolve("apps/web");
 const scenarios = [
   { area: "skills", name: "skills-catalog-desktop", route: "/skills", width: 1440, height: 900 },
   { area: "skills", name: "skills-detail-desktop", route: "/skills/fe-review", width: 1440, height: 900 },
+  { area: "skills", name: "skills-file-desktop", route: "/skills/fe-review", width: 1440, height: 900 },
   { area: "skills", name: "skills-bindings-narrow", route: "/skills/fe-review", width: 390, height: 844 },
   { area: "skills", name: "skills-register-narrow", route: "/skills/new", width: 390, height: 844 },
-  { area: "onboarding", name: "connect-default-desktop", route: "/settings/project", width: 1440, height: 900 },
-  { area: "onboarding", name: "connect-search-desktop", route: "/settings/project", width: 1440, height: 900 },
-  { area: "onboarding", name: "connect-confirm-desktop", route: "/settings/project", width: 1440, height: 900 },
-  { area: "onboarding", name: "connect-empty-narrow", route: "/settings/project", width: 390, height: 844 },
-  { area: "onboarding", name: "connect-limit-narrow", route: "/settings/project", width: 390, height: 844 },
+  { area: "onboarding", name: "connect-default-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "onboarding", name: "connect-search-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "onboarding", name: "connect-confirm-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "onboarding", name: "connect-search-narrow", route: "/projects", width: 390, height: 844 },
+  { area: "onboarding", name: "connect-empty-narrow", route: "/projects", width: 390, height: 844 },
+  { area: "onboarding", name: "connect-limit-narrow", route: "/projects", width: 390, height: 844 },
 ] as const;
 
 const actor = {
@@ -64,6 +66,10 @@ const references = [{
 function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return { value: actor };
+    case "/api/profile/integrated": return { value: {
+      all: false, scope: { integrated: 3, upstream: 0, mirrors: 0, lastScannedAt: null }, upstream: [],
+      projects: repositories.map((repo) => ({ projectId: repo.id, path: repo.pathWithNamespace })),
+    } };
     case "/api/task-groups": return { value: { groups: [], total: 0 } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
@@ -109,19 +115,24 @@ async function waitFor(check, description) {
   try {
     if (scenario === "skills-catalog-desktop") {
       await waitFor(() => byText(".skill-pkg-name", "fe-review"), "Skill catalog did not render");
-    } else if (scenario === "skills-detail-desktop") {
+    } else if (scenario === "skills-detail-desktop" || scenario === "skills-file-desktop") {
       await waitFor(() => byText(".skill-item-name", "vue-strict"), "Package detail did not render");
-      byText(".skill-item-name", "vue-strict").click();
-      await waitFor(() => find(".skill-file-content")?.textContent.includes("# vue-strict"), "Skill file did not render");
+      if (scenario === "skills-file-desktop") {
+        byText(".skill-item-name", "vue-strict").click();
+        await waitFor(() => find(".skill-file-content")?.textContent.includes("# vue-strict"), "Skill file did not render");
+      }
     } else if (scenario === "skills-bindings-narrow") {
       await waitFor(() => byText('[role=tab]', "5 处"), "Visible binding count did not render");
       byText('[role=tab]', "5 处").click();
       await waitFor(() => find(".skill-bind-entry"), "Bindings did not render");
+      find(".skill-bind-entry").scrollIntoView({ block: "start" });
     } else if (scenario === "skills-register-narrow") {
       await waitFor(() => byText(".skill-wizard-head h2", "登记技能包"), "Registration form did not render");
+      find(".skill-wizard-head").scrollIntoView({ block: "start" });
     } else {
-      await waitFor(() => find("#repo-pattern"), "Project search did not render");
-      find("#project-connection").scrollIntoView({ block: "start" });
+      await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
+      byText("button", "接入项目").click();
+      await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
       if (!scenario.includes("default")) {
         const input = find("#repo-pattern");
         const value = scenario.includes("empty") ? "empty" : scenario.includes("limit") ? "rate" : "fe";
@@ -176,7 +187,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill and onboarding pages in
       response.writeHead(204).end();
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
-    } else if (url.pathname.startsWith("/skills") || url.pathname === "/settings/project") {
+    } else if (url.pathname.startsWith("/skills") || url.pathname === "/projects") {
       response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, html));
     } else {
       vite.middlewares(request, response);
