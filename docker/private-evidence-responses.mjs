@@ -35,8 +35,10 @@ try {
   const answer = await new Promise((resolve, reject) => {
     const options = { method: "POST", signal: AbortSignal.timeout(120_000), headers };
     const onResponse = response => {
-      const responseType = streaming ? /^text\/event-stream(?:;|$)/i : /^application\/json(?:;|$)/i;
-      if (response.statusCode !== 200 || !responseType.test(response.headers["content-type"] ?? "")) {
+      const json = /^application\/json(?:;|$)/i.test(response.headers["content-type"] ?? "");
+      // The OAuth gateway can return completed SSE frames without a Content-Type.
+      // When the request selected streaming, validate the frames and answer below.
+      if (response.statusCode !== 200 || (!streaming && !json)) {
         response.destroy();
         return reject(new Error());
       }

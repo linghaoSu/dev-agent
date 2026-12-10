@@ -12,6 +12,7 @@ import { createDockerPrivateQuestionProvider } from "../../apps/server/src/modul
 import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import type { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
+import { startCodexResponsesRelay } from "../../apps/server/src/runtime/docker/codex-responses-relay.ts";
 import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
 import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
 import { verifyPrivateQuestionApplication } from "./application.ts";
@@ -21,6 +22,51 @@ import type { prepareDockerPrivateQuestions } from "./questions.ts";
 const exec = promisify(execFile);
 const model = "gpt-6.2-sol";
 const answer = "The selected old-side symbol is privateOld.";
+
+async function verifyScopedResponsesStream(root: string, image: string) {
+  const bearer = "dq1." + "s".repeat(43);
+  const prompt = "Answer using the synthetic selected turn.";
+  let requests = 0;
+  const gateway = createServer(async (request, response) => {
+    assert.equal(request.url, "/proxy/openai/stream-fixture/v1/responses");
+    assert.equal(request.headers.authorization, "Bearer synthetic-scoped-session");
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    assert.equal(body.stream, true);
+    assert.equal(body.input[0].content[0].text, prompt);
+    requests++;
+    const result = { status: "completed", output: [
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: answer }] },
+    ] };
+    response.writeHead(200).end(`data: ${JSON.stringify({ type: "response.completed", response: result })}\n\n`);
+  });
+  try {
+    await once(gateway.listen(0, "127.0.0.1"), "listening");
+    const relay = await startCodexResponsesRelay({
+      root, port: (gateway.address() as AddressInfo).port, target: { kind: "api-key", credentialId: "stream-fixture" },
+      token: bearer, upstreamToken: "synthetic-scoped-session", stillCurrent: async () => true,
+    });
+    try {
+      await chmod(relay.socketPath, 0o666);
+      const result = await runDockerPrivateEvidence({
+        image, stateless: { socketPath: relay.socketPath, model, stream: true },
+        authorizeResponses: async () => ({ bearer, revoke: relay.close }),
+      }, {
+        taskId: "fixture-stream", attemptId: "stream-no-content-type", prompt, timeoutMs: 45_000,
+        claimContainer: async () => true,
+      });
+      assert.equal(result.answer, answer);
+      assert.equal(result.receipt.removed, true);
+      assert.equal(requests, 1);
+    } finally {
+      await relay.close();
+    }
+  } finally {
+    gateway.closeAllConnections();
+    gateway.close();
+  }
+}
 
 export async function verifyStatelessQuestions(input: {
   promptFor(taskId: string, question?: string, selection?: ReviewViewAskSelection): Promise<string>;
@@ -51,6 +97,7 @@ export async function verifyStatelessQuestions(input: {
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "completed", output }));
   });
   try {
+    await verifyScopedResponsesStream(directory, input.imageId);
     const userId = database.viewer.gitlabUserId;
     const credentialRoot = path.join(directory, "credentials");
     for (const id of [userId, userId + 1]) {
