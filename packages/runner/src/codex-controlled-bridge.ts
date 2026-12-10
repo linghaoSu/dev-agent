@@ -1,10 +1,16 @@
 import { createHash } from "node:crypto";
 
-/** Mirrors the private daemon's fixed argv; caller configuration cannot add
- * native processes outside the supported single-thread authority. */
-export function codexControlledNativeCommand(executable: string): string[] {
-  // Must equal NATIVE_ARGS in docker/codex-controlled-bridge.mjs.
-  return [executable, "app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"];
+/** Digest of the bundled daemon that seals both subagent controls. */
+export const CONTROLLED_SINGLE_THREAD_BRIDGE_HASH = "d25d06beefa3fde4eb1738ee4b978039f88147b079875e1f938bca9cf5122e83";
+
+/** Mirrors the fixed daemon argv selected by the execution's original image
+ * pin. Existing executions must still verify their original process command. */
+export function codexControlledNativeCommand(executable: string, bridgeModuleHash: string): string[] {
+  const subagentFence = bridgeModuleHash === CONTROLLED_SINGLE_THREAD_BRIDGE_HASH
+    ? ["--disable", "multi_agent_v2", "-c", "agents.enabled=false"]
+    : [];
+  return [executable, "app-server", "--stdio", "--disable", "multi_agent", ...subagentFence,
+    "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"];
 }
 
 /** Private runner primitive. Public TaskControl authorization is a separate gate. */

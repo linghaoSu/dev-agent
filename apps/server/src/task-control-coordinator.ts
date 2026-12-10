@@ -297,8 +297,12 @@ export function projectControlledJournal(state: TaskControlState, observation: C
           threadTotal: { inputTokens: count("inputTokens"), cachedInputTokens: count("cachedInputTokens"), cacheWriteInputTokens: count("cacheWriteInputTokens"),
             outputTokens: count("outputTokens"), reasoningOutputTokens: count("reasoningOutputTokens"), totalTokens: count("totalTokens") } });
       }
-    } else if (["runtime-unknown", "native-server-request", "native-exit"].includes(record.kind)) {
-      fail("controlled_runtime_unknown");
+    } else if (record.kind === "native-server-request") {
+      fail("unsupported_native_server_request");
+    } else if (record.kind === "native-exit") {
+      fail("controlled_native_exited");
+    } else if (record.kind === "runtime-unknown") {
+      fail(record.code === "native_turn_binding_mismatch" ? record.code : "controlled_runtime_unknown");
     }
   }
   if ((sequence > after.sequence) !== (BigInt(observation.nextOffset) > BigInt(after.offset))) fail("controlled_journal_invalid");

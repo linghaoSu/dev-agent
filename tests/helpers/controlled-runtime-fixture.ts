@@ -26,7 +26,7 @@ export function syntheticIsolationRecord(record: ControlledRuntimeRecord): Contr
   return { ...record, executionWrapper, isolationRoles: {
     isolation: { kind: policy.kind, pidNamespace: "pid:[12345]", bootId: frozen.nativeBirth.bootId!, receiptHash: policy.receiptHash },
     pid1: { role: policy.pid1.role, reference: ref(1, policy.pid1.command, policy.pid1.executableHash) },
-    native: ref(frozen.native.pid, codexControlledNativeCommand(record.plan.bridgeLaunch.executable), record.plan.launch.executableHash, frozen.nativeBirth as ReturnType<typeof syntheticBirth>),
+    native: ref(frozen.native.pid, codexControlledNativeCommand(record.plan.bridgeLaunch.executable, record.plan.pins.bridgeModuleHash), record.plan.launch.executableHash, frozen.nativeBirth as ReturnType<typeof syntheticBirth>),
     daemon: ref(frozen.daemonBirth.pid, ["node", "/opt/ci-agent/codex-controlled-bridge.mjs", "daemon", "--root", record.plan.root], policy.nodeExecutableHash, frozen.daemonBirth as ReturnType<typeof syntheticBirth>),
     executionWrapper, censusReceiptHash: hash("synthetic-actual-exit0-census-receipt"), bootstrapJournalOffset: "100",
     ...(policy.anchor ? { anchor: ref(9, policy.anchor.command, policy.anchor.executableHash) } : {}),
