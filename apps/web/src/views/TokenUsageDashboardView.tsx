@@ -248,29 +248,30 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
   const [dates, setDates] = useState(() => recentUsageDates(30));
   const [report, setReport] = useState<{ dates: typeof dates; usage: TokenUsageRange }>();
   const [dimension, setDimension] = useState<(typeof rangeDimensions)[number]["id"]>("trigger");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [requestState, setRequestState] = useState<
+    { kind: "idle" | "loading" } | { kind: "error"; message: string }
+  >({ kind: "idle" });
   const pending = useRef<AbortController>();
+  const loading = requestState.kind === "loading";
 
   useEffect(() => () => pending.current?.abort(), []);
 
   async function applyRange(next: typeof dates) {
+    pending.current?.abort();
     if (!next.from || !next.to || next.from > next.to) {
-      setError("请输入有效的起止日期，结束日期须等于或晚于开始日期。");
+      setRequestState({ kind: "error", message: "请输入有效的起止日期，结束日期须等于或晚于开始日期。" });
       return;
     }
-    pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
-    setError("");
-    setLoading(true);
+    setRequestState({ kind: "loading" });
     try {
       const usage = await fetchTokenUsageRange(next.from, next.to, projectId, request.signal);
-      if (!request.signal.aborted) setReport({ dates: next, usage });
+      if (request.signal.aborted) return;
+      setReport({ dates: next, usage });
+      setRequestState({ kind: "idle" });
     } catch {
-      if (!request.signal.aborted) setError("无法读取该日期范围的用量，请重试。");
-    } finally {
-      if (!request.signal.aborted) setLoading(false);
+      if (!request.signal.aborted) setRequestState({ kind: "error", message: "无法读取该日期范围的用量，请重试。" });
     }
   }
 
@@ -282,8 +283,7 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
   function resetRange() {
     pending.current?.abort();
     setReport(undefined);
-    setError("");
-    setLoading(false);
+    setRequestState({ kind: "idle" });
   }
 
   const label = report && `${report.dates.from} 至 ${report.dates.to}`;
@@ -316,7 +316,7 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
         <p className="token-tz-note" role="status">
           {loading ? "正在读取区间用量…" : label ? `统计范围 ${label}` : "按上海时间统计，起止日期均计入。"}
         </p>
-        {error && <p className="token-tz-note" role="alert">{error}</p>}
+        {requestState.kind === "error" && <p className="token-tz-note" role="alert">{requestState.message}</p>}
       </div>
       {usage && rows && metrics && label ? (
         <section className="token-dashboard" aria-label="区间用量">

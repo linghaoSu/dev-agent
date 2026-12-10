@@ -1407,8 +1407,8 @@ export async function fetchTokenUsageDashboard(projectId?: number): Promise<Toke
 export async function fetchTokenUsageRange(
   from: string, to: string, projectId?: number, signal?: AbortSignal,
 ): Promise<TokenUsageRange> {
-  const query = new URLSearchParams({ from, to });
-  if (projectId !== undefined) query.set("projectId", String(projectId));
+  const dates = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+  const query = projectId === undefined ? dates : `${dates}&projectId=${encodeURIComponent(String(projectId))}`;
   const response = await fetch(`/api/token-usage?${query}`, { credentials: "same-origin", signal });
   if (!response.ok) throw new Error(await errorMessage(response, "Failed to load token usage"));
   return response.json() as Promise<TokenUsageRange>;
