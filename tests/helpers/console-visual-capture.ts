@@ -1,0 +1,57 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const root = process.env.CONSOLE_VISUAL_ARTIFACTS;
+
+/** Enable CDP on Chromium's loopback interface only for synthetic CI fixtures. */
+export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : [];
+
+/**
+ * Save a rendered fixture after its browser-side ready signal. The profile
+ * belongs to the fixture's Chromium process, and only a page at the fixture
+ * origin is eligible. No production session or browser profile participates.
+ */
+export async function captureConsoleVisual(
+  profile: string, fixtureOrigin: string, area: string, screenshotName: string,
+): Promise<void> {
+  if (!root) return;
+  if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
+      new URL(fixtureOrigin).hostname !== "127.0.0.1") {
+    throw new Error("Console screenshots require a loopback fixture and a simple PNG filename");
+  }
+  const portText = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]!;
+  const cdpOrigin = `http://127.0.0.1:${Number(portText)}`;
+  const response = await fetch(`${cdpOrigin}/json/list`, { signal: AbortSignal.timeout(5_000) });
+  if (!response.ok) throw new Error(`Chrome debugger listing failed: ${response.status}`);
+  const targets = await response.json() as Array<{ type: string; url: string; webSocketDebuggerUrl?: string }>;
+  const target = targets.find(({ type, url }) => type === "page" && url.startsWith(`${fixtureOrigin}/`));
+  const socketUrl = target?.webSocketDebuggerUrl;
+  if (!socketUrl || new URL(socketUrl).host !== new URL(cdpOrigin).host) {
+    throw new Error("No Chrome debugger target for the synthetic console fixture");
+  }
+
+  const browser = new WebSocket(socketUrl);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const png = await new Promise<string>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("Console screenshot capture timed out")), 5_000);
+      browser.addEventListener("error", () => reject(new Error("Chrome debugger connection failed")), { once: true });
+      browser.addEventListener("close", () => reject(new Error("Chrome debugger closed before capturing the screenshot")), { once: true });
+      browser.addEventListener("open", () => browser.send(JSON.stringify({
+        id: 1, method: "Page.captureScreenshot", params: { format: "png", fromSurface: true },
+      })), { once: true });
+      browser.addEventListener("message", (event) => {
+        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string }; error?: { message?: string } };
+        if (message.id !== 1) return;
+        if (message.result?.data) resolve(message.result.data);
+        else reject(new Error(message.error?.message ?? "Chrome returned no screenshot"));
+      });
+    });
+    const directory = join(root, area);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, screenshotName), Buffer.from(png, "base64"));
+  } finally {
+    clearTimeout(timer);
+    browser.close();
+  }
+}
