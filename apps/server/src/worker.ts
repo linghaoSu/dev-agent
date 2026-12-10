@@ -1829,7 +1829,7 @@ export class Worker {
                 chromiumSandbox: false,
                 ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
               } : undefined);
-          } else if (!ax.controlled && !this.config.taskControl &&
+          } else if (!(executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend &&
               (providerLaunch.resolved.provider === "default" || browserGateway === "claude-apikey" || browserGateway === "codex-native-oauth")) {
             playwrightBrowser = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
               origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, chromiumSandbox: false, preview: true as const,
@@ -5760,11 +5760,13 @@ export class Worker {
         task = pinned;
       }
     } else await this.ensureTaskRunnableForCompletion(task, runOwner);
-    // Controlled Codex tasks (TASK_CONTROL on, native OAuth / API-key
-    // credential) get the backend-owned controlled sandbox; a task that already
-    // recorded one keeps it. Without the controlled backend the route is retained.
+    // Public questions and browser-backed implementations use their ordinary
+    // AX runtime. A task that already recorded a controlled sandbox keeps it.
+    const ordinaryBrowser = task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
+      this.config.playwrightBrowser?.projectOrigins[String(task.project.id)] &&
+      this.config.browserArtifactRoot;
     const controlledSandbox = (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
-      || Boolean(this.config.taskControl && !publicQuestion && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
+      || Boolean(this.config.taskControl && !publicQuestion && !ordinaryBrowser && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
         && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
         && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
     if (controlledSandbox && !ax.controlled) {

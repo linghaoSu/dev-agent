@@ -133,7 +133,7 @@ const credential = `fixture-ask-oauth-owner-${project.id}`;
 const otherCredential = `fixture-ask-oauth-other-${project.id}`;
 await mkdir(join(root, "credentials", credential), { recursive: true, mode: 0o700 });
 await writeFile(join(root, "credentials", credential, "auth.json"), "{}", { mode: 0o600 });
-const config = loadConfig({ ...process.env, RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
+const config = loadConfig({ ...process.env, RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "true",
   GITLAB_URL: origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
   GITLAB_WEBHOOK_SECRET: "", PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex",
@@ -154,7 +154,7 @@ const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, author
 const backend = await loadAxBackend(config, store, {
   credentialDelivery: createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) }),
 });
-assert(backend?.runner && backend.worker && !backend.worker.controlled, "Ordinary AX backend assembly was not ready");
+assert(backend?.runner && backend.worker.controlled, "Task control must be available while public questions use ordinary AX");
 const runner = backend.runner;
 const sandboxClient = backend.worker.client;
 await store.createCredential({ id: credential, agent: "codex", method: "oauth", label: "synthetic", ownerGitlabUserId: owner.id,
