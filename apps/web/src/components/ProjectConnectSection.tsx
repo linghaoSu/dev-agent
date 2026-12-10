@@ -1,4 +1,4 @@
-import { Search } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -1050,7 +1050,7 @@ export function ProjectConnectSection({
                 <tbody>
                   {pageCandidates.map((candidate) => {
                     const item = statuses.get(candidate.id);
-                    if (!item) return <PendingRow candidate={candidate} key={candidate.id} picker={picker} />;
+                    if (!item) return <PendingRow candidate={candidate} key={candidate.id} picker={picker} query={candidates.pattern} />;
                     if (item.status === "configured" && !showConnected) return null;
                     return (
                       <ProjectRow
@@ -1064,6 +1064,7 @@ export function ProjectConnectSection({
                         item={item}
                         key={item.id}
                         picker={picker}
+                        query={candidates.pattern}
                         result={results?.get(item.id)}
                         running={inFlight.has(item.id)}
                         selected={selected.has(item.id)}
@@ -1155,12 +1156,23 @@ export function ProjectConnectSection({
 
         {((candidates && counts.total > 0) || selectedItems.length > 0) && (
           <div className="repo-foot">
-            <span aria-live="polite" className="repo-selected">
-              已选 {selectedItems.length} 个项目{overSelect ? `（单次最多接入 ${MAX_CONNECT_PROJECTS} 个）` : ""}
-            </span>
-            {selectedItems.length > 0 && (
-              <button className="btn" disabled={running} onClick={() => setSelected(new Map())} type="button">清空已选</button>
-            )}
+            <div className="repo-selection">
+              <span aria-live="polite" className="repo-selected">
+                已选 {selectedItems.length} 个项目{overSelect ? `（单次最多接入 ${MAX_CONNECT_PROJECTS} 个）` : ""}
+              </span>
+              {selectedItems.length > 0 && (
+                <button
+                  aria-label="清空已选"
+                  className={picker ? "repo-clear-selection" : "btn"}
+                  disabled={running}
+                  onClick={() => { setSelected(new Map()); inputRef.current?.focus({ preventScroll: true }); }}
+                  title="清空已选"
+                  type="button"
+                >
+                  {picker ? <X aria-hidden="true" size={13} /> : "清空已选"}
+                </button>
+              )}
+            </div>
             <button
               className="btn btn-primary"
               disabled={selectedItems.length === 0 || overSelect || running || previewBusy}
@@ -1346,16 +1358,26 @@ export function ProjectConnectSection({
   );
 }
 
-function ProjectLink({ item, compact = false }: {
-  item: Pick<ProjectConnectPreviewItem, "pathWithNamespace" | "webUrl" | "name">; compact?: boolean;
+function highlightMatch(text: string, query: string) {
+  const normalized = text.toLowerCase();
+  const term = query.toLowerCase().split(/[/*\s]+/).filter(Boolean).find((word) => normalized.includes(word));
+  if (!term) return text;
+  const start = normalized.indexOf(term);
+  const end = start + term.length;
+  return <>{text.slice(0, start)}<mark>{text.slice(start, end)}</mark>{text.slice(end)}</>;
+}
+
+function ProjectLink({ item, compact = false, query = "" }: {
+  item: Pick<ProjectConnectPreviewItem, "pathWithNamespace" | "webUrl" | "name">; compact?: boolean; query?: string;
 }) {
   const namespace = item.pathWithNamespace.slice(0, Math.max(0, item.pathWithNamespace.lastIndexOf("/")));
   const source = compact ? namespace : item.pathWithNamespace;
+  const name = item.name || item.pathWithNamespace;
   return (
     <a className="repo-link" href={item.webUrl} rel="noopener noreferrer" target="_blank" title={`在 GitLab 中打开 ${item.pathWithNamespace}`}>
       <span className="repo-project-label">
-        <span className="repo-path-t">{item.name || item.pathWithNamespace}</span>
-        {item.name && source ? <small className="mono">{source}</small> : null}
+        <span className="repo-path-t">{highlightMatch(name, query)}</span>
+        {item.name && source ? <small className="mono">{highlightMatch(source, query)}</small> : null}
       </span>
       <ExternalIcon />
       <span className="sr-only">（在 GitLab 中打开）</span>
@@ -1373,7 +1395,7 @@ export function ProjectConnectionBadge({ status }: { status: ProjectConnectStatu
 }
 
 /** Row for a candidate whose page probe has not answered yet: path is known, status is a skeleton. */
-function PendingRow({ candidate, picker }: { candidate: ProjectConnectCandidate; picker: boolean }) {
+function PendingRow({ candidate, picker, query }: { candidate: ProjectConnectCandidate; picker: boolean; query: string }) {
   return (
     <tr className="repo-row is-pending" data-status="pending">
       <td className="repo-check">
@@ -1381,7 +1403,7 @@ function PendingRow({ candidate, picker }: { candidate: ProjectConnectCandidate;
           <input aria-label={`选择 ${candidate.pathWithNamespace}（检测中）`} checked={false} disabled readOnly type="checkbox" />
         </label>
       </td>
-      <td className="repo-path"><ProjectLink compact={picker} item={candidate} /></td>
+      <td className="repo-path"><ProjectLink compact={picker} item={candidate} query={picker ? query : ""} /></td>
       <td className="repo-status">
         <span className="st busy"><span aria-hidden="true" className="sdot" />检测中…</span>
       </td>
@@ -1403,6 +1425,7 @@ function ProjectRow({
   sslLabel,
   item,
   picker,
+  query,
   result,
   running,
   selected,
@@ -1420,6 +1443,7 @@ function ProjectRow({
   sslLabel: string;
   item: ProjectConnectPreviewItem;
   picker: boolean;
+  query: string;
   result?: ProjectConnectResult;
   running: boolean;
   selected: boolean;
@@ -1457,7 +1481,7 @@ function ProjectRow({
         </label>
       </td>
       <td className="repo-path">
-        <ProjectLink compact={picker} item={item} />
+        <ProjectLink compact={picker} item={item} query={picker ? query : ""} />
         {unknown && item.error ? <div className="repo-step bad repo-unknown-why"><span className="rs-k">原因</span><span>{item.error}</span></div> : null}
         {steps.length > 0 ? (
           <div aria-label={stepsLabel} className="repo-steps" role="list">
@@ -1532,7 +1556,7 @@ export function ProjectConnectPicker({ onClose }: { onClose: () => void }) {
         <h2 id="project-connect-picker-title">接入项目</h2>
         <button aria-label="关闭接入项目" className="skill-dialog-close" disabled={connecting} onClick={close} ref={cancelRef} type="button">×</button>
       </header>
-      <div className="skill-dialog-body">
+      <div className="repo-picker-body">
         <ProjectConnectSection picker onConnectingChange={setConnecting} />
       </div>
     </dialog>
