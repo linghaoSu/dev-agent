@@ -7,7 +7,7 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, withAxNodeGypCache, planAxExecution, uploadAxExecution, startAxExecution, isAxReadFileNotFoundError, type AxExecutionUpload, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import { CodexControlledBridgeClient, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeBinding, type CodexBridgeLaunch,
-  type CodexBridgeJournalRecord, type CodexBridgeOperation, type CodexBridgeProcessBirth, type CodexBridgeStatus, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeExecutionExit } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
+  type CodexBridgeJournalRecord, type CodexBridgeOperation, type CodexBridgeProcessBirth, type CodexBridgeStatus, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeStopFence, type CodexBridgeExecutionExit } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
 import { assertRunnerExecutionCheckpoint, type TaskQueueStore } from "./store.ts";
 import { isBootstrapNotification, taskControlHash, type PrismaTaskControlStore, type TaskControlClaim, type TaskControlLaunch, type TaskControlNative } from "./task-control.ts";
 import { createCodexControlledEnvironment, codexControlledEnvironmentFile } from "../../../docker/codex-controlled-environment.mjs";
@@ -486,7 +486,8 @@ function assertShutdown(record:ControlledRuntimeRecord){
       || stop.failure.reason !== "writer_head_fenced_handoff" || !exactKeys(stop.failure,["reason","hash"]) || !digest(stop.failure.hash) || stop.quietFence?.epoch!==0 : !digest(stop.completionHash))
     || !exactKeys(stop,["opId","bodyHash",...(stop.failure?["failure"]:["completionHash"]),"quietFence","state","receipt"]) || !["DISPATCHING","UNKNOWN","CONFIRMED"].includes(stop.state)) fail("invalid_shutdown_intent");
   const fence=stop.quietFence;
-  if(!fence || !exactKeys(fence,["journalCursor","turnEndReceiptHash","turnId","epoch","threadId","nativeBirthHash"])
+  const terminal = fence?.terminalOnly === true && record.plan.launch.backend === "ax" && !stop.failure;
+  if(!fence || !exactKeys(fence,["journalCursor","turnEndReceiptHash","turnId","epoch","threadId","nativeBirthHash",...(terminal?["terminalOnly"]:[])])
     || typeof fence.journalCursor!=="string" || !/^(0|[1-9][0-9]{0,8})$/.test(fence.journalCursor) || Number(fence.journalCursor)>64*1024*1024
     || !Number.isSafeInteger(fence.epoch)||fence.epoch<0 || !fence.turnId || /[\x00-\x1f\x7f]/.test(fence.turnId) || fence.turnId.length>256
     || !digest(fence.turnEndReceiptHash) || fence.threadId!==record.frozen.native.threadId || fence.nativeBirthHash!==record.frozen.native.birthTime
@@ -968,7 +969,7 @@ export class ControlledTaskRuntimeFactory {
 
   /** The final AUTO marker remains owned by TaskControl/Worker. This method
    * stops its already-bound runtime only; it never reports or releases locks. */
-  finalizeCompleted(input:{completionHash:string;quietFence:CodexBridgeQuietFence}):Promise<ControlledRuntimeSnapshot>{
+  finalizeCompleted(input:{completionHash:string;quietFence:CodexBridgeStopFence}):Promise<ControlledRuntimeSnapshot>{
     return this.finalizeTerminal(input);
   }
 

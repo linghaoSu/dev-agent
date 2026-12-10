@@ -148,13 +148,27 @@ export async function advanceControlledHandoff(store: Pick<PrismaTaskControlStor
 
 /** This is a marker for the existing Worker postflight/report path, never a
  * direct Task finalization or a report of a HUMAN/interrupted turn. */
-export async function claimControlledCompletion(store: Pick<PrismaTaskControlStore, "get" | "apply">, claim: TaskControlClaim): Promise<TaskControlState | undefined> {
+export async function claimControlledCompletion(store: Pick<PrismaTaskControlStore, "get" | "apply">, claim: TaskControlClaim,
+  runtime?: ControlledTaskRuntime): Promise<TaskControlState | undefined> {
   const state = await store.get(claim.taskId), turn = state?.activeTurn;
-  if (!state || state.completion || state.failure || state.mode !== "AUTO" || state.pendingOpId || turn?.kind !== "AUTO" || !["completed", "failed"].includes(turn.status) || !turn.quiescence) return state;
+  if (!state || state.completion || state.failure || state.mode !== "AUTO" || state.pendingOpId || turn?.kind !== "AUTO" || !["completed", "failed"].includes(turn.status)) return state;
+  let evidence: { quiescenceHash: string } | { terminalStopCursor: string };
+  if (turn.quiescence) {
+    if (turn.quiescence.journalCursor !== state.journal?.offset) fail("controlled_final_logs_required");
+    evidence = { quiescenceHash: taskControlHash(turn.quiescence) };
+  } else {
+    if (!runtime || state.launch.backend !== "ax" || !state.journal) return state;
+    const live = await runtime.client.status(), observed = live.turnObservation;
+    assertControlledNative(state, runtime, live);
+    if (!observed?.terminalStopReady || !observed.turnEnded || live.activeTurnId || live.journalOffset !== state.journal.offset
+      || observed.turnId !== turn.id || observed.turnEndReceiptHash !== turn.endReceiptHash || observed.activeToolItems.length
+      || observed.unknownNativeRequests || observed.unsupportedChildThreads) return state;
+    evidence = { terminalStopCursor: state.journal.offset };
+  }
   const provenance = state.journal?.turnLogs.find(value => value.turnId === turn.id && value.epoch === turn.epoch);
-  if (!provenance?.count || turn.quiescence.journalCursor !== state.journal?.offset) fail("controlled_final_logs_required");
+  if (!provenance?.count) fail("controlled_final_logs_required");
   return store.apply({ ...claim, action: { kind: "claim_completion", turnId: turn.id, epoch: turn.epoch,
-    endReceiptHash: turn.endReceiptHash!, quiescenceHash: taskControlHash(turn.quiescence), logCursor: provenance.lastCursor } });
+    endReceiptHash: turn.endReceiptHash!, ...evidence, logCursor: provenance.lastCursor } });
 }
 
 export interface ControlledJournalProjection {

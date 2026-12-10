@@ -25,7 +25,7 @@ import { AxAgentExecutionPendingError, AxMrWriterBusyError, taskAxAgentExecution
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import { sameAxExecution } from "./checkpoint.ts";
 import { AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
-import { taskControlHash, createTaskControlWriterHeadProof, failedFinalTurn, assertTaskControlTaskSnapshot, type TaskControlState } from "../../../task-control.ts";
+import { taskControlHash, controlledCompletionStopFence, createTaskControlWriterHeadProof, failedFinalTurn, assertTaskControlTaskSnapshot, type TaskControlState } from "../../../task-control.ts";
 import { taskWritesToRepo } from "../../../worker-support/issue-plan.ts";
 import { createTaskControlledStopAttestation, createTaskControlledFailureStopAttestation, createTaskControlledBootstrapFailureStopAttestation, assertTaskControlledBootstrapFailureStop, assertTaskControlledBootstrapFailureState, type TaskControlledStopAttestation,
   type TaskControlledFailureStopAttestation } from "../../../task-controlled-retention.ts";
@@ -260,13 +260,11 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         return { state: "confirmed", failureHash: taskControlHash(state.failure) };
       },
       signal: controller.signal, assertRunnable, redact: text => redactor.redact(text), finalize: async ({ state, signal }) => {
-        const quiet = state.activeTurn?.quiescence;
-        if (!quiet || !state.native) return { state: "pending" };
+        const quietFence = controlledCompletionStopFence(state);
+        if (!quietFence) return { state: "pending" };
         signal.throwIfAborted();
         input.onFinalizing?.();
-        const stopped = await factory.finalizeCompleted({ completionHash: taskControlHash(state.completion), quietFence: {
-          journalCursor: quiet.journalCursor, turnEndReceiptHash: quiet.turnEndReceiptHash, turnId: quiet.turnId, epoch: quiet.epoch,
-          threadId: state.native.threadId, nativeBirthHash: state.native.birthTime } });
+        const stopped = await factory.finalizeCompleted({ completionHash: taskControlHash(state.completion), quietFence });
         if (stopped.record.phase !== "exited" || stopped.record.shutdown?.state !== "CONFIRMED") return { state: "pending" };
         assertControlledRuntimeTransition(stopped.record, stopped.record);
         await assertRunnable(); await checkHeld(true);

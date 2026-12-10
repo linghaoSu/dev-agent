@@ -255,6 +255,19 @@ describe("private controlled runtime factory", () => {
     expect((await c.runtime.finalizeCompleted(c.input)).record.phase).toBe("exited"); expect(c.shutdowns).toBe(1);
     await expect(c.runtime.finalizeCompleted({ ...c.input, completionHash: hash("other-completion") })).rejects.toMatchObject({ code: "shutdown_intent_already_frozen" });
   });
+  it("requires the owner receipt and post-stop census even for a terminal-only stop", async () => {
+    const c = await completedFixture();
+    const input = { ...c.input, quietFence: { ...c.input.quietFence, terminalOnly: true as const } };
+    c.setExitReady(false);
+    expect((await c.runtime.finalizeCompleted(input)).record.shutdown).toMatchObject({ state: "UNKNOWN", quietFence: { terminalOnly: true } });
+    await expect(c.facade.client.startTurn("takeover", "must not send", input.quietFence)).rejects.toMatchObject({ code: "runtime_shutdown_started" });
+    c.setExitReady(true);
+    for (const sample of c.f.pair.samples) sample.processes.push(c.f.row(9, ["synthetic-late-writer"]));
+    expect((await c.runtime.finalizeCompleted(input)).record.shutdown?.state).toBe("UNKNOWN");
+    for (const sample of c.f.pair.samples) sample.processes = sample.processes.filter((row: any) => row.pid !== 9);
+    expect((await c.runtime.finalizeCompleted(input)).record.shutdown?.state).toBe("CONFIRMED");
+    expect(c.shutdowns).toBe(1);
+  });
   it("cannot confirm owner EXIT0 when the native exit receipt is absent", async () => {
     const c = await completedFixture(), bridge = c.f.transport.bridge;
     c.f.transport.bridge = plan => async invocation => {

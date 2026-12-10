@@ -144,6 +144,6 @@ export async function advanceControlledTask(store: LoopStore, claim: TaskControl
     state = await store.apply({ ...claim, action: { kind: "reject_fenced_takeover", opId: pending.opId, proof } });
     if (state.failure) return { state, completionReady: false, failureReady: true };
   }
-  state = await claimControlledCompletion(store, claim);
+  state = await claimControlledCompletion(store, claim, runtime);
   return { state, completionReady: !!state?.completion, ...(blockedCode ? { blockedCode } : {}) };
 }
