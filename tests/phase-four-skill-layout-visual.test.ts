@@ -63,6 +63,7 @@ const references = [{
 
 let activeScenario = "";
 let registered = false;
+let projectBindingReads: string[] = [];
 let registrationReads: Array<{ operation: string; scope?: string; groupPath?: string; location?: string }> = [];
 const registeredName = "demo-skill";
 function newPackage() {
@@ -81,12 +82,20 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
     case "/api/task-groups": return { value: { groups: [], total: 0 } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
+    case "/api/credential-targets": return { value: { targets: [{
+      kind: "project", ref: "43", label: "sample/frontend/fe-sdk", bindingCount: 0, accessLevel: 40,
+    }], truncated: false } };
     case "/api/credential-targets/bound": return { value: { targets: [], degraded: false } };
     case "/api/projects/43/credential-bindings": return { value: { bindings: [] } };
-    case "/api/skills/v1/bindings/project/43": return { value: {
-      own: { roles: { review: { skill: "fe-review:ts-review", pinnedSha: "b".repeat(40) } }, extraSkills: [], updatedAt: "2026-12-01" },
-      slots: [], extraSkills: [], canWrite: true,
-    } };
+    case "/api/skills/v1/bindings/project/43": {
+      projectBindingReads.push(method);
+      const own = { skill: "fe-review:ts-review", pinnedSha: "b".repeat(40) };
+      return { value: {
+        own: { roles: { review: own }, extraSkills: [], updatedAt: "2026-12-01T00:00:00Z" },
+        slots: [{ role: "review", own, effective: { ...own, scopeKind: "project", scopeRef: "43" } }],
+        extraSkills: [], canWrite: true,
+      } };
+    }
     case "/api/skills/v1/sources":
       if (method === "POST") {
         const { scope, groupPath, location } = JSON.parse(requestBody);
@@ -116,7 +125,8 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
     case "/api/skills/v1/sources/fe-review/skills/vue-strict": return {
       value: { content: "# vue-strict\n\n先定位受影响的组件与调用方。复核空数据、首帧渲染和容器宽度，再记录可复现的问题。" },
     };
-    case "/api/skills/v1/roles": return { value: { roles: [{ id: "review", label: "评审" }, { id: "fix", label: "修复" }] } };
+    case "/api/skills/v1/roles": return { value: { roles: [{ id: "review", label: "评审" }, { id: "fix", label: "修复" }]
+      .map((role) => ({ ...role, description: "任务方法", genericMethodology: "使用通用方法", triggers: [], contract: [] })) } };
     default: return { status: 404, value: { message: "Endpoint not used by catalog fixture" } };
   }
 }
@@ -128,7 +138,7 @@ const byText = (selector, text) => [...document.querySelectorAll(selector)].find
 async function waitFor(check, description) {
   const deadline = performance.now() + 12000;
   while (!check()) {
-    if (performance.now() >= deadline) throw new Error(description);
+    if (performance.now() >= deadline) throw new Error(typeof description === "function" ? description() : description);
     await new Promise((resolve) => requestAnimationFrame(resolve));
   }
 }
@@ -151,10 +161,19 @@ async function waitFor(check, description) {
       byText('[aria-controls="skill-detail-bindings"]', "5 处").click();
       await waitFor(() => byText(".skill-bind-scope a", "sample/frontend/fe-sdk"), "Missing visible project binding");
       byText(".skill-bind-scope a", "sample/frontend/fe-sdk").click();
-      await waitFor(() => location.pathname === "/settings/project" && location.hash === "#skill-binding"
-        && new URLSearchParams(location.search).get("scope") === "project:43"
-        && find('[data-skill-slot="review"].skill-slot-focus select')?.value === "fe-review:ts-review",
-        "Binding destination did not open the correct project and existing slot");
+      await waitFor(() => location.pathname === "/settings/project",
+        () => "Binding did not navigate to project settings: " + location.pathname);
+      const query = new URLSearchParams(location.search);
+      if (location.hash !== "#skill-binding") throw new Error("Wrong binding hash: " + location.hash);
+      if (query.get("scope") !== "project:43" || query.get("slot") !== "review") {
+        throw new Error("Wrong project scope or review slot in " + location.search);
+      }
+      const reviewSelector = '[data-skill-slot="review"].skill-slot-focus select';
+      await waitFor(() => find(reviewSelector), () => "Focused review slot missing: "
+        + (find("#skill-binding")?.textContent.slice(0, 220) ?? "skill section not mounted"));
+      await waitFor(() => find(reviewSelector).value === "fe-review:ts-review" && !find(reviewSelector).disabled,
+        () => "Expected writable ts-review binding, got " + find(reviewSelector).value
+          + " (disabled: " + find(reviewSelector).disabled + ")");
       find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
     } else if (scenario === "skills-bindings-narrow") {
       await waitFor(() => byText('[aria-controls="skill-detail-bindings"]', "5 处"), "Visible binding count did not render");
@@ -264,6 +283,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
     for (const { name, route, area, width, height } of scenarios) {
       activeScenario = name;
       registered = false;
+      projectBindingReads = [];
       registrationReads = [];
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-skill-layout-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
@@ -273,11 +293,16 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
       const closed = once(child, "close");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        expect(await Promise.race([
+        const browserReceipt = await Promise.race([
           receipt,
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
-        ])).toEqual({ scenario: name });
+        ]);
+        if (name === "skills-binding-destination") {
+          expect({ browserReceipt, projectBindingReads }).toEqual({ browserReceipt: { scenario: name }, projectBindingReads: ["GET"] });
+        } else {
+          expect(browserReceipt).toEqual({ scenario: name });
+        }
         if (name === "skills-register-group") {
           expect(registrationReads).toEqual(["inspect", "inspect", "register"].map((operation) => ({
             operation, scope: "group", groupPath: "sample/frontend", location: "https://gitlab.example/sample/skills.git",
