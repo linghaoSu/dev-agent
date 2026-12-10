@@ -58,9 +58,8 @@ type GroupCheck = { state: "checking" } | { state: "ok" | "denied" | "error"; me
 
 /**
  * Registering a package in three steps (redesign brief §7): paste a source,
- * see what it holds (`POST …/sources/inspect`: marketplace or single
- * package, each plugin's skills, whether each name is free), then pick an
- * owner and confirm. A marketplace registers every plugin with `skills/`
+ * pick an owner, see what it holds (`POST …/sources/inspect`: marketplace or
+ * single package, each plugin's skills, whether each name is free), then confirm. A marketplace registers every plugin with `skills/`
  * under one prefix, all or none, and later syncs add new plugins (D18), so
  * the prefix is what is edited, not single rows.
  */
@@ -152,7 +151,14 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
 
   const submitSource = async (event: FormEvent) => {
     event.preventDefault();
-    if (await inspect()) setStep(2);
+    if (owner.scope === "group" && !owner.groupPath) {
+      setError("请输入完整群组路径");
+      return;
+    }
+    if (await inspect(name)) {
+      if (owner.scope === "group") setGroupCheck({ state: "ok", message: `可以登记到群组 ${owner.groupPath}` });
+      setStep(2);
+    }
   };
 
   const chooseScope = (next: SkillPackageScope) => {
@@ -206,7 +212,7 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
         <p>先识别来源和包内技能，选好归属后确认。包名由来源推出，可以修改。</p>
       </div>
 
-      <ol aria-label="登记步骤" className="skill-stepper">
+      {step !== 1 && <ol aria-label="登记步骤" className="skill-stepper">
         {[
           { id: 1, label: "来源", detail: detected ? `${kind} · ${detected.location}${ref ? ` @ ${ref}` : ""}` : "仓库地址或 npm 包" },
           { id: 2, label: "归属与识别结果", detail: inspection ? (isMarketplace ? `marketplace ${inspection.marketplace?.name}` : "单个技能包") : "个人 / group / 全局 · 包内有哪些技能" },
@@ -221,7 +227,7 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
             <div>{entry.label}<small>{entry.detail}</small></div>
           </li>
         ))}
-      </ol>
+      </ol>}
 
       {error ? (
         <div className="notice error" role="alert">
@@ -231,11 +237,10 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
       ) : null}
 
       {step === 1 ? (
-        <section className="panel" aria-labelledby="skill-wizard-source">
-          <div className="panel-head"><h2 id="skill-wizard-source">来源</h2></div>
-          <form className="skill-source-form" onSubmit={(event) => void submitSource(event)}>
+        <section aria-label="登记来源">
+          <form className="skill-source-form skill-register-source" onSubmit={(event) => void submitSource(event)}>
             <label className="source-field skill-wide">
-              <span>仓库地址或 npm 包</span>
+              <span>Git 仓库或 npm 包</span>
               <input
                 autoFocus
                 className="input"
@@ -250,26 +255,46 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
                   : "本 GitLab 或 GitHub 的 https 地址（GitHub 匿名拉取，只支持公开仓库），或 npm 包名（从部署配置的 npm 源拉取，只支持公开包）。"}
               </small>
             </label>
-            <label className="source-field">
-              <span>{kind === "npm" ? "dist-tag 或版本" : "分支或标签"}</span>
-              <input className="input" onChange={(event) => setRef(event.target.value)} placeholder={kind === "npm" ? "latest" : "main"} value={ref} />
+            <label className="source-field skill-wide">
+              <span>包名 <small>可留空，由来源推导</small></span>
+              <input className="input" onChange={(event) => setName(event.target.value)} value={name} />
             </label>
-            <div className="source-field">
-              <span>高级</span>
+            <label className="source-field skill-wide">
+              <span>归属</span>
+              <select className="input" onChange={(event) => setScope(event.target.value as SkillPackageScope)} value={scope}>
+                <option value="personal">个人</option>
+                <option value="group">群组</option>
+                {canAdmin && <option value="global">全局</option>}
+              </select>
+            </label>
+            {scope === "group" && (
+              <label className="source-field skill-wide">
+                <span>群组路径</span>
+                <input className="input" onChange={(event) => { setGroupPath(event.target.value); setGroupCheck(null); }}
+                  placeholder="如 demo/platform" required value={groupPath} />
+              </label>
+            )}
+            <div className="source-field skill-wide">
               <button aria-expanded={advanced} className="text-link" onClick={() => setAdvanced((current) => !current)} type="button">
-                {advanced ? "收起" : "填写子目录…"}
+                {advanced ? "收起来源选项" : "分支、版本和子目录…"}
               </button>
             </div>
-            {advanced ? (
-              <label className="source-field skill-wide">
-                <span>子目录（可选）</span>
-                <input className="input" onChange={(event) => setSubdir(event.target.value)} placeholder="只登记仓库里的一个插件时填写，如 gitlab-helper" value={subdir} />
-                <small>留空：marketplace 仓库（根目录有 .claude-plugin/marketplace.json）按插件登记成多个包。</small>
-              </label>
-            ) : null}
+            {advanced && (
+              <>
+                <label className="source-field">
+                  <span>{kind === "npm" ? "dist-tag 或版本" : "分支或标签"}</span>
+                  <input className="input" onChange={(event) => setRef(event.target.value)} placeholder={kind === "npm" ? "latest" : "main"} value={ref} />
+                </label>
+                <label className="source-field">
+                  <span>子目录（可选）</span>
+                  <input className="input" onChange={(event) => setSubdir(event.target.value)} placeholder="例如 gitlab-helper" value={subdir} />
+                  <small>留空时，marketplace 仓库按插件登记。</small>
+                </label>
+              </>
+            )}
             <div className="skill-source-foot skill-wide">
               <button className="btn" onClick={() => navigate("/skills")} type="button">取消</button>
-              <button className="btn btn-primary" disabled={busy || !detected} type="submit">{busy ? "识别中…（最多 30 秒）" : "识别包内容"}</button>
+              <button className="btn btn-primary" disabled={busy || !detected} type="submit">{busy ? "检查中…" : "检查来源"}</button>
             </div>
           </form>
         </section>
