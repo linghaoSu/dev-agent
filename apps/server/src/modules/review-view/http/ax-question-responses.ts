@@ -4,7 +4,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { FastifyInstance } from "fastify";
 
 import type { ModelUpstream } from "../../../outbound-http.ts";
-import { buildPrivateReviewQuestionPrompt } from "../../../review-question-prompt.ts";
+import { matchPrivateReviewQuestionPrompt } from "../../../review-question-prompt.ts";
 import type { TaskStore } from "../../../store.ts";
 import { createPrivateQuestionApiKeyAccess, type PrivateQuestionApiKeyDeps } from "../question-api-key.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "../question-evidence.ts";
@@ -47,8 +47,8 @@ export function registerAxPrivateQuestionResponses(app: FastifyInstance, deps: P
         stillCurrent: async () => Boolean(await deps.grants.load(taskId, fingerprint)),
       });
       if (evidence === undefined) return reply.code(401).send();
-      const prompt = buildPrivateReviewQuestionPrompt(binding, evidence);
-      if (Buffer.byteLength(prompt) > 128 * 1024 || sha256(prompt) !== binding.grant.promptSha256) {
+      const prompt = matchPrivateReviewQuestionPrompt(binding, evidence, task.outputLocale, binding.grant.promptSha256);
+      if (!prompt || Buffer.byteLength(prompt) > 128 * 1024) {
         return reply.code(401).send();
       }
       const authorization = await authorize({

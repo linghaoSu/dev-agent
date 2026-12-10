@@ -81,7 +81,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           const socketPath = path.join(directory, "s");
           if (Buffer.byteLength(socketPath) > 107) return "retained" as const;
           const input: Parameters<typeof runDockerPrivateEvidence>[1] = {
-            taskId: scope.taskId, attemptId, prompt: buildPrivateReviewQuestionPrompt(question, evidence),
+            taskId: scope.taskId, attemptId, prompt: buildPrivateReviewQuestionPrompt(question, evidence, claimed.outputLocale),
             timeoutMs: 45_000, signal, claimContainer: identity => deps.receipts.claim(scope, identity),
           };
           await mkdir(directory, { mode: 0o700 });

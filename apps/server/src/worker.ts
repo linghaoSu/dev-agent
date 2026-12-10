@@ -3288,7 +3288,7 @@ export class Worker {
       if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
       throw new Error("Private question evidence changed before dispatch");
     }
-    const prompt = buildPrivateReviewQuestionPrompt(binding, currentEvidence);
+    const prompt = buildPrivateReviewQuestionPrompt(binding, currentEvidence, task.outputLocale);
     const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
     if (keyRoute && questions.axResponses) {
       await runTaskAxPrivateApiKeyQuestion({
