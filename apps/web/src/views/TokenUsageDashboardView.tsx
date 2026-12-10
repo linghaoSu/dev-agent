@@ -966,7 +966,9 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
             {rangeLabel ? (
               <details className="token-trend-data">
                 <summary>查看趋势数据</summary>
-                <div className="tbl-scroll">{dailyTable(points, rangeLabel, false)}</div>
+                <div className="token-trend-table" role="region" aria-label="趋势数据" tabIndex={0}>
+                  {dailyTable(points, rangeLabel, false)}
+                </div>
               </details>
             ) : dailyTable(points, `近 ${rangeDays} 天`, true)}
           </div>

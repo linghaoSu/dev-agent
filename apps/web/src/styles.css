@@ -1080,7 +1080,9 @@ a:focus-visible {
   font-size: 12px;
 }
 .token-range-overview[open] > summary { margin-bottom: 14px; }
+.token-trend-panel { min-width: 0; }
 .token-trend-data { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.token-trend-table { margin-top: 8px; overflow-x: auto; }
 .token-range-empty h2 { margin: 0; font-size: 14px; }
 .token-range-empty p { color: var(--text-muted); margin: 8px 0 12px; }
 @media (max-width: 640px) {
