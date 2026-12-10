@@ -240,6 +240,8 @@ const checkLayout = String.raw`
     await paint();
     continueButton().click();
     await terminalReady();
+    fixture.querySelector(".detail-panel").style.width = "720px";
+    await paint();
     await capture("desktop-existing-terminal");
     fixture.querySelector(".detail-panel").style.width = "390px";
     await paint();
@@ -545,9 +547,12 @@ const checkLayout = String.raw`
     await paint();
     await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
     const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn) && !manualCommand();
+    const dockerConnected = dockerResizeConfirmed();
+    fixture.querySelector('button[aria-label="断开连接"]').click();
+    await waitFor(() => continueButton() && !mount(), "return to the same session entry after disconnecting");
     await fetch("/result", { method: "POST", body: JSON.stringify({
       observed, taskDetails, dockerConsoleOpen, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
-      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerResizeConfirmed(), dockerUsedGitLabLogin,
+      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerConnected, dockerUsedGitLabLogin,
       legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, manualCommandReadOnly, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,

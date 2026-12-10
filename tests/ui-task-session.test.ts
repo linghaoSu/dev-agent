@@ -98,7 +98,8 @@ describe("AX console task sessions", () => {
   it("shows ownership without attach or close controls for another user", () => {
     const html = render(task(), detail(task(), session), "other-user");
     expect(html).toContain("会话已由其他用户打开");
-    expect(html).not.toContain("继续连接");
+    expect(html).not.toContain(">继续连接<");
+    expect(html).not.toContain(">打开终端<");
     expect(html).not.toContain("关闭会话");
     expect(html).not.toContain("生成 CLI / iTerm 令牌");
   });

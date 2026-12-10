@@ -280,7 +280,7 @@ export function TerminalTab({
           {!otherOwner && state === "open" ? (
             <button className="text-button primary-button" type="button"
               onClick={() => setConnection({ identity: sessionIdentity, attached: true })}>继续连接</button>
-          ) : canChangeSession && !mutating ? (
+          ) : state !== "open" && canChangeSession && !mutating ? (
             <button className="text-button primary-button" type="button"
               disabled={needsRefresh || cleanupPending || !onSessionChange}
               onClick={() => void changeSession()}>
