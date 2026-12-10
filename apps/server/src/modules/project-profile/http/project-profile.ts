@@ -21,7 +21,7 @@ import {
   type ProfileRepositoryConventions,
   type ProfileOutcomeStatsView,
 } from "@ci-agent/shared";
-import { GitLabResponseTooLargeError, isGitLabNotFoundError, readBodyUpTo } from "@ci-agent/gitlab";
+import { GitLabInvalidTextEncodingError, GitLabResponseTooLargeError, isGitLabNotFoundError, readBodyUpTo } from "@ci-agent/gitlab";
 import type { GitLabClient, GitLabMergeRequestDetails, GitLabMergeRequestDiff, GitLabProject } from "@ci-agent/gitlab";
 import { actorIdentityFromOAuth } from "../../../actor-identity.ts";
 import type { AppConfig } from "../../../config.ts";
@@ -217,15 +217,16 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
         if (!branch) return { files: [] };
         const commit = await client.getBranchHeadSha(projectId, branch);
         const files: ProfileRepositoryConventions["files"] = await Promise.all(
-          (["AGENTS.md", "CLAUDE.md"] as const).map(async (path) => {
+          (["AGENTS.md", "CLAUDE.md"] as const).map(async (path): Promise<ProfileRepositoryConventions["files"][number]> => {
             try {
               const file = await client.downloadProjectFileRaw(projectId, path, commit);
               const headers = file.contentLength ? { "content-length": file.contentLength } : undefined;
-              const text = await readBodyUpTo(new Response(file.body, { headers }), 64 * 1024);
+              const text = await readBodyUpTo(new Response(file.body, { headers }), 64 * 1024, true);
               return text.includes("\0") ? { path, state: "invalid" } : { path, state: "available", text };
             } catch (error) {
               if (isGitLabNotFoundError(error)) return { path, state: "missing" };
-              return { path, state: error instanceof GitLabResponseTooLargeError ? "invalid" : "unavailable" };
+              const invalid = error instanceof GitLabResponseTooLargeError || error instanceof GitLabInvalidTextEncodingError;
+              return { path, state: invalid ? "invalid" : "unavailable" };
             }
           }),
         );

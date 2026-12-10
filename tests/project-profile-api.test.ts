@@ -100,7 +100,7 @@ describe("repository conventions", () => {
       getBranchHeadSha: async () => sha,
       downloadProjectFileRaw: async (_project: number | string, path: string) => {
         if (path === "CLAUDE.md") throw new GitLabRequestError(503, "Private upstream error");
-        return asText("binary\0contents");
+        return { body: new Response(Uint8Array.of(0xc3, 0x28)).body, contentType: "application/octet-stream" };
       },
     }));
     const denied = await app({ viewerGitLab, access: GUEST });
