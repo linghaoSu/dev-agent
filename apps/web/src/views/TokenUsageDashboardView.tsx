@@ -370,13 +370,15 @@ export function TokenUsageRangeView({ children, projectId, initialDates }: {
                 }
               />
               <TopTasksPanel period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" />
-              <details className="token-period-card token-range-overview">
-                <summary>查看周期概览</summary>
-                {children}
-              </details>
             </>
           )}
         </section>
+      ) : null}
+      {children && !empty ? (
+        <details className="token-period-card token-range-overview">
+          <summary>查看周期概览</summary>
+          {children}
+        </details>
       ) : null}
     </div>
   );
