@@ -1,3 +1,4 @@
+import type { SystemLocale } from "./system-locale.ts";
 import type { ProfileInjectionRecord } from "./project-profile.ts";
 import type { ReviewViewFindingDiscussion } from "./review-view.ts";
 
@@ -135,6 +136,8 @@ export interface RunnerExecutionCheckpoint {
 
 export interface Task {
   id: string;
+  /** System locale recorded when this task was admitted. */
+  outputLocale?: SystemLocale;
   /** Internal execution envelope; never visible through ordinary Task APIs. */
   privateReviewQuestion?: true;
   trigger: TriggerType;

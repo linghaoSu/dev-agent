@@ -15,6 +15,20 @@
   ],
   "pinnedDefinitions": [
     {
+      "kind": "check",
+      "table": "SystemSetting",
+      "name": "SystemSetting_locale_check",
+      "definition": "CHECK ((locale = ANY (ARRAY['zh-CN'::text, 'en'::text])))",
+      "migration": "20261210170000_system_locale"
+    },
+    {
+      "kind": "check",
+      "table": "Task",
+      "name": "Task_outputLocale_check",
+      "definition": "CHECK ((\"outputLocale\" = ANY (ARRAY['zh-CN'::text, 'en'::text])))",
+      "migration": "20261210170000_system_locale"
+    },
+    {
       "kind": "index",
       "name": "AxBrowserSessionBinding_one_open_request",
       "definition": "CREATE UNIQUE INDEX \"AxBrowserSessionBinding_one_open_request\" ON public.\"AxBrowserSessionBinding\" USING btree (\"taskId\", generation) WHERE (\"closedAt\" IS NULL)",

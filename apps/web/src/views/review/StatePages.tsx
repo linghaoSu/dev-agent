@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { NormalizedUnit, ReviewGroup, ReviewViewResponse } from "@ci-agent/shared";
 
+import { useSystemLocale } from "../../system-locale.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { useEffect, useState } from "react";
 
@@ -391,37 +392,45 @@ export function ExpiredPage() {
 }
 
 export function LoginPage() {
-  const returnTo = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
+  const { text } = useSystemLocale();
+  const returnTo = encodeURIComponent(`${window.location.pathname}${window.location.search}${window.location.hash}`);
   return (
     <section className="rv-state-page rv-login-page">
-      <div className="rv-eyebrow">审查视图</div>
+      <div className="rv-eyebrow">{text("审查视图", "Review view")}</div>
       <div className="rv-state-glyph">
         <Icon name="lock" />
       </div>
-      <h1>使用 GitLab 登录</h1>
-      <p className="rv-state-desc">查看审查视图需要对该项目有 Reporter 及以上权限。</p>
+      <h1>{text("使用 GitLab 登录", "Sign in with GitLab")}</h1>
+      <p className="rv-state-desc">{text("查看审查视图需要对该项目有 Reporter 及以上权限。",
+        "Viewing this review requires Reporter access or higher in the GitLab project.")}</p>
       <div className="rv-state-actions">
         <a className="rv-btn rv-primary" href={`/api/auth/gitlab/start?returnTo=${returnTo}`}>
-          使用 GitLab 登录
+          {text("使用 GitLab 登录", "Sign in with GitLab")}
         </a>
       </div>
     </section>
   );
 }
 
-export function ErrorPage({ message, onRetry }: { message: string; onRetry: () => void }) {
+export function ErrorPage({ message, onRetry, restricted = false }: { message: string; onRetry: () => void; restricted?: boolean }) {
+  const { text } = useSystemLocale();
   return (
     <section className="rv-state-page">
-      <div className="rv-eyebrow">审查视图</div>
+      <div className="rv-eyebrow">{text("审查视图", "Review view")}</div>
       <div className="rv-state-glyph rv-danger">
         <Icon name="warning" />
       </div>
-      <h1>审查视图加载失败</h1>
-      <p className="rv-state-desc">{message}</p>
+      <h1>{restricted
+        ? text("无权查看审查视图", "You cannot access this review view")
+        : text("审查视图加载失败", "Could not load the review view")}</h1>
+      <p className="rv-state-desc">{restricted
+        ? text("查看审查视图需要对该项目有 Reporter 及以上权限。",
+          "Viewing this review requires Reporter access or higher in the GitLab project.")
+        : message}</p>
       <div className="rv-state-actions">
         <button className="rv-btn" onClick={onRetry} type="button">
           <Icon name="refresh" />
-          重试
+          {text("重试", "Retry")}
         </button>
       </div>
     </section>

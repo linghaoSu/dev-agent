@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Task } from "../packages/shared/src/index.ts";
 import { DEFAULT_REVIEW_VIEW_CONFIG, type ReviewViewConfig } from "../apps/server/src/config.ts";
+import { registerSystemLocaleRoutes } from "../apps/server/src/http/system-locale.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import {
   registerReviewViewSettingsRoutes,
@@ -60,6 +61,11 @@ async function app(options: Options = {}) {
     userAuth: { enabled: oauth, projectAccessLevel, groupAccessLevel } as never,
     now: () => NOW,
   });
+  registerSystemLocaleRoutes(fastify, {
+    store,
+    config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: options.managers ?? ["root"] },
+    userAuth: { enabled: oauth },
+  });
   await fastify.ready();
   return { fastify, store, projectAccessLevel, groupAccessLevel };
 }
@@ -69,6 +75,31 @@ const SYSTEM_MANAGER = { managers: ["alice"], user: { scopes: ["api", "write_rep
 
 const put = (fastify: FastifyInstance, url: string, mode: unknown) =>
   fastify.inject({ method: "PUT", url, payload: { mode } });
+
+describe("system locale settings", () => {
+  it.each([
+    ["non-manager", { user: { scopes: ["api", "write_repository"] } }, 403],
+    ["manager without write scope", { managers: ["alice"] }, 403],
+    ["signed out", { user: null }, 401],
+  ] as const)("allows the %s to read only the public enum", async (_label, input, status) => {
+    const { fastify } = await app(input as Options);
+    expect((await fastify.inject({ method: "GET", url: "/api/locale" })).json()).toEqual({ locale: "zh-CN" });
+    expect((await fastify.inject({ method: "PUT", url: "/api/system/locale", payload: { locale: "en" } })).statusCode).toBe(status);
+    await fastify.close();
+  });
+
+  it.each([SYSTEM_MANAGER, { oauth: false }])("keeps an authorized setting durable and rejects unsupported values", async (input) => {
+    const store = new InMemoryStore();
+    const { fastify } = await app({ ...input, store });
+    const update = (locale: string) => fastify.inject({ method: "PUT", url: "/api/system/locale", payload: { locale } });
+    expect((await update("en")).json()).toEqual({ locale: "en" });
+    expect((await update("de")).statusCode).toBe(400);
+    expect(await store.getSystemSettings()).toMatchObject({ locale: "en", reviewViewMode: "default_off" });
+    expect((await fastify.inject({ method: "GET", url: "/api/locale" })).json()).toEqual({ locale: "en" });
+    expect(await store.listAuditEvents({ projectId: 0 })).toMatchObject([{ action: "system_setting_update", result: "locale=en" }]);
+    await fastify.close();
+  });
+});
 
 describe("project review view setting", () => {
   it("defaults to inherit from the system's default_off, turns on, and records who did it", async () => {

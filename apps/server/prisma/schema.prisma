@@ -57,6 +57,7 @@ enum AgentName {
 
 model Task {
   privateReviewQuestion Boolean @default(false)
+  outputLocale    String      @default(dbgenerated("ci_agent_current_locale()"))
   reviewQuestion ReviewViewQuestion?
   id              String      @id @default(uuid())
   trigger         TriggerType
@@ -1145,6 +1146,7 @@ model GroupSetting {
 /// a missing row means every switch is at its default.
 model SystemSetting {
   id                    String   @id
+  locale                String?
   /// docs/design/review-view-design.md §14.8: default_on | default_off | disabled.
   reviewViewMode        String   @default("default_off")
   /// docs/design/review-view-design.md §18.2: ReviewViewIgnoreRule[]; null = none.

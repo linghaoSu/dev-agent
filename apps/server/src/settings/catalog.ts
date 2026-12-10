@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_LOCALE } from "@ci-agent/shared";
 import { artifactSettings } from "./entries/artifacts.ts";
 import { codeIndexSettings } from "./entries/code-index.ts";
 import { credentialSettings } from "./entries/credential.ts";
@@ -32,6 +33,17 @@ export const settingsRegistry = defineSettingsRegistry([
     merge: "replace",
     storage: [{ model: "ProjectSetting", field: "projectPrompt" }],
     effect: "项目 Maintainer 设置的跨任务提示词。对该项目后续任务生效。",
+  },
+  {
+    key: "kernel.task.systemLocale",
+    owner: "kernel.task",
+    layer: "scoped",
+    scopes: ["system"],
+    default: { value: DEFAULT_SYSTEM_LOCALE },
+    visibility: "basic",
+    merge: "replace",
+    storage: [{ model: "SystemSetting", field: "locale" }],
+    effect: "控制台登录前后使用的系统语言。任务在创建时保存当前语言，恢复原任务沿用其快照。",
   },
   ...kernelDeploymentSettings,
   ...kernelRuntimeSettings,

@@ -110,6 +110,7 @@ function isGitLabUserProtectedRoute(request: FastifyRequest): boolean {
   if (request.method === "OPTIONS") return false;
   const path = request.url.split("?")[0] ?? "";
   if (path === "/healthz" || path === "/gitlab/webhook") return false;
+  if (path === "/api/locale" && (request.method === "GET" || request.method === "HEAD")) return false;
   if (path === "/api/auth/gitlab/start" || path === "/api/auth/gitlab/callback" || path === "/api/auth/gitlab/logout") return false;
   // The CLI has no identity before pairing: only creation and poll-secret polling are anonymous.
   if (request.method === "POST" && (/^\/api\/cli\/(?:control-)?pairings$/.test(path) || /^\/api\/cli\/(?:control-)?pairings\/[^/]+\/poll$/.test(path))) return false;
