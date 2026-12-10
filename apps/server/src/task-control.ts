@@ -603,7 +603,8 @@ function assertState(state: TaskControlState): void {
       const rejection = operation.rejection;
       if (rejection.reason === "withdrawn_by_requester") {
         digest(rejection.endReceiptHash);
-        if (!unsentTakeover(operation, rejection.priorPhase)) fail("invalid_saved_rejection");
+        if (!isDeepStrictEqual(Object.keys(rejection).sort(), ["endReceiptHash", "priorPhase", "reason"])
+          || !unsentTakeover(operation, rejection.priorPhase)) fail("invalid_saved_rejection");
       } else {
         validateWriterHeadProof(state, rejection.proof);
         if (rejection.reason !== "original_auto_head_advanced" || operation.kind !== "takeover"
@@ -1273,7 +1274,7 @@ export class PrismaTaskControlStore {
 
   /** Watch callers use get(), never registerLaunch/request(). */
   async request(input: TaskControlClaim & { kind: ControlRequestKind; request: TaskControlRequest }): Promise<TaskControlState> {
-    return this.mutate(input, state => requestTaskControl(state, input.kind, input.request, this.encryptionKey));
+    return this.mutate(input, state => requestTaskControl(state, input.kind, input.request, this.encryptionKey), input.kind === "withdraw_takeover");
   }
 
   async apply(input: TaskControlClaim & { action: TaskControlAction }): Promise<TaskControlState> {

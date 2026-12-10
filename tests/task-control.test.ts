@@ -449,6 +449,11 @@ describe("durable TaskControl domain", () => {
       expect(withdraw(settled)).toBe(settled);
       expect(() => dispatchTaskControl(settled, "first-input", key)).toThrow("pending_operation_changed");
       if (eligible.operations[0]!.interruptReceiptHash) expect(reduceTaskControl(settled, receipt)).toBe(settled);
+      settled.journal = { offset: "10", lastSequence: 2, lastLogCursor: "5", batches: [],
+        turnLogs: [{ turnId: "initial-auto-turn", epoch: 0, count: 1, firstCursor: "5", lastCursor: "5" }] };
+      expect(reduceTaskControl(settled, { kind: "claim_completion", turnId: "initial-auto-turn", epoch: 0,
+        endReceiptHash: settled.activeTurn!.endReceiptHash!, terminalStopCursor: "10", logCursor: "5" }).completion)
+        .toMatchObject({ terminalStopCursor: "10", turnId: "initial-auto-turn", epoch: 0 });
     }
     const manualSent = dispatchTaskControl(requestTaskControl(quiet(end(running)), "takeover", request(), key), "first-input", key).state;
     expect(() => withdraw(manualSent)).toThrow("takeover_withdrawal_unavailable");
