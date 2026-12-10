@@ -1026,6 +1026,24 @@ a:focus-visible {
   gap: 24px;
 }
 
+.token-custom-range,
+.token-custom-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+
+.token-custom-range label,
+.token-custom-range-dimension {
+  display: grid;
+  gap: 4px;
+}
+
+.token-custom-range-dimension {
+  justify-self: start;
+}
+
 .token-period-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

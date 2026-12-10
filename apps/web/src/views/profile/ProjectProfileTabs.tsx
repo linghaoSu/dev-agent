@@ -8,6 +8,7 @@ import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoReso
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
 import { parentGroupPath, RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
+import { TokenUsageRangeView } from "../TokenUsageDashboardView.tsx";
 
 export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectProfileView; onSaved: () => void }) {
   if (profile.role === "reporter") return <p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>;
@@ -41,27 +42,29 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   }, [projectId]);
 
   return (
-    <section className="pp-card">
-      <div className="pp-card-head"><h2>项目 Token 用量</h2></div>
-      {usage === undefined ? <p className="pp-note" role="status">正在读取用量…</p> : usage === null
-        ? <p className="pp-note" role="alert">无法读取项目用量。</p> : (
-          <table className="pp-table">
-            <thead><tr><th scope="col">周期</th><th scope="col" className="num">总用量</th>
-              <th scope="col" className="num">输入</th><th scope="col" className="num">输出</th>
-              <th scope="col" className="num">缓存输入</th></tr></thead>
-            <tbody>
-              {(Object.keys(periodLabels) as Array<keyof typeof periodLabels>).map((period) => {
-                const total = usage.periods[period].total;
-                return <tr key={period}><th scope="row">{periodLabels[period]}</th>
-                  <td className="num">{formatCount.format(total.totalTokens)}</td>
-                  <td className="num">{formatCount.format(total.inputTokens)}</td>
-                  <td className="num">{formatCount.format(total.outputTokens)}</td>
-                  <td className="num">{formatCount.format(total.cachedInputTokens)}</td></tr>;
-              })}
-            </tbody>
-          </table>
-        )}
-    </section>
+    <TokenUsageRangeView key={projectId} projectId={projectId}>
+      <section className="pp-card">
+        <div className="pp-card-head"><h2>项目 Token 用量</h2></div>
+        {usage === undefined ? <p className="pp-note" role="status">正在读取用量…</p> : usage === null
+          ? <p className="pp-note" role="alert">无法读取项目用量。</p> : (
+            <table className="pp-table">
+              <thead><tr><th scope="col">周期</th><th scope="col" className="num">总用量</th>
+                <th scope="col" className="num">输入</th><th scope="col" className="num">输出</th>
+                <th scope="col" className="num">缓存输入</th></tr></thead>
+              <tbody>
+                {(Object.keys(periodLabels) as Array<keyof typeof periodLabels>).map((period) => {
+                  const total = usage.periods[period].total;
+                  return <tr key={period}><th scope="row">{periodLabels[period]}</th>
+                    <td className="num">{formatCount.format(total.totalTokens)}</td>
+                    <td className="num">{formatCount.format(total.inputTokens)}</td>
+                    <td className="num">{formatCount.format(total.outputTokens)}</td>
+                    <td className="num">{formatCount.format(total.cachedInputTokens)}</td></tr>;
+                })}
+              </tbody>
+            </table>
+          )}
+      </section>
+    </TokenUsageRangeView>
   );
 }
 
