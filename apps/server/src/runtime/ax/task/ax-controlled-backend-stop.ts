@@ -37,8 +37,9 @@ interface NativeCredentialIdentity {
 }
 type CredentialIdentity = NativeCredentialIdentity | { id: string; gateway: "codex-native-oauth" };
 interface ReservationIdentity { key: string; token: string; taskId: string; attemptId: string; executionHash: string }
+type AxBackendStopReason = "backend_stopped_before_initial_dispatch" | "backend_stopped_after_failed_auto_review";
 export interface AxControlledBackendStop {
-  version: 1; taskId: string; reason: "backend_stopped_before_initial_dispatch";
+  version: 1; taskId: string; reason: AxBackendStopReason;
   state: "DISPATCHING" | "UNKNOWN" | "ACKNOWLEDGED";
   ref: AxTaskRef; identity: AxBackendStopIdentity;
   checkpoint: RunnerExecutionCheckpoint; checkpointHash: string;
@@ -50,7 +51,12 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
 const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const equal = isDeepStrictEqual;
-function fail(): never { throw new Error("AX cancelled bootstrap requires its exact confirmed backend stop"); }
+function fail(): never { throw new Error("AX controlled cleanup requires its exact confirmed backend stop"); }
+function stopReason(task: Task): AxBackendStopReason {
+  if (task.status === "FAILED") return "backend_stopped_after_failed_auto_review";
+  if (task.status === "CANCELLED") return "backend_stopped_before_initial_dispatch";
+  fail();
+}
 function seal(body: Omit<AxControlledBackendStop, "hash">): AxControlledBackendStop {
   const result = { ...body, hash: taskControlHash(body) };
   if (Buffer.byteLength(JSON.stringify(result)) > 128 * 1024) fail();
@@ -106,12 +112,57 @@ export function assertAxCancelledPristineBootstrap(task: Task, row: TaskControll
   return { record, state, creation: creation(task, record) };
 }
 
+/** Limit automatic hard stop after dispatch to server-owned review runs. Native
+ * credentials and MR writes have independent writeback and reporting contracts. */
+export function canStopAxFailedAutoReview(task: Task, record: ControlledRuntimeRecord | undefined): boolean {
+  return task.status === "FAILED" && task.agent === "codex" && !!task.mergeRequest && !task.issue
+    && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "MR_UPDATED_REVIEW" || task.trigger === "SLASH_REVIEW")
+    && providerResolvedFromTask(task)?.gateway === "codex-native-oauth"
+    && record?.phase === "running" && !record.bootstrapFailure && !record.shutdown
+    && record.initialize?.state === "ACKNOWLEDGED" && record.threadStart?.state === "ACKNOWLEDGED"
+    && !!record.frozen && !!record.isolationRoles;
+}
+
+function failedAutoReview(task: Task, row: TaskControlledRetentionRow | undefined): ReturnType<typeof assertAxCancelledPristineBootstrap> {
+  const checkpoint = task.runnerExecution;
+  const record = (checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
+  if (!record || !canStopAxFailedAutoReview(task, record) || !checkpoint || checkpoint.backend !== "ax" || checkpoint.phase !== "running"
+    || checkpoint.processId !== record.processId || checkpoint.exitCode !== undefined || !Number.isSafeInteger(record.ownerPid) || record.ownerPid! < 2
+    || !equal(checkpoint.execution, record.plan.execution) || !row || row.taskId !== task.id || !object(row.stateJson) || !object(task.payload)
+    || ["axNativeResult", "runnerControlledStop", "runnerControlledFailureStop", "runnerControlledBootstrapFailureStop", "runnerControlledRetirement"]
+      .some(key => Object.prototype.hasOwnProperty.call(task.payload, key))) fail();
+  assertRunnerExecutionCheckpoint(checkpoint, { ...checkpoint, revision: checkpoint.revision + 1 });
+  assertControlledRuntimeTransition(record, record);
+  const state = row.stateJson as unknown as TaskControlState;
+  const initial = state.initial, turn = state.activeTurn;
+  const native = record.frozen!.native;
+  if (state.version !== 1 || state.taskId !== task.id || state.mode !== "AUTO" || state.epoch !== 0 || state.controller || state.pendingOpId
+    || !Array.isArray(state.operations) || state.operations.length !== 0 || state.completion || state.failure || state.runtime
+    || row.revision !== state.revision || row.epoch !== state.epoch || row.mode !== state.mode || row.bindingHash !== state.bindingHash
+    || state.bindingHash !== taskControlHash(state.launch) || state.launch.backend !== "ax" || state.launch.writeScope
+    || !equal(record.plan.launch, state.launch) || native.processId !== record.processId
+    || initial?.phase !== "ACKNOWLEDGED" || !equal(initial.native, native) || !equal(state.native, native)
+    || initial.freshThreadReceiptHash !== record.frozen!.threadStartReceiptHash
+    || turn?.kind !== "AUTO" || turn.status !== "running" || turn.epoch !== state.epoch || turn.endReceiptHash || turn.quiescence
+    || turn.id !== initial.turnId || !digest(initial.receiptHash) || turn.startReceiptHash !== initial.receiptHash
+    || state.nativeLaunchReceipt?.initialTurnId !== turn.id || state.nativeLaunchReceipt.receiptHash !== initial.receiptHash) fail();
+  assertTaskControlTaskSnapshot(task, state, record.plan.execution);
+  const provider = providerResolvedFromTask(task);
+  if (provider?.actual !== "custom" || provider.credentialId !== state.launch.credentialId) fail();
+  return { record, state, creation: creation(task, record) };
+}
+
+function stopFacts(task: Task, row: TaskControlledRetentionRow | undefined) {
+  return stopReason(task) === "backend_stopped_before_initial_dispatch"
+    ? assertAxCancelledPristineBootstrap(task, row) : failedAutoReview(task, row);
+}
+
 /** Marker validation also applies after retirement clears the routing checkpoint. */
 export function assertAxControlledBackendStop(task: Task, row: TaskControlledRetentionRow | undefined,
   acknowledged = true): AxControlledBackendStop {
   if (!object(task.payload)) fail();
   const marker = task.payload[AX_CONTROLLED_BACKEND_STOP_FIELD] as AxControlledBackendStop;
-  if (!object(marker) || marker.version !== 1 || marker.taskId !== task.id || marker.reason !== "backend_stopped_before_initial_dispatch"
+  if (!object(marker) || marker.version !== 1 || marker.taskId !== task.id || marker.reason !== stopReason(task)
     || !["DISPATCHING", "UNKNOWN", "ACKNOWLEDGED"].includes(marker.state) || !marker.checkpoint || !marker.record
     || !equal(Object.keys(marker).sort(), ["version", "taskId", "reason", "state", "ref", "identity", "checkpoint", "checkpointHash", "record", "bindingHash",
       "controlStateHash", "controlRevision", "backendReceiptHash", "credential", "reservations", "hash", ...(marker.state === "ACKNOWLEDGED" ? ["receipt", "authRefresh"] : [])].sort())) fail();
@@ -122,7 +173,7 @@ export function assertAxControlledBackendStop(task: Task, row: TaskControlledRet
   // does not change the frozen cancellation/bootstrap facts in this marker.
   delete originalPayload.runnerControlledRetirement;
   const original = { ...task, payload: originalPayload, runnerExecution: marker.checkpoint };
-  const facts = assertAxCancelledPristineBootstrap(original, row);
+  const facts = stopFacts(original, row);
   if (task.runnerExecution && !equal(task.runnerExecution, marker.checkpoint) || !equal(marker.record, facts.record)
     || !equal(marker.ref, facts.state.launch.route) || marker.bindingHash !== facts.state.bindingHash
     || marker.controlStateHash !== taskControlHash(facts.state) || marker.controlRevision !== facts.state.revision
@@ -155,7 +206,7 @@ export function assertAxControlledBackendStop(task: Task, row: TaskControlledRet
 type StopInput = { db: PrismaClient; config: AppConfig; taskId: string; runOwner: string; adapter: AxControlledBackendStopAdapter };
 /** A committed intent is a one-shot dispatch permit. Existing/unknown intents
  * only read the remote durable receipt. Unknown ACKs never release or re-send. */
-export async function stopAxCancelledPristineBootstrap(input: StopInput): Promise<void> {
+export async function stopAxTerminalControlledBackend(input: StopInput): Promise<void> {
   const candidateRow = await input.db.task.findUnique({ where: { id: input.taskId } });
   if (!candidateRow) fail();
   const candidate = taskFromRow(candidateRow);
@@ -163,7 +214,7 @@ export async function stopAxCancelledPristineBootstrap(input: StopInput): Promis
   let hosting: Omit<AxBackendStopIdentity, "operationId"> | undefined;
   if (!saved) {
     const controls = await input.db.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${input.taskId}`);
-    const facts = assertAxCancelledPristineBootstrap(candidate, controls[0]);
+    const facts = stopFacts(candidate, controls[0]);
     hosting = await input.adapter.inspect(facts.record.plan.execution.task, { actorUid: facts.creation.actorUid, actorTemplateUid: facts.creation.actorTemplateUid });
     assertIdentity({ ...hosting, operationId: randomUUID() });
     if (hosting.actorUid !== facts.creation.actorUid || hosting.actorTemplateUid !== facts.creation.actorTemplateUid) fail();
@@ -174,11 +225,11 @@ export async function stopAxCancelledPristineBootstrap(input: StopInput): Promis
       return { fresh: false, marker: assertAxControlledBackendStop(snapshot.task, snapshot.control, false) };
     }
     if (!hosting) fail();
-    const facts = assertAxCancelledPristineBootstrap(snapshot.task, snapshot.control);
+    const facts = stopFacts(snapshot.task, snapshot.control);
     if (hosting.actorUid !== facts.creation.actorUid || hosting.actorTemplateUid !== facts.creation.actorTemplateUid) fail();
     const credential = await credentialSnapshot(tx, snapshot.task, input.config);
     const reservations = await reservationSnapshot(tx, snapshot.task, credential.id);
-    const marker = seal({ version: 1, taskId: input.taskId, reason: "backend_stopped_before_initial_dispatch", state: "DISPATCHING",
+    const marker = seal({ version: 1, taskId: input.taskId, reason: stopReason(snapshot.task), state: "DISPATCHING",
       ref: { ...facts.record.plan.execution.task }, identity: { ...hosting, operationId: randomUUID() },
       checkpoint: structuredClone(snapshot.task.runnerExecution!), checkpointHash: taskControlHash(snapshot.task.runnerExecution), record: structuredClone(facts.record),
       bindingHash: facts.state.bindingHash, controlStateHash: taskControlHash(facts.state), controlRevision: facts.state.revision,
@@ -262,12 +313,12 @@ async function locked(tx: Prisma.TransactionClient, input: StopInput) {
   await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${input.taskId} FOR UPDATE`);
   const row = await tx.task.findUnique({ where: { id: input.taskId } });
   const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${input.taskId} FOR UPDATE`);
-  if (!row || row.status !== "CANCELLED" || row.runOwner !== input.runOwner || !input.runOwner.startsWith("ax-cleanup-")
+  if (!row || (row.status !== "CANCELLED" && row.status !== "FAILED") || row.runOwner !== input.runOwner || !input.runOwner.startsWith("ax-cleanup-")
     || !(row.runClaimUntil && row.runClaimUntil > await databaseClock(tx))) fail();
   const task = taskFromRow(row);
   if (await tx.agentSession.count({ where: { taskId: input.taskId } })
     || await tx.axSessionRuntime.count({ where: { session: { taskId: input.taskId } } })
-    || await tx.tokenUsageEvent.count({ where: { taskId: input.taskId } })) fail();
+    || (task.status === "CANCELLED" && await tx.tokenUsageEvent.count({ where: { taskId: input.taskId } }))) fail();
   return { task, control: controls[0] };
 }
 async function credentialSnapshot(tx: Prisma.TransactionClient, task: Task, config: AppConfig): Promise<CredentialIdentity> {
