@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
@@ -15,11 +16,9 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Link } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
-import { ProjectsView } from "./src/views/ProjectsView.tsx";
-import { ProjectProfileView } from "./src/views/profile/ProjectProfileView.tsx";
-import { ProjectStarsContext, useProjectStars } from "./src/use-project-stars.ts";
+import { App } from "./src/App.tsx";
 
 const reads = [];
 const stars = new Set();
@@ -33,6 +32,10 @@ const preference = {
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
+    user: { id: 42, username: "alice" }, canWrite: true, docsUrl: "https://example.com/docs",
+  }));
+  if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({ approvals: [] }));
   if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: [...stars] }));
   if (url.pathname === "/api/project-stars/123" && options.method === "PUT") {
     if (JSON.parse(options.body).starred) stars.add(123); else stars.delete(123);
@@ -63,14 +66,10 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/task-groups") return Promise.resolve(Response.json({ groups: [] }));
   return Promise.resolve(Response.json({ error: "Fixture endpoint unavailable" }, { status: 404 }));
 };
-function Fixture() {
-  const state = useProjectStars(42);
-  return <ProjectStarsContext.Provider value={state}><BrowserRouter>
-  <Link to="/profile/456/usage">Other project usage</Link>
-  <Routes><Route path="/profile/*" element={<ProjectProfileView />} /><Route path="/projects" element={<ProjectsView />} /></Routes>
-  </BrowserRouter></ProjectStarsContext.Provider>;
-}
-createRoot(document.getElementById("fixture")).render(<Fixture />);
+createRoot(document.getElementById("fixture")).render(<BrowserRouter>
+  <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/456/usage">Other project usage</Link>
+  <App />
+</BrowserRouter>);
 
 const summary = () => document.querySelector(".project-summary");
 const projectTab = (label) => [...document.querySelectorAll('nav[aria-label="项目主页"] a')].find((item) => item.textContent === label);
@@ -80,6 +79,11 @@ async function waitFor(check, description) {
     if (performance.now() >= deadline) throw new Error(description);
     await new Promise((resolve) => requestAnimationFrame(resolve));
   }
+}
+
+async function capture(page) {
+  const response = await fetch("/star-visual/" + page);
+  if (!response.ok) throw new Error(await response.text());
 }
 
 try {
@@ -97,6 +101,7 @@ try {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
+    if (path === "") await capture("project-detail");
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
   await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
@@ -107,6 +112,7 @@ try {
   const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
   const catalogRow = catalogLink().closest("li");
   const catalogSharedStar = pressed(catalogRow) === "true";
+  await capture("project-list");
   catalogRow.querySelector(".project-star").click();
   await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
   catalogLink().click();
@@ -127,9 +133,22 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
   });
   let report!: (value: unknown) => void;
   const receipt = new Promise<unknown>((resolve) => { report = resolve; });
+  const profile = await mkdtemp(path.join(os.tmpdir(), "project-home-chromium-"));
+  const stylesheet = await readFile(path.resolve("apps/web/src/styles.css"), "utf8");
   const server = createServer(async (request, response) => {
     if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
+    } else if (request.url === "/console.css") {
+      response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
+    } else if (request.url === "/star-visual/project-detail" || request.url === "/star-visual/project-list") {
+      const name = request.url.split("/").at(-1);
+      try {
+        await captureConsoleVisual(profile, origin, "stars", `${name}-desktop.png`, undefined, { width: 1440, height: 900 });
+        await captureConsoleVisual(profile, origin, "stars", `${name}-narrow.png`, undefined, { width: 390, height: 844 });
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
     } else if (request.url === "/receipt" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -137,16 +156,16 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(204).end();
     } else {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-        .end('<!doctype html><main id="fixture"></main><script type="module" src="/fixture.js"></script>');
+        .end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/console.css"><main id="fixture"></main><script type="module" src="/fixture.js"></script>');
     }
   });
-  const profile = await mkdtemp(path.join(os.tmpdir(), "project-home-chromium-"));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No project browser fixture socket");
+  const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
-    `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/profile/123/usage`], { stdio: "ignore" });
+    ...consoleVisualChromeArgs, `--user-data-dir=${profile}`, `${origin}/profile/123/usage`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
