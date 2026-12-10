@@ -165,7 +165,6 @@ const MIGRATED_LABEL_PATTERN = /^migrated-(codex|claude|opencode|copilot)$/;
 /** The deployment-level Copilot row; reserved server-side, so the match is exact. */
 const MIGRATED_COPILOT_LABEL = "migrated-copilot";
 
-const COPILOT_GROUP_LABEL = "GitHub Copilot（Claude + Codex 共用）";
 
 const LABEL_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 

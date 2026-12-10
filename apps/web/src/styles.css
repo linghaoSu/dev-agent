@@ -8753,31 +8753,6 @@ a.actor-badge:hover .actor-name {
   font-weight: 600;
 }
 
-/* Same row anatomy as .binding-item: status dot · title + tags · meta · actions
-   on the right, so 个人 / 项目 / 系统 credential lists read the same. */
-.cred-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  /* note and detail get their own rows: two children placed in ONE named
-     area stack on top of each other, and 验证 writes both at once. */
-  grid-template-areas: "dot main acts" "dot note note" "dot detail detail";
-  align-items: center;
-  column-gap: 12px;
-  /* No row-gap: grid gaps apply between empty explicit tracks too, and most
-     rows have neither note nor detail — the spacing lives on those children. */
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  min-width: 0;
-}
-
-.cred-row > .binding-dot {
-  grid-area: dot;
-  /* Pinned to the title line rather than the centre of dot+note+detail. */
-  align-self: start;
-  margin-top: 14px;
-}
-
 .cred-main {
   grid-area: main;
   display: grid;
@@ -8797,21 +8772,6 @@ a.actor-badge:hover .actor-name {
 .cred-row > .cred-detail {
   grid-area: detail;
   margin: 6px 0 0;
-}
-
-.cred-row + .cred-row {
-  margin-top: 8px;
-}
-
-@media (max-width: 900px) {
-  .cred-row {
-    grid-template-areas: "dot main" "dot note" "dot detail" "dot acts";
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .cred-row > .cred-acts {
-    margin-top: 6px;
-  }
 }
 
 .cred-row.off {
