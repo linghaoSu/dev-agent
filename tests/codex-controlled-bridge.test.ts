@@ -81,11 +81,12 @@ const childStatus = type => childEvent("thread/status/changed",{status:{type}});
 const childItem = {id:"child-writer",type:"commandExecution",command:"synthetic-child-secret"};
 const childResponse = (request) => {
   if (scenario.childRefusal === "missing") { send({id:request.id,error:{code:-32600,message:"missing"}}); return; }
+  if (scenario.childRefusal === "timeout") return;
   const grandchild = request.params.threadId === grandchildId;
   const directParent = grandchild ? childId : scenario.childRefusal === "parent" ? "wrong-parent" : thread.id;
   send({id:request.id,result:{thread:{...thread,id:request.params.threadId,parentThreadId:directParent,
       sessionId:scenario.childRefusal==="session" ? "different-session" : thread.sessionId,
-      source:{subAgent:{thread_spawn:{parent_thread_id:directParent,depth:grandchild ? 2 : 1}}},
+      source:{subAgent:{thread_spawn:{parent_thread_id:scenario.childRefusal === "source" ? "wrong-parent" : directParent,depth:grandchild ? 2 : 1}}},
       status:{type:"active",activeFlags:[]}}}});
 };
 const input = readline.createInterface({input:process.stdin});
@@ -159,7 +160,8 @@ input.on('line', line => {
       }
       childEvent("thread/tokenUsage/updated",{turnId:"child-turn",tokenUsage:{total:{inputTokens:44444}}});
       send({method:"item/completed",params:{threadId:thread.id,turnId:turn.id,item:{id:"parent-result",type:"agentMessage",text:"synthetic-parent-result"}}});
-      send({method:"turn/completed",params:{threadId:thread.id,turn:{...turn,status:"completed"}}});
+      const hidden = {id:"nested-summary",type:"collabAgentToolCall",prompt:"synthetic-child-secret"};
+      send({method:"turn/completed",params:{threadId:thread.id,turn:{...turn,status:"completed",items:[hidden]}}});
     }
     if (scenario.fastTurn) {
       send({method:'item/completed',params:{threadId:thread.id,turnId:turn.id,item:{id:'fast-message',type:'agentMessage',text:'synthetic fast result'}}});
@@ -669,6 +671,7 @@ describe("private Codex controlled bridge", () => {
 
   it.each([
     ["session", "native_child_binding_mismatch"], ["parent", "native_child_binding_mismatch"],
+    ["source", "native_child_binding_mismatch"],
     ["root-turn", "native_child_turn_mismatch"], ["missing", "native_child_read_unconfirmed"],
   ])("refuses a native child with unconfirmed %s", async (childRefusal, code) => {
     const f = fixture({ ownedChild: true, childRefusal, noTool: true });
@@ -678,6 +681,17 @@ describe("private Codex controlled bridge", () => {
     expect((await f.client.observe()).records.some(row => row.kind === "native-child-bound")).toBe(false);
     await expect(f.client.startTurn("do-not-replay", "synthetic input")).rejects.toThrow("runtime_unknown");
   });
+
+  it("leaves a missing child ownership response UNKNOWN without opening the writer fence", async () => {
+    const f = fixture({ ownedChild: true, childRefusal: "timeout", noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    const pending = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect(await f.client.startTurn("held-while-unproven", "synthetic", fenceFrom(pending))).toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN", 8_000))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    expect(f.counts().filter(row => row.method === "turn/start")).toHaveLength(1);
+  }, 12_000);
 
   it.each(["invalid", "large"])("preserves pending intent on %s native frames", async (badFrame) => {
     const f = fixture({ badFrame }); await f.start(); await readyThread(f);

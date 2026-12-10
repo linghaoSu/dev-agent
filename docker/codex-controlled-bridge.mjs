@@ -37,7 +37,9 @@ const object = (value) => value !== null && typeof value === "object" && !Array.
 // the journal budget or retain its plaintext outside the encrypted intent.
 function journalMessage(message) {
   const item = (value) => {
-    if (!object(value) || value.type !== "userMessage") return value;
+    if (!object(value)) return value;
+    if (["collabAgentToolCall", "subAgentActivity"].includes(value.type)) return { type: value.type, id: value.id };
+    if (value.type !== "userMessage") return value;
     if (typeof value.id !== "string" || !Array.isArray(value.content)) fail("native_user_message_invalid");
     const content = canonical(value.content);
     return { type: value.type, id: value.id, contentSha256: hash(content), contentBytes: Buffer.byteLength(content) };
@@ -310,6 +312,7 @@ async function daemon(root) {
   native.stderr.on("end", () => append("native-stderr-summary", { bytes: stderrBytes, sha256: stderrHash.digest("hex") }));
   const validThread = (thread) => object(thread) && typeof thread.id === "string" && thread.id.length > 0
     && thread.model === launch.binding.model && thread.modelProvider === launch.binding.modelProvider && thread.cwd === launch.binding.cwd
+    && (!sessionId || thread.sessionId === sessionId)
     && (!threadId || thread.id === threadId) && (!notifiedThreadId || thread.id === notifiedThreadId);
   const publishNotification = (message) => {
     append("controlled-notification", { message });
@@ -409,7 +412,10 @@ async function daemon(root) {
     child.depth = spawn.depth;
     const confirmedStatus = childStatus(thread.status);
     if (child.statusVersion === statusVersion) child.status = confirmedStatus;
-    if (child.parent !== threadId) readChild(childFor(child.parent));
+    if (child.parent !== threadId) {
+      const parent = childFor(child.parent);
+      if (!parent.parent) readChild(parent);
+    }
     verifyChildChain();
     if (child.refresh) { child.refresh = false; readChild(child, true); }
   };
@@ -441,6 +447,7 @@ async function daemon(root) {
   const receiveChild = (message, id) => {
     const child = childFor(id);
     const params = message.params, method = message.method;
+    if (!nativeId(method)) fail("native_child_event_invalid");
     const event = { method };
     const shutdownNotice = method === "thread/closed" || (method === "thread/status/changed" && ["idle", "notLoaded"].includes(params.status?.type)) ||
       (method === "turn/completed" && child.turns.get(params.turn?.id)?.ended);
