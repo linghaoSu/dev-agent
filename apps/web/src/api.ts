@@ -2673,9 +2673,8 @@ export async function fetchSkillPackage(name: string): Promise<SkillPackage> {
 }
 
 export async function fetchSkillPackageFile(name: string, skill: string, version: string, signal: AbortSignal): Promise<{ content: string }> {
-  const query = new URLSearchParams({ version });
   return skillRequest(
-    `/api/skills/v1/sources/${encodeURIComponent(name)}/skills/${encodeURIComponent(skill)}?${query}`,
+    `/api/skills/v1/sources/${encodeURIComponent(name)}/skills/${encodeURIComponent(skill)}?version=${encodeURIComponent(version)}`,
     { signal },
     "技能正文加载失败",
   );
