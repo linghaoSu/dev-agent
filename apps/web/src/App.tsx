@@ -1,4 +1,4 @@
-import { Activity, Bell, ChevronDown, Database, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
+import { Activity, Bell, ChevronDown, ChevronLeft, Database, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
@@ -581,6 +581,8 @@ export function App() {
     );
   }
 
+  const personalSettingsView = location.pathname === "/settings/personal" || location.pathname === "/settings/credentials";
+  const returnCopy = viewCopy[viewFromPath(settingsReturn.pathname)];
   const visibleNav = navItems.filter((item) =>
     (item.to !== "/sources" || auth.canManageArtifacts) &&
     (item.to !== "/skills" || auth.skillRegistryEnabled));
@@ -609,7 +611,20 @@ export function App() {
             <span>GitLab 机器人</span>
           </div>
         </div>
-        <nav
+        {personalSettingsView ? (
+          <nav aria-label="个人设置导航" className="nav-list personal-settings-nav">
+            <Link aria-label={`返回${returnCopy.title}`} className="nav-item settings-return" to={settingsReturn}>
+              <ChevronLeft aria-hidden="true" size={14} />
+              <span>{returnCopy.title}</span>
+            </Link>
+            <NavLink className="nav-item" state={{ settingsReturn }} to="/settings/personal">
+              <span>偏好</span>
+            </NavLink>
+            <NavLink className="nav-item" state={{ settingsReturn }} to="/settings/credentials">
+              <span>我的凭证</span>
+            </NavLink>
+          </nav>
+        ) : <nav
           className="nav-list"
           aria-label="主导航"
           onBlur={(event) => {
@@ -668,20 +683,22 @@ export function App() {
               </a>
             ) : null}
           </div>
-        </nav>
-        <div className="sidebar-footer">
-          <span aria-hidden="true" className="sidebar-footer-dot" />
-          <span>机器人运行凭证已挂载</span>
-        </div>
+        </nav>}
+        {personalSettingsView ? null : (
+          <div className="sidebar-footer">
+            <span aria-hidden="true" className="sidebar-footer-dot" />
+            <span>机器人运行凭证已挂载</span>
+          </div>
+        )}
       </aside>
 
       <section className="workspace">
         <header className="topbar">
           <div className="topbar-copy">
             <h1>{activeCopy.title}</h1>
-            {activeView === "settings"
-              ? <Link className="settings-return" to={settingsReturn}>返回</Link>
-              : <p>{instanceCrumb(auth.user)}</p>}
+            {activeView === "settings" && !personalSettingsView
+              ? <Link className="settings-return" to={settingsReturn}>返回</Link> : null}
+            {activeView !== "settings" ? <p>{instanceCrumb(auth.user)}</p> : null}
           </div>
           <div className="topbar-actions">
             <a
