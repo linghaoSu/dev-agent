@@ -3,7 +3,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import type { DockerPrivateEvidenceFailureReceipt, DockerPrivateEvidenceIdentity, DockerPrivateEvidenceResult } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
 import { AX_WORKSPACE_EXECUTION_PREFIX } from "../../runtime/ax/workspace/ax-workspace.ts";
-import type { DockerPrivateQuestionAdmission, DockerPrivateQuestionLaunch, PrivateQuestionExecution, PrivateQuestionRoute, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import type { DockerPrivateQuestionAdmission, DockerPrivateQuestionLaunch, PrivateQuestionExecution, PrivateQuestionRoute, PrivateReviewQuestionPromptInput, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import {
   currentReviewQuestionView, pinnedReviewQuestion, postgresReviewViewQuestions,
 } from "./ask-store-postgres.ts";
@@ -68,7 +68,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
   createAxApiKey(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
   readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
-  readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<string | undefined>;
+  readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<PrivateReviewQuestionPromptInput | undefined>;
   failUnusableDockerAdmission(admission: DockerPrivateQuestionAdmission): Promise<void>;
   claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date, runtimeId?: string): Promise<boolean>;
 } {
@@ -153,11 +153,11 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
       return validDockerLaunch(admission) ? admission : undefined;
     },
     async readClaimedDockerQuestion(scope) {
-      const [row] = await db.$queryRaw<Array<{ question: string }>>(Prisma.sql`
-        SELECT q.question FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
+      const [row] = await db.$queryRaw<PrivateReviewQuestionPromptInput[]>(Prisma.sql`
+        SELECT q.question, q."projectPromptSnapshot" FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
         WHERE ${dockerScope(scope)} AND ${newestReadyView} AND ${dockerTokensReleased}
           AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL`);
-      return row?.question;
+      return row;
     },
     async failUnusableDockerAdmission(admission) {
       await db.$executeRaw(Prisma.sql`
@@ -201,11 +201,11 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
           AND ${claimUntil} > (clock_timestamp() AT TIME ZONE 'UTC')`)) === 1;
     },
     async load(taskId, runOwner) {
-      const [row] = await db.$queryRaw<Array<{
-        questionId: string; gitlabUserId: number; question: string; selection: ReviewViewAskSelection;
+      const [row] = await db.$queryRaw<Array<PrivateReviewQuestionPromptInput & {
+        questionId: string; gitlabUserId: number; selection: ReviewViewAskSelection;
         stagedExecution: PrivateQuestionExecution | null;
       }>>(Prisma.sql`
-        SELECT q.id AS "questionId", q."gitlabUserId", q.question, q.selection, q."stagedExecution"
+        SELECT q.id AS "questionId", q."gitlabUserId", q.question, q."projectPromptSnapshot", q.selection, q."stagedExecution"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId" JOIN "Task" t ON t.id = q."taskId"
         WHERE ${claimed(taskId, runOwner)} AND ${currentBinding} AND ${axQuestionRoute} AND q.status = 'PENDING'`);
       return row;
@@ -263,10 +263,9 @@ interface AxPrivateQuestionGrant {
   execution: PrivateQuestionExecution;
 }
 
-interface AxPrivateQuestionResponsesBinding {
+interface AxPrivateQuestionResponsesBinding extends PrivateReviewQuestionPromptInput {
   questionId: string;
   gitlabUserId: number;
-  question: string;
   selection: ReviewViewAskSelection;
   credentialId: string;
   model: string;
@@ -312,7 +311,7 @@ export function postgresAxPrivateQuestionGrants(db: Pick<PrismaClient, "$execute
     },
     async load(taskId: string, fingerprint: string) {
       const [row] = await db.$queryRaw<AxPrivateQuestionResponsesBinding[]>(Prisma.sql`
-        SELECT q.id AS "questionId", q."gitlabUserId", q.question, q.selection,
+        SELECT q.id AS "questionId", q."gitlabUserId", q.question, q."projectPromptSnapshot", q.selection,
           t."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId",
           t."payloadJson"#>>'{providerResolved,model}' AS model, ${stored} AS grant
         FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t WHERE ${eligible(taskId, fingerprint)}`);
@@ -325,7 +324,8 @@ export function postgresAxPrivateQuestionGrants(db: Pick<PrismaClient, "$execute
         FROM "ReviewViewQuestion" q, "ReviewView" v
         WHERE ${eligible(taskId, grant.fingerprint)} AND q.id = ${questionId}
           AND q."gitlabUserId" = ${gitlabUserId} AND q.selection = ${JSON.stringify(selection)}::jsonb
-          AND q.question = ${question} AND ${stored} = ${JSON.stringify(grant)}::jsonb
+          AND q.question = ${question} AND q."projectPromptSnapshot" IS NOT DISTINCT FROM ${expected.projectPromptSnapshot ?? null}
+          AND ${stored} = ${JSON.stringify(grant)}::jsonb
           AND t."payloadJson"#>>'{providerResolved,credentialId}' = ${credentialId}
           AND t."payloadJson"#>>'{providerResolved,model}' = ${model}`)) === 1;
     },
@@ -391,8 +391,8 @@ export function postgresDockerPrivateQuestionGrants(
         AND q."stagedExecution"#>>'{responsesGrant,fingerprint}' = ${fingerprint}
         AND q."stagedExecution"#>'{responsesGrant,revoked}' = 'false'::jsonb
         AND (q."stagedExecution"#>>'{responsesGrant,expiresAt}')::bigint > floor(extract(epoch FROM clock_timestamp()))`;
-      const [row] = await db.$queryRaw<Array<{ question: string }>>(Prisma.sql`
-        SELECT q.question FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
+      const [row] = await db.$queryRaw<PrivateReviewQuestionPromptInput[]>(Prisma.sql`
+        SELECT q.question, q."projectPromptSnapshot" FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
         WHERE ${dockerScope(scope)} AND ${dockerTokensReleased} AND ${condition} ${grant}`);
       return row;
     },
