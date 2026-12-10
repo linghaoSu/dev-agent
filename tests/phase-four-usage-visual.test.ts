@@ -23,6 +23,8 @@ const scenarios = [
   { name: "project-error-narrow", route: "/profile/42/usage", width: 390, height: 844 },
   { name: "project-breakdown-narrow", route: "/profile/42/usage", width: 390, height: 844 },
   { name: "project-top-tasks-narrow", route: "/profile/42/usage", width: 390, height: 844 },
+  { name: "project-unpriced-desktop", route: "/profile/42/usage", width: 1440, height: 900 },
+  { name: "project-partial-narrow", route: "/profile/42/usage", width: 390, height: 844 },
   { name: "global-long-range-desktop", route: "/dashboard", width: 1440, height: 900 },
 ] as const;
 
@@ -59,6 +61,21 @@ const period = {
   projects: [{ projectPath, ...total(3458830) }], breakdowns: breakdown,
 };
 
+function pricingRange(from: string) {
+  const partial = from.startsWith("2026-08");
+  const usage = { ...total(30_000), estimatedCostUsd: partial ? 1.25 : undefined, unpricedTokens: partial ? 10_000 : 30_000 };
+  const row = { key: "fixture-model", ...usage, taskCount: 1 };
+  return {
+    timeZone: "Asia/Shanghai",
+    period: { ...period, total: total(30_000), estimatedCostUsd: usage.estimatedCostUsd, unpricedTokens: usage.unpricedTokens,
+      breakdowns: { model: [row], agent: [{ ...row, key: "codex" }], actor: [], project: [] } },
+    operations: { range: counts },
+    daily: [{ date: from, total: total(30_000), estimatedCostUsd: usage.estimatedCostUsd, unpricedTokens: usage.unpricedTokens, taskCount: 1 }],
+    byTrigger: [{ ...row, key: "ISSUE_PLAN" }],
+    topTasks: [{ ...topTasks[0], ...usage, model: "fixture-model" }],
+  };
+}
+
 function fixtureApi(url: URL): unknown {
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return actor;
@@ -74,8 +91,10 @@ function fixtureApi(url: URL): unknown {
       chain: [], layeredPreferenceEffective: true,
     };
     case "/api/token-usage":
-      if (url.searchParams.has("from")) {
-        const empty = url.searchParams.get("from")?.startsWith("2026-10");
+      const from = url.searchParams.get("from");
+      if (from) {
+        if (from.startsWith("2026-08") || from.startsWith("2026-09")) return pricingRange(from);
+        const empty = from.startsWith("2026-10");
         return empty ? {
           timeZone: "Asia/Shanghai",
           period: { ...period, total: total(0), estimatedCostUsd: undefined, projects: [], breakdowns: { model: [], agent: [], actor: [], project: [] } },
@@ -122,9 +141,9 @@ async function selectDates(from, to) {
     await waitFor(() => find(".token-custom-range"), "Usage filter did not render");
     await waitFor(() => find('.token-custom-presets [aria-pressed="true"]')?.textContent.includes("30"), "Default 30-day report did not render");
     if (!scenario.includes("default")) {
-      const empty = scenario.includes("empty");
-      const from = empty ? "2026-10-01" : scenario.includes("long") ? "2026-01-01" : "2026-12-01";
-      const to = empty ? "2026-10-02" : scenario.includes("long") ? "2026-12-31" : "2026-12-07";
+      const from = scenario.includes("empty") ? "2026-10-01" : scenario.includes("long") ? "2026-01-01" :
+        scenario.includes("unpriced") ? "2026-09-01" : scenario.includes("partial") ? "2026-08-01" : "2026-12-01";
+      const to = scenario.includes("long") ? "2026-12-31" : from.slice(0, 8) + (scenario.includes("empty") ? "02" : "07");
       await selectDates(from, to);
       await waitFor(() => document.body.textContent.includes(from + " 至 " + to), "Selected range did not render");
       if (scenario.includes("error")) {
@@ -144,6 +163,24 @@ async function selectDates(from, to) {
       await waitFor(() => find(".token-range-empty"), "Usage empty card did not render");
     } else {
       await waitFor(() => find(".token-trend-panel canvas"), "Usage trend chart did not render");
+    }
+    if (scenario.includes("unpriced") || scenario.includes("partial")) {
+      const partial = scenario.includes("partial");
+      const label = partial ? "部分估算" : "价格不可用";
+      const summary = [...document.querySelectorAll(".token-range-kpis .token-kpi-card")]
+        .find((card) => card.querySelector("span")?.textContent === "估算成本");
+      await waitFor(() => summary?.textContent.includes(label), "Range cost summary lacks the pricing state");
+      if (partial ? !summary.textContent.includes("$1.25") : summary.textContent.includes("$0")) {
+        throw new Error("Wrong range cost amount");
+      }
+      await waitFor(() => find(".token-range-task-list")?.textContent.includes(label), "Top task lacks the pricing state");
+      find(".token-trend-data summary").click();
+      const rows = document.querySelectorAll(".token-trend-data tbody tr");
+      if (!rows[0]?.lastElementChild?.textContent.includes(label) || rows[1]?.lastElementChild?.textContent !== "$0.00") {
+        throw new Error("Expanded trend must distinguish unpriced usage from zero usage");
+      }
+      const legend = find(".token-trend-panel .token-legend").textContent;
+      if (legend.includes("右轴") !== partial) throw new Error("Cost series should appear only when an estimate exists");
     }
     if (scenario.includes("top-tasks")) {
       await waitFor(() => find(".token-range-task-list")?.textContent.includes("修复空数据时的列宽抖动")
@@ -216,6 +253,10 @@ it.skipIf(!chrome || !visual)("captures the actual usage pages in CI with synthe
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, "usage", `${name}.png`, undefined, { width, height });
+        if (name.includes("unpriced") || name.includes("partial")) {
+          await captureConsoleVisual(profile, origin, "usage", `${name}-pricing-summary.png`, undefined, { width, height, scrollTo: ".token-range-kpis" });
+          await captureConsoleVisual(profile, origin, "usage", `${name}-pricing-trend.png`, undefined, { width, height, scrollTo: ".token-trend-data" });
+        }
         if (width === 390) {
           await captureConsoleVisual(profile, origin, "usage", `${name}-full-page.png`, undefined, { width, height, fullPage: true });
           await captureConsoleVisual(profile, origin, "usage", `${name}-scrolled.png`, undefined, {
@@ -235,4 +276,4 @@ it.skipIf(!chrome || !visual)("captures the actual usage pages in CI with synthe
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-}, 150_000);
+}, 180_000);
