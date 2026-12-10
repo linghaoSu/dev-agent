@@ -9,7 +9,7 @@ import { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 const h = vi.hoisted(() => ({
   count: vi.fn(), query: vi.fn(), disconnect: vi.fn(), prismaConstruct: vi.fn(),
   getTask: vi.fn(), stopTaskBackend: vi.fn(), readBackendStopReceipt: vi.fn(), deleteTask: vi.fn(),
-  getActor: vi.fn(), getWorker: vi.fn(), substrateConstruct: vi.fn(),
+  getActor: vi.fn(), getWorkerForActor: vi.fn(), substrateConstruct: vi.fn(),
   guestStopProcess: vi.fn(), runAxExecution: vi.fn(), close: vi.fn(),
 }));
 // Exercise the real backend construction and its default adapter without
@@ -42,7 +42,7 @@ vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async original 
 vi.mock("../packages/runner/src/ax/substrate-read.ts", async original => ({ ...await original<object>(),
   AxSubstrateReadClient: class {
     getActor = h.getActor;
-    getWorker = h.getWorker;
+    getWorkerForActor = h.getWorkerForActor;
     close = h.close;
     constructor() { h.substrateConstruct(); }
   },
@@ -84,7 +84,7 @@ async function backend(configuration = config(), store = new PrismaTaskStore({} 
 beforeEach(() => {
   vi.resetAllMocks();
   h.count.mockResolvedValue(0); h.query.mockResolvedValue([]); h.disconnect.mockResolvedValue(undefined);
-  h.getTask.mockResolvedValue(task()); h.getActor.mockResolvedValue(actor()); h.getWorker.mockResolvedValue(worker());
+  h.getTask.mockResolvedValue(task()); h.getActor.mockResolvedValue(actor()); h.getWorkerForActor.mockResolvedValue(worker());
   h.stopTaskBackend.mockResolvedValue(receipt); h.readBackendStopReceipt.mockResolvedValue(receipt);
 });
 afterEach(async () => { for (const value of backends.splice(0)) await value.close(); });
@@ -191,7 +191,7 @@ describe("default AX controlled backend stop adapter", () => {
     expect(await adapter.inspect(ref, expected)).toEqual({ ...expected, workerUid: identity.workerUid, workerPodUid: identity.workerPodUid });
     expect(h.getTask).toHaveBeenCalledWith(ref);
     expect(h.getActor).toHaveBeenCalledWith(ref);
-    expect(h.getWorker).toHaveBeenCalledWith("hosting-worker");
+    expect(h.getWorkerForActor).toHaveBeenCalledWith("hosting-worker", { actor: ref, ...expected, workerPodUid: identity.workerPodUid });
     expect(h.stopTaskBackend).not.toHaveBeenCalled();
     expect(h.guestStopProcess).not.toHaveBeenCalled();
   });
@@ -206,7 +206,7 @@ describe("default AX controlled backend stop adapter", () => {
   ] as const)("rejects a changed %s before reading or stopping any Worker", async (_name, invalid) => {
     h.getActor.mockResolvedValue(invalid());
     await expect((await backend()).worker.backendStop!.inspect(ref, expected)).rejects.toThrow("identity is unconfirmed");
-    expect(h.getWorker).not.toHaveBeenCalled();
+    expect(h.getWorkerForActor).not.toHaveBeenCalled();
     expect(h.stopTaskBackend).not.toHaveBeenCalled();
     expect(h.deleteTask).not.toHaveBeenCalled();
     expect(h.guestStopProcess).not.toHaveBeenCalled();
@@ -217,7 +217,7 @@ describe("default AX controlled backend stop adapter", () => {
     ["Worker UID", () => ({ ...worker(), metadata: { ...worker().metadata, uid: "" } })],
     ["hosting Pod UID", () => ({ ...worker(), workerPodUid: expected.actorUid })],
   ] as const)("rejects an unconfirmed %s without a stop command", async (_name, invalid) => {
-    h.getWorker.mockResolvedValue(invalid());
+    h.getWorkerForActor.mockResolvedValue(invalid());
     await expect((await backend()).worker.backendStop!.inspect(ref, expected)).rejects.toThrow("identity is unconfirmed");
     expect(h.stopTaskBackend).not.toHaveBeenCalled();
     expect(h.deleteTask).not.toHaveBeenCalled();

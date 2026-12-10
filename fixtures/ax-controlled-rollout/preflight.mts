@@ -88,6 +88,35 @@ try {
   assert.equal(await client.getTask(target), undefined);
   assert.equal(await substrate.getActor(target), undefined);
 
+  if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
+    // This disposable Task gets its own generated template, like an older
+    // controlled review. It has no pinned companion or developer workspace.
+    const dedicated = { atespace: config.ax.atespace, name: `ci-agent-${randomUUID().replaceAll("-", "")}00000000` };
+    await client.ensureTask({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: dedicated,
+      spec: { image: config.ax.image, command: ["sleep", "infinity"], debug: true, ...(placement ? { workerOptIn: placement } : {}) } });
+    await client.resumeTask(dedicated, options);
+    const ready = await client.waitForReady(dedicated, options);
+    assert(!ready.spec.pinnedActorTemplateUid);
+    const actor = await substrate.getActor(dedicated);
+    assert.equal(actor?.status.state, 2);
+    const actorUid = actor?.metadata.uid, actorTemplateUid = actor?.status.currentActorTemplateUid;
+    const assignment = actor?.status.workerAssignment;
+    assert(actorUid && actorTemplateUid && assignment?.worker?.name && assignment.workerPodUid);
+    const workerPodUid = assignment.workerPodUid;
+    const worker = await substrate.getWorkerForActor(assignment.worker.name, {
+      actor: dedicated, actorUid, actorTemplateUid, workerPodUid,
+    });
+    assert(worker?.metadata.uid && worker.workerPodUid === workerPodUid);
+    const identity = { operationId: randomUUID(), actorUid, actorTemplateUid, workerUid: worker.metadata.uid, workerPodUid };
+    const stopped = await client.stopTaskBackend(dedicated, identity);
+    assert.deepEqual(stopped, { identity, completed: true });
+    assert.deepEqual(await client.readBackendStopReceipt(dedicated, identity), stopped);
+    assert.equal(await substrate.getActor(dedicated), undefined);
+    assert.deepEqual(await client.retireStoppedTask(dedicated, identity), stopped);
+    assert.equal(await client.getTask(dedicated), undefined);
+    console.log("Controlled rollout preflight: dedicated generated Task stopped and retired with its exact physical receipt");
+  }
+
   const receiptAddress = process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS;
   assert(receiptAddress && /^127[.]0[.]0[.]1:[0-9]+$/.test(receiptAddress));
   const wire = await fetch(`http://${receiptAddress}/receipt`);

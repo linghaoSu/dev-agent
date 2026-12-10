@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
-import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
+import { isNonZeroAxUuid, validateAxTaskRef, type AxTaskRef } from "./client.ts";
 import { unaryRpc } from "./grpc.ts";
 
 export interface SubstrateMetadata extends AxTaskRef { uid: string; version: string; }
@@ -11,6 +11,12 @@ export interface SubstrateActor {
   actorTemplate: AxTaskRef;
   sourceTag?: AxTaskRef;
   status: { state: number; currentActorTemplateUid: string; workerAssignment?: { workerPodUid: string; worker: AxTaskRef } };
+}
+interface AxActorWorkerProof {
+  actor: AxTaskRef;
+  actorUid: string;
+  actorTemplateUid: string;
+  workerPodUid: string;
 }
 export interface SubstrateWorker { metadata: SubstrateMetadata; workerPodUid: string; }
 export interface SubstrateVolumeMount {
@@ -58,13 +64,28 @@ export class AxSubstrateReadClient implements AxSubstrateReader {
   close(): void { this.client.close(); }
   getActor(ref: AxTaskRef, signal?: AbortSignal): Promise<SubstrateActor | undefined> { return this.read("GetActor", { actor: ref }, ref, signal); }
   getActorTemplate(ref: AxTaskRef, signal?: AbortSignal): Promise<SubstrateActorTemplate | undefined> { return this.read("GetActorTemplate", { actorTemplate: ref }, ref, signal); }
-  async getWorker(name: string, signal?: AbortSignal): Promise<SubstrateWorker | undefined> {
+  async getWorker(name: string, signal?: AbortSignal, proof?: AxActorWorkerProof): Promise<SubstrateWorker | undefined> {
     if (typeof name !== "string" || name.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) throw new Error("Invalid Substrate Worker name");
-    return this.read("GetWorker", { worker: { name } }, undefined, signal);
+    return this.read("GetWorker", { worker: { name } }, undefined, signal, proof);
   }
-  private async read<T>(method: string, request: unknown, ref?: AxTaskRef, signal?: AbortSignal): Promise<T | undefined> {
+  /** Preserve the Actor scope through tenants' read-only provenance relays. */
+  async getWorkerForActor(name: string, proof: AxActorWorkerProof, signal?: AbortSignal): Promise<SubstrateWorker | undefined> {
+    validateAxTaskRef(proof.actor);
+    if (!isNonZeroAxUuid(proof.actorUid) || !isNonZeroAxUuid(proof.actorTemplateUid) || !isNonZeroAxUuid(proof.workerPodUid)) {
+      throw new Error("Invalid Substrate Actor worker proof");
+    }
+    return this.getWorker(name, signal, proof);
+  }
+  private async read<T>(method: string, request: unknown, ref?: AxTaskRef, signal?: AbortSignal, proof?: AxActorWorkerProof): Promise<T | undefined> {
     if (ref) validateAxTaskRef(ref);
     const metadata = new grpc.Metadata();
+    if (proof) {
+      metadata.set("x-dev-agent-atespace", proof.actor.atespace);
+      metadata.set("x-dev-agent-actor", proof.actor.name);
+      metadata.set("x-dev-agent-actor-uid", proof.actorUid);
+      metadata.set("x-dev-agent-template-uid", proof.actorTemplateUid);
+      metadata.set("x-dev-agent-worker-pod-uid", proof.workerPodUid);
+    }
     if (this.options.tokenFile) {
       const token = readFileSync(this.options.tokenFile, "utf8").trim();
       if (!token || Buffer.byteLength(token) > 64 * 1024 || /[\x00-\x20\x7f]/.test(token)) throw new Error("Invalid Substrate provenance credential");
