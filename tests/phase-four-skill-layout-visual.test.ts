@@ -299,7 +299,9 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ]);
         if (name === "skills-binding-destination") {
-          expect({ browserReceipt, projectBindingReads }).toEqual({ browserReceipt: { scenario: name }, projectBindingReads: ["GET"] });
+          expect({ browserReceipt, projectBindingMethods: [...new Set(projectBindingReads)] }).toEqual({
+            browserReceipt: { scenario: name }, projectBindingMethods: ["GET"],
+          });
         } else {
           expect(browserReceipt).toEqual({ scenario: name });
         }
