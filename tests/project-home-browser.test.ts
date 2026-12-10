@@ -137,6 +137,15 @@ try {
         || !card.textContent.includes("CLAUDE.md · 未找到") || window.repositoryScriptRan) {
         throw new Error("Repository conventions did not show literal read-only text and missing state");
       }
+      const conventionPage = (page) => document.querySelector('nav[aria-label="项目约定"] a[href="/profile/123/' + page + '"]');
+      conventionPage("conventions").click();
+      const conventionOverview = () => document.querySelector('[aria-label="约定概览"]');
+      await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Convention overview did not load");
+      conventionOverview().querySelector('a[href="/profile/123/queue"]').click();
+      await waitFor(() => location.pathname === "/profile/123/queue" && document.querySelector(".pp-queue-tabs"), "Candidate navigation did not load");
+      if (conventionPage("queue").getAttribute("aria-current") !== "page") throw new Error("Candidate route not marked current");
+      history.back();
+      await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Back did not return to convention overview");
     }
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
     if (path === "") {
