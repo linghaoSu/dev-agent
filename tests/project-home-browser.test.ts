@@ -19,7 +19,7 @@ import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { ProjectsView } from "./src/views/ProjectsView.tsx";
 import { ProjectProfileView } from "./src/views/profile/ProjectProfileView.tsx";
-import { ProjectStarsContext, useProjectStars } from "./src/components/ProjectStarButton.tsx";
+import { ProjectStarsContext, useProjectStars } from "./src/use-project-stars.ts";
 
 const reads = [];
 const stars = new Set();
