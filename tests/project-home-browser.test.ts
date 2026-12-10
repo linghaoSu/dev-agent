@@ -77,10 +77,14 @@ window.fetch = (input, options) => {
       { projectId: 456, path: "sample/backend/project-456" },
     ],
   }));
+  if (url.pathname === "/api/credential-targets") return Promise.resolve(Response.json({
+    targets: [{ kind: "project", ref: "123", label: "sample/frontend/project-123", accessLevel: 30, bindingCount: 0 }],
+    truncated: false,
+  }));
   if (url.pathname === "/api/task-groups") return Promise.resolve(Response.json({ groups: [] }));
   return Promise.resolve(Response.json({ error: "Fixture endpoint unavailable" }, { status: 404 }));
 };
-createRoot(document.getElementById("fixture")).render(<BrowserRouter>
+createRoot(document.getElementById("root")).render(<BrowserRouter>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/456/usage">Other project usage</Link>
   <App />
 </BrowserRouter>);
@@ -129,6 +133,8 @@ try {
   const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
   const catalogRow = catalogLink().closest("li");
   const catalogSharedStar = pressed(catalogRow) === "true";
+  await waitFor(() => !document.querySelector(".target-picker [aria-busy='true']"), "Project picker did not settle");
+  if (document.body.textContent.includes("Fixture endpoint unavailable")) throw new Error("Catalog contains a fixture-only error");
   await capture("project-list");
   catalogRow.querySelector(".project-star").click();
   await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
@@ -180,7 +186,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(204).end();
     } else {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-        .end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/console.css"><main id="fixture"></main><script type="module" src="/fixture.js"></script>');
+        .end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/console.css"><main id="root"></main><script type="module" src="/fixture.js"></script>');
     }
   });
   server.listen(0, "127.0.0.1");
