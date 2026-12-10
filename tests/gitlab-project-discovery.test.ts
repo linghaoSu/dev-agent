@@ -434,6 +434,29 @@ describe("GET /api/gitlab/projects/connect-candidates", () => {
     }
   });
 
+  it("searches ancestor namespace keywords and keeps exact path lookup before slash search", async () => {
+    const gitlab = new FakeGitLab();
+    const candidate = project(22, "ndx/frontend-engineering/console");
+    gitlab.projects.set(22, candidate);
+    const list = vi.spyOn(gitlab, "listMemberProjects").mockResolvedValue({ items: [candidate], truncated: false });
+    const { app, sessionCookie } = await signedInApp(() => gitlab);
+    const search = (pattern: string) => app.inject({
+      url: `/api/gitlab/projects/connect-candidates?pattern=${encodeURIComponent(pattern)}&page=1`,
+      headers: { cookie: sessionCookie },
+    });
+    try {
+      expect((await search("ndx/frontend-engineering/console")).json()).toMatchObject({ projects: [{ id: 22 }] });
+      expect(list).not.toHaveBeenCalled();
+      expect((await search("frontend-eng")).json()).toMatchObject({ projects: [{ id: 22 }] });
+      expect((await search("ndx/frontend-engineering/*")).json()).toMatchObject({ projects: [{ id: 22 }] });
+      expect((await search("frontend-eng/con")).json()).toMatchObject({ projects: [{ id: 22 }] });
+      expect(list.mock.calls.map(([options]) => options?.search)).toEqual(["frontend-eng", "frontend-engineering", "frontend-eng con"]);
+      expect(gitlab.calls).toContain("getProject:frontend-eng/con");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("requires a session and no longer serves the old preview route", async () => {
     const { app, sessionCookie } = await signedInApp(vi.fn());
     try {

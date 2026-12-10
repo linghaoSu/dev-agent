@@ -524,7 +524,7 @@ export async function searchProjectConnectCandidates(
     // part can narrow GitLab's query without discarding matches.
     const search = matches
       ? pattern.split(/[*/]+/).sort((a, b) => b.length - a.length)[0]
-      : pattern;
+      : pattern.split("/").filter(Boolean).join(" ");
     const found = await client.listMemberProjects({
       minAccessLevel: MAINTAINER_ACCESS, archived: false, page, perPage: MAX_STATUS_PROJECTS,
       ...(search ? { search } : {}),
