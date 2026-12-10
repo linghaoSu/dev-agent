@@ -9,6 +9,7 @@ export interface SettingsContext {
   approvalNotificationsEnabled: boolean;
   approvalNotificationScope: ApprovalActorFilter;
   canManageAgentAuth: boolean;
+  canWriteCredentials?: boolean;
   /** The server has a skill package registry, so slot bindings can be edited. */
   skillRegistryEnabled: boolean;
   gitlabUserId?: number;
@@ -47,6 +48,7 @@ export function SettingsLayout({
   approvalNotificationsEnabled,
   approvalNotificationScope,
   canManageAgentAuth,
+  canWriteCredentials = false,
   skillRegistryEnabled = false,
   gitlabUserId,
   gitlabUsername,
@@ -60,6 +62,7 @@ export function SettingsLayout({
   approvalNotificationsEnabled: boolean;
   approvalNotificationScope: ApprovalActorFilter;
   canManageAgentAuth: boolean;
+  canWriteCredentials?: boolean;
   skillRegistryEnabled?: boolean;
   gitlabUserId?: number;
   gitlabUsername?: string;
@@ -128,6 +131,7 @@ export function SettingsLayout({
     approvalNotificationsEnabled,
     approvalNotificationScope,
     canManageAgentAuth,
+    canWriteCredentials,
     skillRegistryEnabled,
     ...(gitlabUserId !== undefined ? { gitlabUserId } : {}),
     ...(gitlabUsername !== undefined ? { gitlabUsername } : {}),

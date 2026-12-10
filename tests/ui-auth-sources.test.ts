@@ -283,7 +283,8 @@ describe("settings view source contract", () => {
 
   it("renders both settings groups with the agreed headings", () => {
     expect(personalPageSource).toContain("个人设置");
-    expect(personalPageSource).toContain("本地偏好保存在当前浏览器，凭证安全存储于服务端。");
+    expect(personalPageSource).toContain("本地偏好保存在当前浏览器。");
+    expect(personalPageSource).toContain("export function PersonalCredentialsPage()");
     expect(systemPageSource).toContain("部署级操作");
     expect(systemPageSource).toContain("AGENT_AUTH_MANAGER_USERS");
     expect(systemPageSource).toContain("分别选择三个 Runner 使用的部署级凭证");

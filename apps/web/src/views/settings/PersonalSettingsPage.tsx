@@ -1,31 +1,31 @@
-import { useLayoutEffect } from "react";
-import { useLocation } from "react-router-dom";
+import { useLayoutEffect, useRef } from "react";
+import { Navigate, useLocation } from "react-router-dom";
 import { MyCredentialsSection } from "../../components/credentials/MyCredentialsSection.tsx";
 import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function PersonalSettingsPage() {
-  const { hash } = useLocation();
+  const { hash, state, search } = useLocation();
   useLayoutEffect(() => {
-    if (hash === "#preferences" || hash === "#credentials") {
-      document.getElementById(hash.slice(1))?.focus();
-    }
+    if (hash === "#preferences") document.getElementById("preferences")?.focus();
   }, [hash]);
   const {
     approvalNotificationsEnabled,
     approvalNotificationScope,
-    gitlabUsername,
     theme,
     onApprovalNotificationsChange,
     onApprovalNotificationScopeChange,
     onToggleTheme,
-    onUnauthorized,
   } = useSettingsContext();
+
+  if (hash === "#credentials") {
+    return <Navigate replace state={state} to={{ pathname: "/settings/credentials", search }} />;
+  }
 
   return (
     <div className="set-group">
       <div className="set-group-head">
         <h2>个人设置</h2>
-        <span>本地偏好保存在当前浏览器，凭证安全存储于服务端。</span>
+        <span>本地偏好保存在当前浏览器。</span>
       </div>
 
       <section className="settings-section" id="preferences" tabIndex={-1}>
@@ -100,9 +100,18 @@ export function PersonalSettingsPage() {
         </div>
       </section>
 
-      <div id="credentials" tabIndex={-1}>
-        <MyCredentialsSection gitlabUsername={gitlabUsername} onUnauthorized={onUnauthorized} />
-      </div>
     </div>
+  );
+}
+
+
+export function PersonalCredentialsPage() {
+  const { canWriteCredentials, gitlabUsername, onUnauthorized } = useSettingsContext();
+  const section = useRef<HTMLElement>(null);
+  useLayoutEffect(() => section.current?.focus({ preventScroll: true }), []);
+  return (
+    <section aria-label="我的凭证" className="personal-credentials-page" id="credentials" ref={section} tabIndex={-1}>
+      <MyCredentialsSection canWrite={canWriteCredentials} gitlabUsername={gitlabUsername} onUnauthorized={onUnauthorized} />
+    </section>
   );
 }

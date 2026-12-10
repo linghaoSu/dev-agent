@@ -8639,6 +8639,99 @@ a.actor-badge:hover .actor-name {
 
 /* ---- #82 · 我的凭证 -------------------------------------------------------- */
 
+.settings-view:has(> .personal-credentials-page) { max-width: none; }
+.personal-credentials-page:focus { outline: none; }
+
+.personal-credentials-page .settings-card.credential-list { overflow: visible; padding: 0; }
+
+.credential-columns,
+.credential-list .cred-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(164px, auto);
+  align-items: center;
+  column-gap: 14px;
+  padding-inline: 16px;
+}
+
+.credential-columns {
+  padding-block: 9px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.credential-columns > :last-child { text-align: end; }
+
+.credential-list .cred-row {
+  grid-template-areas: "main state binding acts" "note note note note" "detail detail detail detail";
+  min-height: 70px;
+  padding-block: 10px;
+  border: 0;
+  border-block-end: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.credential-list .cred-row + .cred-row { margin-top: 0; }
+.credential-list .cred-row:last-child { border-block-end: 0; }
+.credential-list .cred-main { grid-template-columns: 30px minmax(0, 1fr); align-items: center; gap: 10px; }
+.credential-type-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-3);
+  color: var(--text-muted);
+}
+.credential-name-block { display: grid; min-width: 0; gap: 2px; }
+.credential-list .cred-name { color: var(--text); overflow-wrap: anywhere; }
+.credential-state, .credential-binding { display: grid; justify-items: start; gap: 3px; min-width: 0; }
+.credential-state { grid-area: state; }
+.credential-binding { grid-area: binding; }
+.credential-state .cred-status { display: inline-flex; align-items: center; gap: 6px; }
+.credential-state .cred-status .binding-dot { flex: none; }
+.credential-list .cred-acts { justify-self: end; align-items: center; flex-wrap: nowrap; }
+.credential-list .cred-acts .btn { white-space: nowrap; }
+.credential-list .cred-acts > .cred-history { background: transparent; border-color: transparent; }
+
+@media (max-width: 720px) {
+  .credential-list .credential-columns { display: none; }
+  .credential-list .cred-row {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    grid-template-areas: "main main" "state binding" "acts acts" "note note" "detail detail";
+  }
+  .credential-list :is(.credential-state, .credential-binding) { margin-block-start: 5px; }
+  .credential-list .cred-acts { justify-self: stretch; margin: 8px 0 0; }
+  .credential-list .credential-row-menu { margin-inline-start: auto; }
+}
+
+.credential-row-menu { position: relative; }
+.credential-row-menu > summary { display: grid; place-items: center; list-style: none; cursor: pointer; }
+.credential-row-menu > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.credential-row-menu-panel {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto auto;
+  z-index: 5;
+  display: grid;
+  width: max-content;
+  min-width: 130px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-md);
+}
+
+.credential-row-menu-panel .btn { justify-content: flex-start; background: transparent; border-color: transparent; }
+
+.cred-reauthorize { grid-column: 3; grid-row: 1; justify-self: end; }
+
+@media (max-width: 520px) {
+  .cred-head { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; }
+}
+
 .cred-section .notice.warning {
   margin: 0 0 10px;
 }
@@ -8681,43 +8774,6 @@ a.actor-badge:hover .actor-name {
   font-weight: 600;
 }
 
-.cred-group + .cred-group {
-  margin-top: 14px;
-}
-
-.cred-group h4 {
-  margin: 0 0 8px;
-  color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-}
-
-/* Same row anatomy as .binding-item: status dot · title + tags · meta · actions
-   on the right, so 个人 / 项目 / 系统 credential lists read the same. */
-.cred-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  /* note and detail get their own rows: two children placed in ONE named
-     area stack on top of each other, and 验证 writes both at once. */
-  grid-template-areas: "dot main acts" "dot note note" "dot detail detail";
-  align-items: center;
-  column-gap: 12px;
-  /* No row-gap: grid gaps apply between empty explicit tracks too, and most
-     rows have neither note nor detail — the spacing lives on those children. */
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  min-width: 0;
-}
-
-.cred-row > .binding-dot {
-  grid-area: dot;
-  /* Pinned to the title line rather than the centre of dot+note+detail. */
-  align-self: start;
-  margin-top: 14px;
-}
-
 .cred-main {
   grid-area: main;
   display: grid;
@@ -8737,21 +8793,6 @@ a.actor-badge:hover .actor-name {
 .cred-row > .cred-detail {
   grid-area: detail;
   margin: 6px 0 0;
-}
-
-.cred-row + .cred-row {
-  margin-top: 8px;
-}
-
-@media (max-width: 900px) {
-  .cred-row {
-    grid-template-areas: "dot main" "dot note" "dot detail" "dot acts";
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .cred-row > .cred-acts {
-    margin-top: 6px;
-  }
 }
 
 .cred-row.off {
