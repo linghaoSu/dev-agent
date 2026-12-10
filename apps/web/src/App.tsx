@@ -855,7 +855,8 @@ export function App() {
               />
             ) : null}
             <Route path="/projects" element={<ProjectsView />} />
-            <Route path="/profile/*" element={<ProjectProfileView />} />
+            <Route path="/profile/*" element={<ProjectProfileView
+              approvals={knownApprovalIds.current && !approvalsError ? approvals.filter((approval) => isApprovalMine(approval, auth.user)) : undefined} />} />
             <Route
               path="/settings"
               element={

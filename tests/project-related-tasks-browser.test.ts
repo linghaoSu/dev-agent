@@ -263,8 +263,7 @@ try {
   document.querySelector('[data-back-to-project]').click();
   await waitFor(() => link("Empty project"), "Project navigation did not return after task filters");
   link("Empty project").click();
-  await waitFor(() => document.body.textContent.includes("这个项目还没有 Issue 任务。") &&
-    document.body.textContent.includes("这个项目还没有合并请求任务。"), "Empty project did not render");
+  await waitFor(() => document.body.textContent.includes("这个项目还没有 Issue 或合并请求任务。"), "Empty project did not render");
   const empty = !link("记录评审回写失败时的操作指引") && !link("fix(table): 修复空数据时的列宽抖动");
   visualScenario = true;
   document.querySelector('[data-queue-capture]').click();

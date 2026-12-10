@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 
 import { autoPromotedSince, queueCounts, statusCounts, summarizeActiveProfileRules } from "./model.ts";
+import { ProfileOperations } from "./ProfileOperations.tsx";
 import type { ProfileContext } from "./ProjectProfileView.tsx";
 
 export const conventionPages = [
@@ -72,6 +73,7 @@ export function ProfileConventionsOverview({ context }: { context: ProfileContex
   ] as const;
 
   return (
+    <>
     <section className="pp-card pp-conventions-overview" aria-label="约定概览">
       <dl className="pp-conventions-metrics">
         {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -83,5 +85,10 @@ export function ProfileConventionsOverview({ context }: { context: ProfileContex
         <Link className="text-button" to={`${base}/preview`}>预览 prompt</Link>
       </div>
     </section>
+    <details className="pp-card">
+      <summary>评审偏好与画像运行记录</summary>
+      <ProfileOperations context={context} />
+    </details>
+    </>
   );
 }

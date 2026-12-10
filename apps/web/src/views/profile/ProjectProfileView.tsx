@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ProjectConnectionTab, ProjectRunnerSettings, ProjectUsageTab } from "./ProjectProfileTabs.tsx";
-import { BreakingCard, DependenciesPage, DependencyCard, NoticesPage } from "./ProfileDependencies.tsx";
+import { DependenciesPage, NoticesPage } from "./ProfileDependencies.tsx";
 import { IntegratedDetailPage, IntegratedListPage } from "./ProfileIntegrated.tsx";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useParams } from "react-router-dom";
 
 import type { ProfileHarvestView, ProfileOutputFilterView, ProfileRule, ProfileSettings, ProjectProfileView as ProfileData } from "@ci-agent/shared";
 import { DEFAULT_PROFILE_SETTINGS, PROFILE_SETTINGS_LIMITS } from "@ci-agent/shared";
-import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectProfile, saveProfileSettings } from "../../api.ts";
+import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectProfile, saveProfileSettings, type ApprovalItem } from "../../api.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
-import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, relativeDay, ruleId, statusCounts, summarizeActiveProfileRules } from "./model.ts";
-import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileHarvest.tsx";
-import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
+import { PROFILE_HARVEST_POLL_MS, profileHarvestInFlight } from "./model.ts";
+import { HarvestSettingsPage } from "./ProfileHarvest.tsx";
+import { OutputFilterPage } from "./ProfileOutputFilter.tsx";
 import { ProjectRunSummary, ProjectSummary } from "./ProjectSummary.tsx";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { conventionPages, ProfileConventionsLayout, ProfileConventionsOverview } from "./ProfileConventions.tsx";
@@ -18,6 +18,7 @@ import { CandidateQueuePage } from "./ProfileQueue.tsx";
 import { RuleEditorPage, RuleListPage } from "./ProfileRulesPages.tsx";
 import { OutcomeStatsPage } from "./ProfileStatsPage.tsx";
 import { ProjectRelatedTasks } from "./ProjectRelatedTasks.tsx";
+import { ProjectOverrideSummary, ProjectPending, ProjectToday } from "./ProjectOverviewPanels.tsx";
 import type { ProjectReadinessProgress } from "./ProjectReviewReadiness.tsx";
 
 /**
@@ -27,14 +28,14 @@ import type { ProjectReadinessProgress } from "./ProjectReviewReadiness.tsx";
  * candidate queue and the false-positive page; phase 3 the dependency and
  * change-notice cards and pages (ProfileDependencies.tsx).
  */
-export function ProjectProfileView() {
+export function ProjectProfileView({ approvals }: { approvals?: readonly ApprovalItem[] | undefined } = {}) {
   return (
     <Routes>
       {/* §2.7.5: the default page is 依赖画像; the project search moved into its head. */}
       <Route index element={<Navigate to="integrated" replace />} />
       <Route path="integrated" element={<IntegratedListPage />} />
       <Route path="integrated/:projectId" element={<IntegratedDetailPage />} />
-      <Route path=":projectId/*" element={<ProjectProfileRoute />} />
+      <Route path=":projectId/*" element={<ProjectProfileRoute approvals={approvals} />} />
     </Routes>
   );
 }
@@ -58,12 +59,12 @@ export interface ProfileContext {
   now: Date;
 }
 
-function ProjectProfileRoute() {
+function ProjectProfileRoute({ approvals }: { approvals: readonly ApprovalItem[] | undefined }) {
   const { projectId = "" } = useParams();
-  return <ProjectProfileShell key={projectId} projectId={projectId} />;
+  return <ProjectProfileShell approvals={approvals} key={projectId} projectId={projectId} />;
 }
 
-function ProjectProfileShell({ projectId }: { projectId: string }) {
+function ProjectProfileShell({ projectId, approvals }: { projectId: string; approvals: readonly ApprovalItem[] | undefined }) {
   const location = useLocation();
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionPages.some(([page]) => page === activeTab);
@@ -168,7 +169,7 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   const routes = (
     <Routes>
       <Route index element={<OverviewPage context={context} onReadiness={setReviewReadiness} preferenceRevision={preferenceRevision}
-        {...(readinessOpen !== undefined ? { expandedOverride: readinessOpen } : {})} />} />
+        readiness={reviewReadiness} approvals={approvals} expandedOverride={readinessOpen} />} />
       <Route path="settings" element={<>
         <ProjectRunnerSettings profile={profile} onSaved={() => setPreferenceRevision((value) => value + 1)} />
         <SettingsCard context={context} />
@@ -215,77 +216,25 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   );
 }
 
-function OverviewPage({ context, onReadiness, preferenceRevision, expandedOverride }: {
+function OverviewPage({ context, onReadiness, preferenceRevision, expandedOverride, readiness, approvals }: {
   context: ProfileContext; onReadiness: (progress: ProjectReadinessProgress) => void;
-  preferenceRevision: number; expandedOverride?: boolean;
+  preferenceRevision: number; expandedOverride: boolean | undefined;
+  readiness: ProjectReadinessProgress | undefined; approvals: readonly ApprovalItem[] | undefined;
 }) {
-  const { profile, projectId, now } = context;
+  const { profile } = context;
   const [hasSuccessfulReview, setHasSuccessfulReview] = useState(false);
-  const counts = statusCounts(profile.rules);
-  const queue = queueCounts(profile.rules);
-  const { active, injected, cited, uncited } = summarizeActiveProfileRules(profile.rules);
-  const events = profileEvents(profile.rules).slice(0, 2);
-  const recent = active
-    .filter((rule) => rule.lastCitedAt && !events.some((event) => event.seq === rule.seq))
-    .sort((a, b) => (b.lastCitedAt ?? "").localeCompare(a.lastCitedAt ?? ""))
-    .slice(0, Math.max(0, 4 - events.length));
   return (
     <>
       <ProjectConnectionTab canCheckConnection={profile.role === "maintainer"} projectId={profile.projectId} summary
         hasSuccessfulReview={hasSuccessfulReview} onProgress={onReadiness}
         {...(expandedOverride !== undefined ? { expandedOverride } : {})} />
-      <ProjectRunSummary profile={profile} preferenceRevision={preferenceRevision} />
-      <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
-      <ProjectRelatedTasks key={profile.projectId} projectId={profile.projectId} onSuccessfulReview={setHasSuccessfulReview} />
-      <div className="pp-cards">
-        <section className="pp-card">
-          <div className="pp-card-head"><h2><span className="pp-num">①</span>评审偏好</h2><span className="pp-phase p1">一期</span></div>
-          <p className="pp-lead">review、fix 与审查视图任务按本次改动路径挑选生效规则注入 prompt，上限 {profile.settings.injectTokenBudget} token / {profile.settings.injectMaxRules} 条。</p>
-          <div className="pp-stats">
-            <div className="pp-stat ok"><b>{counts.active}</b><span>生效</span></div>
-            <div className="pp-stat warn"><b>{counts.candidate}</b><span>候选待确认</span></div>
-            <div className="pp-stat mut"><b>{counts.disabled}</b><span>停用</span></div>
-            <div className="pp-stat"><b>{autoPromotedSince(profile.rules, now)}</b><span>自动通过（近 30 天）</span></div>
-            <div className="pp-stat"><b>{autoDisabledCount(profile.rules)}</b><span>负信号自动停用</span></div>
-          </div>
-          <div className="pp-stats pp-stats-sub">
-            <span>累计注入 <b>{injected}</b></span>
-            <span>命中（违反）<b>{cited}</b></span>
-            <span>从未命中 <b>{uncited}</b></span>
-          </div>
-          {events.length + recent.length > 0 ? (
-            <div className="pp-mini">
-              {events.map((event) => (
-                <Link key={`e${event.seq}`} to={`/profile/${projectId}/rules/${event.seq}`}>
-                  <span className="pp-mini-title"><span className="pp-rid">{ruleId(event.seq)}</span> {event.title}</span>
-                  <span className={event.kind === "auto_disabled" ? "pp-when pp-danger" : "pp-when"}>{event.text}</span>
-                </Link>
-              ))}
-              {recent.map((rule) => (
-                <Link key={rule.seq} to={`/profile/${projectId}/rules/${rule.seq}`}>
-                  <span className="pp-mini-title"><span className="pp-rid">{ruleId(rule.seq)}</span> {rule.title}</span>
-                  <span className="pp-when">命中 {relativeDay(rule.lastCitedAt, now)}</span>
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <p className="pp-note">{counts.active === 0 ? "还没有生效规则。" : "生效规则还没有被引用过。"}</p>
-          )}
-          <div className="pp-card-foot">
-            <Link className="text-button" to={`/profile/${projectId}/rules`}>管理偏好</Link>
-            <Link className="text-button" to={`/profile/${projectId}/queue`}>候选审批 · {queue.pending + queue.due}</Link>
-            <Link className="text-button" to={`/profile/${projectId}/preview`}>预览 prompt</Link>
-            {profile.role !== "reporter" ? (
-              <Link className="text-button" to={`/profile/${projectId}/rules/new`}>{profile.role === "maintainer" ? "新建偏好" : "提议偏好"}</Link>
-            ) : null}
-          </div>
-        </section>
-        <HarvestCard context={context} />
-        <OutputFilterCard context={context} />
-        <DependencyCard context={context} />
-        <BreakingCard context={context} />
+      <div className="project-overview-grid">
+        <ProjectRunSummary profile={profile} preferenceRevision={preferenceRevision} {...(readiness ? { readiness } : {})} />
+        <ProjectToday projectId={profile.projectId} />
+        <ProjectRelatedTasks projectId={profile.projectId} onSuccessfulReview={setHasSuccessfulReview} />
+        <ProjectOverrideSummary projectId={profile.projectId} readiness={readiness} />
+        <ProjectPending approvals={approvals} profile={profile} />
       </div>
-      <HarvestRunsSection context={context} />
     </>
   );
 }
