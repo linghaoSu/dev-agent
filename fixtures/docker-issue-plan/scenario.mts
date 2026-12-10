@@ -1262,11 +1262,19 @@ async function verifyRebase() {
     }
     if (controlledSubagents && !held && task.status === "RUNNING") {
       const control = await ax.backend.worker.controlled?.store.get(taskId);
-      if (control?.activeTurn?.status === "completed" && (await diagnostics()).subagentFollowupRequests === 1) {
+      const wire = control?.activeTurn?.status === "completed" ? await diagnostics() : undefined;
+      if (control && wire?.subagentFollowupRequests === 1) {
         step = "rebase-subagent-holds-original-reservations";
         const checkpoint = execution as (typeof execution & { controlledRuntime?: ControlledRuntimeRecord });
         const original = checkpoint?.controlledRuntime, writerKey = axWorkspaceWriterKey(task);
         assert(original?.processId && writerKey && original.phase === "running" && !original.shutdown && !control.completion);
+        assert.equal(wire.subagentParentResults, 1);
+        assert.equal(wire.subagentFollowupResults, 0);
+        assert((await store.getLogs(taskId)).some(log => log.message.includes("rebase 候选已准备")));
+        const originalOwner = await ax.backend.worker.guest.getProcess(original.plan.execution.task, original.processId);
+        assert.equal(originalOwner.processId, original.processId);
+        assert.equal(originalOwner.pid, original.ownerPid);
+        assert.equal(originalOwner.state, "PROCESS_STATE_RUNNING");
         const [credential, writer] = await Promise.all([
           ax.backend.worker.db.axCredentialReservation.findUnique({ where: { key: credentialKey } }),
           findAxWorkspaceWriterRow(ax.backend.worker.db, writerKey),
