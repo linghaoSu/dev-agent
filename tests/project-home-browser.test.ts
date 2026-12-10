@@ -68,6 +68,13 @@ window.fetch = (input, options) => {
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
     }));
   }
+  if (url.pathname === "/api/projects/123/profile/dependencies") return Promise.resolve(Response.json({
+    projectId: 123, role: "developer", published: [], upstream: [], downstream: [], hiddenDownstream: 0,
+    scan: { integrated: true, noAccess: 0, lastScannedAt: null },
+  }));
+  if (url.pathname === "/api/projects/123/profile/notices") return Promise.resolve(Response.json({
+    projectId: 123, role: "developer", generatable: [], own: [], inbox: [],
+  }));
   if (url.pathname === "/api/preferences/project/123") return Promise.resolve(Response.json({
     scopeKind: "project", scopeRef: "123", defaultAgent: null, perAgent: null,
     updatedByUserId: null, updatedAt: null, layeredPreferenceEffective: true,
@@ -104,7 +111,7 @@ window.fetch = (input, options) => {
     const item = objects[url.searchParams.get("kind")];
     return Promise.resolve(Response.json({ groups: url.searchParams.get("project") === "123" && item ? [item] : [] }));
   }
-  return Promise.resolve(Response.json({ error: "Fixture endpoint unavailable" }, { status: 404 }));
+  return Promise.resolve(Response.json({ error: "Fixture endpoint unavailable: " + url.pathname }, { status: 404 }));
 };
 createRoot(document.getElementById("root")).render(<BrowserRouter>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/456/usage">Other project usage</Link>
@@ -144,14 +151,17 @@ try {
     if (frame === "overview") {
       await waitFor(() => document.body.textContent.includes("输出侧过滤") &&
         document.querySelector('a[href="/tasks?project=123&task=mr-205"]') &&
-        document.querySelector('a[href="/tasks?project=123&task=issue-42"]'), "Overview did not load its project objects");
+        document.querySelector('a[href="/tasks?project=123&task=issue-42"]') &&
+        document.body.textContent.includes("首次扫描在每日巡扫时进行。") &&
+        document.body.textContent.includes("这里会出现变更须知草稿"), "Overview did not load its project objects and summaries");
       await capture("project-detail");
     }
     if (frame === "settings") {
       await waitFor(() => document.querySelector('[data-testid="run-preference-default-agent"]')?.disabled === false &&
         [...document.querySelectorAll("textarea")].some((field) => field.value === "按项目约定检查改动。"), "Project settings did not load");
     }
-    if (document.body.textContent.includes("Fixture endpoint unavailable")) throw new Error(frame + " contains a fixture-only error");
+    const fixtureError = document.body.innerText.split("\n").find((line) => line.includes("Fixture endpoint unavailable"));
+    if (fixtureError) throw new Error(frame + ": " + fixtureError);
     await capture("tab-" + frame);
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
