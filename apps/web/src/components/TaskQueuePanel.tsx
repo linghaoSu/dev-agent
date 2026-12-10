@@ -14,6 +14,11 @@ const FILTER_LABELS: Record<Filter, string> = {
   completed: "完成",
 };
 
+export interface QueueProjectScope {
+  starredOnly: boolean;
+  change: (starred: boolean) => void;
+}
+
 export function TaskQueuePanel({
   expanded,
   filter,
@@ -22,6 +27,7 @@ export function TaskQueuePanel({
   loadingMore,
   loadMoreFailed,
   locatedNotice,
+  projectScope,
   rowsByKey,
   selectedId,
   selectedRowTaskId,
@@ -42,6 +48,7 @@ export function TaskQueuePanel({
   loadingMore: boolean;
   loadMoreFailed: boolean;
   locatedNotice?: TaskGroup;
+  projectScope?: QueueProjectScope;
   rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
   selectedId: string | null;
   selectedRowTaskId?: string;
@@ -64,6 +71,12 @@ export function TaskQueuePanel({
         <span className="cnt" title="已加载的分组 · 当前筛选下的任务总数">
           {known ? groups.length : "—"} 组 · {totalCount ?? "—"} 个任务
         </span>
+        {projectScope ? <div className="segmented" role="group" aria-label="任务项目范围">
+          <button aria-pressed={projectScope.starredOnly} className={projectScope.starredOnly ? "selected" : ""}
+            onClick={() => { if (!projectScope.starredOnly) projectScope.change(true); }} type="button">星标项目</button>
+          <button aria-pressed={!projectScope.starredOnly} className={!projectScope.starredOnly ? "selected" : ""}
+            onClick={() => { if (projectScope.starredOnly) projectScope.change(false); }} type="button">全部项目</button>
+        </div> : null}
         <div className="segmented">
           {FILTER_ORDER.map((item) => (
             <button className={filter === item ? "selected" : ""} key={item} onClick={() => onFilterChange(item)} type="button">
@@ -85,6 +98,7 @@ export function TaskQueuePanel({
 
       <TaskTable
         emptyAction={filter === "all" ? undefined : () => onFilterChange("all")}
+        onShowAllProjects={projectScope?.starredOnly ? () => projectScope.change(false) : undefined}
         expanded={expanded}
         groups={groups}
         hasMore={hasMore}

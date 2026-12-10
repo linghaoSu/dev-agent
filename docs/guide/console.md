@@ -15,6 +15,8 @@ If it reports an AX sandbox startup timeout, check the AX Worker startup logs fo
 
 Every review, fix, or plan the bot has run is a task. From a project profile, select **查看项目任务** to open its queue. The status totals and the Issue and Merge Request groups follow the selected project. Select **查看全部项目任务** to return to the full queue.
 
+Use the star in the project list or project header to add or remove a project from your personal stars. The main task queue opens in **星标项目** (Starred projects) and **全部项目** (All projects) switches to all projects you can read, including when there are no matches among your stars. Status filters and totals follow the selected scope. A direct task link can open any task that you have permission to read.
+
 - At the top is a status summary (queued / running / completed / failed / blocked).
 - The table lists each task's project, target (`!MR number` or `#Issue number`), trigger type, agent, status, and time; click a row to open the details.
 - **Dependency scans are grouped by batch**: the daily sweep (or a profile page's 立即扫描) and the per-project symbol scans it queues form one group, shown as 「依赖扫描 · N 个项目」 with 「完成 x · 失败 y · 进行中 z」 (done / failed / in progress); expanding it lists each scan (「每日巡扫 · 清单」, 「符号扫描 · project path」, …) with its status. A group holds only projects where you are Reporter or higher, and its project, task and progress counts cover those alone; system administrators see all. A new manifest revision can queue a new symbol scan on the same day, within the daily scan budget.

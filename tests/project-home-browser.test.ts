@@ -19,8 +19,10 @@ import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { ProjectsView } from "./src/views/ProjectsView.tsx";
 import { ProjectProfileView } from "./src/views/profile/ProjectProfileView.tsx";
+import { ProjectStarsContext, useProjectStars } from "./src/use-project-stars.ts";
 
 const reads = [];
+const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
 const preference = {
@@ -31,6 +33,11 @@ const preference = {
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: [...stars] }));
+  if (url.pathname === "/api/project-stars/123" && options.method === "PUT") {
+    if (JSON.parse(options.body).starred) stars.add(123); else stars.delete(123);
+    return Promise.resolve(new Response(null, { status: 204 }));
+  }
   const profile = /^\/api\/projects\/(123|456)\/profile$/.exec(url.pathname);
   if (profile) return Promise.resolve(Response.json({
     projectId: Number(profile[1]), projectPath: "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
@@ -56,10 +63,14 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/task-groups") return Promise.resolve(Response.json({ groups: [] }));
   return Promise.resolve(Response.json({ error: "Fixture endpoint unavailable" }, { status: 404 }));
 };
-createRoot(document.getElementById("fixture")).render(<BrowserRouter>
+function Fixture() {
+  const state = useProjectStars(42);
+  return <ProjectStarsContext.Provider value={state}><BrowserRouter>
   <Link to="/profile/456/usage">Other project usage</Link>
   <Routes><Route path="/profile/*" element={<ProjectProfileView />} /><Route path="/projects" element={<ProjectsView />} /></Routes>
-</BrowserRouter>);
+  </BrowserRouter></ProjectStarsContext.Provider>;
+}
+createRoot(document.getElementById("fixture")).render(<Fixture />);
 
 const summary = () => document.querySelector(".project-summary");
 const projectTab = (label) => [...document.querySelectorAll('nav[aria-label="项目主页"] a')].find((item) => item.textContent === label);
@@ -74,6 +85,10 @@ async function waitFor(check, description) {
 try {
   await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
   const first = summary();
+  const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
+  await waitFor(() => !first.querySelector(".project-star").disabled, "Project header star did not load");
+  first.querySelector(".project-star").click();
+  await waitFor(() => pressed(first) === "true", "Project detail could not add a star");
   const tabs = [];
   for (const [tab, path, content] of [
     ["项目约定", "/rules", "还没有规则"], ["设置", "/settings", "运行偏好"],
@@ -90,10 +105,14 @@ try {
   const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
   await waitFor(() => catalogLink(), "Grouped project directory did not load");
   const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
+  const catalogRow = catalogLink().closest("li");
+  const catalogSharedStar = pressed(catalogRow) === "true";
+  catalogRow.querySelector(".project-star").click();
+  await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, source: first.textContent.includes("群组 sample"), reads,
+    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -137,7 +156,8 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, source: true, reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true,
+      reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
     });
   } finally {
     clearTimeout(timer);

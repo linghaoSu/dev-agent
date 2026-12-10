@@ -457,6 +457,13 @@ model AxSessionHistoryArchive {
   @@index([taskId, gitlabUserId])
 }
 
+model ProjectStar {
+  gitlabUserId Int
+  projectId    Int
+
+  @@id([gitlabUserId, projectId])
+}
+
 model GitLabUserCredential {
   gitlabUserId          Int      @id
   username              String

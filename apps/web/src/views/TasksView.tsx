@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 
 import { TaskDetail } from "../components/TaskDetail.tsx";
-import { TaskQueuePanel } from "../components/TaskQueuePanel.tsx";
+import { TaskQueuePanel, type QueueProjectScope } from "../components/TaskQueuePanel.tsx";
 import { StatusTile } from "../components/status.tsx";
 import type { AgentLog, Task, TaskDetail as TaskDetailData, TaskStatusCounts } from "../api.ts";
 import type { Filter } from "../task-status.ts";
@@ -12,6 +12,7 @@ export interface TasksViewProps {
   filter: Filter;
   logs: AgentLog[];
   projectId?: number;
+  projectScope?: QueueProjectScope;
   selectedId: string | null;
   selectedTask: Task | null;
   rerunningTaskId: string | null;
@@ -30,6 +31,7 @@ export function TasksView({
   filter,
   logs,
   projectId,
+  projectScope,
   selectedId,
   selectedTask,
   rerunningTaskId,
@@ -54,7 +56,7 @@ export function TasksView({
       {projectId !== undefined ? (
         <div className="notice">
           项目任务 · {queue.groups.find((group) => group.project.id === projectId)?.project.pathWithNamespace ?? projectId}
-          {" · "}<Link to="/tasks">查看全部项目任务</Link>
+          {" · "}<Link to="/tasks?scope=all">查看全部项目任务</Link>
         </div>
       ) : null}
       <section className="stats-row" aria-label="任务状态汇总">
@@ -67,6 +69,7 @@ export function TasksView({
       <div className="tasks-body">
         <TaskQueuePanel
           expanded={queue.expanded}
+          projectScope={projectScope}
           filter={filter}
           groups={queue.groups}
           hasMore={queue.hasMore}

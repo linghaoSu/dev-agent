@@ -1296,20 +1296,37 @@ export interface TaskGroupLocation {
   group: TaskGroupSummary<Task> | null;
 }
 
+export async function fetchProjectStars(): Promise<number[]> {
+  const response = await fetch("/api/project-stars", { credentials: "same-origin" });
+  if (!response.ok) throw new ApiError(response.status, await errorMessage(response, "无法读取星标项目"));
+  return ((await response.json()) as { projectIds: number[] }).projectIds;
+}
+
+export async function saveProjectStar(projectId: number, starred: boolean): Promise<void> {
+  const response = await fetch(`/api/project-stars/${projectId}`, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ starred }),
+  });
+  if (!response.ok) throw new ApiError(response.status, await errorMessage(response, "无法保存项目星标"));
+}
+
 function filterQuery(filter: string | undefined): string[] {
   return filter && filter !== "all" ? [`filter=${encodeURIComponent(filter)}`] : [];
 }
 
-function taskGroupQuery(filter: string | undefined, projectId: number | undefined): string[] {
+function taskGroupQuery(filter: string | undefined, projectId: number | undefined, starred = false): string[] {
   const parts = filterQuery(filter);
   if (projectId !== undefined) parts.push(`project=${projectId}`);
+  if (starred) parts.push("scope=starred");
   return parts;
 }
 
 export async function fetchTaskGroupPage(
-  options: { filter?: string; cursor?: string; limit?: number; projectId?: number; kind?: "mr" | "issue" } = {},
+  options: { filter?: string; cursor?: string; limit?: number; projectId?: number; kind?: "mr" | "issue"; starred?: boolean } = {},
 ): Promise<TaskGroupPage> {
-  const parts = taskGroupQuery(options.filter, options.projectId);
+  const parts = taskGroupQuery(options.filter, options.projectId, options.starred);
   if (options.kind) parts.push(`kind=${options.kind}`);
   if (options.cursor) parts.push(`cursor=${encodeURIComponent(options.cursor)}`);
   if (options.limit) parts.push(`limit=${encodeURIComponent(String(options.limit))}`);
@@ -1321,8 +1338,8 @@ export async function fetchTaskGroupPage(
   return response.json() as Promise<TaskGroupPage>;
 }
 
-export async function fetchTaskGroupTasks(key: string, filter?: string, projectId?: number): Promise<TaskGroupTasks> {
-  const query = taskGroupQuery(filter, projectId).join("&");
+export async function fetchTaskGroupTasks(key: string, filter?: string, projectId?: number, starred = false): Promise<TaskGroupTasks> {
+  const query = taskGroupQuery(filter, projectId, starred).join("&");
   const response = await fetch(
     `/api/task-groups/${encodeURIComponent(key)}/tasks${query ? `?${query}` : ""}`,
     { credentials: "same-origin" },
@@ -1333,8 +1350,8 @@ export async function fetchTaskGroupTasks(key: string, filter?: string, projectI
   return response.json() as Promise<TaskGroupTasks>;
 }
 
-export async function locateTaskGroup(taskId: string, filter?: string, projectId?: number): Promise<TaskGroupLocation> {
-  const parts = [`task=${encodeURIComponent(taskId)}`, ...taskGroupQuery(filter, projectId)];
+export async function locateTaskGroup(taskId: string, filter?: string, projectId?: number, starred = false): Promise<TaskGroupLocation> {
+  const parts = [`task=${encodeURIComponent(taskId)}`, ...taskGroupQuery(filter, projectId, starred)];
   const response = await fetch(`/api/task-groups/locate?${parts.join("&")}`, { credentials: "same-origin" });
   if (!response.ok) {
     throw new ApiError(response.status, await errorMessage(response, "Failed to locate task"));

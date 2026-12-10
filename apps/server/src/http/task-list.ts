@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { discoversTaskGroup, foldReviewViewTasks, isTaskQueueFilter, parseTaskGroupKey, reviewViewOwnerTaskId, summarizeScanBatch, summarizeTaskGroup, taskGroupKey, taskMatchesFilter, type Task, type TaskGroupCursor, type TaskGroupRow, type TaskGroupSummary, type TaskQueueFilter } from "@ci-agent/shared";
 import type { TaskPageCursor, TaskProjectStatusCounts, TaskStatusCounts, TaskStore } from "../store.ts";
 import { taskForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
-import type { GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 import type { ModuleChildTaskSummary } from "../ports/task-handler.ts";
 
@@ -31,6 +31,25 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
   store, userAuth, hasProjectAccess, isSystemManager, taskForUser, taskApiOptions,
   moduleParentTaskId, moduleParentRowFields, describeModuleChildTask,
 }: TaskListRouteDeps): void {
+  fastify.get("/api/project-stars", async (request, reply) => {
+    const user = oauthUserFromRequest(request);
+    if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
+    return { projectIds: await store.listProjectStars(user.id) };
+  });
+
+  fastify.put<{ Params: { projectId: string }; Body: { starred?: unknown } }>("/api/project-stars/:projectId", async (request, reply) => {
+    const user = oauthUserFromRequest(request);
+    if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
+    const projectId = scopedProjectId(request.params.projectId);
+    const starred = request.body?.starred;
+    if (!projectId || typeof starred !== "boolean") return reply.code(400).send({ error: "Invalid star" });
+    if (starred && !await hasProjectAccess(request, projectId, REPORTER_ACCESS)) {
+      return reply.code(404).send({ error: "Project not found" });
+    }
+    await store.setProjectStar(user.id, projectId, starred);
+    return reply.code(204).send();
+  });
+
   /**
    * Paged task queue.
    *
@@ -131,7 +150,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
    * are fetched per group by `/api/task-groups/:key/tasks`.
    */
   fastify.get("/api/task-groups", async (request, reply) => {
-    const query = request.query as { limit?: string; cursor?: string; filter?: string; project?: string; kind?: string };
+    const query = request.query as { limit?: string; cursor?: string; filter?: string; project?: string; kind?: string; scope?: string };
     const projectId = scopedProjectId(query.project);
     if (projectId === null) return reply.code(400).send({ error: "invalid project" });
     const kind = query.kind;
@@ -142,6 +161,10 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
     const limit = Math.min(taskPageLimit(query.limit), MAX_TASK_GROUP_PAGE_SIZE);
     const cursor = parseTaskGroupCursor(query.cursor);
     const canRead = projectReader(request);
+    const stars = await starsForScope(request, query.scope);
+    // Apply both stars and current access before the grouped page and counts run.
+    const projectIds = stars === undefined ? undefined : (await Promise.all([...stars].map(async (id) =>
+      await canRead(id) ? id : null))).filter((id) => id !== null);
 
     const storePosition = new Map<string, string>();
     const groups: TaskGroupSummary[] = [];
@@ -153,6 +176,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
         limit: limit - groups.length,
         filter,
         projectId,
+        projectIds,
         kind,
         ...(readCursor ? { cursor: readCursor } : {}),
         ...(attempt === 0 ? {} : { skipStatusCounts: true }),
@@ -162,7 +186,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
       }
       // An MR / issue group lives in one project, so its project decides the whole group. A
       // dependency-scan batch spans projects: it is recomputed over the rows the caller may read.
-      const scanReader = scanRowReader(request, canRead, projectId);
+      const scanReader = scanRowReader(request, canRead, projectId, stars);
       const visible = await Promise.all(page.groups.map(async (group): Promise<TaskGroupSummary | null> => {
         if (group.kind === "scan") {
           // Shown with the time and latest task of the visible rows; paging keeps the
@@ -200,7 +224,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
    * the review row it is folded into.
    */
   fastify.get("/api/task-groups/locate", async (request, reply) => {
-    const query = request.query as { task?: string; filter?: string; project?: string };
+    const query = request.query as { task?: string; filter?: string; project?: string; scope?: string };
     const projectId = scopedProjectId(query.project);
     if (projectId === null) return reply.code(400).send({ error: "invalid project" });
     const filter = isTaskQueueFilter(query.filter) ? query.filter : "all";
@@ -213,7 +237,9 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
       return reply.code(404).send({ error: "Task not found" });
     }
     const groupKey = taskGroupKey(task);
-    const { group } = await taskGroupRows(groupKey, filter, scanRowReader(request, projectReader(request), projectId));
+    const stars = await starsForScope(request, query.scope);
+    if (stars && !stars.has(task.project.id)) return { groupKey, rowTaskId: task.id, group: null };
+    const { group } = await taskGroupRows(groupKey, filter, scanRowReader(request, projectReader(request), projectId, stars));
     // Resolved against the review's existence, not the filtered rows: under a
     // filter the review may be hidden, and the view task is never a row.
     const owner = reviewViewOwnerTaskId(task);
@@ -224,7 +250,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
 
   fastify.get("/api/task-groups/:key/tasks", async (request, reply) => {
     const key = (request.params as { key: string }).key;
-    const query = request.query as { filter?: string; project?: string };
+    const query = request.query as { filter?: string; project?: string; scope?: string };
     const scope = scopedProjectId(query.project);
     if (scope === null) return reply.code(400).send({ error: "invalid project" });
     const filter = isTaskQueueFilter(query.filter) ? query.filter : "all";
@@ -233,15 +259,22 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
       return reply.code(400).send({ error: "invalid group key" });
     }
     const canRead = projectReader(request);
-    const { group, rows, projectId } = await taskGroupRows(key, filter, scanRowReader(request, canRead, scope));
+    const stars = await starsForScope(request, query.scope);
+    const { group, rows, projectId } = await taskGroupRows(key, filter, scanRowReader(request, canRead, scope, stars));
     // Unknown and unreadable look the same, so the endpoint does not confirm
     // that a group exists in a project the caller cannot see.
     if (projectId === undefined || (parsed.kind !== "scan" &&
-        ((scope !== undefined && projectId !== scope) || !await canRead(projectId)))) {
+        ((scope !== undefined && projectId !== scope) || (stars && !stars.has(projectId)) || !await canRead(projectId)))) {
       return reply.code(404).send({ error: "Task group not found" });
     }
     return { group, tasks: rows };
   });
+
+  async function starsForScope(request: FastifyRequest, scope: string | undefined): Promise<ReadonlySet<number> | undefined> {
+    if (scope !== "starred") return undefined;
+    const user = oauthUserFromRequest(request);
+    return new Set(user ? await store.listProjectStars(user.id) : []);
+  }
 
   /**
    * Rows of a dependency-scan batch the caller may see (project-profile §2.7.7):
@@ -252,10 +285,11 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
     request: FastifyRequest,
     canRead: (projectId: number | string) => Promise<boolean>,
     projectId?: number,
+    stars?: ReadonlySet<number>,
   ): (task: Task) => Promise<boolean> {
     const manager = isSystemManager(request);
     return async (task) => (projectId === undefined || task.project.id === projectId) &&
-      (manager || await canRead(task.project.id));
+      (stars === undefined ? manager || await canRead(task.project.id) : stars.has(task.project.id) && await canRead(task.project.id));
   }
 
   /** Per-request project access, each project asked about once. */

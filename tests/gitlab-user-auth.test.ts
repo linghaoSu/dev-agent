@@ -771,6 +771,30 @@ describe("GitLab OAuth user boundary", () => {
       });
       expect(hiddenLocate.statusCode).toBe(404);
 
+      // Star filtering runs before counts and pagination, and only for the signed-in account.
+      accessLevels.set(789, 20);
+      const openUnstarred = await store.createTask(taskInput(789, "unstarred"));
+      await store.setProjectStar(73, 789, true);
+      const starHeaders = { cookie: sessionCookie, origin: config().publicBaseUrl };
+      expect((await app.inject({ method: "GET", url: "/api/project-stars", headers: starHeaders })).json())
+        .toEqual({ projectIds: [] });
+      const putStar = (projectId: number, starred: boolean) => app.inject({
+        method: "PUT", url: `/api/project-stars/${projectId}`, headers: starHeaders, payload: { starred },
+      });
+      expect((await putStar(456, true)).statusCode).toBe(404);
+      expect((await putStar(123, true)).statusCode).toBe(204);
+      expect((await putStar(123, true)).statusCode).toBe(204);
+      const starred = (await app.inject({ method: "GET", url: "/api/task-groups?scope=starred&limit=1", headers: starHeaders })).json();
+      expect(starred.groups.map((group: { key: string }) => group.key)).toEqual(["mr:123:1"]);
+      expect(starred.statusCounts.all).toBe(2);
+      expect(starred.nextCursor).toBeUndefined();
+      expect((await app.inject({ method: "GET", url: `/api/tasks/${openUnstarred.id}`, headers: starHeaders })).statusCode).toBe(200);
+      const located = (await app.inject({ method: "GET", url: `/api/task-groups/locate?scope=starred&task=${openUnstarred.id}`, headers: starHeaders })).json();
+      expect(located).toMatchObject({ group: null, rowTaskId: openUnstarred.id });
+      expect((await putStar(123, false)).statusCode).toBe(204);
+      expect((await app.inject({ method: "GET", url: "/api/task-groups?scope=starred", headers: starHeaders })).json().groups)
+        .toEqual([]);
+
       // A dependency-scan batch spans projects (project-profile §2.7.7): it shows with only the
       // rows of readable projects, and its project count and progress count those alone.
       const scanTask = (projectId: number, payload: Record<string, unknown>) => store.createTask({
