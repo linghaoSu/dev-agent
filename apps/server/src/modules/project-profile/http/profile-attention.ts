@@ -57,11 +57,12 @@ export function registerProfileAttentionRoute(
     return {
       candidates: rules.map((rule) => ({
         project: project(Number(rule.scopeRef)), seq: rule.seq, title: rule.title,
-        mine: rule.createdByUsername?.toLowerCase() === username,
+        mine: rule.createdByUsername?.toLowerCase() === username, updatedAt: rule.updatedAt,
       })),
       drafts: notices.map((notice) => ({
         project: project(notice.providerProjectId), id: notice.id, mergeRequestIid: notice.mergeRequestIid,
-        packageName: notice.packageName, mine: notice.editedByUserId === user.id,
+        packageName: notice.packageName, version: notice.version, updatedAt: notice.updatedAt,
+        mine: notice.editedByUserId === user.id,
       })),
       truncated,
     } satisfies ProfileAttentionView;

@@ -42,10 +42,11 @@ function AttentionAction({ children }: { children: ReactNode }) {
 function AttentionEntry({ title, source }: { title: string; source: string }) {
   const pathParts = source.split("/");
   const sourceLabel = pathParts.length > 2 && !source.includes(" · ") ? `…/${pathParts.slice(-2).join("/")}` : source;
-  return <span className="queue-attention-entry"><strong>{title}</strong><small title={source}>{sourceLabel}</small></span>;
+  return <span className="queue-attention-entry"><strong>{title}</strong>{" "}<small title={source}>{sourceLabel}</small></span>;
 }
 
-function attentionTime(iso: string): string {
+function attentionTime(iso: string, showToday = false): string {
+  if (showToday && new Date(iso).toDateString() === new Date().toDateString()) return "今天";
   const relative = relativeTime(iso);
   if (relative !== "1 天前") return relative;
   const yesterday = new Date();
@@ -205,21 +206,24 @@ export function TaskQueuePanel({
         </li>
       ))}</AttentionGroup>
       <AttentionGroup title="画像规则候选" count={candidates.length}>{Array.from(candidatesByProject.values(), (items) => {
-        const { project, seq, title } = items[0]!;
+        const { project, seq, title, updatedAt } = items[0]!;
         const grouped = items.length > 1;
         return (
           <li key={project.id}>
             <Link to={`/profile/${project.id}/${grouped ? "queue" : `rules/${seq}`}`}>
               <AttentionEntry title={grouped ? `「${title}」等 ${items.length} 条` : `P-${seq} · ${title}`} source={project.path} />
+              <time dateTime={updatedAt} title="最近更新">{attentionTime(updatedAt, true)}</time>
               <AttentionAction>去确认</AttentionAction>
             </Link>
           </li>
         );
       })}</AttentionGroup>
-      <AttentionGroup title="变更须知草稿" count={drafts.length}>{drafts.map(({ project, id, mergeRequestIid, packageName }) => (
+      <AttentionGroup title="变更须知草稿" count={drafts.length}>{drafts.map(({ project, id, packageName, version, updatedAt }) => (
         <li key={id}>
           <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
-            <AttentionEntry title={`${packageName} 的变更须知`} source={`${project.path} · !${mergeRequestIid}`} /><AttentionAction>去确认发布</AttentionAction>
+            <AttentionEntry title={`${packageName}${version ? ` ${version}` : ""} 的变更须知`} source={project.path} />
+            <time dateTime={updatedAt} title="最近更新">{attentionTime(updatedAt, true)}</time>
+            <AttentionAction>去确认发布</AttentionAction>
           </Link>
         </li>
       ))}</AttentionGroup>

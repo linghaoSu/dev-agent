@@ -53,6 +53,12 @@ async function captureQueue(profile: string, root: string, prefix: "" | "attenti
           const activeRun = run.getBoundingClientRect();
           const drawer = panel.querySelector('.queue-attention');
           const drawerFlow = drawer ? {
+            topFromQueue: Math.round(drawer.getBoundingClientRect().top - panel.getBoundingClientRect().top),
+            planText: [...drawer.querySelector(".queue-attention-group").querySelectorAll(".queue-attention-entry")].map(entry => {
+              const title = entry.querySelector("strong").getClientRects()[0];
+              const path = entry.querySelector("small").getClientRects()[0];
+              return [Math.round(title.x), Math.round(title.top), Math.round(path.top)];
+            }),
             sameScroll: drawer.parentElement.classList.contains("task-table"),
             afterColumns: drawer.previousElementSibling.classList.contains("queue-caption"),
             categories: Array.from(drawer.querySelectorAll("h3")).map((heading) => heading.innerText),
@@ -72,7 +78,7 @@ async function captureQueue(profile: string, root: string, prefix: "" | "attenti
         }))))` });
       const observation = (dom.result as { value?: {
         flow: { columns: number[]; topbarGap: number; runIconX: number; viewIconX: number; selectedRun: [number, number]; selected: string | null };
-        drawerFlow?: { sameScroll: boolean; afterColumns: boolean; categories: string[]; activeScope: string };
+        drawerFlow?: { sameScroll: boolean; afterColumns: boolean; categories: string[]; activeScope: string; topFromQueue: number; planText: number[][] };
       } }).value;
       if (name === "narrow") {
         const flow = observation?.flow;
@@ -85,6 +91,12 @@ async function captureQueue(profile: string, root: string, prefix: "" | "attenti
       if (prefix === "attention-" && (!observation?.drawerFlow?.sameScroll || !observation.drawerFlow.afterColumns
           || observation.drawerFlow.categories.length !== 5 || observation.drawerFlow.activeScope !== "全部人")) {
         throw new Error(`Attention pane did not follow the approved layout: ${JSON.stringify(observation?.drawerFlow)}`);
+      }
+      if (prefix === "attention-" && name === "narrow") {
+        const plans = observation?.drawerFlow?.planText;
+        if (plans?.length !== 2 || plans.some(([x, titleTop, pathTop]) => x! < 43 || x! > 52 || Math.abs(pathTop! - titleTop!) > 3)) {
+          throw new Error(`Narrow attention paths should start inline at the projected inset: ${JSON.stringify(plans)}`);
+        }
       }
       frames.push({ name, observation });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
@@ -199,6 +211,8 @@ const designPlan = (id, type, task, target, minutesAgo) => ({
   ...plan, id, type, task, target, project: task.project, createdAt: new Date(Date.now() - minutesAgo * 60000).toISOString(),
   links: { planArchiveUrl: "/web/plans/" + id, plannotatorUrl: "/web/plans/" + id + "/review" },
 });
+const sameDay = new Date().toISOString();
+const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString();
 const referenceApprovals = [
   designPlan("issue-88-plan", "issue", galleryRunning, { kind: "issue", iid: 88, title: "实施计划" }, 180),
   designPlan("mr-205-plan", "merge_request", galleryReview, { kind: "merge_request", iid: 205, title: "修复计划" }, 1440),
@@ -239,13 +253,13 @@ window.fetch = (input, options) => {
     attentionRequests.push(url.searchParams.get("projectId"));
     if (designAttention) return Promise.resolve(Response.json({
       candidates: ["金额一律用 Decimal", "表单校验复用 useRules", "接口错误统一提示"].map((title, i) =>
-        ({ project: designProject(admin), seq: i + 1, title, mine: true })),
-      drafts: [{ project: designProject(designCli), id: "acme-ui", mergeRequestIid: 198, packageName: "@acme/ui", mine: false }],
+        ({ project: designProject(admin), seq: i + 1, title, mine: true, updatedAt: sameDay })),
+      drafts: [{ project: designProject(designCli), id: "acme-ui", mergeRequestIid: 198, packageName: "@acme/ui", version: "2.0", mine: false, updatedAt: twoDaysAgo }],
       truncated: false,
     }));
     return Promise.resolve(Response.json({
-      candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true }],
-      drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false }],
+      candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true, updatedAt: sameDay }],
+      drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", version: null, mine: false, updatedAt: twoDaysAgo }],
       truncated: false,
     }));
   }
@@ -398,7 +412,9 @@ try {
       link("Issue #88 实施计划")?.querySelector("time")?.textContent === "3 小时前" &&
       link("MR !205 修复计划")?.querySelector("time")?.textContent === "昨天" &&
       link("「金额一律用 Decimal」等 3 条")?.getAttribute("href") === "/profile/201/queue" &&
-      link("@acme/ui 的变更须知") && link("fe-review 有新版本") && link("MR !214 评审");
+      link("「金额一律用 Decimal」等 3 条")?.querySelector("time")?.textContent === "今天" &&
+      link("@acme/ui 2.0 的变更须知")?.querySelector("time")?.textContent === "2 天前" &&
+      link("fe-review 有新版本") && link("MR !214 评审");
   }, "The data from the design scenario did not load");
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());

@@ -1773,8 +1773,8 @@ a.token-top-ref:hover {
 .queue-attention-toggle { margin-inline-start: auto; }
 .queue-attention-toggle[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-strong); }
 .queue-attention {
-  margin: 10px 12px;
-  padding: 15px 18px;
+  margin: 12px 13px;
+  padding: 15px 20px;
   border-radius: var(--radius);
   background: var(--surface-2);
 }
@@ -1813,13 +1813,13 @@ a.token-top-ref:hover {
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 11px;
   align-items: center;
-  padding: 9px 10px;
+  padding: 9px 14px;
   color: var(--text);
   font-size: 13px;
   text-decoration: none;
 }
 .queue-attention-group a:hover { background: var(--surface-3); }
-.queue-attention-entry { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.queue-attention-entry { overflow-wrap: anywhere; }
 .queue-attention-entry strong { font-weight: 500; }
 .queue-attention-entry small, .queue-attention-group time { color: var(--text-muted); font-size: 12px; }
 .queue-attention-action { display: inline-flex; align-items: center; gap: 4px; grid-column: 3; }
