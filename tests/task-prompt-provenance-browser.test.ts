@@ -28,15 +28,25 @@ const fixture = String.raw`
       blocks: ["task-statement", "project-prompt", "routed-skill", "project-profile", "merge-request-context"].map(id => ({ id, hash: "synthetic-hash" })),
     },
   };
-  createRoot(panel).render(<TaskDetail selectedTask={task} logs={[]} loading={false} rerunInProgress={false}
-    detail={{ task, logs: [], skills: [], promptBlocksAvailable: [0, 1, 2, 3, 4] }}
-    onCancelTask={() => {}} onRerunTask={() => {}} />);
+  const root = createRoot(panel);
+  function renderTask(id, promptBlocksAvailable) {
+    const selected = { ...task, id };
+    root.render(<TaskDetail selectedTask={selected} logs={[]} loading={false} rerunInProgress={false}
+      detail={{ task: selected, logs: [], skills: [], promptBlocksAvailable }}
+      onCancelTask={() => {}} onRerunTask={() => {}} />);
+  }
+  renderTask(task.id, [0, 1, 2, 3, 4]);
   async function waitFor(check) {
     const deadline = performance.now() + 5_000;
     while (!check()) {
       if (performance.now() > deadline) throw new Error("The provenance fixture did not render");
       await new Promise(resolve => requestAnimationFrame(resolve));
     }
+  }
+  async function capture(name, container) {
+    const { x, y, width, height } = container.getBoundingClientRect();
+    const response = await fetch("/capture/" + name + ".png", { method: "POST", body: JSON.stringify({ x, y, width, height }) });
+    if (!response.ok) throw new Error(await response.text());
   }
   async function run() {
     await waitFor(() => document.querySelector("#task-detail-tab-provenance"));
@@ -55,11 +65,27 @@ const fixture = String.raw`
       const spacing = document.querySelector(".prompt-block-content").getBoundingClientRect().top - open.getBoundingClientRect().bottom;
       const columns = new Set([...document.querySelectorAll(".prompt-block-source")].map(node => node.getBoundingClientRect().left));
       receipts.push({ width: panel.clientWidth, aligned: columns.size === 1, spacing, headerSameRow: title.right < button.left && title.bottom >= button.top });
-      const { x, y, width: capturedWidth, height } = document.querySelector(".detail-panel").getBoundingClientRect();
-      const response = await fetch("/capture/" + label + ".png", { method: "POST", body: JSON.stringify({ x, y, width: capturedWidth, height }) });
-      if (!response.ok) throw new Error(await response.text());
+      await capture(label, document.querySelector(".detail-panel"));
     }
-    await fetch("/receipt", { method: "POST", body: JSON.stringify({ sources, receipts }) });
+    document.querySelector("[data-testid=prompt-full-text]").click();
+    await waitFor(() => document.querySelectorAll("[data-testid=prompt-full-text-body] [data-block]").length === 5);
+    const segments = [...document.querySelectorAll("[data-testid=prompt-full-text-body] [data-block]")];
+    const fullTextOrder = segments.map(node => node.dataset.block);
+    const layerColors = new Set(segments.map(node => getComputedStyle(node).backgroundColor));
+    await capture("desktop-full-text", document.querySelector('dialog[aria-label="提示词全文"]'));
+    document.querySelector('dialog button[aria-label="关闭"]').click();
+    await waitFor(() => !document.querySelector('dialog[aria-label="提示词全文"]'));
+    renderTask("synthetic-expired-task", []);
+    await waitFor(() => document.querySelector(".prompt-text-unavailable")?.textContent.includes("正文未保留或已过期"));
+    document.querySelector(".prompt-composition-technical summary").click();
+    const expiredSources = [...document.querySelectorAll(".prompt-block-source")].map(node => node.textContent.trim());
+    const expiredHasHashes = [...document.querySelectorAll(".prompt-block-main small")]
+      .every(node => node.title === "synthetic-hash") && Boolean(document.querySelector('code[title="fixture-prompt-hash"]'));
+    const expiredHasOnlyMetadata = !document.querySelector(".prompt-block.openable, [data-testid=prompt-full-text]");
+    await capture("narrow-expired", document.querySelector(".detail-panel"));
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({
+      sources, receipts, fullTextOrder, layerColors: layerColors.size, expiredSources, expiredHasHashes, expiredHasOnlyMetadata,
+    }) });
   }
   run().catch(error => fetch("/receipt", { method: "POST", body: JSON.stringify({ error: error.message }) }));
 `;
@@ -84,7 +110,18 @@ describe.skipIf(!browser)("task prompt provenance in Chromium", () => {
           ordinal: 1, blockId: "project-prompt", contentHash: "synthetic-hash", content: "优先使用项目术语。\n按变更范围给出结果。",
         }));
       }
-      const screenshot = req.url?.match(/^\/capture\/(desktop|narrow)\.png$/)?.[1];
+      if (req.url === "/api/tasks/synthetic-task/prompt-segments") {
+        return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+          complete: true, fullyTracked: true, segments: [
+            { blockId: "task-statement", layer: "contract", text: "运行约定。\n" },
+            { blockId: "project-prompt", layer: "context", text: "优先使用项目术语。\n" },
+            { blockId: "routed-skill", layer: "methodology", text: "遵循槽位技能。\n" },
+            { blockId: "project-profile", layer: "context", text: "项目画像。\n" },
+            { blockId: "merge-request-context", layer: "context", text: "MR !205。\n" },
+          ],
+        }));
+      }
+      const screenshot = req.url?.match(/^\/capture\/([a-z-]+)\.png$/)?.[1];
       if (req.method === "POST" && (screenshot || req.url === "/receipt")) {
         let body = "";
         req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
@@ -120,6 +157,11 @@ describe.skipIf(!browser)("task prompt provenance in Chromium", () => {
       expect(outcome).toEqual({
         sources: ["任务约定", "项目全局 Prompt", "技能包", "项目画像", "GitLab 上下文"],
         receipts: [720, 390].map(width => ({ width, aligned: true, spacing: 10, headerSameRow: true })),
+        fullTextOrder: ["task-statement", "project-prompt", "routed-skill", "project-profile", "merge-request-context"],
+        layerColors: 3,
+        expiredSources: ["任务约定", "项目全局 Prompt", "技能包", "项目画像", "GitLab 上下文"],
+        expiredHasHashes: true,
+        expiredHasOnlyMetadata: true,
       });
     } finally {
       clearTimeout(timer);
