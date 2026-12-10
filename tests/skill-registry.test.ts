@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -27,6 +27,7 @@ import {
   assertSafeGitUrl,
   isSkillVersionId,
   SkillStore,
+  VERSION_MANIFEST_FILE,
   skillSourceGitHosts,
   type NpmRunner,
   type OpenedSkillSource,
@@ -666,7 +667,12 @@ describe("group packages (D14)", () => {
 
 async function skillApp(
   user: Partial<AuthenticatedGitLabUser> | null,
-  options: { groupAccess?: number; agentAuthManagerUsers?: string[]; projectAccess?: (projectId: string) => number } = {},
+  options: {
+    groupAccess?: number;
+    agentAuthManagerUsers?: string[];
+    projectAccess?: (projectId: string) => number;
+    skillStore?: SkillStore;
+  } = {},
 ) {
   const { registry: r, store, removePackage } = registry();
   const app = Fastify();
@@ -681,6 +687,7 @@ async function skillApp(
     registry: r,
     store,
     config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: options.agentAuthManagerUsers ?? ["root"] },
+    ...(options.skillStore ? { skillStore: options.skillStore } : {}),
     userAuth: {
       enabled: true,
       projectAccessLevel: async (_user: unknown, projectId: string) => options.projectAccess?.(projectId) ?? 30,
@@ -711,6 +718,45 @@ describe("skill routes", () => {
     expect(list.json().sources.map((source: { name: string }) => source.name)).toEqual(["alice-tools"]);
     const audits = await store.listAuditEvents({});
     expect(audits.map((event) => event.action).sort()).toEqual(["skill_source_create", "skill_source_sync"]);
+  });
+
+  it("previews only the requested current skill snapshot for users allowed to read the file", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "skill-file-test-"));
+    const skillStore = new SkillStore({ root, allowedGitHosts: [] });
+    try {
+      const version = "a".repeat(40);
+      const versionDir = skillStore.versionPath("my-tools", version);
+      const skillPath = "skills/r/SKILL.md";
+      const text = "# Review\n\nInspect the changes.";
+      await mkdir(path.dirname(path.join(versionDir, skillPath)), { recursive: true });
+      await writeFile(path.join(versionDir, skillPath), text);
+      await writeFile(path.join(versionDir, VERSION_MANIFEST_FILE), JSON.stringify({
+        skills: [{ name: "go-review", path: skillPath }],
+        warnings: [],
+      }));
+      const input = {
+        name: "my-tools", scope: "personal", kind: "git", location: "https://gitlab.example/a/s.git",
+      } as const;
+      const endpoint = "/api/skills/v1/sources/my-tools/skills/go-review";
+      const owner = await skillApp({}, { skillStore });
+      const viewer = await skillApp({ id: BOB.userId, username: BOB.username }, { skillStore });
+      try {
+        expect((await owner.app.inject({ method: "POST", url: "/api/skills/v1/sources", payload: input })).statusCode).toBe(201);
+        await viewer.registry.register(ALICE, input);
+        const response = await owner.app.inject(`${endpoint}?version=${version}`);
+        expect(response.statusCode).toBe(200);
+        expect(response.headers["cache-control"]).toBe("private, no-store");
+        expect(response.json()).toEqual({ content: text });
+        expect((await owner.app.inject(`${endpoint}?version=${"b".repeat(40)}`)).statusCode).toBe(409);
+        expect((await owner.app.inject(`/api/skills/v1/sources/my-tools/skills/missing?version=${version}`)).statusCode).toBe(404);
+        expect((await viewer.app.inject("/api/skills/v1/sources/my-tools")).statusCode).toBe(200);
+        expect((await viewer.app.inject(`${endpoint}?version=${version}`)).statusCode).toBe(403);
+      } finally {
+        await Promise.all([owner.app.close(), viewer.app.close()]);
+      }
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it("forbids non-admins from global registration and delisting", async () => {

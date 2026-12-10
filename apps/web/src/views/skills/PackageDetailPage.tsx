@@ -1,11 +1,12 @@
-import { AlertTriangle, ArrowLeft, Boxes, Check, Copy, Download, Eye, GitBranch, Link2, Lock, Package, RefreshCw, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { AlertTriangle, ArrowLeft, Boxes, Check, ChevronDown, Copy, Download, Eye, GitBranch, Link2, Lock, Package, RefreshCw, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import {
   ApiError,
   fetchSkillBinding,
   fetchSkillPackage,
+  fetchSkillPackageFile,
   fetchSkillPackageReferences,
   fetchSkillPackages,
   shortVersion,
@@ -72,6 +73,42 @@ function CopyButton({ value, label }: { value: string; label: string }) {
   );
 }
 
+function SkillFilePreview({
+  packageName, skillName, version, onUnauthorized,
+}: {
+  packageName: string;
+  skillName: string;
+  version: string;
+  onUnauthorized: () => void;
+}) {
+  const [result, setResult] = useState<{ content: string } | { error: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    void fetchSkillPackageFile(packageName, skillName, version, request.signal).then((data) => {
+      if (!request.signal.aborted) setResult(data);
+    }).catch((error: unknown) => {
+      if (request.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onUnauthorized();
+      else setResult({ error: error instanceof Error ? error.message : "技能正文加载失败" });
+    });
+    return () => request.abort();
+  }, [attempt, onUnauthorized, packageName, skillName, version]);
+
+  if (result === null) return <LoadingPanel label="读取技能正文" />;
+  if ("error" in result) {
+    return (
+      <div className="notice warning" role="status">
+        {result.error}{" "}
+        <button className="text-link" onClick={() => { setResult(null); setAttempt((value) => value + 1); }} type="button">
+          重试
+        </button>
+      </div>
+    );
+  }
+  return <pre className="skill-file-content" aria-label="SKILL.md 正文" tabIndex={0}>{result.content}</pre>;
+}
+
 /**
  * One package (redesign brief §6), at `/skills/:name` so slot settings and
  * task provenance can link here: its skills and where each is bound, where
@@ -96,6 +133,8 @@ export function PackageDetailPage({
   const [item, setItem] = useState<SkillPackage | null>(null);
   const [siblings, setSiblings] = useState<SkillPackage[]>([]);
   const [references, setReferences] = useState<SkillPackageReferences | null>(null);
+  const [referencesError, setReferencesError] = useState(false);
+  const loadEpoch = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<PageNotice | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -122,25 +161,36 @@ export function PackageDetailPage({
   };
 
   const load = useCallback(async () => {
+    const epoch = ++loadEpoch.current;
+    setReferencesError(false);
     try {
       const loaded = await fetchSkillPackage(name);
+      if (epoch !== loadEpoch.current) return;
       setItem(loaded);
       setError(null);
       const [refs, all] = await Promise.all([
-        fetchSkillPackageReferences(name).catch(() => null),
+        fetchSkillPackageReferences(name).catch((caught: unknown) => {
+          if (epoch !== loadEpoch.current) return null;
+          if (caught instanceof ApiError && caught.status === 401) onUnauthorized();
+          setReferencesError(true);
+          return null;
+        }),
         loaded.marketplace ? fetchSkillPackages().catch(() => []) : Promise.resolve([]),
       ]);
+      if (epoch !== loadEpoch.current) return;
       setReferences(refs);
       setSiblings(all.filter((other) => other.marketplace?.groupId === loaded.marketplace?.groupId));
     } catch (caught) {
-      handleError(caught);
+      if (epoch === loadEpoch.current) handleError(caught);
     }
-  }, [name, handleError]);
+  }, [name, handleError, onUnauthorized]);
 
   useEffect(() => {
     setItem(null);
     setReferences(null);
+    setExpanded(new Set());
     void load();
+    return () => { ++loadEpoch.current; };
   }, [load]);
 
   const setTab = (next: DetailTab) => {
@@ -220,7 +270,9 @@ export function PackageDetailPage({
   const delisted = item.status === "delisted";
   const groupMembers = siblings.length > 0 ? siblings.map((other) => other.name) : [item.name];
   const groupTarget = item.marketplace ? { marketplaceName: item.marketplace.name, members: groupMembers } : undefined;
-  const boundCount = (references?.references.length ?? 0) + (references?.hiddenCount ?? 0);
+  const visibleBindings = references?.references.length ?? 0;
+  const boundCount = visibleBindings + (references?.hiddenCount ?? 0);
+  const canReadFile = item.canManage || item.kind === "npm";
   const pinsOnBind = item.scope === "personal" && !item.canManage;
 
   return (
@@ -291,7 +343,7 @@ export function PackageDetailPage({
               技能 <span className="tab-count">{item.skills.length}</span>
             </button>
             <button aria-selected={tab === "bindings"} className="detail-tab" onClick={() => setTab("bindings")} role="tab" type="button">
-              绑定去向 <span className="tab-count">{boundCount}</span>
+              绑定去向 {references ? <span className="tab-count">{visibleBindings} 处</span> : null}
             </button>
             <button aria-selected={tab === "settings"} className="detail-tab" onClick={() => setTab("settings")} role="tab" type="button">
               来源设置
@@ -312,7 +364,21 @@ export function PackageDetailPage({
                   const qualified = `${item.name}:${skill.name}`;
                   return (
                     <li className="skill-item" data-testid="skill-item" key={skill.name}>
-                      <div className="skill-item-name">{skill.name}</div>
+                      <button
+                        aria-controls={`skill-detail-${skill.name}`}
+                        aria-expanded={open}
+                        className="skill-item-name"
+                        onClick={() => setExpanded((current) => {
+                          const next = new Set(current);
+                          if (next.has(skill.name)) next.delete(skill.name);
+                          else next.add(skill.name);
+                          return next;
+                        })}
+                        type="button"
+                      >
+                        {skill.name}
+                        <ChevronDown aria-hidden="true" size={14} />
+                      </button>
                       <RowMenu
                         items={[
                           { label: `复制 ${qualified}`, icon: <Copy aria-hidden="true" size={13} />, onSelect: () => copyWithNotice(qualified) },
@@ -325,22 +391,25 @@ export function PackageDetailPage({
                       <p className={open ? "skill-item-desc open" : "skill-item-desc"} id={`skill-desc-${skill.name}`}>
                         {skill.description ?? <span className="muted">（没有描述）</span>}
                       </p>
-                      {skill.description && skill.description.length > 240 ? (
-                        <button
-                          aria-controls={`skill-desc-${skill.name}`}
-                          aria-expanded={open}
-                          className="text-link skill-item-more"
-                          onClick={() => setExpanded((current) => {
-                            const next = new Set(current);
-                            if (next.has(skill.name)) next.delete(skill.name);
-                            else next.add(skill.name);
-                            return next;
-                          })}
-                          type="button"
-                        >
-                          {open ? "收起" : "展开"}
-                        </button>
-                      ) : null}
+                      <div className="skill-item-details" hidden={!open} id={`skill-detail-${skill.name}`}>
+                        {open ? (
+                          <>
+                            <div className="skill-item-path">来源路径 <code>{skill.path}</code></div>
+                            <h3>SKILL.md 正文</h3>
+                            {canReadFile && item.currentSha ? (
+                              <SkillFilePreview
+                                key={`${qualified}:${item.currentSha}`}
+                                onUnauthorized={onUnauthorized}
+                                packageName={item.name}
+                                skillName={skill.name}
+                                version={item.currentSha}
+                              />
+                            ) : (
+                              <p className="muted">{canReadFile ? "同步技能包后可查看正文。" : "只有技能包管理者可以查看已同步的正文。"}</p>
+                            )}
+                          </>
+                        ) : null}
+                      </div>
                       <div className="skill-item-binds">
                         {bound.length > 0 ? (
                           <>
@@ -371,7 +440,11 @@ export function PackageDetailPage({
               </ul>
             )
           ) : tab === "bindings" ? (
-            references === null ? <LoadingPanel label="读取绑定去向" /> : (
+            referencesError ? (
+              <div className="notice warning" role="status">
+                绑定去向加载失败。 <button className="text-link" onClick={() => void load()} type="button">重试</button>
+              </div>
+            ) : references === null ? <LoadingPanel label="读取绑定去向" /> : (
               <>
                 {references.references.length === 0 ? (
                   <div className="empty-state">
@@ -379,49 +452,38 @@ export function PackageDetailPage({
                     <div className="empty-hint">在技能页签点「去绑定…」，或到项目设置 / 系统管理的槽位技能里选择它的技能。</div>
                   </div>
                 ) : (
-                  <div className="as-table-scroll">
-                    <table className="skill-bind-table">
-                      <thead><tr><th>范围</th><th>槽位</th><th>技能</th><th>版本</th></tr></thead>
-                      <tbody>
-                        {references.references.flatMap((reference) => {
-                          const scope = bindingScopeOf(reference);
-                          const label = reference.scopeKind === "project" ? reference.projectPath ?? reference.scopeRef ?? "" : reference.scopeRef ?? "";
-                          const entries = [
-                            ...reference.slots.map((entry) => ({ ...entry, extra: false })),
-                            ...reference.extraSkills.map((entry) => ({ ...entry, extra: true })),
-                          ];
-                          return entries.map((entry, index) => (
-                            <tr className={index === 0 ? "scope-start" : undefined} key={`${reference.scopeKind}:${reference.scopeRef ?? ""}:${entry.role ?? entry.skill}:${index}`}>
-                              {index === 0 ? (
-                                <td rowSpan={entries.length}>
-                                  <Link to={settingsLink(scope, { label })}>{scopeLabel(reference)}</Link>
-                                </td>
-                              ) : null}
-                              <td>
-                                <Link to={settingsLink(scope, { label, slot: entry.extra ? "extra" : entry.role })}>
-                                  {entry.extra ? "按需技能" : roleLabels[entry.role ?? ""] ?? entry.role}
-                                </Link>
-                              </td>
-                              <td><code>{entry.skill.slice(entry.skill.indexOf(":") + 1)}</code></td>
-                              <td>
-                                {entry.pinnedSha ? (
-                                  <>
-                                    <Lock aria-hidden="true" size={11} /> <code>{shortVersion(entry.pinnedSha)}</code>
-                                    {item.currentSha && entry.pinnedSha !== item.currentSha ? (
-                                      <> · <Link to={settingsLink(scope, { label, slot: entry.extra ? "extra" : entry.role })}>可升级到 {shortVersion(item.currentSha)}</Link></>
-                                    ) : null}
-                                  </>
-                                ) : <span>{versionRule(item)}</span>}
-                              </td>
-                            </tr>
-                          ));
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                  <ul className="skill-bind-list" aria-label="可见绑定">
+                    {references.references.flatMap((reference) => {
+                      const scope = bindingScopeOf(reference);
+                      const label = reference.projectPath ?? reference.scopeRef ?? "";
+                      const entries = [...reference.slots, ...reference.extraSkills];
+                      return entries.map((entry) => {
+                        const slotLabel = entry.role ? roleLabels[entry.role] ?? entry.role : "按需技能";
+                        const link = settingsLink(scope, { label, slot: entry.role ?? "extra" });
+                        return (
+                          <li className="skill-bind-entry" key={`${reference.scopeKind}:${reference.scopeRef ?? ""}:${entry.role ?? entry.skill}`}>
+                            <div className="skill-bind-scope"><span>范围</span><Link to={link}>{scopeLabel(reference)}</Link></div>
+                            <div><span>槽位</span>{slotLabel}</div>
+                            <div><span>技能</span><code>{entry.skill.slice(entry.skill.indexOf(":") + 1)}</code></div>
+                            <div>
+                              <span>版本策略</span>
+                              {entry.pinnedSha ? (
+                                <>
+                                  固定 <code>{shortVersion(entry.pinnedSha)}</code>
+                                  {item.currentSha && entry.pinnedSha !== item.currentSha ? (
+                                    <> · <Link to={link}>可升级到 {shortVersion(item.currentSha)}</Link></>
+                                  ) : null}
+                                </>
+                              ) : versionRule(item)}
+                            </div>
+                          </li>
+                        );
+                      });
+                    })}
+                  </ul>
                 )}
                 <p className="skill-bind-foot">
-                  {references.hiddenCount > 0 ? `另有 ${references.hiddenCount} 处在你无权查看的项目或 group 中。` : ""}
+                  {references.hiddenCount > 0 ? `另有 ${references.hiddenCount} 处在你无权查看的项目或群组中。` : ""}
                   {pinsOnBind
                     ? "别人的个人包在绑定时锁定版本，对方之后的同步不会自动生效；升级在锁定的那一层操作。"
                     : "这个包对所有绑定跟随分支：同步出的新版本立即生效。"}
