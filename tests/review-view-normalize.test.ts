@@ -816,6 +816,15 @@ describe("normalizeReviewView: V10 language", () => {
     expect(result.validation.warnings).toEqual([expect.objectContaining({ rule: "V10.language", path: "units[2].title" })]);
     expect(unit(result.content, "u3").title).toBe(title);
   });
+
+  it("accepts English narrative and warns on predominantly Chinese prose for an English task", async () => {
+    const title = "Retry index writes when busy";
+    const result = await run(raw => { raw.units[2].title = title; }, { normalize: { outputLocale: "en" } });
+    expect(result.status).toBe("READY");
+    expect(result.validation.warnings).not.toContainEqual(expect.objectContaining({ rule: "V10.language", path: "units[2].title" }));
+    const chinese = await run(raw => { raw.units[2].title = "繁忙时重新写入索引避免丢失"; }, { normalize: { outputLocale: "en" } });
+    expect(chinese.validation.warnings).toContainEqual(expect.objectContaining({ rule: "V10.language", path: "units[2].title" }));
+  });
 });
 
 describe("validateAdoptedItems (§6.3)", () => {

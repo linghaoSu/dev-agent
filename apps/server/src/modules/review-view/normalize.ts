@@ -1,3 +1,4 @@
+import type { SystemLocale } from "@ci-agent/shared";
 import type {
   AdoptedItem,
   DiffFile,
@@ -163,6 +164,7 @@ export interface RunEvidenceCheck {
 const RUN_GAP_DESCRIPTION_MAX = 300;
 
 export interface NormalizeReviewViewOptions {
+  outputLocale?: SystemLocale | undefined;
   /** Defaults to `REVIEW_VIEW_VERIFY_BUDGET_MS`. */
   verificationBudgetMs?: number;
   /** Evidence verified at once; defaults to 4. */
@@ -299,7 +301,7 @@ export async function normalizeReviewView(
     hunkTrivia: hunkTriviaOf(diff),
     isSeriousFinding: (index) => isSeriousIssue(context.findings[index]),
   }, report);
-  checkLanguage(view, report);
+  checkLanguage(view, report, options.outputLocale);
 
   // V8 has rewritten every itemId, which the raw schema leaves optional.
   const content = singleGroupView(
@@ -1548,17 +1550,18 @@ function isSeriousIssue(finding: ReviewViewFinding | undefined): boolean {
 // V10 语言
 // ---------------------------------------------------------------------------
 
-const CJK = /[\u3400-\u9fff\uf900-\ufaff]/;
+const CJK = /[\u3400-\u9fff\uf900-\ufaff]/g;
 
 /**
- * A field reads as "not Chinese" when it has no CJK character at all and a
- * meaningful amount of Latin text. Code identifiers inside Chinese prose, and
- * short labels such as flow steps or evidence labels, are left alone.
+ * A warning concerns the prose itself. Leave short labels, identifiers and mixed quotations alone.
  */
-function checkLanguage(view: RawReviewView, report: Report): void {
+function checkLanguage(view: RawReviewView, report: Report, locale?: SystemLocale): void {
   const check = (text: string, path: string): void => {
     const latin = text.match(/[A-Za-z]/g)?.length ?? 0;
-    if (latin >= 20 && !CJK.test(text)) {
+    const cjk = text.match(CJK)?.length ?? 0;
+    if (locale === "en") {
+      if (cjk >= 8 && cjk > latin) report.warn("V10.language", path, "Human-facing text should use English.");
+    } else if (latin >= 20 && cjk === 0) {
       report.warn("V10.language", path, "面向人的文本应以中文为主，这一段没有中文。");
     }
   };

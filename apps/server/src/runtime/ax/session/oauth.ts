@@ -130,7 +130,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       const answer = await original.answer(scope.turnId, question, async () => {
         options.signal.throwIfAborted();
         if (!await options.stillAuthorized()) throw new Error("AX public question authorization changed");
-      }, options.signal, options.projectPrompt);
+      }, options.signal, options.projectPrompt, options.outputLocale);
       if (!answer) throw new Error("AX original Session did not confirm the approved answer");
       return answer;
     } };

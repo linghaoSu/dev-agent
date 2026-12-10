@@ -725,7 +725,7 @@ async function writeInputFiles(
 
 export interface FinalizeReviewViewRunInput {
   store: RunStore;
-  task: Pick<Task, "id" | "project" | "mergeRequest">;
+  task: Pick<Task, "id" | "project" | "mergeRequest" | "outputLocale">;
   prepared: PreparedReviewViewRun;
   logs: Array<Pick<AgentLog, "message" | "stream" | "timestamp">>;
   /** Logs of the resumed review, so the token count is this run's alone. */
@@ -786,6 +786,7 @@ export async function finalizeReviewViewRun(input: FinalizeReviewViewRunInput): 
         diff,
         viewContext,
         input.verifier ?? defaultVerifier(prepared),
+        { outputLocale: input.task.outputLocale },
       );
     }
     // §15.4: the comparison round's frames carry its phase; the view is the rest.
@@ -928,12 +929,14 @@ export async function normalizeSingleRoundReviewView(
   prepared: PreparedReviewViewRun,
   finalMessage: string,
   verifier?: ReviewViewVerifier,
+  outputLocale?: Task["outputLocale"],
 ): Promise<ReviewViewNormalizeResult> {
   return normalizeReviewView(
     finalMessage,
     prepared.diff,
     await reviewViewContextOf(store, prepared),
     verifier ?? defaultVerifier(prepared),
+    { outputLocale },
   );
 }
 
@@ -1094,7 +1097,7 @@ export interface ReviewViewRoundControl {
 
 export interface RunBatchedReviewViewInput {
   store: RunStore;
-  task: Pick<Task, "id">;
+  task: Pick<Task, "id" | "outputLocale">;
   prepared: PreparedReviewViewRun;
   /**
    * Runs one agent round against the inputs just written. Must throw only
@@ -1305,7 +1308,7 @@ export async function runBatchedReviewView(input: RunBatchedReviewViewInput): Pr
     let carried: ReviewViewNormalizeResult | undefined;
     if (carry?.carriedAnswer) {
       const scope = new Set(carry.carriedUnits.flatMap((unit) => unit.hunkIds));
-      const result = await normalizeReviewView(carry.carriedAnswer, diff, viewContext, verifier, { ...input.normalizeOptions, hunkScope: scope, carried: true });
+      const result = await normalizeReviewView(carry.carriedAnswer, diff, viewContext, verifier, { ...input.normalizeOptions, outputLocale: input.task.outputLocale, hunkScope: scope, carried: true });
       if (result.status === "SUPERSEDED") {
         await stopStale(result, `in group ${index}/${total}`);
         return;
@@ -1367,6 +1370,7 @@ export async function runBatchedReviewView(input: RunBatchedReviewViewInput): Pr
     const afterContext = await reviewViewContextOf(store, prepared);
     const result = await normalizeReviewView(outcome.finalMessage, diff, afterContext, verifier, {
       ...input.normalizeOptions,
+      outputLocale: input.task.outputLocale,
       hunkScope: new Set(roundHunkIds),
     });
     if (result.status === "SUPERSEDED") {

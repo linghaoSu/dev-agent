@@ -1,3 +1,4 @@
+import type { SystemLocale } from "@ci-agent/shared";
 import type {
   GitLabContextSnapshot,
   IssueContextSnapshot,
@@ -11,8 +12,7 @@ import { inspectIntegrationDescription } from "./gitlab-context.ts";
  * Prompt text that permanently belongs to the shell (ci-agent), never to
  * legacy-skill-pack:
  *
- *  - wire format the reporter parses back (#47 C1/C2): the Chinese final
- *    output contract and the `已修复:` / `拒绝修复:` / `无法安全修复:` /
+ *  - the final output language and the wire format the reporter parses back (#47 C1/C2), including the `已修复:` / `拒绝修复:` / `无法安全修复:` /
  *    `已完成 rebase:` / `无法安全 rebase:` result prefixes;
  *  - the push permission boundary, because the shell — not a skill — is the
  *    authority on protected branches and force pushes;
@@ -174,7 +174,22 @@ export const APPROVED_PLAN_RESULT_CONTRACT =
 export const CI_REBASE_RESULT_CONTRACT =
   "Final response result contract: start with `已完成 rebase:` when you rebased and pushed; start with `无法安全 rebase:` when it cannot be handled safely, and explain the reason in Chinese without inventing changes.";
 
-export function finalOutputInstructions(): string {
+/** Translates only the language requirement of a built-in result contract. */
+export function outputContractForLocale(contract: string, locale?: SystemLocale): string {
+  return locale === "en"
+    ? contract.replaceAll("in Chinese", "in English").replaceAll("必须使用中文", "必须使用英文")
+    : contract;
+}
+
+export function finalOutputInstructions(locale?: SystemLocale): string {
+  if (locale === "en") {
+    return [
+      "Final output language contract:",
+      "Write the final answer and all human-facing JSON fields in English, including changeSummary, title, body, comment, message and description.",
+      "Keep required result markers, JSON keys and enum values, commands, paths, code identifiers and quoted source text verbatim.",
+      "Do not include private chain of thought in the final answer.",
+    ].join("\n");
+  }
   return [
     "Final output language contract:",
     "最终回答必须使用中文。",

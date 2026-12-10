@@ -1,7 +1,8 @@
-import type { GitLabContextSnapshot, Task } from "@ci-agent/shared";
+import type { GitLabContextSnapshot, SystemLocale, Task } from "@ci-agent/shared";
 import {
   BROWSER_ARTIFACT_WIRE_FORMAT_LINES,
   REVIEW_JSON_WIRE_FORMAT_LINES,
+  outputContractForLocale,
 } from "./prompt-contract.ts";
 import { hasIntegrationParams, renderPrefixList } from "./integration-params.ts";
 
@@ -26,12 +27,12 @@ import { hasIntegrationParams, renderPrefixList } from "./integration-params.ts"
  * back. They must never be copied into a skill.
  */
 
-export function reviewCommentInstructions(): string {
+export function reviewCommentInstructions(locale?: SystemLocale): string {
   return [
     "Use one of these review output modes:",
     "1. If your runtime provides an approved GitLab comment helper, post MR comments directly with the project/MR identifiers above and summarize what you posted in the final message.",
     // Wire format owned by the shell (reporter.ts parses these fields back).
-    ...REVIEW_JSON_WIRE_FORMAT_LINES,
+    ...REVIEW_JSON_WIRE_FORMAT_LINES.map(line => outputContractForLocale(line, locale)),
     // Output shape, not methodology: it binds a skill-driven review too.
     "Write every comment body so a reader who does not open the code can tell whether they are affected and whether to act: the concrete trigger (an input, configuration, or operation that can be substituted), the observable consequence (the exact error text when known), the blast radius (which users, deployments, or flows, and how badly), and an actionable fix direction. Do not describe only how the code is written.",
     "Use the MR comments/discussions context as review history. Do not submit a new comment for the same finding when an existing discussion already covers it, especially when it is marked [resolved] or a maintainer reply says it will not be fixed (for example: 不修复, 不处理, 暂不处理, won't fix, wontfix, as designed, accepted risk). Treat resolved discussions as maintainer decisions even if the code still looks unchanged; only comment again when the current diff introduces a clearly new, materially different risk.",

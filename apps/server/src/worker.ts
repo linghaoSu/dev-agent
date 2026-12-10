@@ -3169,7 +3169,7 @@ export class Worker {
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const claim = { db: ax.db, taskId: task.id, runOwner, scope, sessionRunOwner: channel.runOwner };
       if (!await checkpointAxLiveQuestion(claim)) throw new AxDeterministicRefusalError("AX /ask 已进入另一次恢复");
-      const answer = await channel.answer(request.question, { stillAuthorized, signal, projectPrompt }).catch(() => {
+      const answer = await channel.answer(request.question, { stillAuthorized, signal, projectPrompt, outputLocale: task.outputLocale }).catch(() => {
         throw new AxDeterministicRefusalError("原 AX /ask 的答复未确认，请重新批准一次提问");
       });
       const text = this.persistRedactorFor([]).redact(answer).trim();
