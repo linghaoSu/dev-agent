@@ -44,13 +44,14 @@ async function fixture(failedReview = false) {
     model: "synthetic", modelProvider: failedReview ? "ci_agent_chatgpt_oauth" : "openai", cwd: `${WORKSPACE_ROOT}/repositories/bootstrap` }, executionRoot: WORKSPACE_ROOT,
     executionId: agentExecutionId(taskId), executable: "/native/codex", executableHash: taskControlHash("synthetic-native"), sandbox: "read-only",
     pins: { ...CONTROLLED_BOOTSTRAP_FAILURE_PINS, censusModuleHash: taskControlHash("synthetic-census") }, isolationPolicy: syntheticIsolationPolicy("ax", receiptHash) });
+  const processId = "synthetic-original-owner";
   const record: ControlledRuntimeRecord = { version: 1, plan: prepared.plan, phase: "running", initialize: { state: "PLANNED" }, threadStart: { state: "PLANNED" },
-    processId: "synthetic-original-owner", ownerPid: 2 };
+    processId, ownerPid: 2 };
   const row: any = { id: taskId, status: "RUNNING", agent: "codex", trigger: "SLASH_REVIEW", dedupeKey: taskId,
     projectId: 1, projectPath: "synthetic/project", mergeRequestIid: 57, issueIid: null, sourceBranch: "feature", targetBranch: "main", sourceProjectId: null,
     generation: 1, headSha: "a".repeat(40), workspacePath: prepared.plan.launch.cwd, triggerActorJson: { gitlabUserId: 7, username: "alice" }, approvalActorJson: null,
     createdAt: new Date(), completedAt: null, runOwner: "synthetic-original-claim", runClaimUntil: new Date(Date.now() + 60_000),
-    runnerExecutionJson: { backend: "ax", revision: 2, phase: "running", execution: prepared.plan.execution, processId: record.processId,
+    runnerExecutionJson: { backend: "ax", revision: 2, phase: "running", execution: prepared.plan.execution, processId,
       offsets: { stdout: 0, stderr: 0 }, controlledRuntime: record }, payloadJson: { providerResolved: { actual: provider, ...(failedReview ? { gateway: "codex-native-oauth" } : { nativeMethod: "oauth" }), credentialId, model: "synthetic" },
       runnerSandbox: { version: 1, backend: "ax", ...ref, image }, runnerControlledBackend: { version: 1, taskId, backend: "ax", kind: "dedicated-task-guest",
         state: "ready", ref, image, creationNonce, anchorCommand, receipt: { ...receiptBody, hash: receiptHash } } } };
@@ -96,7 +97,7 @@ async function fixture(failedReview = false) {
   const state = await controlStore.registerLaunch({ taskId, runOwner: bag.row.runOwner, launch });
   if (failedReview) {
     const nativeBirth = syntheticBirth(3), freshThreadReceiptHash = taskControlHash("synthetic fresh thread");
-    const native = { processId: record.processId, pid: nativeBirth.pid, birthTime: taskControlHash(nativeBirth), threadId: "initial-thread",
+    const native = { processId, pid: nativeBirth.pid, birthTime: taskControlHash(nativeBirth), threadId: "initial-thread",
       model: launch.model, modelProvider: launch.modelProvider, cwd: launch.cwd, executableHash: launch.executableHash };
     bag.row.runnerExecutionJson.controlledRuntime = syntheticIsolationRecord({ ...record, phase: "running",
       initialize: { state: "ACKNOWLEDGED", receipt: { ...prepared.plan.bootstrap.initialize, kind: "initialize", state: "ACKNOWLEDGED" } },
