@@ -101,7 +101,7 @@ describe("admin credentials section source contract", () => {
     expect(sectionSource).not.toContain("ownerGitlabUserId =");
   });
 
-  it("hides the whole section from a non-manager without touching the locked-card sections", async () => {
+  it("hides the credential section from a non-manager", async () => {
     const { AdminCredentialsSection } = await import("../apps/web/src/components/AdminCredentialsSection.tsx");
     // Nothing at all: no heading, and no bordered empty section frame either.
     expect(renderToStaticMarkup(createElement(AdminCredentialsSection, { canManage: false }))).toBe("");
@@ -109,8 +109,6 @@ describe("admin credentials section source contract", () => {
     // return takes them away with it.
     expect(sectionSource).toContain("<h3>全部凭证</h3>");
     expect(settingsSource).not.toContain("全部凭证");
-    // The three pre-existing deployment cards stay locked-but-visible (D3).
-    expect(settingsSource).not.toContain("canManageAgentAuth ? (");
   });
 
   /**

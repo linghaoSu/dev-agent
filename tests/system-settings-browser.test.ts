@@ -73,7 +73,8 @@ window.fetch = async (input, options) => {
       savedAgent = JSON.parse(options.body).defaultAgent;
     }
     return Response.json({
-      scopeKind: scope, scopeRef: null, defaultAgent: savedAgent, perAgent: {}, layeredPreferenceEffective: true, ...stamp,
+      scopeKind: scope, scopeRef: null, defaultAgent: savedAgent, perAgent: { opencode: { model: "fixture/provider-model" } },
+      layeredPreferenceEffective: true, ...stamp,
     });
   }
   if (endpoint === "/api/preferences/effective") return Response.json({
@@ -123,7 +124,7 @@ function open(nextScenario, url) {
   root.render(<BrowserRouter key={nextScenario}><Routes>
     <Route path="/tasks" element={<FixtureTaskEntry />} />
     <Route path="/settings" element={<SettingsLayout approvalNotificationsEnabled={false} approvalNotificationScope="mine"
-      canManageAgentAuth={scenario === "manager"} skillRegistryEnabled theme="dark" runnersRefreshToken={0}
+      canManageAgentAuth={scenario === "manager"} skillRegistryEnabled={scenario !== "no-registry"} theme="dark" runnersRefreshToken={0}
       onApprovalNotificationsChange={noOp} onApprovalNotificationScopeChange={noOp} onToggleTheme={noOp} />}>
       <Route path="system" element={<FixtureSystemPage />} />
     </Route>
@@ -151,7 +152,9 @@ async function navigate(id, title) {
 async function capture(name, narrow = false) {
   window.scrollTo(0, 0);
   const response = await network("/capture/" + name + ".png", {
-    method: "POST", body: JSON.stringify(narrow ? { width: 390, height: 844 } : { width: 1440, height: 900 }),
+    method: "POST", body: JSON.stringify(narrow
+      ? { width: 390, height: 844, check: "document.documentElement.scrollWidth <= innerWidth" }
+      : { width: 1440, height: 900 }),
   });
   if (!response.ok) throw new Error(await response.text());
 }
@@ -160,17 +163,21 @@ try {
   await waitFor(() => query('[data-skill-slot=review]'), "Legacy skill deep link did not open");
   if (!text().includes("评审方法")) throw new Error("Legacy URL selected the wrong page");
   await capture("desktop-methods");
+  await capture("narrow-methods", true);
   await navigate("deployment", "部署概览");
   await waitFor(() => text().includes("registry.example.test") && text().includes("aaaaaaaaaaaa"), "Deployment facts did not load");
   if (text().includes("由部署环境注入")) throw new Error("Deployment shows placeholder environment values");
   await capture("desktop-deployment");
+  await capture("narrow-deployment", true);
   await navigate("credentials", "凭证治理");
   await waitFor(() => text().includes("review-codex") && text().includes("Runner 凭证路由"), "Manager credential governance did not load");
   await capture("desktop-credentials");
+  await capture("narrow-credentials", true);
   await navigate("defaults", "默认行为");
   await waitFor(() => select()?.value === "codex" && save() && !save().disabled, "System preference did not become writable");
   select().value = "claude";
   select().dispatchEvent(new Event("change", { bubbles: true }));
+  await waitFor(() => select().value === "claude" && !save().disabled, "Draft default did not update");
   save().click();
   await waitFor(() => text().includes("已保存") && writes === 1, "System default did not persist");
   await navigate("deployment", "部署概览");
@@ -178,6 +185,7 @@ try {
   await navigate("defaults", "默认行为");
   await waitFor(() => select()?.value === "claude", "Reopened setting did not use stored default");
   await capture("desktop-defaults");
+  await capture("narrow-defaults", true);
 
   const credentialReadCount = reads.filter(endpoint => endpoint === "/api/admin/credentials").length;
   open("reporter", "/settings/system?section=defaults");
@@ -198,6 +206,12 @@ try {
   failOverview = false;
   query(".system-settings-section .inline-notice button").click();
   await waitFor(() => save() && !save().disabled && !text().includes("凭证路由加载失败"), "Retry or OAuth-less permission failed");
+  const skillReadCount = reads.filter(endpoint => endpoint.startsWith("/api/skills/")).length;
+  open("no-registry", "/settings/system?section=methods");
+  await waitFor(() => text().includes("此部署使用内置任务方法"), "Registry-disabled deployment did not show its built-in methods");
+  if (query("[data-skill-slot]") || reads.filter(endpoint => endpoint.startsWith("/api/skills/")).length !== skillReadCount) {
+    throw new Error("Registry-disabled deployment loaded slot controls");
+  }
   const taskUrl = "/tasks?project=7&status=completed#review";
   open("return-flow", taskUrl);
   await waitFor(() => query("#fixture-open-system"), "Task settings entry did not render");
@@ -207,7 +221,7 @@ try {
   query("#fixture-return").click();
   await waitFor(() => location.pathname + location.search + location.hash === taskUrl, "System tab change lost the task filters or anchor");
   await network("/receipt", { method: "POST", body: JSON.stringify({
-    savedAgent, writes, roleBoundaries: true, legacySkillLink: true, retryRestoresAccess: true, taskReturn: true,
+    savedAgent, writes, roleBoundaries: true, legacySkillLink: true, registryDisabled: true, retryRestoresAccess: true, taskReturn: true,
   }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -262,7 +276,7 @@ it.skipIf(!chrome)("navigates system settings and preserves persistence, role re
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before system settings receipt (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No system settings browser receipt")), 33_000); }),
-    ])).toEqual({ savedAgent: "claude", writes: 1, roleBoundaries: true, legacySkillLink: true, retryRestoresAccess: true, taskReturn: true });
+    ])).toEqual({ savedAgent: "claude", writes: 1, roleBoundaries: true, legacySkillLink: true, registryDisabled: true, retryRestoresAccess: true, taskReturn: true });
   } finally {
     clearTimeout(timer);
     child.kill();
