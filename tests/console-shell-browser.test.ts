@@ -36,10 +36,14 @@ const expired = { ...foreign, id: "old", label: "Expired Codex", method: "oauth"
   disabledReason: "auth_expired", effective: false };
 let myBinding;
 
+const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle");
+const verifiedToday = new Date();
+verifiedToday.setHours(9, 12, 0, 0);
+let interactiveStarts = 0;
 const networkFetch = window.fetch.bind(window);
 const responses = {
   "/api/auth/gitlab/me": {
-    user: { id: manager ? 43 : 42, username: manager ? "bob" : "alice", profileUrl: "https://gitlab.example.com/alice" },
+    user: { id: credentialScope === "operator" ? 43 : 42, username: credentialScope === "operator" ? "bob" : "alice", profileUrl: "https://gitlab.example.com/alice" },
     canWrite: manager || developer, canManageAgentAuth: manager, canManageArtifacts: manager, skillRegistryEnabled: !manager,
     docsUrl: "https://example.com/docs",
   },
@@ -50,13 +54,20 @@ const responses = {
   "/api/auth-sources": { agents: [], readOnly: !manager },
   "/api/runners": { runners: [], defaultAgent: "codex", readOnly: !manager },
   "/api/credentials": { credentials: [
-    { id: "healthy", label: "alice-codex", method: "apikey", agent: "codex", ownerUsername: manager ? "bob" : "alice",
-      verifiedOk: true, verifiedAt: "2026-12-01T09:00:00Z", createdAt: "2026-12-01T08:00:00Z", bindingCount: 1 },
-    { id: "stopped", label: "alice-claude", method: "oauth", agent: "claude", ownerUsername: manager ? "bob" : "alice",
-      createdAt: "2026-12-01T08:00:00Z", disabledReason: "ax_backend_stopped_without_auth_sync" },
-    { id: "expired", label: "alice-copilot", method: "copilot", ownerUsername: manager ? "bob" : "alice",
-      createdAt: "2026-12-01T08:00:00Z", copilotPending: true, copilotPendingExpired: true },
-  ].map((row) => ({ ...row, ownerGitlabUserId: manager ? 43 : 42, storageDir: "fixture-material-must-not-render" })) },
+    { id: "healthy", label: "alice-codex", method: "apikey", agent: "codex",
+      verifiedOk: true, verifiedAt: verifiedToday.toISOString(), createdAt: "2026-11-20T08:00:00Z", bindingCount: 1 },
+    lifecycle
+      ? { id: "stopped", label: "alice-claude", method: "oauth", agent: "claude", createdAt: "2026-11-20T08:00:00Z",
+        disabledReason: "ax_backend_stopped_without_auth_sync" }
+      : { id: "claude", label: "alice-claude", method: "oauth", agent: "claude", createdAt: "2026-11-20T08:00:00Z",
+        verifiedOk: true, verifiedAt: "2026-11-20T09:00:00Z" },
+    { id: lifecycle ? "expired" : "pending", label: "alice-copilot", method: "copilot",
+      createdAt: "2026-11-23T08:00:00Z", copilotPending: true, copilotPendingExpired: lifecycle },
+  ].map((row) => ({ ...row, ownerUsername: "alice", ownerGitlabUserId: 42, storageDir: "fixture-material-must-not-render" })) },
+  "/api/credentials/healthy/verify": {
+    verified: { ok: true, at: verifiedToday.toISOString(), code: "verified", message: "验证通过" },
+    detail: "Runner credential probe completed.",
+  },
   "/api/skills/v1/sources": { sources: [] },
   "/api/system/credential-bindings": { bindings: [], canUnbindOthers: true },
   "/api/credential-targets": { targets: [{ kind: "project", ref: "7", label: "sample/allowed", bindingCount: 2 }], truncated: false },
@@ -96,6 +107,11 @@ window.fetch = (input, options) => {
       myBinding = undefined;
       return Promise.resolve(new Response(null, { status: 204 }));
     }
+  }
+  if (pathname === "/api/credentials/stopped/interactive-login") {
+    if (options?.method !== "POST") return Promise.resolve(Response.json({}));
+    interactiveStarts += 1;
+    return Promise.resolve(Response.json({ error: "测试用 Runner 暂时不可用" }, { status: 503 }));
   }
   if (pathname in responses) return Promise.resolve(Response.json(responses[pathname]));
   return Promise.resolve(Response.json({ error: "Unconfigured fixture endpoint" }, { status: 404 }));
@@ -250,22 +266,44 @@ try {
     await waitFor(() => account().getAttribute("aria-expanded") === "true", "Manager account did not open");
     accountLink("/settings/credentials").click();
     const primary = (id) => document.querySelector('[data-testid="cred-row-' + id + '"] .cred-acts > button:last-of-type');
-    await waitFor(() => pathname() === "/settings/credentials" && primary("expired"), "Writable credential page did not load");
+    await waitFor(() => pathname() === "/settings/credentials" && primary("healthy"), "Writable credential page did not load");
     check(document.querySelector('[data-testid="cred-new"]'), "Create credential did not appear");
-    check(primary("healthy").textContent.trim() === "验证" && primary("stopped").textContent.trim() === "交互登录" &&
-      primary("expired").textContent.trim() === "删除", "Credential action did not follow its state");
+    check(primary("healthy").textContent.trim() === "验证", "Healthy credential did not offer verification");
     check(document.querySelector('[data-testid="cred-row-healthy"] .cred-acts > [data-testid="cred-audit-healthy"]'),
       "Healthy credential history is missing from the row");
     check(!document.body.textContent.includes("fixture-material-must-not-render"), "Credential material reached the page");
-    await capture("credentials-desktop");
-    const menu = document.querySelector('[data-testid="cred-row-healthy"] .credential-row-menu');
-    menu.querySelector("summary").click();
-    await waitFor(() => menu.open && menu.querySelector('[data-testid="cred-delete-healthy"]').getBoundingClientRect().width > 0, "Credential delete is missing from the row menu");
-    await capture("credentials-narrow");
-    keyEscape(menu.querySelector("summary"));
-    await waitFor(() => !menu.open && document.activeElement === menu.querySelector("summary"), "Escape did not close the row menu");
-    primary("expired").click();
-    await waitFor(() => document.querySelector('[data-testid="cred-delete-dialog"]')?.open, "Expired credential skipped delete confirmation");
+    if (lifecycle) {
+      check(primary("stopped").textContent.trim() === "交互登录" && primary("expired").textContent.trim() === "删除",
+        "Recovery or expiry actions did not follow their credential state");
+      primary("healthy").click();
+      const row = document.querySelector('[data-testid="cred-row-healthy"]');
+      await waitFor(() => row.querySelector(".cred-note")?.textContent === "验证通过" &&
+        row.querySelector(".cred-detail pre")?.textContent === "Runner credential probe completed.", "Verify notice and redacted probe were not rendered together");
+      const checked = () => {
+        const note = row.querySelector(".cred-note").getBoundingClientRect();
+        const detail = row.querySelector(".cred-detail").getBoundingClientRect();
+        return note.height > 0 && detail.height > 0 && note.bottom <= detail.top;
+      };
+      check(checked(), "Verify notice and probe detail overlap");
+      await capture("credentials-verify-narrow");
+      primary("stopped").click();
+      await waitFor(() => interactiveStarts === 1 && document.querySelector('[data-testid="cred-row-stopped"] [role="alert"]'),
+        "Interactive login did not use the recovering credential");
+      primary("expired").click();
+      await waitFor(() => document.querySelector('[data-testid="cred-delete-dialog"]')?.open, "Expired credential skipped delete confirmation");
+    } else {
+      check(document.querySelectorAll(".credential-type-icon").length === 3, "Credential type icons are missing");
+      check(document.querySelector('[data-testid="cred-row-claude"]').textContent.includes("已验证可用") &&
+        document.querySelector('[data-testid="cred-row-pending"]').textContent.includes("待完成 GitHub 授权"), "Design scenario did not include both verified rows and pending Copilot");
+      await capture("credentials-desktop");
+      await capture("credentials-narrow");
+      const menu = document.querySelector('[data-testid="cred-row-healthy"] .credential-row-menu');
+      menu.querySelector("summary").click();
+      await waitFor(() => menu.open && menu.querySelector('[data-testid="cred-delete-healthy"]').getBoundingClientRect().width > 0, "Credential delete is missing from the row menu");
+      await capture("credentials-narrow-menu");
+      keyEscape(menu.querySelector("summary"));
+      await waitFor(() => !menu.open && document.activeElement === menu.querySelector("summary"), "Escape did not close the row menu");
+    }
   }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
   }
@@ -277,6 +315,7 @@ try {
 it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/skills", true],
+  ["/skills?credentials-lifecycle=1", true],
   ["/settings/system?section=credentials&credential-proof=operator", true],
   ["/settings/system?section=credentials&credential-proof=project", false],
 ] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
@@ -303,11 +342,18 @@ it.skipIf(!chrome).each([
       const frame = url.slice("/capture/".length);
       const scopeFrame = frame.startsWith("scope-") || frame.startsWith("operator-");
       const credentialFrame = frame.startsWith("credentials");
-      const viewport = frame.startsWith("narrow") || frame.endsWith("narrow") ? {
+      const viewport = frame.includes("narrow") ? {
         width: 390, height: 844, scrollTo: ".sidebar",
         check: credentialFrame ? `(() => {
-          const page = document.querySelector(".personal-credentials-page").getBoundingClientRect();
-          return innerWidth === 390 && page.width > 320 && document.documentElement.scrollWidth <= innerWidth;
+          const page = document.querySelector(".personal-credentials-page");
+          const row = page.querySelector('[data-testid="cred-row-healthy"]');
+          const menu = row.querySelector(".credential-row-menu").getBoundingClientRect();
+          const rowEnd = row.getBoundingClientRect().right;
+          const note = row.querySelector(".cred-note")?.getBoundingClientRect();
+          const detail = row.querySelector(".cred-detail")?.getBoundingClientRect();
+          return innerWidth === 390 && page.getBoundingClientRect().width > 320 &&
+            document.documentElement.scrollWidth <= innerWidth && getComputedStyle(page).outlineStyle === "none" &&
+            rowEnd - menu.right < 25 && (note ? Boolean(detail?.height && note.height && note.bottom <= detail.top) : true);
         })()` : `(() => {
           const links = [...document.querySelectorAll(".nav-list > a")];
           const positions = links.map((link) => link.getBoundingClientRect().top);
