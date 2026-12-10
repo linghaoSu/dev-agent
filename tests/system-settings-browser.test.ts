@@ -16,7 +16,7 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router-dom";
 import { SettingsLayout } from "./src/views/settings/SettingsLayout.tsx";
 import { SystemSettingsPage } from "./src/views/settings/SystemSettingsPage.tsx";
 
@@ -104,14 +104,28 @@ window.fetch = async (input, options) => {
   return Response.json({ message: "Fixture endpoint unavailable" }, { status: 404 });
 };
 
+function FixtureTaskEntry() {
+  const { pathname, search, hash } = useLocation();
+  return <Link id="fixture-open-system" to="/settings/system" state={{ settingsReturn: { pathname, search, hash } }}>系统管理</Link>;
+}
+
+function FixtureSystemPage() {
+  const location = useLocation();
+  return <>
+    <Link id="fixture-return" to={location.state?.settingsReturn ?? { pathname: "/tasks" }}>返回</Link>
+    <SystemSettingsPage />
+  </>;
+}
+
 function open(nextScenario, url) {
   scenario = nextScenario;
   if (url) history.replaceState(null, "", url);
   root.render(<BrowserRouter key={nextScenario}><Routes>
+    <Route path="/tasks" element={<FixtureTaskEntry />} />
     <Route path="/settings" element={<SettingsLayout approvalNotificationsEnabled={false} approvalNotificationScope="mine"
       canManageAgentAuth={scenario === "manager"} skillRegistryEnabled theme="dark" runnersRefreshToken={0}
       onApprovalNotificationsChange={noOp} onApprovalNotificationScopeChange={noOp} onToggleTheme={noOp} />}>
-      <Route path="system" element={<SystemSettingsPage />} />
+      <Route path="system" element={<FixtureSystemPage />} />
     </Route>
   </Routes></BrowserRouter>);
 }
@@ -184,8 +198,16 @@ try {
   failOverview = false;
   query(".system-settings-section .inline-notice button").click();
   await waitFor(() => save() && !save().disabled && !text().includes("凭证路由加载失败"), "Retry or OAuth-less permission failed");
+  const taskUrl = "/tasks?project=7&status=completed#review";
+  open("return-flow", taskUrl);
+  await waitFor(() => query("#fixture-open-system"), "Task settings entry did not render");
+  query("#fixture-open-system").click();
+  await waitFor(() => query("#system-settings-section")?.textContent === "部署概览", "System settings did not open from tasks");
+  await navigate("methods", "评审方法");
+  query("#fixture-return").click();
+  await waitFor(() => location.pathname + location.search + location.hash === taskUrl, "System tab change lost the task filters or anchor");
   await network("/receipt", { method: "POST", body: JSON.stringify({
-    savedAgent, writes, roleBoundaries: true, legacySkillLink: true, retryRestoresAccess: true,
+    savedAgent, writes, roleBoundaries: true, legacySkillLink: true, retryRestoresAccess: true, taskReturn: true,
   }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -240,7 +262,7 @@ it.skipIf(!chrome)("navigates system settings and preserves persistence, role re
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before system settings receipt (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No system settings browser receipt")), 33_000); }),
-    ])).toEqual({ savedAgent: "claude", writes: 1, roleBoundaries: true, legacySkillLink: true, retryRestoresAccess: true });
+    ])).toEqual({ savedAgent: "claude", writes: 1, roleBoundaries: true, legacySkillLink: true, retryRestoresAccess: true, taskReturn: true });
   } finally {
     clearTimeout(timer);
     child.kill();

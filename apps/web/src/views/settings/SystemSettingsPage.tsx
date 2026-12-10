@@ -6,7 +6,7 @@ import { SystemReviewAutoResolveSection } from "../../components/ReviewAutoResol
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
 import { VersionInfoSection } from "../../components/VersionInfoSection.tsx";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
 import { WEB_AGENT_EFFORT_OPTIONS } from "../../agent-effort.ts";
 import type { AgentName } from "../../api.ts";
@@ -22,6 +22,7 @@ const SYSTEM_SECTIONS = [
 
 export function SystemSettingsPage() {
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const {
     canManageAgentAuth,
     skillRegistryEnabled,
@@ -87,7 +88,9 @@ export function SystemSettingsPage() {
     <div className="system-settings">
       <nav aria-label="系统设置分区" className="system-settings-nav">
         {SYSTEM_SECTIONS.map(({ id, title }) => (
-          <Link aria-current={section.id === id ? "page" : undefined} key={id} to={`?section=${id}`}>{title}</Link>
+          <Link aria-current={section.id === id ? "page" : undefined} key={id} state={location.state} to={`?section=${id}`}>
+            {title}
+          </Link>
         ))}
       </nav>
       <section aria-labelledby="system-settings-section" className="system-settings-section" key={section.id}>
