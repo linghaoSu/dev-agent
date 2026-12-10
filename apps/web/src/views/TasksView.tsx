@@ -26,6 +26,7 @@ export interface TasksViewProps {
   onSelectTask: (taskId: string) => void;
   onSessionChange?: () => Promise<void>;
   currentUsername?: string;
+  showSkillAttention?: boolean;
 }
 
 export function TasksView({
@@ -46,6 +47,7 @@ export function TasksView({
   onSelectTask,
   onSessionChange,
   currentUsername,
+  showSkillAttention = false,
 }: TasksViewProps) {
   const [mobileDetail, setMobileDetail] = useState(Boolean(selectedId));
   const rerunInProgress = selectedTask ? rerunningTaskId === selectedTask.id : false;
@@ -68,6 +70,7 @@ export function TasksView({
         <TaskQueuePanel
           attention={attention}
           authorizationWaits={authorizationWaits}
+          skillAttentionOwner={showSkillAttention && projectId === undefined ? currentUsername : undefined}
           expanded={queue.expanded}
           projectScope={projectScope}
           projectId={projectId}

@@ -3,7 +3,8 @@ import { useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { ProfileAttentionView } from "@ci-agent/shared";
-import { fetchProfileAttention, type ApprovalItem, type GitLabAuthorizationWait } from "../api.ts";
+import { fetchProfileAttention, fetchSkillPackages, type ApprovalItem, type GitLabAuthorizationWait, type SkillPackage } from "../api.ts";
+import { packageState } from "../views/skills/model.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
 import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
@@ -26,6 +27,7 @@ export interface QueueProjectScope {
 export function TaskQueuePanel({
   attention,
   authorizationWaits,
+  skillAttentionOwner,
   expanded,
   filter,
   groups,
@@ -50,6 +52,7 @@ export function TaskQueuePanel({
 }: {
   attention: ApprovalItem[];
   authorizationWaits: GitLabAuthorizationWait[];
+  skillAttentionOwner?: string;
   expanded: ReadonlySet<string>;
   filter: Filter;
   groups: TaskGroup[];
@@ -76,6 +79,9 @@ export function TaskQueuePanel({
   const [attentionOpen, setAttentionOpen] = useState(false);
   const [showAllAttention, setShowAllAttention] = useState(false);
   const attentionId = useId();
+  const [skillAttention, setSkillAttention] = useState<{
+    actor: string; failed?: SkillPackage[]; error?: string;
+  }>();
   const [profileAttention, setProfileAttention] = useState<{
     projectId: number | undefined; data?: ProfileAttentionView; error?: string;
   }>();
@@ -90,13 +96,34 @@ export function TaskQueuePanel({
     );
     return () => { current = false; };
   }, [attentionOpen, projectId]);
+  useEffect(() => {
+    if (!attentionOpen || !skillAttentionOwner) return;
+    let current = true;
+    void fetchSkillPackages().then(
+      (items) => {
+        if (current) setSkillAttention({
+          actor: skillAttentionOwner,
+          failed: items.filter((item) => item.canManage && packageState(item).tone === "sync_failed"),
+        });
+      },
+      (error: unknown) => {
+        if (current) setSkillAttention({
+          actor: skillAttentionOwner, error: error instanceof Error ? error.message : "无法读取技能包待处理事项",
+        });
+      },
+    );
+    return () => { current = false; };
+  }, [attentionOpen, skillAttentionOwner]);
+  const skills = skillAttention?.actor === skillAttentionOwner ? skillAttention : undefined;
+  const failedPackages = skills?.failed?.filter((item) =>
+    showAllAttention || (item.scope === "personal" && item.owner.toLowerCase() === skillAttentionOwner?.toLowerCase())) ?? [];
   const known = state === "ready" || groups.length > 0;
   const plans = showAllAttention ? attention : attention.filter((item) => item.needsYourReview);
   const profile = profileAttention?.projectId === projectId ? profileAttention : undefined;
   const candidates = profile?.data?.candidates.filter((item) => showAllAttention || item.mine) ?? [];
   const drafts = profile?.data?.drafts.filter((item) => showAllAttention || item.mine) ?? [];
-  const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length;
-  const completeCount = Boolean(profile?.data && !profile.data.truncated);
+  const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length + failedPackages.length;
+  const completeCount = Boolean(profile?.data && !profile.data.truncated && (!skillAttentionOwner || skills?.failed));
   return (
     <div className="queue-panel">
       <div className="panel-head queue-panel-head">
@@ -162,6 +189,14 @@ export function TaskQueuePanel({
             </li>
           ))}</ul>
         </> : null}
+        {failedPackages.length ? <>
+          <h3>技能包需要处理</h3>
+          <ul>{failedPackages.map((item) => (
+            <li key={item.name}>
+              <Link to={`/skills/${encodeURIComponent(item.name)}`}><strong>{item.name}</strong><span>同步失败</span></Link>
+            </li>
+          ))}</ul>
+        </> : null}
         {authorizationWaits.length ? <>
           <h3>等待 GitLab 授权</h3>
           <ul>{authorizationWaits.map((item) => {
@@ -175,7 +210,10 @@ export function TaskQueuePanel({
         {profile?.error ? <p role="status">{profile.error}</p> : null}
         {profile?.data?.truncated ? <p>项目较多，仅显示本次检查到的项目。可从项目页面查看其待处理事项。</p> : null}
         {attentionOpen && !profile ? <p role="status">正在读取项目待处理事项…</p> : null}
-        {!attentionCount && profile?.data && !profile.data.truncated ? <p>没有可以处理的事项。</p> : null}
+        {skills?.error ? <p role="status">{skills.error}</p> : null}
+        {attentionOpen && skillAttentionOwner && !skills ? <p role="status">正在读取技能包待处理事项…</p> : null}
+        {!attentionCount && profile?.data && !profile.data.truncated && (!skillAttentionOwner || skills?.failed)
+          ? <p>没有可以处理的事项。</p> : null}
       </section>
 
       {locatedNotice ? (

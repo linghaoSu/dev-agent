@@ -159,6 +159,14 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
     user: { id: 42, username: "alice" }, canWrite: true, skillRegistryEnabled: true, docsUrl: "https://example.com/docs",
   }));
+  if (url.pathname === "/api/skills/v1/sources") return Promise.resolve(Response.json({
+    sources: [
+      { name: "own-skill-failure", scope: "personal", owner: "alice", status: "active", canManage: true, lastError: "sync failed" },
+      { name: "shared-skill-failure", scope: "group", owner: "team", status: "active", canManage: true, lastError: "sync failed" },
+      { name: "read-only-skill", scope: "group", owner: "team", status: "active", canManage: false, lastError: "sync failed" },
+      { name: "delisted-skill", scope: "personal", owner: "alice", status: "delisted", canManage: true, lastError: "sync failed" },
+    ],
+  }));
   if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: visualScenario ? [201, 202, 203] : [123] }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
     approvals: [plan,
@@ -303,10 +311,15 @@ try {
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
   document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("Own GitLab wait"), "No authorization wait in visual state");
+  await waitFor(() => link("Own GitLab wait") && link("own-skill-failure"), "Own skill or authorization wait did not load");
+  const ownSkill = !link("shared-skill-failure") && link("own-skill-failure").getAttribute("href") === "/skills/own-skill-failure";
+  [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
+  await waitFor(() => link("shared-skill-failure"), "Shared skill requiring a manager did not appear");
+  const skillActions = ownSkill && !link("read-only-skill") && !link("delisted-skill") &&
+    link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure";
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
-  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, attentionRequests, emptyStatus, empty, requests });
+  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, attentionRequests, skillActions, emptyStatus, empty, requests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -370,6 +383,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       ownAttention: true,
       allAttention: true,
       authWait: true,
+      skillActions: true,
       attentionRequests: ["123", null],
       emptyStatus: true,
       empty: true,

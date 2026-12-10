@@ -16,4 +16,4 @@ The sources and their action boundaries are:
 | --- | --- |
 | Profile candidates | Query candidates within authorized project scopes. Confirming or rejecting requires Maintainer access. The existing stale-candidate query remains dedicated to maintenance. |
 | Change notice drafts | Query current draft notices by authorized project IDs. Publishing uses the existing Maintainer or system manager access check. |
-| Skill package attention | Use the catalog's management and binding permissions. A sync failure can use current package status. An upgrade needs a pinned binding reference and a newer available revision. Neither version alone proves an upgrade is needed. |
+| Skill package attention | The global drawer lists active packages with a recorded sync failure and package management access. Personal scope follows package ownership. Version upgrades still need pinned references scoped to bindings the viewer can write. The catalog aggregate includes hidden scopes. |
