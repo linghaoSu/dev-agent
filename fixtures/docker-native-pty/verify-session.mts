@@ -34,6 +34,7 @@ import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId, enforceSessionGate } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceSessionManager } from "../../tests/helpers/enforce-session.ts";
+import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 import { startFixtureCodexOAuthWire } from "../docker-issue-plan/codex-oauth-wire.mts";
 import { verifyBorrowedStockReply } from "./borrowed-codex-reply.mts";
 import { openSelectedCodexItems } from "./selected-codex-items.mts";
@@ -539,19 +540,21 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
     const authFile = join(codexHome, "auth.json");
     const originalAuth = await readFile(authFile);
     const activeQueue = createTaskQueue(undefined);
-    const activeUserAuth = new GitLabUserAuth(durableConfig, durableStore);
-    const reporter = new GitLabReporter(bot, durableConfig.publicBaseUrl);
-    const workerDependencies = { store: durableStore, config: durableConfig, runner: durableRunner, reporter,
+    const activeConfig = { ...durableConfig, axProjects: ["456"], taskControl: { codexModel: "fixture-codex" } };
+    const activeUserAuth = new GitLabUserAuth(activeConfig, durableStore);
+    const reporter = new GitLabReporter(bot, activeConfig.publicBaseUrl);
+    const workerDependencies = { store: durableStore, config: activeConfig, runner: durableRunner, reporter,
       queue: activeQueue, ownDockerMrWorkspace: createDockerMrWorkspaceFence(db),
+      taskHandlers: defaultTaskHandlers(durableStore, activeConfig, { gitlabClient: bot }),
       credentialScopeGate: gate.credentialScopeGate, resolveCredentialAttribution: gate.resolveCredentialAttribution };
-    const readDependencies = { db, store: durableStore, config: durableConfig, userAuth: activeUserAuth,
+    const readDependencies = { db, store: durableStore, config: activeConfig, userAuth: activeUserAuth,
       resolveCredentialAttribution: gate.resolveCredentialAttribution, connect: wire.connect };
     const ownerWorker = createWorkerForQueue({ ...workerDependencies,
       dockerLiveQuestion: createDockerLiveQuestionWorker({ ...readDependencies, sessions: durableSessions }) });
     const otherSessions = new SessionManager(durableStore, durableConfig, durableRunner);
     const otherWorker = createWorkerForQueue({ ...workerDependencies,
       dockerLiveQuestion: createDockerLiveQuestionWorker({ ...readDependencies, sessions: otherSessions }) });
-    const activeApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,
+    const activeApp = await createEnforceServerApp({ config: activeConfig, store: durableStore, runner: durableRunner,
       sessions: otherSessions, userAuth: activeUserAuth, gitlabClient: bot, statusReporter: reporter,
       queue: activeQueue, dockerLiveQuestionWorker: true }, { seedCredentials: false });
     activeApp.log.level = "silent";

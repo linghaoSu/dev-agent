@@ -416,7 +416,7 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
   userAuth,
   gitlab: modulePorts.gitlab,
 });
-const dockerLiveQuestion = config.runnerBackend === "docker" && !config.taskControl && !config.serverEgressProxy && reporter && userAuth.enabled
+const dockerLiveQuestion = config.runnerBackend === "docker" && !config.serverEgressProxy && reporter && userAuth.enabled
   ? createDockerLiveQuestionWorker({ db: prisma, store, config, sessions, userAuth,
     resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
 const worker = createWorkerForQueue({
