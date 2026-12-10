@@ -7777,16 +7777,31 @@ a.actor-badge:hover .actor-name {
   .terminal-entry > button { grid-column: 2; justify-self: start; }
 }
 
-.terminal-session-bar {
-  position: sticky;
-  top: 0;
-  z-index: 1;
+.terminal-session-dock:not(:empty) {
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.terminal-session-bar,
+.terminal-session-tools {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 0;
-  background: var(--surface);
+}
+
+.terminal-session-bar {
+  justify-content: space-between;
+  padding: 8px 16px;
+}
+
+.terminal-session-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.terminal-session-actions .text-button {
+  padding-inline: 9px;
 }
 
 .session-badge {

@@ -103,6 +103,7 @@ export function TaskDetail({
   const rerunAgent = rerunChoice && rerunChoice.taskId === selectedTask?.id ? rerunChoice.agent : undefined;
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelRef = useRef<HTMLDivElement>(null);
+  const [terminalControls, setTerminalControls] = useState<HTMLDivElement | null>(null);
   const taskId = selectedTask?.id;
   const panelScroll = useRef<{ taskId?: string; offsets: Partial<Record<DetailTab, number>> }>({ offsets: {} });
   useLayoutEffect(() => {
@@ -301,6 +302,7 @@ export function TaskDetail({
         })}
       </div>
 
+      {activeTab === "terminal" && !loading ? <div className="terminal-session-dock" ref={setTerminalControls} /> : null}
       <div
         aria-labelledby={tabDomId(activeTab)}
         className="detail-body"
@@ -362,6 +364,7 @@ export function TaskDetail({
                   setOpenedTerminalTaskId(id);
                   onSelectTask(id);
                 } : undefined}
+                controlsContainer={terminalControls}
                 currentUsername={currentUsername} confirmedResizeIdentity={confirmedResizeIdentity}
                 onResizeConfirmed={rememberTerminalResize} />
             ) : null}

@@ -261,11 +261,13 @@ const checkLayout = String.raw`
     await capture("desktop-existing-terminal");
     fixture.querySelector(".detail-panel").style.width = "390px";
     await paint();
-    const closeButton = () => [...panel().querySelectorAll(".terminal-session-bar button")]
+    const closeButton = () => [...fixture.querySelectorAll(".terminal-session-bar button")]
       .find(button => button.textContent.trim() === "关闭会话");
-    const disconnectButton = () => panel().querySelector('button[aria-label="断开连接"]');
-    await waitFor(() => panel().querySelector(".session-badge").textContent.includes("终端已连接") &&
-      visibleButton(closeButton()) && visibleButton(disconnectButton()) && measure().focused && measure().promptReachable,
+    const disconnectButton = () => fixture.querySelector('button[aria-label="断开连接"]');
+    await waitFor(() => fixture.querySelector(".session-badge")?.textContent.includes("终端已连接") &&
+      visibleButton(closeButton()) && visibleButton(disconnectButton()) &&
+      closeButton().getBoundingClientRect().top === disconnectButton().getBoundingClientRect().top &&
+      measure().focused && measure().promptReachable,
     "keep connected controls and the live prompt reachable in a 390px pane");
     await capture("narrow-existing-terminal");
     fixture.querySelector(".detail-panel").style.removeProperty("width");
@@ -273,9 +275,10 @@ const checkLayout = String.raw`
     const fixedOnOpen = mount().querySelector('[role="status"]').textContent.includes("固定尺寸终端已连接");
     const observed = [measure()];
     fixture.style.height = "600px";
-    await paint();
+    await waitFor(() => measure().height === 600 && measure().promptReachable && measure().focused,
+      "keep the live prompt reachable after the shorter pane settles");
     observed.push(measure());
-    const canClose = hit(document.querySelector(".terminal-session-bar button"));
+    const canClose = hit(closeButton());
     const canConnect = hit(document.querySelector(".terminal-toolbar button"));
     const frame = mount().querySelector(".terminal-frame-fixed");
     const historyViewport = frame.querySelector(".xterm-viewport");
@@ -284,7 +287,8 @@ const checkLayout = String.raw`
     frame.scrollTop = 0;
     frame.scrollLeft = 0;
     panel().scrollTop = 0;
-    await paint();
+    await waitFor(() => historyViewport.scrollTop < live && frame.scrollTop === 0 && frame.scrollLeft === 0 && panel().scrollTop === 0,
+      "enter terminal history before resizing");
     const history = historyViewport.scrollTop;
     fixture.style.height = "560px";
     await paint();

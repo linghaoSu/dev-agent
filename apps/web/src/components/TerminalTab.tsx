@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, LoaderCircle, Maximize2, RefreshCw, TerminalSquare, Unplug } from "lucide-react";
 import { ApiError, closeTaskSession, createSessionAttachToken, openTaskSession, type SessionAttachDetails, type Task, type TaskDetail } from "../api.ts";
@@ -101,6 +102,7 @@ export function TerminalTab({
   onSessionChange,
   onSelectTask,
   connectAfterOpen,
+  controlsContainer,
   onDetach,
   currentUsername,
   confirmedResizeIdentity,
@@ -111,6 +113,7 @@ export function TerminalTab({
   onSessionChange?: () => Promise<void>;
   onSelectTask?: (taskId: string) => void;
   connectAfterOpen?: boolean;
+  controlsContainer: HTMLDivElement | null;
   onDetach?: () => void;
   currentUsername?: string;
   confirmedResizeIdentity?: string;
@@ -292,32 +295,39 @@ export function TerminalTab({
             </button>
           ) : null}
         </section>
-      ) : <div className="terminal-session-bar">
+      ) : controlsContainer ? createPortal(<div className="terminal-session-bar" aria-label="终端会话操作" role="group">
         <span className="session-badge open">
           <TerminalSquare size={13} />
           {readySession === sessionIdentity ? "终端已连接" : "会话已开启"}
           {session?.gitlabUsername ? ` · @${session.gitlabUsername}` : ""}
         </span>
-        {deadline ? <span className="session-expiry">{deadline}</span> : null}
-        {axControls ? (
-          <button className="text-button" disabled={mutating || needsRefresh || cleanupPending || !onSessionChange}
-            onClick={() => void changeSession()} type="button">
-            {mutating ? "关闭中…" : "关闭会话"}
+        <div className="terminal-session-actions">
+          <button className="text-button" type="button" aria-label="断开连接" onClick={() => {
+            setReadySession(undefined);
+            setConnection({ identity: sessionIdentity, attached: false });
+            onDetach?.();
+          }}>
+            <Unplug aria-hidden="true" size={14} />
+            断开连接
           </button>
-        ) : null}
-        <button className="text-button" disabled={generating || mutating || cleanupPending || needsRefresh} onClick={() => void generateToken()} type="button">
-          <RefreshCw size={13} />
-          {generating ? "生成中" : attach ? "重新生成接入令牌" : "生成 CLI / iTerm 令牌"}
-        </button>
-        <button className="text-button" type="button" aria-label="断开连接" onClick={() => {
-          setReadySession(undefined);
-          setConnection({ identity: sessionIdentity, attached: false });
-          onDetach?.();
-        }}>
-          <Unplug aria-hidden="true" size={14} />
-          断开连接
-        </button>
-      </div>}
+          {axControls ? (
+            <button className="text-button" disabled={mutating || needsRefresh || cleanupPending || !onSessionChange}
+              onClick={() => void changeSession()} type="button">
+              {mutating ? "关闭中…" : "关闭会话"}
+            </button>
+          ) : null}
+        </div>
+      </div>, controlsContainer) : null}
+
+      {connected ? (
+        <div className="terminal-session-tools">
+          {deadline ? <span className="session-expiry">{deadline}</span> : null}
+          <button className="text-button" disabled={generating || mutating || cleanupPending || needsRefresh} onClick={() => void generateToken()} type="button">
+            <RefreshCw size={13} />
+            {generating ? "生成中" : attach ? "重新生成接入令牌" : "生成 CLI / iTerm 令牌"}
+          </button>
+        </div>
+      ) : null}
 
       {cleanupPending ? <div className="notice error">正在确认远端清理，暂不能重新开启。
         <button className="text-button" type="button" disabled={mutating || refreshing || needsRefresh || otherOwner} onClick={() => void changeSession(true)}>
