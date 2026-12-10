@@ -141,7 +141,10 @@ function Project() {
 }
 function Fixture() {
   const location = useLocation();
-  return location.pathname === "/tasks" ? <App /> : <Routes><Route path="/projects/:id" element={<Project />} /></Routes>;
+  return location.pathname === "/tasks" ? <>
+    <Link data-back-to-project style={{ position: "absolute", clipPath: "inset(50%)" }} to="/projects/123">Project fixture</Link>
+    <App />
+  </> : <Routes><Route path="/projects/:id" element={<Project />} /></Routes>;
 }
 createRoot(document.getElementById("fixture")).render(<BrowserRouter><Fixture /></BrowserRouter>);
 
@@ -170,10 +173,12 @@ try {
   const filter = (name) => [...document.querySelectorAll('[aria-label="任务状态筛选"] button')].find((button) => button.textContent === name);
   await waitFor(() => parents().length === 2 && document.querySelector('[data-task-id="review-view"]'), "Grouped queue or nested review was missing");
   const initial = parents().map((row) => row.querySelector(".queue-object-id").textContent);
+  const beforeToggle = history.length;
   parents()[0].click();
   await waitFor(() => parents()[0].getAttribute("aria-expanded") === "false", "Whole-row click did not collapse");
   parents()[0].click();
   await waitFor(() => parents()[0].getAttribute("aria-expanded") === "true", "Whole-row click did not expand");
+  if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
@@ -188,8 +193,8 @@ try {
   filter("运行中").click();
   await waitFor(() => document.body.textContent.includes("当前筛选无匹配任务"), "Empty filter did not render");
   const emptyStatus = !new URL(location.href).searchParams.has("task");
-  history.go(-3);
-  await waitFor(() => link("Empty project"), "Back navigation did not return after task filters");
+  document.querySelector('[data-back-to-project]').click();
+  await waitFor(() => link("Empty project"), "Project navigation did not return after task filters");
   link("Empty project").click();
   await waitFor(() => document.body.textContent.includes("这个项目还没有 Issue 任务。") &&
     document.body.textContent.includes("这个项目还没有合并请求任务。"), "Empty project did not render");
