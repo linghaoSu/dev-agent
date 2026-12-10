@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   CodexControlledBridgeClient, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand,
@@ -916,6 +918,71 @@ it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read use
     expect(modelRequests).toBe(0); expect(fs.existsSync(path.join(f.launch.binding.home, ".codex/auth.json"))).toBe(false);
   } finally { await f.stop(); await new Promise<void>((resolve) => upstream.close(() => resolve())); }
 });
+
+it.skipIf(!realExecutable)("pinned Codex can read a loaded thread after verifying the rollout header is no longer empty", async () => {
+  const f = fixture({}, realExecutable);
+  const { home, cwd, model, modelProvider } = f.launch.binding;
+  const codexHome = path.join(home, ".codex");
+  fs.writeFileSync(path.join(codexHome, "config.toml"), [
+    'model = "private-no-model"',
+    'model_provider = "private_no_model"',
+    'cli_auth_credentials_store = "file"',
+    'check_for_update_on_startup = false',
+    '[model_providers.private_no_model]',
+    'name = "No model requests in this fixture"',
+    'base_url = "http://127.0.0.1:9/v1"',
+    'wire_api = "responses"',
+    'requires_openai_auth = false',
+  ].join("\n"), { mode: 0o600 });
+  const child = spawn(f.launch.executable, bundledNativeArgs.slice(1), {
+    cwd, env: { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const exited = once(child, "exit");
+  const input = createInterface({ input: child.stdout });
+  const frames = input[Symbol.asyncIterator]();
+  type Reply = { id: number; error?: { code: number; message: string }; result?: { thread?: { id: string; sessionId: string; path: string } } };
+  const send = (frame: object) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+  let nextId = 0;
+  const request = async (method: string, params: object): Promise<Reply> => {
+    const id = ++nextId;
+    send({ id, method, params });
+    for (;;) {
+      const frame = await frames.next();
+      if (frame.done) throw new Error("pinned native app server exited before replying");
+      const reply = JSON.parse(frame.value) as Reply;
+      if (reply.id === id) return reply;
+    }
+  };
+  try {
+    expect((await request("initialize", { clientInfo: { name: "fixture", version: "1" }, capabilities: {
+      experimentalApi: false, explicitGatewayOauth: true,
+    } })).error).toBeUndefined();
+    send({ method: "initialized" });
+    const { result } = await request("thread/start", { cwd, model, modelProvider, sandbox: "read-only", approvalPolicy: "never", ephemeral: false });
+    const thread = result?.thread;
+    if (!thread?.path || !thread.path.startsWith(path.join(codexHome, "sessions") + path.sep)) throw new Error("unexpected synthetic rollout path");
+    const prior = await request("thread/read", { threadId: thread.id, includeTurns: false });
+    expect(prior.result?.thread?.sessionId).toBe(thread.sessionId);
+    // Reproduce open-before-header without delaying Git or modifying the native executable.
+    const saved = path.join(f.root, "saved-rollout");
+    if (fs.existsSync(thread.path)) fs.renameSync(thread.path, saved);
+    fs.mkdirSync(path.dirname(thread.path), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(thread.path, "", { flag: "wx", mode: 0o600 });
+    const failed = await request("thread/read", { threadId: thread.id, includeTurns: false });
+    expect(failed.error?.code).toBe(-32603);
+    expect(failed.error?.message.startsWith("failed to read thread: thread-store internal error: failed to read session metadata ")).toBe(true);
+    expect(failed.error?.message.endsWith(" is empty")).toBe(true);
+    fs.unlinkSync(thread.path);
+    if (fs.existsSync(saved)) fs.renameSync(saved, thread.path);
+    const recovered = await request("thread/read", { threadId: thread.id, includeTurns: false });
+    expect(recovered.result?.thread).toMatchObject({ id: thread.id, sessionId: thread.sessionId });
+  } finally {
+    input.close();
+    child.kill("SIGKILL");
+    await exited;
+  }
+}, 20_000);
 
 it.skipIf(!realExecutable).each(bundledSubagentsEnabled ? [false, true] : [false])("pinned Codex honors the bridge subagent policy (follow-up: %s)", async (followup) => {
   const f = fixture({}, realExecutable);
