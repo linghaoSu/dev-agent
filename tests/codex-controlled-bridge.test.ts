@@ -7,9 +7,11 @@ import http from "node:http";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
-  CodexControlledBridgeClient, codexBridgeBindingHash,
+  CodexControlledBridgeClient, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand,
   type CodexBridgeBinding, type CodexBridgeLaunch, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeStatus,
 } from "../packages/runner/src/codex-controlled-bridge.ts";
+import { buildCodexCommand } from "../packages/runner/src/agents/codex.ts";
+import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 import { codexControlledEnvironmentFile, createCodexControlledEnvironment } from "../docker/codex-controlled-environment.mjs";
 
 const helper = fileURLToPath(new URL("../docker/codex-controlled-bridge.mjs", import.meta.url));
@@ -88,6 +90,10 @@ input.on('line', line => {
     if (scenario.serverRequest) {send({id:900,method:'item/commandExecution/requestApproval',params:{threadId:thread.id}}); return;}
     if (scenario.badFrame) {process.stdout.write(scenario.badFrame==='large' ? 'x'.repeat(2200000)+'\\n' : '{bad\\n'); return;}
     send({id:value.id,result:{thread:scenario.echoInput && lastTurn ? {...thread,turns:[lastTurn]} : thread}});
+    if (scenario.foreignTurn) {
+      send({method:'item/started',params:{threadId:thread.id,turnId:'parent-turn',item:{id:'child-tool',type:'subAgentActivity'}}});
+      send({method:'turn/started',params:{threadId:'foreign-thread',turn:{id:'foreign-turn',status:'inProgress'}}});
+    }
     if(scenario.lateToolOnRead && lastTurn) send({method:'item/started',params:{threadId:thread.id,turnId:lastTurn.id,item:{id:'late-writer',type:'commandExecution',command:'synthetic-only'}}});
     return;
   }
@@ -204,6 +210,12 @@ afterEach(async () => {
 });
 
 describe("private Codex controlled bridge", () => {
+  it("keeps the controlled-only subagent flags out of ordinary runner commands", () => {
+    const ordinary = buildCodexCommand({ agent: "codex", workspace: "/workspace", mode: "nonInteractive" });
+    expect(ordinary).not.toContain("multi_agent_v2");
+    expect(ordinary).not.toContain("agents.enabled=false");
+  });
+
   it("preserves the fixed task sandbox and reasoning preference in the original native thread", async () => {
     const f = fixture(); f.launch.sandbox = "danger-full-access"; f.launch.reasoningEffort = "high";
     fs.writeFileSync(path.join(f.root, "launch.json"), JSON.stringify(f.launch), { mode: 0o600 });
@@ -473,7 +485,7 @@ describe("private Codex controlled bridge", () => {
     const counts = f.counts();
     expect(counts.filter((c) => c.kind === "spawn")).toHaveLength(1);
     expect(counts.filter((c) => c.method === "thread/start")).toHaveLength(1);
-    expect(counts[0]).toMatchObject({ args: ["app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"], hasBotToken: false, hasJobToken: false, hasSynthetic: false, home: f.launch.binding.home, corepackHome: "/opt/ci-agent/corepack" });
+    expect(counts[0]).toMatchObject({ args: codexControlledNativeCommand(f.launch.executable, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH).slice(1), hasBotToken: false, hasJobToken: false, hasSynthetic: false, home: f.launch.binding.home, corepackHome: "/opt/ci-agent/corepack" });
     for (const file of ["launch.json", "launch-intent.json", "events.ndjson"]) expect(fs.statSync(path.join(f.root, file)).mode & 0o777).toBe(0o600);
     expect(fs.statSync(path.join(f.root, "control.sock")).mode & 0o777).toBe(0o600);
     const all = await f.client.observe();
@@ -541,6 +553,19 @@ describe("private Codex controlled bridge", () => {
     expect((await waitFor(() => mismatch.client.status(), (s) => s.runtime === "UNKNOWN")).code).toBe("native_turn_identity_mismatch");
     await expect(mismatch.client.startTurn("retry", "input")).rejects.toThrow("runtime_unknown");
     expect(mismatch.counts().filter((c) => c.method === "turn/start")).toHaveLength(1);
+  });
+
+  it("refuses a foreign child turn and does not project it into the controlled thread", async () => {
+    const f = fixture({ foreignTurn: true }); await f.start(); await readyThread(f);
+    await f.client.readThread("read");
+    const status = await waitFor(() => f.client.status(), (s) => s.runtime === "UNKNOWN");
+    expect(status).toMatchObject({ code: "native_turn_binding_mismatch", toolsQuiescent: false, capabilities: { takeover: false } });
+    const events = await f.client.observe();
+    const child = events.records.find((record) => (record.message as { params?: { threadId?: string } } | undefined)?.params?.threadId === "foreign-thread");
+    expect(child?.kind).toBe("native-notification");
+    expect(events.records.filter(record => record.kind === "controlled-notification").some(record =>
+      (record.message as { params?: { threadId?: string } })?.params?.threadId === "foreign-thread")).toBe(false);
+    await expect(f.client.startTurn("do-not-replay", "synthetic input")).rejects.toThrow("runtime_unknown");
   });
 
   it.each(["invalid", "large"])("preserves pending intent on %s native frames", async (badFrame) => {
@@ -631,3 +656,61 @@ it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read use
     expect(modelRequests).toBe(0); expect(fs.existsSync(path.join(f.launch.binding.home, ".codex/auth.json"))).toBe(false);
   } finally { await f.stop(); await new Promise<void>((resolve) => upstream.close(() => resolve())); }
 });
+
+it.skipIf(!realExecutable)("pinned Codex omits subagent tools from a controlled turn even if the private profile enables them", async () => {
+  const f = fixture({}, realExecutable);
+  const requests: Array<{ tools?: unknown[] }> = [];
+  const upstream = http.createServer(async (request, response) => {
+    try {
+      if (request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      requests.push(JSON.parse(body));
+      response.writeHead(200, { "content-type": "text/event-stream" }).end(responseStream("Synthetic result", f.launch.binding.model));
+    } catch {
+      response.writeHead(400).end();
+    }
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw new Error("owned upstream address missing");
+  const config = [
+    'model = "private-no-model"',
+    'model_provider = "private_no_model"',
+    'cli_auth_credentials_store = "file"',
+    'check_for_update_on_startup = false',
+    '[agents]',
+    'enabled = true',
+    '[features]',
+    'multi_agent_v2 = true',
+    '[model_providers.private_no_model]',
+    'name = "Local model fixture"',
+    `base_url = "http://127.0.0.1:${address.port}/v1"`,
+    'wire_api = "responses"',
+    'requires_openai_auth = false',
+  ].join("\n");
+  fs.writeFileSync(path.join(f.launch.binding.home, ".codex/config.toml"), config, { mode: 0o600 });
+  try {
+    await f.start();
+    await f.client.initialize("initialize");
+    await waitFor(() => f.client.status(), (status) => status.initialized === true, 10_000);
+    await f.client.startThread("thread-start");
+    await waitFor(() => f.client.status(), (status) => !!status.threadId, 10_000);
+    await f.client.startTurn("start-original", "Reply with a short answer.");
+    const status = await waitFor(() => f.client.status(), (value) => value.turnObservation?.turnEnded || value.runtime === "UNKNOWN", 12_000);
+    expect(status).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, unsupportedChildThreads: false } });
+    const tools = requests.flatMap(request => request.tools ?? []);
+    expect(tools?.length).toBeGreaterThan(0);
+    const names: string[] = [];
+    JSON.stringify(tools, (key, value) => {
+      if (key === "name" && typeof value === "string") names.push(value);
+      return value;
+    });
+    expect(names.filter(name => /(?:^|[./_])(?:spawn_agent|send_input|wait_agent|close_agent|resume_agent|list_agents|send_message|followup_task)$/.test(name))).toEqual([]);
+    const journal = await f.client.observe();
+    expect(journal.records.some(record => record.kind === "turn-ended" && record.status === "completed")).toBe(true);
+  } finally {
+    await f.stop();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+}, 35_000);

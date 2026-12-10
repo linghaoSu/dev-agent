@@ -251,7 +251,7 @@ describe("AX controlled backend creation authority", () => {
     const censusCommand = ["node", "/opt/ci-agent/codex-controlled-quiescence.mjs", "census-pair"];
     const processes = [row(1, runtime.isolationPolicy.pid1.command, runtime.isolationPolicy.pid1.executableHash, "ax-task-runner"),
       row(2, ["node", "/opt/ci-agent/ax-execute.mjs", plan.execution.requestPath, plan.execution.directory, plan.execution.requestHash], runtime.isolationPolicy.nodeExecutableHash, "node"),
-      row(3, codexControlledNativeCommand(runtime.executable), runtime.executableHash, "codex"),
+      row(3, codexControlledNativeCommand(runtime.executable, plan.pins.bridgeModuleHash), runtime.executableHash, "codex"),
       row(4, ["node", "/opt/ci-agent/codex-controlled-bridge.mjs", "daemon", "--root", plan.root], runtime.isolationPolicy.nodeExecutableHash, "node"),
       row(5, censusCommand, runtime.isolationPolicy.nodeExecutableHash, "node"),
       row(6, runtime.isolationPolicy.anchor!.command, runtime.isolationPolicy.anchor!.executableHash, "node")];
@@ -266,7 +266,7 @@ describe("AX controlled backend creation authority", () => {
       snapshot = { revision: (revision ?? -1) + 1, record: structuredClone(record) }; return structuredClone(snapshot);
     } };
     const bindingHash = codexBridgeBindingHash(plan.bridgeLaunch.binding), operations: any[] = [];
-    const journal: any[] = [{ version: 1, bindingHash, sequence: 1, kind: "native-started", pid: 3, birth: birth(3), argvHash: taskControlHash(codexControlledNativeCommand(runtime.executable)) },
+    const journal: any[] = [{ version: 1, bindingHash, sequence: 1, kind: "native-started", pid: 3, birth: birth(3), argvHash: taskControlHash(codexControlledNativeCommand(runtime.executable, plan.pins.bridgeModuleHash)) },
       { version: 1, bindingHash, sequence: 2, kind: "bridge-ready", daemon: birth(4) }];
     const status: any = { version: 1, bindingHash, kind: "status", runtime: "LIVE", native: { pid: 3, birth: birth(3) }, initialized: true,
       threadId: "synthetic-owned-thread", journalOffset: "2", operations, toolsQuiescent: false, capabilities: { watch: true, takeover: false } };
