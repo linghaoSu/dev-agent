@@ -16,6 +16,7 @@ const webRoot = path.resolve("apps/web");
 const scenarios = [
   { name: "global-default-desktop", route: "/dashboard", width: 1440, height: 900 },
   { name: "global-range-desktop", route: "/dashboard", width: 1440, height: 900 },
+  { name: "global-range-narrow", route: "/dashboard", width: 390, height: 844 },
   { name: "project-default-desktop", route: "/profile/42/usage", width: 1440, height: 900 },
   { name: "project-range-desktop", route: "/profile/42/usage", width: 1440, height: 900 },
   { name: "project-range-narrow", route: "/profile/42/usage", width: 390, height: 844 },
@@ -27,6 +28,15 @@ const scenarios = [
   { name: "project-partial-narrow", route: "/profile/42/usage", width: 390, height: 844 },
   { name: "global-long-range-desktop", route: "/dashboard", width: 1440, height: 900 },
 ] as const;
+
+const checkNarrowFilter = `(() => {
+  const filter = document.querySelector(".token-range-filter");
+  const bounds = filter?.getBoundingClientRect();
+  const viewport = document.documentElement.clientWidth;
+  return innerWidth === 390 && document.documentElement.scrollWidth <= viewport + 1 && bounds
+    && bounds.left >= 0 && bounds.right <= viewport + 1
+    && filter.scrollWidth <= filter.clientWidth + 1;
+})()`;
 
 const actor = {
   user: { id: 2, username: "alice", name: "Alice", scopes: ["api"], accessTokenExpiresAt: "2027-01-01T00:00:00Z" },
@@ -258,7 +268,14 @@ it.skipIf(!chrome || !visual)("captures the actual usage pages in CI with synthe
           await captureConsoleVisual(profile, origin, "usage", `${name}-pricing-trend.png`, undefined, { width, height, scrollTo: ".token-trend-data" });
         }
         if (width === 390) {
-          await captureConsoleVisual(profile, origin, "usage", `${name}-full-page.png`, undefined, { width, height, fullPage: true });
+          await captureConsoleVisual(profile, origin, "usage", `${name}-full-page.png`, undefined, {
+            width, height, fullPage: true, check: checkNarrowFilter,
+          });
+          if (name === "global-range-narrow" || name === "project-range-narrow") {
+            await captureConsoleVisual(profile, origin, "usage", `${name}-filter.png`, undefined, {
+              width, height, scrollTo: ".token-range-filter", check: checkNarrowFilter,
+            });
+          }
           await captureConsoleVisual(profile, origin, "usage", `${name}-scrolled.png`, undefined, {
             width, height, scrollTo: name.includes("top-tasks") ? ".token-range-result .token-top-tasks"
               : name.includes("breakdown") ? ".token-range-result .token-trend-panel" : ".token-range-filter",
