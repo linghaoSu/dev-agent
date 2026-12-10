@@ -412,7 +412,7 @@ export function TaskSummary({
           </InlineNotice>
         ) : null}
         {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}
-        <section className="review-overview-findings" aria-labelledby="review-overview-results" key={task.id}>
+        <section className="review-overview-findings" aria-labelledby="review-overview-results" key={`findings-${task.id}`}>
           <h3 id="review-overview-results">评审结果
             {reviewPayload ? <small>已提取 {extractedComments.length} 条意见</small> : null}
           </h3>
@@ -432,7 +432,7 @@ export function TaskSummary({
           {!reviewPayload ? <p className="empty-hint">暂无可查看的评审结果。</p> : null}
         </section>
         <AuditTimeline events={auditEvents} onOpenTrace={onOpenTrace} recent />
-        <details className="review-overview-runtime" key={task.id}>
+        <details className="review-overview-runtime" key={`runtime-${task.id}`}>
           <summary>运行详情 <ChevronDown aria-hidden="true" size={15} /></summary>
           <div>
             {runtimeContext}
