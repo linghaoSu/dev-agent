@@ -1,3 +1,4 @@
+import { MoreHorizontal } from "lucide-react";
 import { reportIssueUrl } from "../../task-diagnostics.ts";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
 import { InlineNotice } from "../ui/inline-notice.tsx";
@@ -481,9 +482,11 @@ function groupLabel(agent: CredentialGroup): string {
 }
 
 export function MyCredentialsSection({
+  canWrite = true,
   gitlabUsername,
   onUnauthorized,
 }: {
+  canWrite?: boolean;
   gitlabUsername?: string;
   /**
    * Hands an expired session back to `App.handleUnauthorized`, which is what
@@ -519,6 +522,7 @@ export function MyCredentialsSection({
   // Read by the polling loop's own callback so closing the dialog stops it
   // without waiting for the interval to elapse.
   const copilotAbort = useRef(false);
+  useEffect(() => () => { copilotAbort.current = true; }, []);
 
   const reportUnauthorized = useCallback(
     (error: unknown) => {
@@ -786,7 +790,7 @@ export function MyCredentialsSection({
           创建 Runner 原生凭证、GitHub Copilot 或自定义 Provider。名称只在控制台显示，不写入 GitLab 备注。
           {gitlabUsername ? `当前身份 ${gitlabUsername}。` : ""}
         </p>
-        <div className="cred-actions">
+        {canWrite ? <div className="cred-actions">
           <button
             className="btn btn-primary"
             data-testid="cred-new"
@@ -798,9 +802,11 @@ export function MyCredentialsSection({
           >
             新建凭证
           </button>
-        </div>
+        </div> : (
+          <a className="text-button cred-reauthorize" href="/api/auth/gitlab/start?returnTo=/settings/credentials">提升授权</a>
+        )}
       </div>
-      <div className="settings-card">
+      <div className="settings-card credential-list">
         {listState === "loading" ? <p className="cred-note" data-testid="cred-loading">加载中…</p> : null}
         {listState === "error" ? (
           <InlineNotice
@@ -808,7 +814,7 @@ export function MyCredentialsSection({
               // Retrying an expired session can only 401 again; the way out is
               // re-login, which App.handleUnauthorized performs on its own when
               // onUnauthorized is wired.
-              <a className="btn" data-testid="cred-relogin" href="/api/auth/gitlab/start?returnTo=/settings">
+              <a className="btn" data-testid="cred-relogin" href="/api/auth/gitlab/start?returnTo=/settings/credentials">
                 重新登录
               </a>
             ) : (
@@ -824,13 +830,14 @@ export function MyCredentialsSection({
           </InlineNotice>
         ) : null}
         {listState === "loaded" && credentials.length === 0 ? (
-          <p className="empty-hint" data-testid="cred-empty">{EMPTY_TEXT}，点「新建凭证」录入第一份。</p>
+          <p className="empty-hint" data-testid="cred-empty">{EMPTY_TEXT}{canWrite ? "，点「新建凭证」录入第一份。" : "。"}</p>
         ) : null}
         {groupCredentials(credentials).map(({ agent, rows }) => (
           <div className="cred-group" key={agent}>
             <h4>{groupLabel(agent)}</h4>
             {rows.map((row) => (
               <CredentialRow
+                canWrite={canWrite}
                 credential={row}
                 detail={probeDetail[row.id]}
                 key={row.id}
@@ -899,6 +906,7 @@ export function MyCredentialsSection({
  * disabled buttons, the 验证中… label — can be asserted without a DOM.
  */
 export function CredentialRow({
+  canWrite = true,
   credential,
   detail,
   loggingIn = false,
@@ -910,6 +918,7 @@ export function CredentialRow({
   onInteractiveLogin,
   onVerify,
 }: {
+  canWrite?: boolean;
   credential: CredentialView;
   detail?: string;
   loggingIn?: boolean;
@@ -924,6 +933,64 @@ export function CredentialRow({
   const status = credentialStatus(credential);
   const blockReason = verifyBlockReason(credential);
   const loginBlockReason = interactiveLoginBlockReason(credential);
+  let primaryAction: "verify" | "login" | "delete" | "audit" = "verify";
+  if (!canWrite || blockReason) primaryAction = "audit";
+  if (canWrite && credential.copilotPendingExpired) primaryAction = "delete";
+  if (canWrite && !verifying && !loginBlockReason && (loggingIn || credential.verifiedOk === false || credential.disabledReason)) {
+    primaryAction = "login";
+  }
+  const actions = {
+    verify: (
+      <button key="verify"
+        className="btn"
+        data-testid={`cred-verify-${credential.id}`}
+        disabled={verifying || blockReason !== undefined}
+        onClick={onVerify}
+        title={blockReason}
+        type="button"
+      >
+        {verifying ? "验证中…" : "验证"}
+      </button>
+    ),
+    login: (
+      <button key="login"
+        className="btn"
+        data-testid={`cred-login-${credential.id}`}
+        // Rendered even when unusable: hiding it would leave the user with
+        // "some cards have this button" and no way to learn why theirs does
+        // not, which is how the 验证 button already behaves.
+        disabled={loggingIn || verifying || loginBlockReason !== undefined}
+        onClick={onInteractiveLogin}
+        title={loginBlockReason}
+        type="button"
+      >
+        {loggingIn ? "启动中…" : "交互登录"}
+      </button>
+    ),
+    audit: (
+      <button key="audit"
+        className="btn"
+        data-testid={`cred-audit-${credential.id}`}
+        onClick={onAudit}
+        type="button"
+      >
+        使用历史
+      </button>
+    ),
+    delete: (
+      <button key="delete"
+        className="btn btn-danger"
+        data-testid={`cred-delete-${credential.id}`}
+        // A verify in flight will reload the list on completion; deleting the
+        // row underneath it would land that reload on a gone credential.
+        disabled={verifying}
+        onClick={onDelete}
+        type="button"
+      >
+        删除
+      </button>
+    ),
+  };
   return (
     <div
       className={`cred-row${status.tone === "off" ? " off" : ""}`}
@@ -970,48 +1037,28 @@ export function CredentialRow({
         </div>
       ) : null}
       <div className="cred-acts">
-        <button
-          className="btn"
-          data-testid={`cred-verify-${credential.id}`}
-          disabled={verifying || blockReason !== undefined}
-          onClick={onVerify}
-          title={blockReason}
-          type="button"
+        {actions[primaryAction]}
+        {canWrite ? <details
+          className="credential-row-menu"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }}
+          onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest("button:not(:disabled)")) event.currentTarget.open = false;
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}
         >
-          {verifying ? "验证中…" : "验证"}
-        </button>
-        <button
-          className="btn"
-          data-testid={`cred-login-${credential.id}`}
-          // Rendered even when unusable: hiding it would leave the user with
-          // "some cards have this button" and no way to learn why theirs does
-          // not, which is how the 验证 button already behaves.
-          disabled={loggingIn || verifying || loginBlockReason !== undefined}
-          onClick={onInteractiveLogin}
-          title={loginBlockReason}
-          type="button"
-        >
-          {loggingIn ? "启动中…" : "交互登录"}
-        </button>
-        <button
-          className="btn"
-          data-testid={`cred-audit-${credential.id}`}
-          onClick={onAudit}
-          type="button"
-        >
-          使用历史
-        </button>
-        <button
-          className="btn btn-danger"
-          data-testid={`cred-delete-${credential.id}`}
-          // A verify in flight will reload the list on completion; deleting the
-          // row underneath it would land that reload on a gone credential.
-          disabled={verifying}
-          onClick={onDelete}
-          type="button"
-        >
-          删除
-        </button>
+          <summary aria-label={`${credential.label} 的更多操作`} className="icon-button">
+            <MoreHorizontal aria-hidden="true" size={15} />
+          </summary>
+          <div className="credential-row-menu-panel">
+            {Object.entries(actions).filter(([name]) => name !== primaryAction).map(([, action]) => action)}
+          </div>
+        </details> : null}
       </div>
     </div>
   );

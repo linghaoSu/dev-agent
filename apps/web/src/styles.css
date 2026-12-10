@@ -8633,6 +8633,46 @@ a.actor-badge:hover .actor-name {
 
 /* ---- #82 · 我的凭证 -------------------------------------------------------- */
 
+.settings-view:has(> .personal-credentials-page) { max-width: none; }
+
+.personal-credentials-page .credential-list { overflow: visible; }
+
+.personal-credentials-page .cred-row {
+  padding: 12px 8px;
+  border: 0;
+  border-block-end: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.personal-credentials-page .cred-row + .cred-row { margin-top: 0; }
+.personal-credentials-page .cred-row:last-child { border-block-end: 0; }
+.personal-credentials-page .cred-name strong { overflow-wrap: anywhere; }
+
+.credential-row-menu { position: relative; }
+.credential-row-menu > summary { display: grid; place-items: center; list-style: none; cursor: pointer; }
+
+.credential-row-menu-panel {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto auto;
+  z-index: 5;
+  display: grid;
+  width: max-content;
+  min-width: 130px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-md);
+}
+
+.credential-row-menu-panel .btn { justify-content: flex-start; background: transparent; border-color: transparent; }
+
+.cred-reauthorize { grid-column: 3; grid-row: 1; justify-self: end; }
+
+@media (max-width: 520px) {
+  .cred-head { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; }
+}
+
 .cred-section .notice.warning {
   margin: 0 0 10px;
 }

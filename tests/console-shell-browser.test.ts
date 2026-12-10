@@ -33,7 +33,14 @@ const responses = {
   "/api/profile/integrated": { projects: [] },
   "/api/auth-sources": { agents: [], readOnly: !manager },
   "/api/runners": { runners: [], defaultAgent: "codex", readOnly: !manager },
-  "/api/credentials": { credentials: [] },
+  "/api/credentials": { credentials: [
+    { id: "healthy", label: "alice-codex", method: "apikey", agent: "codex", ownerUsername: manager ? "bob" : "alice",
+      verifiedOk: true, verifiedAt: "2026-12-01T09:00:00Z", createdAt: "2026-12-01T08:00:00Z", bindingCount: 1 },
+    { id: "stopped", label: "alice-claude", method: "oauth", agent: "claude", ownerUsername: manager ? "bob" : "alice",
+      createdAt: "2026-12-01T08:00:00Z", disabledReason: "ax_backend_stopped_without_auth_sync" },
+    { id: "expired", label: "alice-copilot", method: "copilot", ownerUsername: manager ? "bob" : "alice",
+      createdAt: "2026-12-01T08:00:00Z", copilotPending: true, copilotPendingExpired: true },
+  ].map((row) => ({ ...row, ownerGitlabUserId: manager ? 43 : 42, storageDir: "fixture-material-must-not-render" })) },
   "/api/skills/v1/sources": { sources: [] },
 };
 window.fetch = (input, options) => {
@@ -86,13 +93,16 @@ try {
     await waitFor(() => account().getAttribute("aria-expanded") === "false" && document.activeElement === account(), "Escape did not restore account trigger focus");
     account().click();
     await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not reopen");
-    accountLink("#credentials").click();
-    await waitFor(() => location.hash === "#credentials" && document.activeElement?.id === "credentials", "Credentials did not open and focus the target");
+    accountLink("/settings/credentials").click();
+    await waitFor(() => pathname() === "/settings/credentials" && document.activeElement?.id === "credentials", "Credentials did not open and focus the target");
+    await waitFor(() => document.querySelector('[data-testid="cred-row-healthy"]'), "Read-only credential list did not load");
+    check(!document.querySelector('[data-testid="cred-new"]') && !document.querySelector(".credential-row-menu"),
+      "Read-only credential list exposed a write action");
     check(returnLink().getAttribute("href") === origin, "Settings did not preserve the URL search and hash");
     returnLink().click();
     await waitFor(() => location.pathname + location.search + location.hash === origin, "Settings did not return to the original URL");
     history.back();
-    await waitFor(() => pathname() === "/settings/personal" && location.hash === "#credentials", "Browser Back did not re-open credentials");
+    await waitFor(() => pathname() === "/settings/credentials", "Browser Back did not re-open credentials");
     history.forward();
     await waitFor(() => location.pathname + location.search + location.hash === origin, "Browser Forward did not restore tasks");
 
@@ -125,6 +135,25 @@ try {
     accountLink("#preferences").click();
     await waitFor(() => location.hash === "#preferences" && document.activeElement?.id === "preferences", "Preferences did not open and focus the target");
     check(returnLink().getAttribute("href").startsWith("/projects"), "Return link did not update after navigating projects");
+  } else {
+    account().click();
+    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Manager account did not open");
+    accountLink("/settings/credentials").click();
+    const primary = (id) => document.querySelector('[data-testid="cred-row-' + id + '"] .cred-acts > button');
+    await waitFor(() => pathname() === "/settings/credentials" && primary("expired"), "Writable credential page did not load");
+    check(document.querySelector('[data-testid="cred-new"]'), "Create credential did not appear");
+    check(primary("healthy").textContent.trim() === "验证" && primary("stopped").textContent.trim() === "交互登录" &&
+      primary("expired").textContent.trim() === "删除", "Credential action did not follow its state");
+    check(!document.body.textContent.includes("fixture-material-must-not-render"), "Credential material reached the page");
+    await capture("credentials-desktop");
+    const menu = document.querySelector('[data-testid="cred-row-healthy"] .credential-row-menu');
+    menu.querySelector("summary").click();
+    await waitFor(() => menu.open && menu.querySelector('[data-testid="cred-audit-healthy"]').getBoundingClientRect().width > 0, "Credential history is missing from the row menu");
+    await capture("credentials-narrow");
+    keyEscape(menu.querySelector("summary"));
+    await waitFor(() => !menu.open && document.activeElement === menu.querySelector("summary"), "Escape did not close the row menu");
+    primary("expired").click();
+    await waitFor(() => document.querySelector('[data-testid="cred-delete-dialog"]')?.open, "Expired credential skipped delete confirmation");
   }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
 } catch (error) {
@@ -157,9 +186,13 @@ it.skipIf(!chrome).each([
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(url === "/logo.svg" ? lightLogo : darkLogo);
     } else if (url.startsWith("/capture/")) {
       const frame = url.slice("/capture/".length);
-      const viewport = frame.startsWith("narrow") ? {
+      const credentialFrame = frame.startsWith("credentials");
+      const viewport = frame.startsWith("narrow") || frame.endsWith("narrow") ? {
         width: 390, height: 844, scrollTo: ".sidebar",
-        check: `(() => {
+        check: credentialFrame ? `(() => {
+          const page = document.querySelector(".personal-credentials-page").getBoundingClientRect();
+          return innerWidth === 390 && page.width > 320 && document.documentElement.scrollWidth <= innerWidth;
+        })()` : `(() => {
           const links = [...document.querySelectorAll(".nav-list > a")];
           const positions = links.map((link) => link.getBoundingClientRect().top);
           const nav = document.querySelector(".nav-list").getBoundingClientRect();
@@ -168,7 +201,7 @@ it.skipIf(!chrome).each([
         })()`,
       } : { width: 1440, height: 900 };
       try {
-        await captureConsoleVisual(profile, origin, "shell", frame + ".png", undefined, viewport);
+        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : "shell", frame + ".png", undefined, viewport);
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));

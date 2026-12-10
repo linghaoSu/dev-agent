@@ -612,8 +612,8 @@ describe("settings wiring", () => {
 
   // 仓库接入 lives on the project sub-page since P1-11, so the mount point is
   // asserted against the personal page alone.
-  it("mounts the section inside 个人设置 on the personal settings page", () => {
-    expect(personalPageSource.indexOf("个人设置")).toBeLessThan(personalPageSource.indexOf("<MyCredentialsSection"));
+  it("mounts the section on its dedicated personal credentials page", () => {
+    expect(personalPageSource.indexOf("function PersonalCredentialsPage")).toBeLessThan(personalPageSource.indexOf("<MyCredentialsSection"));
     expect(personalPageSource).toContain("onUnauthorized={onUnauthorized}");
   });
 });
