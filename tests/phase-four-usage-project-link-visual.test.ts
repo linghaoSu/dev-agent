@@ -116,7 +116,7 @@ async function selectDates(from, to) {
     await selectDates("2026-12-01", "2026-12-07");
     const link = () => find('.token-project-usage-link[href="/profile/42/usage?from=2026-12-01&to=2026-12-07"]');
     await waitFor(() => link()?.textContent.includes("fe-agent"), "Global project link did not preserve its ID and dates");
-    link().focus();
+    link().focus({ focusVisible: true });
     if (document.activeElement !== link() || link().tabIndex !== 0) throw new Error("Global project link cannot be focused");
     if (scenario.startsWith("linked-project")) {
       link().click();
@@ -187,7 +187,7 @@ it.skipIf(!chrome || !visual)("captures a focused project usage link and the res
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
-        await captureConsoleVisual(profile, origin, "usage-project-link", `${name}.png`, undefined, { width, height, scrollTo: name.startsWith("global") ? ".token-breakdown-card" : undefined });
+        await captureConsoleVisual(profile, origin, "usage-project-link", `${name}.png`, undefined, { width, height, scrollTo: name.startsWith("global") ? ".token-range-result .token-breakdown-card" : ".project-summary" });
       } finally {
         clearTimeout(timer);
         child.kill();
