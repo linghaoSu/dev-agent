@@ -1044,12 +1044,12 @@ export interface CopilotCredentialDeviceFlow {
   expiresInSeconds: number;
 }
 
-export async function startMyCopilotDeviceFlow(label?: string): Promise<CopilotCredentialDeviceFlow> {
+export async function startMyCopilotDeviceFlow(target: { label: string } | { credentialId: string }): Promise<CopilotCredentialDeviceFlow> {
   const response = await fetch("/api/credentials/copilot/device-flow", {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(label ? { label } : {}),
+    body: JSON.stringify(target),
   });
   if (!response.ok) throw await codedError(response, "发起 Copilot 连接失败");
   return response.json() as Promise<CopilotCredentialDeviceFlow>;

@@ -188,8 +188,9 @@ export function createCredentialOwnerGate(
 ): (
   request: FastifyRequest,
   reply: FastifyReply,
+  credentialId?: string,
 ) => Promise<{ credential: AgentCredentialRecord; user: AuthenticatedGitLabUser; asManager: boolean } | undefined> {
-  return async (request, reply) => {
+  return async (request, reply, credentialId) => {
     if (!deps.userAuth.enabled) {
       reply.code(503).send({ error: "GitLab OAuth is required for credential management", code: "oauth_required" });
       return undefined;
@@ -199,7 +200,7 @@ export function createCredentialOwnerGate(
       reply.code(401).send({ error: "GitLab authentication required", code: "unauthorized" });
       return undefined;
     }
-    const id = (request.params as { id?: string }).id ?? "";
+    const id = credentialId ?? (request.params as { id?: string }).id ?? "";
     const credential = await deps.store.getCredential(id);
     // `hasWriteScope` is not what reading an audit trail needs, but the
     // neighbouring /api/admin/credentials already defines "manager" that way,

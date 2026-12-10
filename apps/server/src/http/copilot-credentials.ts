@@ -7,7 +7,7 @@ import { CopilotAuthManager } from "../provider-auth.ts";
 import type { TaskStore } from "../store.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
 import { createCredentialOwnerGate, toCredentialView, type CredentialView } from "./credentials.ts";
-import { oauthUserFromRequest, type AuthenticatedGitLabUser, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { hasWriteScope, oauthUserFromRequest, type AuthenticatedGitLabUser, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 
 /**
  * 「连接我的 Copilot」(#82 P3-1): a personal GitHub device flow whose token is
@@ -114,6 +114,28 @@ export function registerCopilotCredentialRoutes(
       const user = requireUser(request);
       requireEncryption();
       const raw = (request.body ?? {}) as Record<string, unknown>;
+      if (raw.credentialId !== undefined) {
+        if (typeof raw.credentialId !== "string" || !raw.credentialId.trim() || raw.label !== undefined) {
+          throw new CopilotRouteError(400, "请选择一条待授权的 Copilot 凭证", "invalid_request");
+        }
+        if (!hasWriteScope(user)) {
+          throw new CopilotRouteError(403, "需要 GitLab 写权限才能完成 Copilot 授权", "forbidden");
+        }
+        const gate = await requireOwner(request, reply, raw.credentialId.trim());
+        if (!gate) return reply;
+        const { credential } = gate;
+        if (!toCredentialView(credential).copilotPending) {
+          throw new CopilotRouteError(409, "该凭证已不再等待 Copilot 授权", "copilot_not_pending");
+        }
+        const flow = await copilot.startDeviceFlow();
+        const current = await store.getCredential(credential.id);
+        if (!current || current.ownerGitlabUserId !== user.id || !toCredentialView(current).copilotPending) {
+          throw new CopilotRouteError(409, "该凭证已不再等待 Copilot 授权", "copilot_not_pending");
+        }
+        copilot.forgetCredential(credential.id);
+        await audit(deps, user, "credential_create", credential.id, `copilot:${COPILOT_PENDING_REASON}`);
+        return reply.code(201).send({ credentialId: credential.id, ...flow });
+      }
       const requestedLabel = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : undefined;
       if (requestedLabel !== undefined && !LABEL_PATTERN.test(requestedLabel)) {
         throw new CopilotRouteError(400, "名称只能是 1-32 位字母、数字、下划线或短横线", "invalid_label");
@@ -141,8 +163,7 @@ export function registerCopilotCredentialRoutes(
       // is no window in which the console holds one without the other.
       const flow = await copilot.startDeviceFlow();
       if (reusable) {
-        // The old device code is dead; the row keeps its identity so bindings
-        // and audit history survive the retry.
+        // Cancel in-flight polls for the row while keeping its bindings and audit history.
         copilot.forgetCredential(reusable.id);
         await audit(deps, user, "credential_create", reusable.id, `copilot:${COPILOT_PENDING_REASON}`);
         return reply.code(201).send({ credentialId: reusable.id, ...flow });
@@ -172,7 +193,10 @@ export function registerCopilotCredentialRoutes(
       if (!deviceCode) {
         throw new CopilotRouteError(400, "缺少设备码", "invalid_request");
       }
-      const result = await copilot.pollDeviceFlowForCredential(credential.id, deviceCode);
+      if (!toCredentialView(credential).copilotPending) {
+        throw new CopilotRouteError(409, "该凭证已不再等待 Copilot 授权", "copilot_not_pending");
+      }
+      const result = await copilot.pollDeviceFlowForCredential(credential.id, deviceCode, credential);
       if (result.pending) {
         return { pending: true, slowDown: result.slowDown };
       }

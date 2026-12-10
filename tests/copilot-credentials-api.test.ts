@@ -209,6 +209,61 @@ describe("POST /api/credentials/copilot/device-flow", () => {
     expect(await harness.store.listCredentialsByOwner(ALICE.id)).toHaveLength(1);
   });
 
+  it("restarts the selected pending credential and preserves its history and bindings", async () => {
+    let attempts = 0;
+    const github = githubHandler({ deviceCode: () => Response.json({
+      device_code: `dev-${++attempts}`, user_code: "ABCD-1234",
+      verification_uri: "https://github.com/login/device", interval: 5, expires_in: 900,
+    }) });
+    harness = await credentialsApp({ fetchHandler: github.handler });
+    const { app, headers, store } = harness;
+    const start = (payload: Record<string, string>) => app.inject({ method: "POST", url: START_URL, headers, payload });
+    const firstId = (await start({ label: "first" })).json().credentialId;
+    const secondId = (await start({ label: "second" })).json().credentialId;
+    const other = await store.createCredential({
+      method: "copilot", label: "other", ownerGitlabUserId: BOB.id, ownerUsername: BOB.username,
+      disabledReason: "copilot_pending",
+    });
+    const binding = await store.createCredentialBinding({
+      credentialId: secondId, targetKind: "project", targetRef: "123", runnerAgent: "codex",
+      boundByUserId: ALICE.id,
+    });
+    expect((await start({ credentialId: other.id })).statusCode).toBe(404);
+    expect(attempts).toBe(2);
+    const resumed = await start({ credentialId: secondId });
+    expect(resumed.statusCode).toBe(201);
+    expect(resumed.json()).toMatchObject({ credentialId: secondId, deviceCode: "dev-3" });
+    const retried = await start({ credentialId: secondId });
+    expect(retried.json()).toMatchObject({ credentialId: secondId, deviceCode: "dev-4" });
+    const poll = () => app.inject({
+      method: "POST", url: `/api/credentials/${secondId}/copilot/device-flow/poll`, headers,
+      payload: { deviceCode: retried.json().deviceCode },
+    });
+    expect((await poll()).json().credential).toMatchObject({ id: secondId, label: "second", verifiedOk: true });
+    expect((await start({ credentialId: secondId })).statusCode).toBe(409);
+    expect((await poll()).statusCode).toBe(409);
+    expect(attempts).toBe(4);
+    expect((await store.getCredential(firstId))?.encryptedMaterial).toBeUndefined();
+    expect(await store.listCredentialsByOwner(ALICE.id)).toHaveLength(2);
+    expect(await store.listCredentialBindingsByCredential(secondId)).toContainEqual(binding);
+    expect((await store.listAuditEvents({})).filter((event) => event.credentialId === secondId).map((event) => event.action))
+      .toEqual(expect.arrayContaining(["credential_create", "credential_verify"]));
+  });
+
+  it("refuses a read-only session before opening a pending flow", async () => {
+    const github = githubHandler();
+    harness = await credentialsApp({ scope: "read_user read_api", fetchHandler: github.handler });
+    const row = await harness.store.createCredential({
+      method: "copilot", label: "mine", ownerGitlabUserId: ALICE.id, ownerUsername: ALICE.username,
+      disabledReason: "copilot_pending",
+    });
+    const response = await harness.app.inject({
+      method: "POST", url: START_URL, headers: harness.headers, payload: { credentialId: row.id },
+    });
+    expect(response.statusCode).toBe(403);
+    expect(github.calls).toEqual([]);
+  });
+
   it("mints a distinct default label for a second connection once the first is complete", async () => {
     const github = githubHandler();
     harness = await credentialsApp({ fetchHandler: github.handler });
