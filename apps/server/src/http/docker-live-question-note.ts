@@ -36,7 +36,7 @@ export async function bindCanonicalDockerLiveQuestion(input: Input): Promise<Rec
   if (!request || (command.agent !== undefined && command.agent !== "codex") || request.question.length > REVIEW_QUESTION_MAX_LENGTH) {
     return refused("approved_terminal_turn_required");
   }
-  if (!store.bindDockerLiveTurnNote || config.serverEgressProxy || config.taskControl) return refused("docker_live_reply_unavailable");
+  if (!store.bindDockerLiveTurnNote || config.serverEgressProxy) return refused("docker_live_reply_unavailable");
   if (!noteId || typeof gitlabUserId !== "number" || !Number.isSafeInteger(gitlabUserId) || gitlabUserId <= 0 ||
       !gitlabClient?.getMergeRequestNote || payload.object_attributes?.system === true || !userAuth.enabled) return refused("ask_note_unverified");
   const unsigned = webhookAuthenticated ? undefined : await verifyUnsignedSessionNote({ ...input, projectId, mergeRequestIid,

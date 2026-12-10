@@ -539,19 +539,20 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
     const authFile = join(codexHome, "auth.json");
     const originalAuth = await readFile(authFile);
     const activeQueue = createTaskQueue(undefined);
-    const activeUserAuth = new GitLabUserAuth(durableConfig, durableStore);
-    const reporter = new GitLabReporter(bot, durableConfig.publicBaseUrl);
-    const workerDependencies = { store: durableStore, config: durableConfig, runner: durableRunner, reporter,
+    const activeConfig = { ...durableConfig, axProjects: ["456"], taskControl: { codexModel: "fixture-codex" } };
+    const activeUserAuth = new GitLabUserAuth(activeConfig, durableStore);
+    const reporter = new GitLabReporter(bot, activeConfig.publicBaseUrl);
+    const workerDependencies = { store: durableStore, config: activeConfig, runner: durableRunner, reporter,
       queue: activeQueue, ownDockerMrWorkspace: createDockerMrWorkspaceFence(db),
       credentialScopeGate: gate.credentialScopeGate, resolveCredentialAttribution: gate.resolveCredentialAttribution };
-    const readDependencies = { db, store: durableStore, config: durableConfig, userAuth: activeUserAuth,
+    const readDependencies = { db, store: durableStore, config: activeConfig, userAuth: activeUserAuth,
       resolveCredentialAttribution: gate.resolveCredentialAttribution, connect: wire.connect };
     const ownerWorker = createWorkerForQueue({ ...workerDependencies,
       dockerLiveQuestion: createDockerLiveQuestionWorker({ ...readDependencies, sessions: durableSessions }) });
     const otherSessions = new SessionManager(durableStore, durableConfig, durableRunner);
     const otherWorker = createWorkerForQueue({ ...workerDependencies,
       dockerLiveQuestion: createDockerLiveQuestionWorker({ ...readDependencies, sessions: otherSessions }) });
-    const activeApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,
+    const activeApp = await createEnforceServerApp({ config: activeConfig, store: durableStore, runner: durableRunner,
       sessions: otherSessions, userAuth: activeUserAuth, gitlabClient: bot, statusReporter: reporter,
       queue: activeQueue, dockerLiveQuestionWorker: true }, { seedCredentials: false });
     activeApp.log.level = "silent";
