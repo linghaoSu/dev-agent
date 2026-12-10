@@ -81,7 +81,7 @@ try {
     && !window.unexpectedScriptRan && Boolean(find(".skill-item-path", "skills/r/SKILL.md"));
   skill().click();
   await waitFor(() => skill().getAttribute("aria-expanded") === "false", "Skill row did not collapse");
-  const bindings = () => find('[role="tab"]', "绑定去向");
+  const bindings = () => find('[aria-controls="skill-detail-bindings"]', "绑定去向");
   await waitFor(() => bindings()?.textContent.includes("1 处"), "Visible binding count did not load");
   bindings().click();
   await waitFor(() => find(".skill-bind-entry", "sample/web"), "Binding destination did not load");

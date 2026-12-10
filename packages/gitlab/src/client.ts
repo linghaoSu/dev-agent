@@ -1731,8 +1731,14 @@ export function isGitLabNotFoundError(error: unknown): boolean {
   return /\bGitLab request failed 404\b/.test(message);
 }
 
+export class GitLabInvalidTextEncodingError extends Error {
+  constructor() {
+    super("GitLab response is not valid UTF-8");
+  }
+}
+
 /** The body as text, or `GitLabResponseTooLargeError` once it passes `maxBytes`. */
-export async function readBodyUpTo(response: Response, maxBytes: number): Promise<string> {
+export async function readBodyUpTo(response: Response, maxBytes: number, strictUtf8 = false): Promise<string> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
@@ -1742,20 +1748,28 @@ export async function readBodyUpTo(response: Response, maxBytes: number): Promis
     return "";
   }
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { fatal: strictUtf8 });
+  const decode = (value?: Uint8Array): string => {
+    try {
+      return decoder.decode(value, { stream: value !== undefined });
+    } catch {
+      throw new GitLabInvalidTextEncodingError();
+    }
+  };
   let text = "";
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new GitLabResponseTooLargeError(maxBytes);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decode();
+      total += value.byteLength;
+      if (total > maxBytes) throw new GitLabResponseTooLargeError(maxBytes);
+      text += decode(value);
     }
-    text += decoder.decode(value, { stream: true });
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
   }
-  return text + decoder.decode();
 }
 
 async function jsonOrUndefined<T>(response: Response): Promise<T | undefined> {
