@@ -2618,15 +2618,32 @@ a.actor-badge:hover .actor-name {
 }
 
 .detail-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 6px 20px;
+}
+
+.detail-toolbar {
+  display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 20px 24px;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.detail-toolbar .task-target {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .detail-title {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
@@ -2661,25 +2678,53 @@ a.actor-badge:hover .actor-name {
   overflow-wrap: anywhere;
 }
 
-.detail-title .task-target {
-  flex: 0 0 auto;
-}
-
 .detail-title .status-chip {
   flex: 0 0 auto;
 }
 
 .detail-actions {
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px;
+}
+
+.detail-actions > * {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .detail-actions .text-button,
 .detail-actions .danger-button {
-  padding: 6px 12px;
+  padding: 4px 8px;
   font-size: 12px;
 }
+
+.detail-review-action {
+  text-decoration: none;
+}
+
+.detail-review-status {
+  color: var(--text-muted);
+}
+
+.detail-run-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 10px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.detail-run-facts div { display: flex; gap: 4px; min-width: 0; }
+.detail-run-facts dt { color: var(--text-muted); }
+.detail-run-facts dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* Underlined tab rail, matching the design's ".tabs". */
 .detail-tabs {
@@ -3723,6 +3768,7 @@ a.actor-badge:hover .actor-name {
    there is actually something to open. */
 .prompt-block.openable {
   width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   border: 0;
   background: transparent;
   font: inherit;
@@ -3731,9 +3777,22 @@ a.actor-badge:hover .actor-name {
 }
 
 .prompt-block.openable:hover,
-.prompt-block.openable:focus-visible {
+.prompt-block.openable:focus-visible,
+.prompt-block.openable[aria-expanded="true"] {
   background: var(--surface-3);
 }
+
+.prompt-block.openable:focus-visible { outline-offset: -2px; }
+.prompt-block.openable[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.prompt-block-item + li { border-top: 1px solid var(--border); }
+.prompt-block-content {
+  margin: 10px 16px 10px 58px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.prompt-block-content p { color: var(--text-muted); margin: 0; }
+.prompt-text-unavailable { color: var(--text-muted); font-size: 12px; margin: 0; }
 
 /* The literal string handed to the agent: preserved exactly, wrapped rather
    than scrolled sideways, since reflowing it would misrepresent what was sent. */
@@ -7412,20 +7471,24 @@ a.actor-badge:hover .actor-name {
     padding: 16px;
   }
 
-  /* The runner pickers inherit .agent-select's 200px floor; on a phone that
-     alone can push 重跑/取消 or 恢复部署默认 past the clipped panel edge. */
-  .detail-actions,
+  /* The default Runner picker inherits .agent-select's 200px floor. */
   .default-agent-controls {
     flex-wrap: wrap;
     width: 100%;
   }
 
-  .detail-actions .rerun-agent-select,
   .default-agent-controls .agent-select {
     flex: 1 1 100%;
     min-width: 0;
     width: 100%;
   }
+
+  .detail-head { padding-inline: 12px; }
+  .detail-actions .rerun-agent-select { width: 74px; min-width: 74px; }
+  .detail-actions button > span,
+  .detail-review-action > span { display: none; }
+  .prompt-block-content { margin-inline: 12px; }
+  .prompt-block.openable { gap: 6px; padding-inline: 8px; }
 
   .token-secondary-body {
     grid-template-columns: 1fr;

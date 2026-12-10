@@ -1,5 +1,5 @@
 import { latestTranscriptItem, parseAgentTranscript, parseObservedModels, parseReviewMessage, preferenceOriginSuffix, reviewViewOwnerTaskId, transcriptItemGist } from "@ci-agent/shared";
-import type { ReviewViewStatus, TaskGroupRowReviewView } from "@ci-agent/shared";
+import type { TaskGroupRowReviewView } from "@ci-agent/shared";
 import type { ReviewPayloadComment } from "@ci-agent/shared";
 
 import { credentialSourceLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
@@ -7,8 +7,6 @@ import { TaskFact } from "./BrowserArtifactsPanel.tsx";
 import { TokenUsagePanel } from "./TokenUsagePanel.tsx";
 import { formatReportStatus, formatTime, trimLine } from "./shared.ts";
 import { ReviewComment, reviewPayloadOf, transcriptTitle, transcriptTone } from "./transcript.tsx";
-import { ReviewViewLink } from "./ReviewViewLink.tsx";
-import { hasReviewViewEntry, reviewViewStatusLabel } from "../views/review/model.ts";
 import { CornerLeftUp, ExternalLink, GitBranch, Layers, ListChecks, ScrollText } from "lucide-react";
 import type { AgentLog, Task, TaskAuthSource, TaskDetail } from "../api.ts";
 import { reviewViewChildStatusText, type ReviewViewChildTask } from "../task-groups.ts";
@@ -219,6 +217,7 @@ export function extractedReviewComments(logs: AgentLog[], isReviewTask: boolean)
 export function TaskSummary({
   isReviewTask = false,
   logs,
+  observedModels,
   reviewView,
   sessionUsername,
   task,
@@ -228,6 +227,7 @@ export function TaskSummary({
 }: {
   isReviewTask?: boolean;
   logs: AgentLog[];
+  observedModels?: string[];
   /** The view of this review (or, on a view task, of the review it belongs to), from the queue row. */
   reviewView?: TaskGroupRowReviewView;
   sessionUsername?: string;
@@ -248,13 +248,15 @@ export function TaskSummary({
   // element can be an older stderr warning that has since been resolved.
   const lastItem = latestTranscriptItem(parseAgentTranscript(logs, { terminalOutput: true }));
   const reportNoticeToneValue = reportNoticeTone(task.reportStatus);
-  const modelFact = modelFactFor(task, parseObservedModels(logs));
+  const modelFact = modelFactFor(task, observedModels ?? parseObservedModels(logs));
   const targetUrl = task.mergeRequest?.webUrl ?? task.issue?.webUrl;
   const reviewOwnerId = reviewViewOwnerTaskId(task);
   const facts = [
     task.headSha ? { label: "Head", value: task.headSha.slice(0, 12) } : null,
     typeof task.generation === "number" ? { label: "代次", value: String(task.generation) } : null,
     task.lastReviewedSha ? { label: "已评审", value: task.lastReviewedSha.slice(0, 12) } : null,
+    task.trigger === "MR_REVIEW_VIEW" ? { label: "任务类型", value: "审查视图" } : null,
+    task.trigger === "MR_REVIEW_VIEW_COMPARE" ? { label: "任务类型", value: "版本对比" } : null,
     task.workerPhase ? { label: "阶段", value: workerPhaseLabel(task.workerPhase) } : null,
     // opencode's record exists only to carry the requested model: it keeps its
     // own per-provider credentials, so "原生凭证" would mislabel a task whose
@@ -326,33 +328,11 @@ export function TaskSummary({
             项目
           </a>
         ) : null}
-        {reviewView ? (
-          // The queue resolved this review's own view, so link it rather than
-          // whichever view the MR has now.
-          <>
-            {reviewView.viewId ? (
-              <a href={`/reviews/${encodeURIComponent(reviewView.viewId)}`} rel="noreferrer" target="_blank">
-                <Layers size={13} />
-                审查视图 · {reviewViewStatusLabel(reviewView.status as ReviewViewStatus)}
-              </a>
-            ) : null}
-            {onOpenTask && !reviewOwnerId ? (
-              <button className="link-button" onClick={() => onOpenTask(reviewView.viewTaskId, "transcript")} type="button">
-                <ScrollText size={13} />
-                视图任务运行过程
-              </button>
-            ) : null}
-          </>
-        ) : hasReviewViewEntry(task) && task.mergeRequest && task.headSha ? (
-          // Re-checked when the task changes state: the view row is created as the review finishes.
-          <ReviewViewLink
-            generation={task.generation ?? 1}
-            headSha={task.headSha}
-            key={`${task.id}:${task.generation}:${task.headSha}`}
-            mergeRequestIid={task.mergeRequest.iid}
-            projectId={task.project.id}
-            refreshKey={task.status}
-          />
+        {reviewView && onOpenTask && !reviewOwnerId ? (
+          <button className="link-button" onClick={() => onOpenTask(reviewView.viewTaskId, "transcript")} type="button">
+            <ScrollText size={13} />
+            视图任务运行过程
+          </button>
         ) : null}
         {reviewOwnerId && onOpenTask ? (
           <button className="link-button" onClick={() => onOpenTask(reviewOwnerId)} type="button">

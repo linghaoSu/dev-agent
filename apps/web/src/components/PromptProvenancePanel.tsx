@@ -1,11 +1,11 @@
-import { AlertTriangle, CheckCircle2, FileText, HelpCircle, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, CheckCircle2, ChevronDown, FileText, HelpCircle, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { EmptyPanel } from "./EmptyPanel.tsx";
 import { LoadingPanel } from "./LoadingPanel.tsx";
 import { formatTime } from "./shared.ts";
 import { PROMPT_BLOCKS, PROMPT_LAYER_LABELS } from "@ci-agent/shared";
-import { fetchPromptBlock, fetchPromptSegments, type PromptSegmentsView } from "../api.ts";
+import { ApiError, fetchPromptBlock, fetchPromptSegments, type PromptSegmentsView } from "../api.ts";
 import { PromptSegmentsView as PromptSegmentsText } from "./PromptSegmentsView.tsx";
 import { PromptLayerLegend } from "./SlotPromptRules.tsx";
 import type {
@@ -410,6 +410,7 @@ export function PromptCompositionPanel({
 }) {
   const [openBlock, setOpenBlock] = useState<number | null>(null);
   const [fullText, setFullText] = useState(false);
+  const textId = useId();
   return (
     <section className="provenance-section">
       <header className="provenance-section-head">
@@ -436,7 +437,9 @@ export function PromptCompositionPanel({
         {composition.blocks.map((block, index) => {
           // The ordinal IS the build order, which is what the server keyed the
           // stored text by — so it matches this list position exactly.
-          const openable = Boolean(taskId) && availableOrdinals?.includes(index);
+          const openable = taskId && availableOrdinals?.includes(index);
+          const expanded = openBlock === index;
+          const blockTextId = `${textId}-${index}`;
           const body = (
             <>
               <span className="prompt-block-index">{index + 1}</span>
@@ -449,10 +452,15 @@ export function PromptCompositionPanel({
             </>
           );
           return openable ? (
-            <li key={`${block.id}-${index}`}>
-              <button className="prompt-block openable" onClick={() => setOpenBlock(index)} type="button">
+            <li className="prompt-block-item" key={`${block.id}-${index}`}>
+              <button aria-controls={blockTextId} aria-expanded={expanded} className="prompt-block openable"
+                onClick={() => setOpenBlock(expanded ? null : index)} type="button">
                 {body}
+                <ChevronDown aria-hidden="true" size={14} />
               </button>
+              <div id={blockTextId} hidden={!expanded}>
+                {expanded ? <PromptBlockText hash={block.hash} ordinal={index} taskId={taskId} /> : null}
+              </div>
             </li>
           ) : (
             // Not clickable: composition is kept for the life of the task, but
@@ -483,15 +491,10 @@ export function PromptCompositionPanel({
         ))}
       </ol>
       {composition.blocks.length === 0 ? <EmptyPanel label="该任务未记录提示词块。" /> : null}
-      {fullText && taskId ? <PromptFullTextDialog onClose={() => setFullText(false)} taskId={taskId} /> : null}
-      {openBlock !== null && taskId ? (
-        <PromptBlockDialog
-          label={promptBlockLabel(composition.blocks[openBlock]?.id ?? "")}
-          ordinal={openBlock}
-          taskId={taskId}
-          onClose={() => setOpenBlock(null)}
-        />
+      {composition.blocks.length > 0 && !availableOrdinals?.length ? (
+        <p className="prompt-text-unavailable">正文未保留或已过期。仍可查看块的顺序、来源和哈希。</p>
       ) : null}
+      {fullText && taskId ? <PromptFullTextDialog onClose={() => setFullText(false)} taskId={taskId} /> : null}
     </section>
   );
 }
@@ -568,86 +571,37 @@ function PromptFullTextDialog({ taskId, onClose }: { taskId: string; onClose: ()
   );
 }
 
-function PromptBlockDialog({
-  label,
-  ordinal,
-  taskId,
-  onClose,
-}: {
-  label: string;
+function PromptBlockText({ hash, ordinal, taskId }: {
+  hash: string;
   ordinal: number;
   taskId: string;
-  onClose: () => void;
 }) {
   const [block, setBlock] = useState<PromptBlockContent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setBlock(null);
-    setError(null);
     fetchPromptBlock(taskId, ordinal)
-      .then((loaded) => { if (!cancelled) setBlock(loaded); })
+      .then((loaded) => {
+        if (cancelled) return;
+        if (loaded.contentHash === hash) setBlock(loaded);
+        else setError("正文与本次提示词的记录不匹配。");
+      })
       .catch((loadError: unknown) => {
-        if (!cancelled) setError(loadError instanceof Error ? loadError.message : String(loadError));
+        if (cancelled) return;
+        const status = loadError instanceof ApiError ? loadError.status : undefined;
+        setError(status === 404 ? "该块的正文已不可用。" : status === 401 || status === 403
+          ? "当前账号无法读取该块的正文。" : "提示词正文加载失败。请折叠后重试。");
       });
     return () => { cancelled = true; };
-  }, [ordinal, taskId]);
-
-  const dialogRef = useRef<HTMLDialogElement>(null);
-
-  useEffect(() => {
-    // Same reasoning as the skill dialog: showModal() is what gives focus
-    // trapping, the top layer, an inert background and Escape, none of which a
-    // styled div gets for free.
-    const dialog = dialogRef.current;
-    if (!dialog || dialog.open) return;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
+  }, [hash, ordinal, taskId]);
 
   return (
-    <dialog
-      aria-label={`提示词块 ${label}`}
-      className="skill-dialog"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-      onClick={(event) => {
-        if (event.target === dialogRef.current) onClose();
-      }}
-      ref={dialogRef}
-    >
-      <div className="skill-dialog-inner">
-        <header className="skill-dialog-head">
-          <span className="skill-dialog-title">
-            <FileText aria-hidden="true" size={14} />
-            <strong>{label}</strong>
-            {block ? <span className="skill-source">{block.blockId}</span> : null}
-          </span>
-          <button aria-label="关闭" className="skill-dialog-close" onClick={onClose} type="button">
-            <X aria-hidden="true" size={15} />
-          </button>
-        </header>
-        <div className="skill-dialog-body">
-          {error ? (
-            <p className="skill-dialog-error">{error}</p>
-          ) : block ? (
-            // Rendered as preformatted text, not markdown: this is the literal
-            // string handed to the agent, and reflowing it would misrepresent
-            // what was actually sent.
-            <pre className="prompt-block-text">{block.content}</pre>
-          ) : (
-            <LoadingPanel label="正在加载提示词内容…" />
-          )}
-        </div>
-        <footer className="skill-dialog-foot">
-          <span>{block ? shortHash(block.contentHash) : ""}</span>
-          <span>{block ? `${block.content.length} 字符` : ""}</span>
-        </footer>
-      </div>
-    </dialog>
+    <div className="prompt-block-content">
+      {error ? <p role="alert">{error}</p> : block
+        ? <pre className="prompt-block-text">{block.content}</pre>
+        : <LoadingPanel label="正在加载提示词内容…" />}
+    </div>
   );
 }
 
@@ -775,6 +729,7 @@ export function PromptProvenancePanel({
           <PromptCompositionPanel
             availableOrdinals={availableOrdinals}
             composition={promptComposition}
+            key={`${task.id}:${promptComposition.promptHash}`}
             taskId={task.id}
           />
         )

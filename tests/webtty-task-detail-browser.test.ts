@@ -113,10 +113,60 @@ const checkLayout = String.raw`
     await waitFor(() => panel()?.id === "task-detail-panel-" + name);
     await paint();
   }
+  async function exerciseTaskDetails() {
+    const project = { id: 1, path: "project", pathWithNamespace: "fixture/project" };
+    const base = { agent: "codex", status: "COMPLETED", createdAt: "2026-12-03T00:00:00Z", project };
+    const render = (id, trigger, payload, available = false) => {
+      const task = { ...base, id, trigger, payload,
+        ...(available ? { authSource: { actual: "default", model: "fixture-model", label: "fixture-credential", source: "group" } } : {}),
+        promptComposition: { promptHash: id, blocks: [{ id: "task-statement", hash: "fixture-hash" }] },
+      };
+      root.render(<TaskDetail detail={{ task, logs: [], skills: [], promptBlocksAvailable: available ? [0] : [] }}
+        logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
+        onCancelTask={() => {}} onRerunTask={() => {}} />);
+      return paint();
+    };
+    const tabTop = () => fixture.querySelector(".detail-tabs").getBoundingClientRect().top;
+    const shortcut = () => fixture.querySelector(".detail-toolbar .detail-review-action");
+    const facts = () => fixture.querySelector(".detail-run-facts").textContent;
+    const block = () => panel().querySelector(".prompt-block.openable");
+    const body = () => panel().querySelector(".prompt-block-content");
+    const result = [];
+    for (const width of [440, 320]) {
+      fixture.querySelector(".detail-panel").style.width = width + "px";
+      await render("plain", "SLASH_REVIEW", {});
+      const top = tabTop();
+      if (shortcut() || !facts().includes("未记录")) throw new Error("Unexpected review action or run facts");
+      await render("generation", "MR_REVIEW_VIEW", { reviewView: { viewId: "fixture-view" } }, true);
+      if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/fixture-view" ||
+          !facts().includes("fixture-model") || !facts().includes("fixture-credential") || !facts().includes("群组")) {
+        throw new Error("Review shortcut displaced the tabs or hid the launch facts");
+      }
+      await showTab("provenance");
+      block().click();
+      await waitFor(() => body()?.textContent.includes("fixture retained prompt"), "load the stored prompt block");
+      const spacing = body().getBoundingClientRect().top - block().getBoundingClientRect().bottom;
+      if (spacing < 10 || tabTop() !== top || block().getAttribute("aria-expanded") !== "true") {
+        throw new Error("An expanded prompt block displaced the tabs or lacked separation");
+      }
+      await render("compare", "MR_REVIEW_VIEW_COMPARE", { reviewViewCompare: { fromViewId: "older", toViewId: "newer" } });
+      if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/newer/compare?from=older" ||
+          body() || !panel().textContent.includes("正文未保留或已过期")) {
+        throw new Error("Comparison did not keep the tabs, exact pair, and its own prompt metadata");
+      }
+      result.push({ width, spacing });
+    }
+    fixture.querySelector(".detail-panel").style.removeProperty("width");
+    await showTab("overview");
+    return result;
+  }
   async function run() {
     fixture.style.height = "720px";
     renderTask("fixture");
     await waitFor(() => panel()?.id === "task-detail-panel-overview");
+    const taskDetails = await exerciseTaskDetails();
+    renderTask("fixture");
+    await paint();
     await showTab("terminal");
     await terminalReady();
     const fixedOnOpen = mount().querySelector('[role="status"]').textContent.includes("固定尺寸终端已连接");
@@ -419,7 +469,7 @@ const checkLayout = String.raw`
     await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
     const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn) && !manualCommand();
     await fetch("/result", { method: "POST", body: JSON.stringify({
-      observed, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
+      observed, taskDetails, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerResizeConfirmed(), dockerUsedGitLabLogin,
       legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, manualCommandReadOnly, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
@@ -460,6 +510,11 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         case "/console.css": res.writeHead(200, { "Content-Type": "text/css" }).end(consoleCss); break;
         case "/xterm.css": res.writeHead(200, { "Content-Type": "text/css" }).end(xtermCss); break;
         case "/fixture.js": res.writeHead(200, { "Content-Type": "text/javascript" }).end(script); break;
+        case "/api/tasks/generation/prompt-blocks/0":
+          res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            ordinal: 0, blockId: "task-statement", contentHash: "fixture-hash", content: "fixture retained prompt",
+          }));
+          break;
         case "/confirm-docker-turn": {
           if (!dockerConfirmation) { res.writeHead(409).end(); break; }
           dockerConfirmation.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: approvedTurn }));
@@ -579,6 +634,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       ]);
       console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
+        taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
         axDetailRefreshes: 1, dockerDetailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,

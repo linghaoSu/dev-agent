@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { TaskProfileFiltered } from "./ProfileFilteredList.tsx";
 import { filteredFindingBlobUrl } from "./profile-filtered-shared.ts";
 import {
@@ -20,13 +20,14 @@ import { SkillsPanel } from "./SkillsPanel.tsx";
 import { LoadingPanel } from "./LoadingPanel.tsx";
 import { LogPanel } from "./LogPanel.tsx";
 import { PromptProvenancePanel, buildFunnelView } from "./PromptProvenancePanel.tsx";
-import { TaskSummary } from "./TaskSummary.tsx";
+import { ReviewViewAction } from "./ReviewViewLink.tsx";
+import { credentialAttributionFact, modelFactFor, TaskSummary } from "./TaskSummary.tsx";
 import { TerminalTab } from "./TerminalTab.tsx";
 import { StatusChip } from "./status.tsx";
 import { canRerunTask, getTaskTargetLabel, getTaskTitle, isTerminalStatus } from "./shared.ts";
 import type { Task, TaskDetail as TaskDetailData } from "../api.ts";
 import type { TaskGroupChildRow } from "../task-groups.ts";
-import { reviewViewOwnerTaskId } from "@ci-agent/shared";
+import { parseObservedModels, reviewViewOwnerTaskId } from "@ci-agent/shared";
 
 type DetailTab = "overview" | "transcript" | "terminal" | "skills" | "provenance" | "recording";
 
@@ -115,7 +116,9 @@ export function TaskDetail({
   const hasRecording = Boolean(detail?.browserArtifacts?.available && (operations.length || resources.length));
   // The detail payload carries the freshest task row; the list selection can lag
   // behind it by one poll.
-  const provenanceTask = detail?.task ?? selectedTask;
+  const selectedDetail = detail?.task.id === taskId ? detail : null;
+  const provenanceTask = selectedDetail?.task ?? selectedTask;
+  const observedModels = useMemo(() => parseObservedModels(logs), [logs]);
   const funnel = provenanceTask?.reviewExtractionFunnel;
   // Only a review task's final answer is the structured payload the reporter
   // publishes. Every other task returns ordinary prose or API data, some of
@@ -156,6 +159,13 @@ export function TaskDetail({
   const autoFollow = !isTerminalStatus(selectedTask.status);
   const autoFollowKey = `${selectedTask.id}-${selectedTask.status}`;
   const taskTitle = getTaskTitle(selectedTask) ?? selectedTask.project.pathWithNamespace;
+  const run = provenanceTask ?? selectedTask;
+  const reviewView = selectedRow?.task.id === selectedTask.id || selectedRow?.task.id === reviewViewOwnerTaskId(selectedTask)
+    ? selectedRow?.reviewView
+    : undefined;
+  const reviewChild = selectedRow?.viewTasks?.find((child) => child.task.id === selectedTask.id);
+  const model = modelFactFor(run, observedModels)?.value ?? "未记录";
+  const credential = credentialAttributionFact(run.authSource)?.value ?? "未记录";
 
   const focusTab = (index: number) => {
     const target = tabs[(index + tabs.length) % tabs.length];
@@ -191,60 +201,70 @@ export function TaskDetail({
   return (
     <aside className="detail-panel">
       <div className="panel-head compact detail-head">
-        <div className="detail-title">
-          <span className="task-target">{getTaskTargetLabel(selectedTask)}</span>
-          <Tooltip.Provider delayDuration={250}>
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <h2 tabIndex={0}>{taskTitle}</h2>
-              </Tooltip.Trigger>
-              <Tooltip.Portal>
-                <Tooltip.Content
-                  align="start"
-                  className="task-title-popover"
-                  collisionPadding={12}
-                  side="bottom"
-                  sideOffset={8}
-                >
-                  {taskTitle}
-                </Tooltip.Content>
-              </Tooltip.Portal>
-            </Tooltip.Root>
-          </Tooltip.Provider>
-          <StatusChip task={selectedTask} />
+        <div className="detail-toolbar">
+          <div className="detail-title">
+            <span className="task-target" title={selectedTask.project.pathWithNamespace}>{getTaskTargetLabel(selectedTask)}</span>
+            <Tooltip.Provider delayDuration={250}>
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <h2 tabIndex={0}>{taskTitle}</h2>
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                  <Tooltip.Content
+                    align="start"
+                    className="task-title-popover"
+                    collisionPadding={12}
+                    side="bottom"
+                    sideOffset={8}
+                  >
+                    {taskTitle}
+                  </Tooltip.Content>
+                </Tooltip.Portal>
+              </Tooltip.Root>
+            </Tooltip.Provider>
+            <StatusChip task={selectedTask} />
+          </div>
+          <div className="detail-actions">
+            <ReviewViewAction task={run} view={reviewView} child={reviewChild} />
+            <select
+              aria-label="重跑使用的 Runner"
+              className="agent-select rerun-agent-select"
+              disabled={!canRerunTask(selectedTask) || rerunInProgress}
+              title="重跑时使用的 Runner；默认沿用原任务"
+              value={rerunAgent ?? selectedTask.agent}
+              onChange={(event) => setRerunChoice({ taskId: selectedTask.id, agent: event.currentTarget.value as Task["agent"] })}
+            >
+              <option value="codex">Codex</option>
+              <option value="claude">Claude Code</option>
+              <option value="opencode">opencode</option>
+            </select>
+            <button
+              aria-label={rerunInProgress ? "触发中" : "重跑"}
+              className="text-button"
+              disabled={!canRerunTask(selectedTask) || rerunInProgress}
+              onClick={() => onRerunTask(selectedTask, rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
+              type="button"
+            >
+              <RotateCw size={15} />
+              <span>{rerunInProgress ? "触发中" : "重跑"}</span>
+            </button>
+            <button
+              aria-label="取消"
+              className="danger-button"
+              disabled={isTerminalStatus(selectedTask.status)}
+              onClick={() => onCancelTask(selectedTask)}
+              type="button"
+            >
+              <CircleStop size={15} />
+              <span>取消</span>
+            </button>
+          </div>
         </div>
-        <div className="detail-actions">
-          <select
-            aria-label="重跑使用的 Runner"
-            className="agent-select rerun-agent-select"
-            disabled={!canRerunTask(selectedTask) || rerunInProgress}
-            title="重跑时使用的 Runner；默认沿用原任务"
-            value={rerunAgent ?? selectedTask.agent}
-            onChange={(event) => setRerunChoice({ taskId: selectedTask.id, agent: event.currentTarget.value as Task["agent"] })}
-          >
-            <option value="codex">Codex</option>
-            <option value="claude">Claude Code</option>
-            <option value="opencode">opencode</option>
-          </select>
-          <button
-            className="text-button"
-            disabled={!canRerunTask(selectedTask) || rerunInProgress}
-            onClick={() => onRerunTask(selectedTask, rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
-            type="button"
-          >
-            <RotateCw size={15} />
-            {rerunInProgress ? "触发中" : "重跑"}
-          </button>
-          <button
-            className="danger-button"
-            disabled={isTerminalStatus(selectedTask.status)}
-            onClick={() => onCancelTask(selectedTask)}
-            type="button"
-          >
-            <CircleStop size={15} />
-            取消
-          </button>
-        </div>
+        <dl aria-label="运行摘要" className="detail-run-facts">
+          <div><dt>Agent</dt><dd>{run.agent}{run.runnerExecution?.backend === "ax" ? " · AX" : ""}</dd></div>
+          <div><dt>模型</dt><dd title={model}>{model}</dd></div>
+          <div><dt>凭证</dt><dd title={credential}>{credential}</dd></div>
+        </dl>
       </div>
 
       <div className="detail-tabs" role="tablist" aria-label="任务详情视图">
@@ -298,16 +318,14 @@ export function TaskDetail({
                 <TaskSummary
                   isReviewTask={isReviewTask}
                   logs={logs}
-                  // A view task gets its review's row too, so it links its own view.
-                  reviewView={selectedRow && (selectedRow.task.id === selectedTask.id || selectedRow.task.id === reviewViewOwnerTaskId(selectedTask))
-                    ? selectedRow.reviewView
-                    : undefined}
+                  observedModels={observedModels}
+                  reviewView={reviewView}
                   onOpenTask={onSelectTask ? (taskId, tab) => {
                     onSelectTask(taskId);
                     if (tab) setActiveTab(tab);
                   } : undefined}
                   sessionUsername={detail?.session?.gitlabUsername}
-                  task={selectedTask}
+                  task={run}
                   tokenUsage={detail?.tokenUsage}
                   viewTasks={selectedRow?.task.id === selectedTask.id ? selectedRow.viewTasks : undefined}
                 />
@@ -345,7 +363,9 @@ export function TaskDetail({
               <SkillsPanel skills={skills} taskId={detail?.task.id ?? selectedTask?.id} />
             ) : null}
 
-            {activeTab === "provenance" ? <PromptProvenancePanel availableOrdinals={detail?.promptBlocksAvailable} task={detail?.task ?? selectedTask} /> : null}
+            {activeTab === "provenance" ? (
+              <PromptProvenancePanel availableOrdinals={selectedDetail?.promptBlocksAvailable} key={run.id} task={run} />
+            ) : null}
 
             {activeTab === "recording" ? (
               hasRecording || detail?.browserPreviewStatus ? (
