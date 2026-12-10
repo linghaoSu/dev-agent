@@ -1251,21 +1251,31 @@ async function controlledRebaseDiagnostic(guest: AxGuestClient, record: Controll
     const lines = raw.subarray(0, completeBytes).toString("utf8").split("\n").filter(Boolean);
     const rows = lines.map(line => JSON.parse(line));
     const watchedMethods = ["turn/started", "turn/completed", "thread/status/changed", "thread/closed", "item/started", "item/completed"];
+    const bridgeFaults = new Set([
+      "native_child_activity_invalid", "native_child_activity_limit", "native_child_after_quiet_fence", "native_child_binding_mismatch",
+      "native_child_event_invalid", "native_child_evidence_limit", "native_child_item_mismatch", "native_child_read_limit", "native_child_read_unconfirmed",
+      "native_child_status_unknown", "native_child_turn_mismatch", "native_exit_with_pending_operation", "native_input_unknown", "native_partial_frame",
+      "native_process_error", "native_protocol_or_frame_error", "native_thread_binding_mismatch", "native_turn_binding_mismatch",
+      "native_turn_identity_mismatch", "native_turn_not_requested", "pending_turn_projection_limit", "rejected_turn_with_notifications", "unsupported_native_server_request",
+    ]);
     const labels = rows.filter(row => row.kind === "turn-ended" || row.kind === "runtime-unknown"
       || row.kind === "native-child-evidence" && watchedMethods.includes(row.method)
       || ["native-notification", "controlled-notification"].includes(row.kind) && row.message?.method === "turn/completed").slice(-16)
       .map(row => ({ sequence: row.sequence, kind: row.kind,
         ...(watchedMethods.includes(row.method ?? row.message?.method) ? { method: row.method ?? row.message.method } : {}),
-        ...(row.kind === "runtime-unknown" && /^native_[a-z0-9_]{1,80}$/.test(row.code) ? { code: row.code } : {}),
+        ...(row.kind === "runtime-unknown" ? { code: bridgeFaults.has(row.code) ? row.code : "unclassified_bridge_fault" } : {}),
       }));
-    const window = rows.slice(cursor.afterSequence, cursor.afterSequence + 100);
+    const afterByte = Number(cursor.afterOffset);
+    const bounded = raw.subarray(afterByte, Math.min(completeBytes, afterByte + 1024 * 1024));
+    const slice = bounded.subarray(0, bounded.lastIndexOf(10) + 1).toString("utf8").split("\n").filter(Boolean).slice(0, 100);
+    const window = slice.map(line => JSON.parse(line));
     let projection;
     if (control && window.length) {
       const end = cursor.afterSequence + window.length;
-      const nextOffset = String(Buffer.byteLength(lines.slice(0, end).join("\n")) + 1);
+      const nextOffset = String(afterByte + Buffer.byteLength(slice.join("\n")) + 1);
       try {
         projectControlledJournal(control, { kind: "observe", records: window, nextOffset, hasMore: end < rows.length },
-          { offset: cursor.afterOffset, sequence: cursor.afterSequence }, () => "fixture-redacted");
+          { offset: cursor.afterOffset, sequence: cursor.afterSequence }, () => "{}\n");
         projection = { nextOffset, nextSequence: end, classification: "accepted_without_store_write" };
       } catch (error) {
         const code = (error as { code?: unknown }).code;
