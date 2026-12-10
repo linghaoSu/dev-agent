@@ -88,7 +88,7 @@ export interface CodexBridgeStatus {
   operations?: CodexBridgeOperation[];
   /** Metadata from observed native item lifecycles; still requires the whole
    * isolated Linux process census before a tools-quiescent receipt exists. */
-  turnObservation?: { turnId: string; activeToolItems: string[]; unknownNativeRequests: number; unsupportedChildThreads: boolean;
+  turnObservation?: { turnId: string; activeToolItems: string[]; unknownNativeRequests: number; unsupportedChildThreads: boolean; activeChildThreads?: number;
     turnEnded: boolean; turnEndReceiptHash?: string };
   /** A native turn receipt cannot prove that tools stopped writing. */
   toolsQuiescent: false;
@@ -184,6 +184,8 @@ export class CodexControlledBridgeClient {
         || !Array.isArray(observed.activeToolItems) || observed.activeToolItems.length > 512 || observed.activeToolItems.some(value => typeof value !== "string" || value.length > 256)
         || !Number.isSafeInteger(observed.unknownNativeRequests) || Number(observed.unknownNativeRequests) < 0
         || typeof observed.unsupportedChildThreads !== "boolean" || typeof observed.turnEnded !== "boolean"
+        || (observed.activeChildThreads !== undefined && (!Number.isSafeInteger(observed.activeChildThreads)
+          || Number(observed.activeChildThreads) < 0 || Number(observed.activeChildThreads) > 64))
         || (observed.turnEndReceiptHash !== undefined && (typeof observed.turnEndReceiptHash !== "string" || !/^[a-f0-9]{64}$/.test(observed.turnEndReceiptHash)))
         || (observed.turnEnded && observed.turnEndReceiptHash === undefined))) throw new CodexBridgeError("invalid_response");
     } else if (response.kind !== "operation" || response.toolsQuiescent !== false || !operation(response.operation)

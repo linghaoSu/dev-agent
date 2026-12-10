@@ -52,7 +52,7 @@ export function controlledQuiescenceProjection(state: TaskControlState, runtime:
   return { nativeHash: taskControlHash(native), threadId: native.threadId, turnId: turn.id, epoch: turn.epoch,
     turnEndReceiptHash: turn.endReceiptHash, journalCursor: state.journal.offset, turnEnded: true, turnStatus: turn.status,
     bridgeHealthy: true, activeToolItems: [...observed.activeToolItems],
-    unknownNativeRequests: observed.unknownNativeRequests + (observed.unsupportedChildThreads ? 1 : 0), subsequentTurnStarted: false };
+    unknownNativeRequests: observed.unknownNativeRequests + (observed.unsupportedChildThreads ? 1 : 0) + (observed.activeChildThreads ?? 0), subsequentTurnStarted: false };
 }
 
 /** A transport result is only an intent acknowledgement. Native ACKs come from
@@ -302,7 +302,8 @@ export function projectControlledJournal(state: TaskControlState, observation: C
     } else if (record.kind === "native-exit") {
       fail("controlled_native_exited");
     } else if (record.kind === "runtime-unknown") {
-      fail(record.code === "native_turn_binding_mismatch" ? record.code : "controlled_runtime_unknown");
+      fail(typeof record.code === "string" && (record.code === "native_turn_binding_mismatch" || record.code.startsWith("native_child_"))
+        ? record.code : "controlled_runtime_unknown");
     }
   }
   if ((sequence > after.sequence) !== (BigInt(observation.nextOffset) > BigInt(after.offset))) fail("controlled_journal_invalid");

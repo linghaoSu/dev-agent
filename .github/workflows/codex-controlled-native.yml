@@ -1,4 +1,4 @@
-name: Verify single-thread controlled Codex
+name: Verify controlled Codex thread ownership
 
 on:
   pull_request:

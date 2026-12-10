@@ -800,7 +800,8 @@ export class ControlledTaskRuntimeFactory {
       status.native?.pid === savedNative.native.pid && validBirth(status.native.birth) && same(status.native.birth, savedNative.nativeBirth)) {
       // A fault on the original, already frozen runtime is distinct from an
       // unconfirmed bootstrap. Preserve the reason without authorizing replay.
-      if (status.code === "native_turn_binding_mismatch" || status.code === "unsupported_native_server_request") fail(status.code);
+      if (status.code === "native_turn_binding_mismatch" || status.code === "unsupported_native_server_request"
+        || status.code?.startsWith("native_child_")) fail(status.code);
       if (status.native.exit) fail("controlled_native_exited");
       fail("controlled_runtime_unknown");
     }
@@ -980,7 +981,7 @@ export class ControlledTaskRuntimeFactory {
       await this.transport.assertWriterHeadPins(this.plan);
       const client = this.client(), before = await client.status();
       if (before.runtime !== "LIVE" || before.activeTurnId || !before.turnObservation?.turnEnded || before.turnObservation.activeToolItems.length
-        || before.turnObservation.unknownNativeRequests || before.turnObservation.unsupportedChildThreads) fail("turn_not_ready_for_census");
+        || before.turnObservation.unknownNativeRequests || before.turnObservation.unsupportedChildThreads || before.turnObservation.activeChildThreads) fail("turn_not_ready_for_census");
       const first = await this.censusEvidence(snapshot);
       const receipt = await this.transport.writerHeadProbe(this.plan, { config, operation: { kind: "controlledMrPostflight", workspacePath: this.plan.launch.cwd, scope } });
       const second = await this.censusEvidence(snapshot), after = await client.status();
@@ -1064,7 +1065,7 @@ export class ControlledTaskRuntimeFactory {
       if (before.runtime !== "LIVE" || before.native?.exit || before.activeTurnId || before.native?.pid !== snapshot.record.frozen.native.pid || before.threadId !== snapshot.record.frozen.native.threadId
         || !same(before.native?.birth, snapshot.record.frozen.nativeBirth) || !before.journalOffset
         || !before.turnObservation?.turnEnded || before.turnObservation.activeToolItems.length || before.turnObservation.unknownNativeRequests
-        || before.turnObservation.unsupportedChildThreads) fail("turn_not_ready_for_census");
+        || before.turnObservation.unsupportedChildThreads || before.turnObservation.activeChildThreads) fail("turn_not_ready_for_census");
       const evidence = await this.censusEvidence(snapshot);
       const { censusReceiptHash: _receipt, bootstrapJournalOffset: _offset, ...frozenRoles } = snapshot.record.isolationRoles;
       if (!same(evidence.roles, frozenRoles)) fail("frozen_isolation_roles_changed");
