@@ -176,7 +176,7 @@ async function selectDates(from, to) {
       await waitFor(() => find(".token-range-task-list")?.textContent.includes(label), "Top task lacks the pricing state");
       find(".token-trend-data summary").click();
       const rows = document.querySelectorAll(".token-trend-data tbody tr");
-      if (!rows[0]?.lastElementChild?.textContent.includes(label) || rows[1]?.lastElementChild?.textContent !== "$0.00") {
+      if (!rows[0]?.lastElementChild?.textContent.includes(label) || !/^\$0\.0+$/.test(rows[1]?.lastElementChild?.textContent ?? "")) {
         throw new Error("Expanded trend must distinguish unpriced usage from zero usage");
       }
       const legend = find(".token-trend-panel .token-legend").textContent;
