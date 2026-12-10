@@ -25,6 +25,14 @@ const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
 const since = "2026-10-25T00:00:00.000Z";
+const reviewDecision = { enabled: false, source: { layer: "system", mode: "default_off" } };
+const reviewSettings = { scope: "project", projectId: 123, systemMode: "default_off", mode: "inherit",
+  deploymentEnabled: true, operatorDisabled: false, effective: reviewDecision, inherited: reviewDecision,
+  lock: null, updatedAt: null, updatedByUserId: null };
+const objects = {
+  issue: { key: "issue:123:42", iid: 42, title: "记录评审回写失败时的操作指引", latestTask: { id: "issue-42", status: "COMPLETED" } },
+  mr: { key: "mr:123:205", iid: 205, title: "fix(table): 修复空数据时的列宽抖动", latestTask: { id: "mr-205", status: "COMPLETED" } },
+};
 const preference = {
   defaultAgent: { value: "codex", source },
   perAgent: { codex: { model: { value: "test-default", source } } },
@@ -60,6 +68,17 @@ window.fetch = (input, options) => {
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
     }));
   }
+  if (url.pathname === "/api/preferences/project/123") return Promise.resolve(Response.json({
+    scopeKind: "project", scopeRef: "123", defaultAgent: null, perAgent: null,
+    updatedByUserId: null, updatedAt: null, layeredPreferenceEffective: true,
+  }));
+  if (url.pathname === "/api/projects/123/prompt") return Promise.resolve(Response.json({ prompt: "按项目约定检查改动。", canEdit: true }));
+  if (url.pathname === "/api/projects/123/review-view" || url.pathname === "/api/projects/123/review-auto-resolve") {
+    return Promise.resolve(Response.json(reviewSettings));
+  }
+  if (url.pathname === "/api/projects/123/review-view/usage") {
+    return Promise.resolve(Response.json({ view: { taskCount: 0 }, review: { taskCount: 0 } }));
+  }
   if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
@@ -81,7 +100,10 @@ window.fetch = (input, options) => {
     targets: [{ kind: "project", ref: "123", label: "sample/frontend/project-123", accessLevel: 30, bindingCount: 0 }],
     truncated: false,
   }));
-  if (url.pathname === "/api/task-groups") return Promise.resolve(Response.json({ groups: [] }));
+  if (url.pathname === "/api/task-groups") {
+    const item = objects[url.searchParams.get("kind")];
+    return Promise.resolve(Response.json({ groups: url.searchParams.get("project") === "123" && item ? [item] : [] }));
+  }
   return Promise.resolve(Response.json({ error: "Fixture endpoint unavailable" }, { status: 404 }));
 };
 createRoot(document.getElementById("root")).render(<BrowserRouter>
@@ -112,17 +134,25 @@ try {
   first.querySelector(".project-star").click();
   await waitFor(() => pressed(first) === "true", "Project detail could not add a star");
   const tabs = [];
-  for (const [tab, path, content] of [
-    ["项目约定", "/rules", "还没有规则"], ["设置", "/settings", "运行偏好"],
-    ["接入", "/connection", "已配置"], ["概览", "", "评审偏好"], ["用量", "/usage", "37"],
+  for (const [tab, path, content, frame] of [
+    ["项目约定", "/rules", "还没有规则", "conventions"], ["设置", "/settings", "运行偏好", "settings"],
+    ["接入", "/connection", "已配置", "connect"], ["概览", "", "评审偏好", "overview"], ["用量", "/usage", "37", "usage"],
   ]) {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
-    if (path === "") {
-      await waitFor(() => document.body.textContent.includes("输出侧过滤"), "Project overview controls did not load");
+    if (frame === "overview") {
+      await waitFor(() => document.body.textContent.includes("输出侧过滤") &&
+        document.querySelector('a[href="/tasks?project=123&task=mr-205"]') &&
+        document.querySelector('a[href="/tasks?project=123&task=issue-42"]'), "Overview did not load its project objects");
       await capture("project-detail");
     }
+    if (frame === "settings") {
+      await waitFor(() => document.querySelector('[data-testid="run-preference-default-agent"]')?.disabled === false &&
+        [...document.querySelectorAll("textarea")].some((field) => field.value === "按项目约定检查改动。"), "Project settings did not load");
+    }
+    if (document.body.textContent.includes("Fixture endpoint unavailable")) throw new Error(frame + " contains a fixture-only error");
+    await capture("tab-" + frame);
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
   await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
@@ -167,11 +197,12 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
-    } else if (request.url === "/star-visual/project-detail" || request.url === "/star-visual/project-list") {
-      const name = request.url.split("/").at(-1);
+    } else if (/^\/star-visual\/(project-(detail|list)|tab-(overview|conventions|settings|connect|usage))$/.test(request.url ?? "")) {
+      const name = request.url!.split("/").at(-1)!;
+      const area = name.startsWith("tab-") ? "project-tabs" : "stars";
       try {
-        await captureConsoleVisual(profile, origin, "stars", `${name}-desktop.png`, undefined, { width: 1440, height: 900 });
-        await captureConsoleVisual(profile, origin, "stars", `${name}-narrow.png`, undefined, {
+        await captureConsoleVisual(profile, origin, area, `${name}-desktop.png`, undefined, { width: 1440, height: 900 });
+        await captureConsoleVisual(profile, origin, area, `${name}-narrow.png`, undefined, {
           width: 390, height: 844,
           scrollTo: name === "project-list" ? '.project-tree .project-star[aria-pressed="true"]' : undefined,
         });
