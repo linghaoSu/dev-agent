@@ -2,11 +2,14 @@ import { createHash } from "node:crypto";
 
 /** Digest of the bundled daemon that seals both subagent controls. */
 export const CONTROLLED_SINGLE_THREAD_BRIDGE_HASH = "d25d06beefa3fde4eb1738ee4b978039f88147b079875e1f938bca9cf5122e83";
+const SUBAGENT_DISABLED_BRIDGE_HASHES = [CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+  "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7",
+  "6e9ea395c10cf3cd3c5c198a5c5dedbe3f89cc5a6e85510e3fc72e4847e4becd"];
 
 /** Mirrors the fixed daemon argv selected by the execution's original image
  * pin. Existing executions must still verify their original process command. */
 export function codexControlledNativeCommand(executable: string, bridgeModuleHash: string): string[] {
-  const subagentFence = bridgeModuleHash === CONTROLLED_SINGLE_THREAD_BRIDGE_HASH
+  const subagentFence = SUBAGENT_DISABLED_BRIDGE_HASHES.includes(bridgeModuleHash)
     ? ["--disable", "multi_agent_v2", "-c", "agents.enabled=false"]
     : [];
   return [executable, "app-server", "--stdio", "--disable", "multi_agent", ...subagentFence,
