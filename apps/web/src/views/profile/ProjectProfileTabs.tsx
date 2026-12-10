@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
 import { fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
-import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge } from "../../components/ProjectConnectSection.tsx";
+import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge, ProjectConnectPicker } from "../../components/ProjectConnectSection.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
@@ -68,6 +68,8 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
 export function ProjectConnectionTab({ projectId }: { projectId: number }) {
   const [status, setStatus] = useState<ProjectConnectPreviewItem | null>();
   const [revision, setRevision] = useState(0);
+  const [fixOpen, setFixOpen] = useState(false);
+  const recheck = () => { setStatus(undefined); setRevision((value) => value + 1); };
   useEffect(() => {
     let live = true;
     fetchProjectConnectStatus([projectId]).then(
@@ -93,9 +95,21 @@ export function ProjectConnectionTab({ projectId }: { projectId: number }) {
         )}
       <div className="pp-card-foot">
         <button className="text-button" type="button" disabled={status === undefined}
-          onClick={() => { setStatus(undefined); setRevision((value) => value + 1); }}>重新检测</button>
+          onClick={recheck}>重新检测</button>
+        {status?.status === "unconfigured" || status?.status === "partial" ? (
+          <button className="text-button" type="button" onClick={() => setFixOpen(true)}>检查并修复接入</button>
+        ) : null}
         <Link className="text-button" to="/settings/project#project-connection">管理接入</Link>
       </div>
+      {status?.status === "configured" && status.webUrl ? (
+        <div className="pp-card-foot project-first-review">
+          <p>机器人和 Webhook 已就绪。在合并请求中评论 <code>/review</code>，发起首次评审。</p>
+          <a className="text-button primary-button" href={`${status.webUrl.replace(/\/+$/, "")}/-/merge_requests`} rel="noreferrer" target="_blank">
+            前往 GitLab 合并请求
+          </a>
+        </div>
+      ) : null}
+      {fixOpen && <ProjectConnectPicker initialProjectId={projectId} onClose={() => { setFixOpen(false); recheck(); }} />}
     </section>
   );
 }

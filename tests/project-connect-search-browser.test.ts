@@ -17,7 +17,9 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
+import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
+import { ProjectProfileView } from "./src/views/profile/ProjectProfileView.tsx";
 import { ProjectsView } from "./src/views/ProjectsView.tsx";
 
 const reads = [];
@@ -36,6 +38,11 @@ window.fetch = async (input, options) => {
   const url = new URL(input, location.origin);
   const endpoint = "/api/gitlab/projects";
   if (url.pathname === "/api/profile/integrated") return Response.json({ all: false, scope: { integrated: 0, upstream: 0, mirrors: 0, lastScannedAt: null }, projects: [], upstream: [] });
+  const profile = /\/api\/projects\/(\d+)\/profile$/.exec(url.pathname);
+  if (profile) return Response.json({
+    projectId: Number(profile[1]), projectPath: project(Number(profile[1])).pathWithNamespace,
+    settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
+  });
   if (url.pathname === "/api/gitlab/connect-config") return Response.json(config);
   if (url.pathname === endpoint + "/connect-candidates") {
     const page = Number(url.searchParams.get("page"));
@@ -45,27 +52,32 @@ window.fetch = async (input, options) => {
       return Response.json({ error: "GitLab 搜索请求过多，请稍后重试", code: "gitlab_rate_limited", retryAfterSeconds: 1 }, { status: 429 });
     }
     const projects = pattern === "Gamma" ? [project(31)]
+      : pattern === "21" ? [project(21)]
       : page === 1 ? Array.from({ length: 20 }, (_, index) => ({ ...project(index + 1), matchRank: 2 }))
         : [{ ...project(21), name: "Alpha", matchRank: 1 }];
     return Response.json({ ...config, pattern, truncated: false, projects, ...(pattern === "Alpha" && page === 1 ? { nextPage: 2 } : {}) });
   }
   if (url.pathname === endpoint + "/connect-status") return Response.json({
-    projects: JSON.parse(options.body).projectIds.map((id) => ({
-      ...project(id), status: id === 2 ? "configured" : "unconfigured",
-      botAccessLevel: id === 2 ? 30 : 0, missing: id === 2 ? [] : ["bot_access", "webhook"],
-    })),
+    projects: JSON.parse(options.body).projectIds.map((id) => {
+      const configured = id === 2 || (id !== 21 && writes.flat().includes(id));
+      const partial = id === 21 && writes.flat().includes(id);
+      return { ...project(id), status: configured ? "configured" : partial ? "partial" : "unconfigured",
+        botAccessLevel: configured || partial ? 30 : 0, missing: configured ? [] : partial ? ["webhook"] : ["bot_access", "webhook"] };
+    }),
   });
   if (url.pathname === endpoint + "/connect") {
     const ids = JSON.parse(options.body).projectIds;
     writes.push(ids);
     return Response.json({ results: ids.map((id) => ({
-      ...project(id), status: "ok", member: { action: "added" }, hook: { action: "created" },
+      ...project(id), status: id === 21 ? "partial" : "ok", member: { action: "added" },
+      hook: id === 21 ? { action: "failed", error: "Webhook unavailable" } : { action: "created" },
     })) });
   }
   return nativeFetch(input, options);
 };
 createRoot(document.getElementById("fixture")).render(<BrowserRouter>
-  <ProjectsView />
+  <Link to="/profile/21/connection">Partial project</Link>
+  <Routes><Route path="/projects" element={<ProjectsView />} /><Route path="/profile/*" element={<ProjectProfileView />} /></Routes>
 </BrowserRouter>);
 
 const find = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
@@ -108,8 +120,21 @@ try {
   await waitFor(() => find("dialog", "sample/alpha-21"), "Selected projects did not reach confirmation");
   const noEarlyWrite = writes.length === 0 && find("dialog", "sample/alpha-1") && find("dialog button", "确认接入 3 个");
   find("dialog button", "确认接入 3 个").click();
-  await waitFor(() => writes.length === 1, "Confirmation did not write the chosen IDs");
-  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ noSearchOnOpen, focusedSearch, configuredShown, cooldown, appended, noEarlyWrite: Boolean(noEarlyWrite), reads, writes }) });
+  await waitFor(() => writes.length === 1 && find(".repo-other-results a", "检查缺失项"), "Confirmation did not show the chosen IDs");
+  const partialLink = find(".repo-other-results a", "检查缺失项").getAttribute("href");
+  const successLink = document.querySelector('.repo-other-results a[href="/profile/1/connection"]');
+  successLink.click();
+  await waitFor(() => location.pathname === "/profile/1/connection" && find(".project-first-review", "/review"), "First review was not available");
+  const firstReview = find(".project-first-review a", "前往 GitLab 合并请求").href;
+  find("a", "Partial project").click();
+  await waitFor(() => location.pathname === "/profile/21/connection" && find("button", "检查并修复接入"), "Partial project did not open");
+  const partialBlocked = !document.querySelector(".project-first-review") && Boolean(find(".chip", "Webhook"));
+  find("button", "检查并修复接入").click();
+  await waitFor(() => checkbox(21) && reads.some(([value]) => value === "21"), "Exact project retry did not load");
+  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({
+    noSearchOnOpen, focusedSearch, configuredShown, cooldown, appended, noEarlyWrite: Boolean(noEarlyWrite),
+    firstReview, partialLink, partialBlocked, reads, writes,
+  }) });
 } catch (error) {
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
@@ -152,7 +177,9 @@ it.skipIf(!chrome)("searches GitLab a page at a time and confirms project IDs se
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project connect browser receipt")), 22_000); }),
     ])).toEqual({
       noSearchOnOpen: true, focusedSearch: true, configuredShown: true, cooldown: true, appended: true, noEarlyWrite: true,
-      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1]], writes: [[1, 21, 31]],
+      firstReview: "https://gitlab.example/sample/alpha-1/-/merge_requests",
+      partialLink: "/profile/21/connection", partialBlocked: true,
+      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1], ["21", 1]], writes: [[1, 21, 31]],
     });
   } finally {
     clearTimeout(timer);
