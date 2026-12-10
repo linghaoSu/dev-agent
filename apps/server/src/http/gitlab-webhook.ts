@@ -1,4 +1,3 @@
-import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 // GitLab webhook route: authenticates and validates a delivery, then dispatches
 // it to the review / auto-fix / plan / slash-command handlers; the webhook inbox
 // replays parked deliveries through the same dispatcher. Moved out of
@@ -6,17 +5,16 @@ import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 import { getNoteBody, gitLabWebhookNoteId, headShaFromMergeRequestPayload, issueAutomationIntentFromPayload, issueFromPayload, mergeRequestFromPayload, projectFromPayload, shouldCreateIssuePlanTask, shouldConsiderMergeRequestAutoFixTask, shouldConsiderMergeRequestPipelineFailedTask, shouldConsiderMergeRequestReviewFollowupTask, shouldProcessSlashCommand, shouldStopMergeRequestLifecycle, shouldCloseMergeRequestLifecycle, botReviewAssignmentTransition, isMergedMergeRequestEvent, validateActionableWebhookPayload, GitLabRequestError } from "@ci-agent/gitlab";
 import { GITLAB_REVIEW_NOTE_RERUN_REASON, parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand, type Task } from "@ci-agent/shared";
 import { ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../config.ts";
-import { SessionCredentialDeniedError } from "../session.ts";
-import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, messageFromError, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
+import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, lifecycleEventTimeFromPayload, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
 import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomationFromLabel } from "./issue-plan.ts";
 import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
 import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
 import { queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
 import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../review-question/public-task.ts";
-import { agentFromCommand, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
+import { agentFromCommand, resolveAskAgent, handleClearContextCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, triggerFromCommand } from "./slash-commands.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { resolveGitLabActor } from "../actor-identity.ts";
-import { tryAcquireWorkspaceLease } from "../workspace-lease.ts";
+import { mergeRequestSessionRoute, openDockerMergeRequestSession } from "./docker-session-open.ts";
 import { isTransactionConflictError } from "../transaction-retry.ts";
 import { DEFAULT_WEBHOOK_INBOX_CONFIG, parkWebhook, staleMergeRequestHead, WebhookInboxReplayer } from "../webhook-inbox.ts";
 import { dockerAskNoteDedupeKey, type CreateTaskInput, type MergeRequestLifecycle } from "../store.ts";
@@ -544,9 +542,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         // An existing link follows the task that owns the Session across rollout changes.
         const route = openSession
           ? savedRunnerRoute(openSession.task) ?? "docker"
-          : decideRunnerRoute({ trigger: "SESSION_OPEN", project, payload: {}, containerId: lifecycle?.containerId }, launchRouteConfig(config), {
-            forTrigger: () => undefined,
-          }).route;
+          : mergeRequestSessionRoute(config, project, lifecycle);
         const ownerWithAxSession = command.action === "url" && route === "docker" && webhookAuthenticated &&
           (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>
             session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id &&
@@ -564,6 +560,14 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           } finally {
             release?.();
           }
+        }
+        if (command.action === "open") {
+          return commandReply.send(await openDockerMergeRequestSession({ config, store, launchGate, skillResolver, sessions }, {
+            project, mergeRequest, requestedAgent: command.agent,
+            actor: await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient),
+            payload: payload as unknown as Record<string, unknown>,
+            delivery: { kind: "gitlab", client: gitlabClient },
+          }));
         }
       }
 
@@ -593,17 +597,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           mergeRequestIid: mergeRequestFromPayload(payload).iid,
         }).catch(() => undefined);
         return commandReply.send(result);
-      }
-
-      if (command.kind === "session" && command.action === "open") {
-        const reused = await handleExistingSessionOpenCommand({
-          payload,
-          store,
-          gitlabClient,
-          sessions,
-          requestedAgent: command.agent,
-        });
-        if (reused) return commandReply.send(reused);
       }
 
       let askAgent: AgentName | undefined;
@@ -686,9 +679,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const unsignedReviewNote = command.kind === "review" && !webhookAuthenticated
         ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle) : undefined;
       const unsignedReviewHead = unsignedReviewNote?.head;
-      const sessionOpenContext = command.kind === "session" && command.action === "open"
-        ? sessionOpenContextFromLifecycle(lifecycle)
-        : undefined;
       const triggerActor = await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient);
       // `askAgent` is deliberately absent from `explicit`: when the user omits
       // `--agent`, it is the open session's agent, a resolution rather than an
@@ -729,7 +719,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       delete taskPayload[DOCKER_LIVE_QUESTION_KEY];
       delete taskPayload[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
       delete taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY];
-      if (sessionOpenContext?.ok && lifecycle?.headSha) taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY] = lifecycle.headSha;
       const taskInput: CreateTaskInput = {
         trigger,
         project,
@@ -738,13 +727,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         command,
         payload: taskPayload,
         triggerActor,
-        generation: sessionOpenContext?.ok
-          ? sessionOpenContext.generation
-          : lifecycle?.status === "OPEN"
-          ? lifecycle.generation
-          : undefined,
-        containerId: sessionOpenContext?.ok ? sessionOpenContext.containerId : undefined,
-        workspacePath: sessionOpenContext?.ok ? sessionOpenContext.workspacePath : undefined,
+        generation: lifecycle?.status === "OPEN" ? lifecycle.generation : undefined,
         ...(unsignedReviewHead ? { headSha: unsignedReviewHead } : {}),
         ...(verifiedReviewNote ? { rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON } : {}),
         ...(verifiedDockerAskNoteId !== undefined ? { verifiedDockerAskNoteId, dedupeAcrossStatuses: true } : {}),
@@ -753,127 +736,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         ? await store.findGitLabReviewNoteTask({ ...taskInput, rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON }) : undefined;
       const createResult = priorReview ? { task: priorReview, created: false } : await store.tryCreateTask(taskInput);
       const task = createResult.task;
-      if (command.kind === "session" && command.action === "open") {
-        // Creator-only open (a previous review review): a concurrent duplicate webhook
-        // dedupes onto the same task. Only the request that CREATED the task
-        // may run sessions.open() and write its terminal state — the loser
-        // reporting busy against the shared task would mark a session that
-        // the winner successfully started as FAILED.
-        if (!createResult.created) {
-          // Takeover for stalled duplicates (a previous review review): if the creator's
-          // attempt died between opening (or failing) the session and writing
-          // the terminal state — e.g. a transient DB error made the webhook
-          // 500 — the reused task sits PENDING with no live or pending
-          // session process, and startup recovery excludes session commands.
-          // A redelivery is then the only compensation path: when no process
-          // exists for the task, fall through and run the open again instead
-          // of reporting in-progress forever.
-          const stillStarting = sessions.hasActiveProcess(task.id) || sessions.hasPendingProcess(task.id);
-          const latest = await store.getTask(task.id);
-          if (stillStarting || latest?.status !== "PENDING") {
-            return commandReply.send({ status: "session_open_in_progress", taskId: task.id });
-          }
-        }
-        // Atomic per-task claim (a previous review review): the PENDING/no-process check
-        // above is not atomic, so two concurrent redeliveries could both take
-        // over the same stalled task — one opening the WebTTY, the other
-        // failing on the busy MR and marking the shared task FAILED. All
-        // webhook deliveries land on this process, so an in-process mutex is
-        // a sufficient owner: only the claim holder may open the session and
-        // write terminal state; the loser reports in-progress.
-        const releaseOpenClaim = tryAcquireWorkspaceLease(`session-open-claim:${task.id}`);
-        if (!releaseOpenClaim) {
-          return commandReply.send({ status: "session_open_in_progress", taskId: task.id });
-        }
-        try {
-        if (!sessionOpenContext?.ok) {
-          const errorMessage = "No resumable Codex session context for this merge request";
-          await store.addLog(task.id, "system", errorMessage);
-          // Checked only on this failure path. The lifecycle cannot tell (a reserved review creates it with no
-          // container or workspace, and the AX Worker leaves an existing row alone), so read the last task's runner record.
-          const lastStarted = await store.getLatestStartedMergeRequestTask(project.id, mergeRequest.iid);
-          await store.updateTask(task.id, {
-            status: "FAILED",
-            completedAt: new Date().toISOString(),
-            errorMessage,
-          });
-          await gitlabClient?.createMergeRequestNote?.({
-            projectId: project.id,
-            mergeRequestIid: mergeRequest.iid,
-            body: formatNoResumableSessionOpenNote({ previousRunOnAx: lastStarted !== undefined && savedRunnerRoute(lastStarted) === "ax" }),
-          });
-          return commandReply.send({
-            status: "session_open_failed",
-            reason: sessionOpenContext?.reason ?? "no_resumable_context",
-            taskId: task.id,
-          });
-        }
-        try {
-          await loadSkillsForTask(task, store, skillResolver);
-        } catch (error) {
-          await failTaskSetup(task.id, error, store);
-          throw error;
-        }
-        let result;
-        try {
-          result = await sessions.open(task);
-        } catch (error) {
-          // A busy MR (worker task or another session holds the lease) is an
-          // expected, retryable outcome — the SESSION_OPEN task must reach a
-          // terminal state with a clear GitLab hint, not linger PENDING
-          // behind a 500 (a previous review review).
-          const errorMessage = error instanceof SessionCredentialDeniedError
-            ? error.userMessage
-            : messageFromError(error);
-          await store.addLog(task.id, "system", `Interactive session open failed: ${errorMessage}`).catch(() => undefined);
-          // The FAILED write is the terminal-state guarantee itself: startup
-          // recovery excludes session commands, so a swallowed write failure
-          // here would strand the task in PENDING forever. Let it propagate —
-          // the webhook then errors, GitLab redelivers, and the takeover
-          // branch above (no live/pending process + still PENDING) retries
-          // the open on the redelivery instead of parking at
-          // session_open_in_progress (a previous review review).
-          await store.updateTask(task.id, {
-            status: "FAILED",
-            completedAt: new Date().toISOString(),
-            errorMessage,
-          });
-          await gitlabClient?.createMergeRequestNote?.({
-            projectId: project.id,
-            mergeRequestIid: mergeRequest.iid,
-            // The gate's own note is the only one that says where to bind a
-            // credential, so it replaces the generic wording rather than being
-            // posted alongside it — this stays the single note on the MR.
-            body: error instanceof SessionCredentialDeniedError
-              ? error.comment
-              : `CI Agent 无法开启交互会话：${errorMessage}。请稍后重新执行 /session open。`,
-          }).catch(() => undefined);
-          return commandReply.send({
-            status: "session_open_failed",
-            reason: error instanceof SessionCredentialDeniedError ? error.reason :
-              error instanceof InteractiveExecutableUnavailableError ? "agent_executable_unavailable" : "busy_or_error",
-            taskId: task.id,
-          });
-        }
-        await store.addLog(task.id, "system", "Interactive session opened");
-        await store.updateTask(task.id, {
-          status: "COMPLETED",
-          completedAt: new Date().toISOString(),
-        });
-        if (gitlabClient?.createMergeRequestNote) {
-          await gitlabClient.createMergeRequestNote({
-            projectId: project.id,
-            mergeRequestIid: mergeRequest.iid,
-            body: formatSessionUrlNote(result),
-          });
-        }
-        return commandReply.send({ status: "session_opened", taskId: task.id, webUrl: result.webUrl, cliCommand: result.cliCommand,
-          ...(result.waitingForAttach ? { waitingForAttach: true } : {}) });
-        } finally {
-          releaseOpenClaim();
-        }
-      }
-
       if (verifiedDockerAskNoteId !== undefined && !createResult.created) {
         return commandReply.send(await replayDockerAsk(task, true));
       }

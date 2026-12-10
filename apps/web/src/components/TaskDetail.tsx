@@ -355,6 +355,7 @@ export function TaskDetail({
 
             {activeTab === "terminal" ? (
               <TerminalTab detail={detail} selectedTask={selectedTask} onSessionChange={onSessionChange}
+                onSelectTask={onSelectTask}
                 currentUsername={currentUsername} confirmedResizeIdentity={confirmedResizeIdentity}
                 onResizeConfirmed={rememberTerminalResize} />
             ) : null}

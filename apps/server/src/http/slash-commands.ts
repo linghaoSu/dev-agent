@@ -240,20 +240,19 @@ export async function resolveAskAgent(input: {
   };
 }
 
-export async function handleExistingSessionOpenCommand(input: {
-  payload: GitLabWebhookPayload;
+export async function reuseDockerMergeRequestSession(input: {
+  projectId: number;
+  mergeRequestIid: number;
   store: TaskStore;
-  gitlabClient: ServerAppDependencies["gitlabClient"];
+  gitlabClient?: ServerAppDependencies["gitlabClient"];
   sessions: SessionManager;
   /** `--agent` from the command; a live session on another agent is not reusable. */
   requestedAgent?: AgentName;
-}): Promise<Record<string, unknown> | undefined> {
-  const project = projectFromPayload(input.payload);
-  const mergeRequest = helpMergeRequestFromPayload(input.payload);
-  if (!mergeRequest) return undefined;
+}) {
+  const { projectId, mergeRequestIid } = input;
   const activeSession = await resolveLiveMergeRequestSession({
-    projectId: project.id,
-    mergeRequestIid: mergeRequest.iid,
+    projectId,
+    mergeRequestIid,
     store: input.store,
     sessions: input.sessions,
   });
@@ -263,12 +262,12 @@ export async function handleExistingSessionOpenCommand(input: {
     // reporting success. Killing that terminal from here is also wrong — an
     // operator may be typing in it. Refuse and say what to do.
     await input.gitlabClient?.createMergeRequestNote?.({
-      projectId: project.id,
-      mergeRequestIid: mergeRequest.iid,
+      projectId,
+      mergeRequestIid,
       body: formatSessionAgentMismatchNote(activeSession.agent, input.requestedAgent),
     });
     return {
-      status: "session_open_skipped",
+      status: "session_open_skipped" as const,
       reason: "active_session_agent_mismatch",
       taskId: activeSession.taskId,
       activeAgent: activeSession.agent,
@@ -307,16 +306,16 @@ export async function handleExistingSessionOpenCommand(input: {
     const backfilled = await input.store.updateTaskIfStatusAndMergeRequestLifecycleNotClosed(
       activeSession.taskId,
       "PENDING",
-      project.id,
-      mergeRequest.iid,
+      projectId,
+      mergeRequestIid,
       {
         status: "COMPLETED",
         completedAt: new Date().toISOString(),
       },
     );
     const stillLive = await resolveLiveMergeRequestSession({
-      projectId: project.id,
-      mergeRequestIid: mergeRequest.iid,
+      projectId,
+      mergeRequestIid,
       store: input.store,
       sessions: input.sessions,
     });
@@ -328,12 +327,12 @@ export async function handleExistingSessionOpenCommand(input: {
     activeSession.details = stillLive.details;
   }
   await input.gitlabClient?.createMergeRequestNote?.({
-    projectId: project.id,
-    mergeRequestIid: mergeRequest.iid,
+    projectId,
+    mergeRequestIid,
     body: formatSessionUrlNote(activeSession.details),
   });
   return {
-    status: "session_opened",
+    status: "session_opened" as const,
     reused: true,
     taskId: activeSession.taskId,
     webUrl: activeSession.details.webUrl,
