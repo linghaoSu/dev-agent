@@ -17,6 +17,9 @@ const webRoot = path.resolve("apps/web");
 const scenarios = [
   { area: "readiness", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "readiness", name: "overview-ready-desktop", route: "/profile/43", width: 1440, height: 900 },
+  { area: "readiness", name: "overview-past-review-desktop", route: "/profile/43", width: 1440, height: 900 },
+  { area: "readiness", name: "overview-forbidden-past-review-narrow", route: "/profile/43", width: 390, height: 844 },
   { area: "readiness", name: "first-review-partial-narrow", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-repair-narrow", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-credentials-missing", route: "/projects", width: 1440, height: 900 },
@@ -51,7 +54,10 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       all: false, scope: { integrated: 3, upstream: 0, mirrors: 0, lastScannedAt: null }, upstream: [],
       projects: repositories.map((repo) => ({ projectId: repo.id, path: repo.pathWithNamespace })),
     } };
-    case "/api/task-groups": return { value: { groups: [], total: 0 } };
+    case "/api/task-groups": return { value: { groups: activeScenario.includes("past-review") && url.searchParams.get("kind") === "mr"
+      ? [{ key: "43:mr:205", iid: 205, title: "已完成的历史评审", latestTask: {
+        id: "fixture-reported-review", status: "COMPLETED", reportStatus: "REPORTED", trigger: "MR_ASSIGNED_REVIEW",
+      } }] : [], total: 0 } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
     case "/api/projects/43/profile":
@@ -62,6 +68,22 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
         projectId: id, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
       } };
     }
+    case "/api/projects/43/profile/harvest": return { value: {
+      projectId: 43, role: "maintainer", schedulerEnabled: true, runs: [],
+      outcomeCounts: { accepted: 0, rejected: 0, ignored: 0, since: "2026-12-01" },
+      state: { projectId: 43, enabled: false, monthTokens: 0, monthlyTokenCap: 100000, runInputTokenCap: 20000, consecutiveFailures: 0 },
+    } };
+    case "/api/projects/43/profile/output-filter": return { value: {
+      projectId: 43, role: "maintainer", readiness: "unavailable", enabled: false, threshold: 0.85,
+      since: "2026-12-01", filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
+    } };
+    case "/api/projects/43/profile/dependencies": return { value: {
+      projectId: 43, role: "maintainer", published: [], upstream: [], downstream: [], hiddenDownstream: 0,
+      scan: { integrated: true, noAccess: 0, lastScannedAt: null },
+    } };
+    case "/api/projects/43/profile/notices": return { value: {
+      projectId: 43, role: "maintainer", generatable: [], own: [], inbox: [],
+    } };
     case "/api/preferences/effective": return { value: {
       defaultAgent: { value: "codex", source: { scopeKind: "system" } }, perAgent: {}, chain: [], layeredPreferenceEffective: true,
     } };
@@ -125,8 +147,37 @@ async function waitFor(check, description) {
     await new Promise((resolve) => requestAnimationFrame(resolve));
   }
 }
+async function finish() {
+  await document.fonts.ready;
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
+}
+
 (async () => {
   try {
+    if (scenario.includes("overview")) {
+      const previous = scenario.includes("past-review");
+      const forbidden = scenario.includes("forbidden");
+      const shouldCollapse = previous && !forbidden;
+      const count = forbidden ? "3/4" : "4/4";
+      const toggle = () => find("button.project-readiness-toggle");
+      await waitFor(() => byText(".project-summary-details", count + " 已确认")
+        && byText(".project-review-readiness .pp-count", count)
+        && (!previous || byText(".pp-mini", "已完成的历史评审"))
+        && toggle()?.getAttribute("aria-expanded") === String(!shouldCollapse),
+        "Overview did not show the correct progress or initial checklist visibility");
+      if (shouldCollapse) {
+        toggle().click();
+        await waitFor(() => toggle().getAttribute("aria-expanded") === "true"
+          && document.querySelectorAll(".project-readiness-items .confirmed dt svg").length === 4, "Previously confirmed checklist could not be expanded");
+        toggle().click();
+        await waitFor(() => toggle().getAttribute("aria-expanded") === "false", "Checklist did not collapse again");
+      } else if (document.querySelectorAll(".project-readiness-items dt svg").length !== 4) {
+        throw new Error("Checklist does not show a status for every check");
+      }
+      await finish();
+      return;
+    }
     await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
     byText("button", "接入项目").click();
     await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
@@ -178,9 +229,7 @@ async function waitFor(check, description) {
           "Repair did not preselect the exact project search");
       }
     }
-    await document.fonts.ready;
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
+    await finish();
   } catch (error) {
     await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario, error: String(error) }) });
   }
@@ -226,7 +275,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
   try {
     for (const { name, route, area, width, height } of scenarios) {
       activeScenario = name;
-      submitted = false;
+      submitted = name.includes("overview");
       writes = 0;
       bindingReads = 0;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-review-readiness-"));
@@ -242,11 +291,12 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
-        expect(writes).toBe(1);
-        if (name.includes("forbidden") || name.includes("ready")) expect(bindingReads).toBe(1);
+        expect(writes).toBe(name.includes("overview") ? 0 : 1);
+        if (name.includes("overview") || name.includes("forbidden") || name.includes("ready")) expect(bindingReads).toBe(1);
         if (name.includes("transferred")) expect(bindingReads).toBe(0);
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, scrollTo: name.includes("first-review") && !name.includes("repair") ? ".project-review-readiness" : undefined,
+          width, height, scrollTo: name.includes("first-review") && !name.includes("repair") || width === 390 && name.includes("overview")
+            ? ".project-review-readiness" : undefined,
         });
       } finally {
         clearTimeout(timer);
