@@ -22,6 +22,9 @@ const scenarios = [
   { area: "onboarding", name: "connect-default-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-search-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-confirm-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "onboarding", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "onboarding", name: "connect-loading-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "onboarding", name: "connect-retry-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-search-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-empty-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-limit-narrow", route: "/projects", width: 390, height: 844 },
@@ -86,8 +89,13 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
     case "/api/gitlab/projects/connect-candidates": {
       const pattern = url.searchParams.get("pattern");
       return pattern === "rate" ? {
-        status: 429, value: { code: "gitlab_rate_limited", error: "GitLab 搜索请求过多，请稍后重试" },
-      } : { value: { ...repoConfig, pattern, projects: pattern === "empty" ? [] : repositories, truncated: false } };
+        status: 429, value: { code: "gitlab_rate_limited", error: "GitLab 搜索请求过多，请稍后重试", retryAfterSeconds: 60 },
+      } : pattern === "retry" && url.searchParams.get("page") === "2" ? {
+        status: 503, value: { code: "gitlab_unavailable", error: "GitLab 搜索暂时不可用，请稍后重试" },
+      } : { value: {
+        ...repoConfig, pattern, projects: pattern === "empty" ? [] : repositories, truncated: false,
+        ...(pattern === "retry" ? { nextPage: 2 } : {}),
+      } };
     }
     case "/api/gitlab/projects/connect-status": {
       const { projectIds } = JSON.parse(body) as { projectIds: number[] };
@@ -96,6 +104,10 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
         botAccessLevel: repo.id === 44 ? 0 : 30, missing: repo.id === 42 ? [] : ["webhook"],
       })) } };
     }
+    case "/api/gitlab/projects/connect": return { value: { results: [
+      { ...repositories[1], status: "ok", member: { action: "added" }, hook: { action: "created" }, audit: { recorded: true } },
+      { ...repositories[2], status: "failed", member: { action: "failed", error: "模拟成员配置失败" }, hook: { action: "not_run" }, audit: { recorded: true } },
+    ] } };
     default: return { status: 404, value: { message: "Endpoint not used by catalog fixture" } };
   }
 }
@@ -135,10 +147,13 @@ async function waitFor(check, description) {
       await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
       if (!scenario.includes("default")) {
         const input = find("#repo-pattern");
-        const value = scenario.includes("empty") ? "empty" : scenario.includes("limit") ? "rate" : "fe";
+        const value = scenario.includes("empty") ? "empty" : scenario.includes("limit") ? "rate"
+          : scenario.includes("loading") ? "loading" : scenario.includes("retry") ? "retry" : "fe";
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
         input.dispatchEvent(new Event("input", { bubbles: true }));
-        if (scenario.includes("empty")) {
+        if (scenario.includes("loading")) {
+          await waitFor(() => find(".repo-skel-wrap"), "Loading skeleton did not render");
+        } else if (scenario.includes("empty")) {
           await waitFor(() => byText(".repo-empty", "没有匹配的项目"), "Search empty result did not render");
         } else if (scenario.includes("limit")) {
           await waitFor(() => byText("button", "重试搜索"), "Search rate limit did not render");
@@ -146,9 +161,18 @@ async function waitFor(check, description) {
           const selectable = () => find('input[aria-label="选择 sample/frontend/fe-sdk"]');
           await waitFor(() => selectable() && byText(".repo-row", "部分配置"), "Project states did not render");
           selectable().click();
-          if (scenario.includes("confirm")) {
-            byText("button", "接入所选仓库").click();
+          if (scenario.includes("retry")) {
+            byText("button", "加载更多").click();
+            await waitFor(() => byText("button", "重试搜索"), "Page retry did not render");
+            if (!selectable().checked) throw new Error("Second-page failure cleared the first-page selection");
+          } else if (scenario.includes("confirm") || scenario.includes("results")) {
+            if (scenario.includes("results")) find('input[aria-label="选择 sample/ui/fe-icons"]').click();
+            byText("button", "接入所选项目").click();
             await waitFor(() => byText("dialog[open]", "sample/frontend/fe-sdk"), "Confirmation did not render");
+            if (scenario.includes("results")) {
+              byText("dialog button", "确认接入 2 个").click();
+              await waitFor(() => byText(".repo-results", "成功 1"), "Inline seek results did not render");
+            }
           }
         }
       }
@@ -179,6 +203,9 @@ it.skipIf(!chrome || !visual)("captures the actual skill and onboarding pages in
       let body = "";
       for await (const chunk of request) body += chunk;
       const fixture = fixtureApi(url, body);
+      if (url.pathname.endsWith("/connect-candidates") && url.searchParams.get("pattern") === "loading") {
+        await new Promise((resolve) => setTimeout(resolve, 6_000));
+      }
       response.writeHead(fixture.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(fixture.value));
     } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
       let body = "";
