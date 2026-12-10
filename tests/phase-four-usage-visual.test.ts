@@ -31,11 +31,16 @@ const scenarios = [
 
 const checkNarrowFilter = `(() => {
   const filter = document.querySelector(".token-range-filter");
+  const heading = filter?.querySelector(".token-range-heading h1")?.getBoundingClientRect();
+  const presets = filter?.querySelector(".token-custom-presets")?.getBoundingClientRect();
+  const fields = [...(filter?.querySelectorAll(".token-custom-range input, .token-custom-range button") ?? [])]
+    .map((field) => field.getBoundingClientRect());
   const bounds = filter?.getBoundingClientRect();
   const viewport = document.documentElement.clientWidth;
-  return innerWidth === 390 && document.documentElement.scrollWidth <= viewport + 1 && bounds
-    && bounds.left >= 0 && bounds.right <= viewport + 1
-    && filter.scrollWidth <= filter.clientWidth + 1;
+  return innerWidth === 390 && document.documentElement.scrollWidth <= viewport + 1 && bounds && heading && presets
+    && bounds.left >= 0 && bounds.right <= viewport + 1 && filter.scrollWidth <= filter.clientWidth + 1
+    && Math.abs(presets.top - heading.top) <= 1 && presets.left > heading.right
+    && fields.length === 3 && fields.every((field) => Math.abs(field.bottom - fields[0].bottom) <= 1);
 })()`;
 
 const checkNarrowTrend = `(() => {
