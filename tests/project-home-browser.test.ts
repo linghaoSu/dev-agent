@@ -25,6 +25,7 @@ const reads = [];
 const preferenceWrites = [];
 const effectiveReads = [];
 let projectDefault = null;
+const repositoryRequests = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
@@ -51,6 +52,16 @@ window.fetch = (input, options) => {
     projectId: Number(profile[1]), projectPath: "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
     settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "developer",
   }));
+  if (url.pathname.endsWith("/repository-conventions")) {
+    repositoryRequests.push(options?.method ?? "GET");
+    return Promise.resolve(Response.json({
+      branch: "main", commit: "a".repeat(40),
+      files: [
+        { path: "AGENTS.md", state: "available", text: "# 仓库说明\n<script>window.repositoryScriptRan = true</script>" },
+        { path: "CLAUDE.md", state: "missing" },
+      ],
+    }));
+  }
   const profileTool = /^\/api\/projects\/(123|456)\/profile\/(harvest|output-filter)$/.exec(url.pathname);
   if (profileTool) {
     const projectId = Number(profileTool[1]);
@@ -66,7 +77,13 @@ window.fetch = (input, options) => {
   }
   if (url.pathname === "/api/preferences/effective") {
     const projectId = url.searchParams.get("projectId");
-    effectiveReads.push([projectId, url.searchParams.get("groupPath")]);
+    const groupPath = url.searchParams.get("groupPath");
+    effectiveReads.push([projectId, groupPath]);
+    if (!projectId && groupPath === "sample/frontend") return Promise.resolve(Response.json({
+      ...preference,
+      defaultAgent: { value: "codex", source: { scopeKind: "group", scopeRef: groupPath } },
+      inherited: { defaultAgent: { value: "codex", source: { scopeKind: "system", scopeRef: null } }, perAgent: {} },
+    }));
     return Promise.resolve(Response.json(projectId === "123" && projectDefault ? {
       ...preference,
       defaultAgent: { value: projectDefault, source: { scopeKind: "project", scopeRef: "123" } },
@@ -158,6 +175,15 @@ try {
     ]) {
       projectTab(tab).click();
       await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
+      if (path === "/rules") {
+        await waitFor(() => document.querySelector('.profile-repository-conventions summary'), "Repository conventions did not load");
+        document.querySelector('.profile-repository-conventions summary').click();
+        const card = document.querySelector('.profile-repository-conventions');
+        if (!card.querySelector("details").open || !card.textContent.includes("来自仓库文件")
+          || !card.textContent.includes("CLAUDE.md · 未找到") || window.repositoryScriptRan) {
+          throw new Error("Repository conventions did not show literal read-only text and missing state");
+        }
+      }
       tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
       if (path === "") {
         await waitFor(() => document.body.textContent.includes("输出侧过滤"), "Project overview controls did not load");
@@ -187,7 +213,9 @@ try {
     const currentLabel = () => document.querySelector(".run-pref-state")?.textContent;
     const sourceChip = () => document.querySelector('[data-testid="run-preference-effective-defaultAgent"]')?.textContent;
     scopeLink("group").click();
-    await waitFor(() => agent()?.value === "codex" && currentLabel()?.includes("在 sample/frontend 层设置"), "Group deep link did not load its own preference");
+    await waitFor(() => agent()?.value === "codex" && currentLabel()?.includes("在 sample/frontend 层设置") &&
+      document.querySelector('[data-testid="run-preference-restore-defaultAgent"]')?.textContent.includes("恢复沿用后：Codex（来源：系统）"),
+      "Group deep link did not show its own preference and the system value after restore");
     await capture("group-inheritance");
     scopeLink("project").click();
     await waitFor(() => agent()?.value === "" && currentLabel()?.includes("未设置项目偏好") && sourceChip()?.includes("群组 sample"), "Project deep link did not display the inherited default");
@@ -209,7 +237,7 @@ try {
     history.back();
     await waitFor(() => agent()?.value === "codex" && currentLabel()?.includes("在 sample/frontend 层设置"), "Browser Back retained stale project scope");
     await fetch("/receipt", { method: "POST", body: JSON.stringify({
-      tabs, scoped, catalog, catalogSharedStar, starRemoved, source: first.textContent.includes("群组 sample"), reads,
+      tabs, scoped, catalog, catalogSharedStar, starRemoved, source: first.textContent.includes("群组 sample"), reads, repositoryRequests,
       preferenceWrites, canonicalProjectReads: effectiveReads.some(([project]) => project === "123") &&
         effectiveReads.every(([project, group]) => !project || !group),
     }) });
@@ -253,6 +281,10 @@ it.skipIf(!chrome).each([
           width: 390, height: 844,
           scrollTo: name === "project-list" ? '.project-tree .project-star[aria-pressed="true"]'
             : inheritedSelector,
+          ...(inheritedSelector ? { check: `(() => {
+            const card = document.querySelector(${JSON.stringify(inheritedSelector)});
+            return card.getBoundingClientRect().width <= innerWidth && card.scrollWidth <= card.clientWidth;
+          })()` } : {}),
         });
         response.writeHead(204).end();
       } catch (error) {
@@ -284,7 +316,7 @@ it.skipIf(!chrome).each([
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual(readOnly ? { readOnly: true, preferenceWrites: [] } : {
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true,
+      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
       preferenceWrites: [["123", "claude"], ["123", null]], canonicalProjectReads: true,
     });

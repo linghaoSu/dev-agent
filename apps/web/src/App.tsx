@@ -1,6 +1,6 @@
-import { Activity, Bell, ChevronDown, Database, ExternalLink, FolderOpen, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
+import { Activity, Bell, ChevronDown, Database, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
+import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
 import { isTaskDetailStable } from "./components/shared.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
@@ -29,15 +29,15 @@ export { TranscriptStream, turnStaysOpen } from "./components/transcript.tsx";
 type View = "tasks" | "dashboard" | "approvals" | "sources" | "skills" | "profile" | "settings";
 
 const navItems = [
-  { to: "/tasks", label: "任务", icon: ListChecks },
-  { to: "/projects", label: "项目", icon: FolderOpen },
-  { to: "/dashboard", label: "Token 消耗", icon: Activity },
+  { to: "/tasks", label: "任务", icon: ListChecks, primary: true },
+  { to: "/projects", label: "项目", icon: FolderOpen, primary: true },
+  { to: "/dashboard", label: "用量", icon: Activity, primary: true },
+  { to: "/skills", label: "技能包", icon: Package, primary: true },
   { to: "/approvals", label: "待审批", icon: Bell },
   { to: "/sources", label: "制品源", icon: Database },
-  { to: "/skills", label: "技能包", icon: Package },
 ];
 
-/** Children of the 设置 parent; the sidebar is the only navigation between them. */
+/** Children of the settings navigation disclosure. */
 const settingsNavItems = [
   { to: "/settings/personal", label: "个人设置", icon: UserRound },
   { to: "/settings/project", label: "项目设置", icon: FolderOpen },
@@ -46,7 +46,7 @@ const settingsNavItems = [
 
 const viewCopy: Record<View, { title: string }> = {
   tasks: { title: "任务" },
-  dashboard: { title: "Token 消耗" },
+  dashboard: { title: "用量" },
   approvals: { title: "待审批" },
   sources: { title: "制品源" },
   skills: { title: "技能包" },
@@ -95,7 +95,8 @@ const settingsSubTitles: Array<[string, string]> = [
   ["/settings/system", "系统管理"],
 ];
 
-function settingsTitle(pathname: string): string {
+function settingsTitle(pathname: string, canManageAgentAuth: boolean): string {
+  if (pathname.startsWith("/settings/system") && !canManageAgentAuth) return "部署状态";
   return settingsSubTitles.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? "个人设置";
 }
 
@@ -170,6 +171,18 @@ export function App() {
   const knownApprovalIds = useRef<Set<string> | null>(null);
 
   const requestedView = viewFromPath(location.pathname);
+  const [moreNavOpen, setMoreNavOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const accountButton = useRef<HTMLButtonElement>(null);
+  const settingsReturn = requestedView === "settings"
+    ? location.state?.settingsReturn ?? { pathname: "/tasks" }
+    : { pathname: location.pathname, search: location.search, hash: location.hash };
+
+  useEffect(() => {
+    setMoreNavOpen(false);
+    setAccountOpen(false);
+  }, [location.key]);
   // Expanded while a settings page is open; the user may fold it by hand and
   // it re-opens on the next visit to /settings.
   const [settingsNavOpen, setSettingsNavOpen] = useState(() => requestedView === "settings");
@@ -536,7 +549,7 @@ export function App() {
     ?? tasksRef.current.find((task) => task.id === selectedId)
     ?? null;
   const activeCopy = activeView === "settings"
-    ? { title: settingsTitle(location.pathname) }
+    ? { title: settingsTitle(location.pathname, Boolean(auth?.canManageAgentAuth)) }
     : viewCopy[activeView];
   const visibleError = activeView === "approvals"
     ? approvalsError
@@ -566,6 +579,22 @@ export function App() {
     );
   }
 
+  const visibleNav = navItems.filter((item) =>
+    (item.to !== "/sources" || auth.canManageArtifacts) &&
+    (item.to !== "/skills" || auth.skillRegistryEnabled));
+  const renderNavItem = (item: typeof navItems[number]) => (
+    <NavLink
+      aria-current={item.to === "/projects" && activeView === "profile" ? "page" : undefined}
+      className={({ isActive }) => (isActive || (item.to === "/projects" && activeView === "profile") ? "nav-item active" : "nav-item")}
+      key={item.to}
+      to={{ pathname: item.to, search: location.search }}
+    >
+      <item.icon aria-hidden="true" size={15} />
+      <span>{item.label}</span>
+      {item.to === "/approvals" && approvalCount > 0 ? <em className="nav-badge">{approvalCount}</em> : null}
+    </NavLink>
+  );
+
   const shell = (
     <div className="app-shell">
       <aside className="sidebar">
@@ -578,45 +607,63 @@ export function App() {
             <span>GitLab 机器人</span>
           </div>
         </div>
-        <nav className="nav-list" aria-label="主导航">
-          {navItems.filter((item) =>
-            (item.to !== "/sources" || auth.canManageArtifacts) &&
-            (item.to !== "/skills" || auth.skillRegistryEnabled)).map((item) => (
-            <NavLink
-              className={({ isActive }) => (isActive || (item.to === "/projects" && activeView === "profile") ? "nav-item active" : "nav-item")}
-              key={item.to}
-              to={{ pathname: item.to, search: location.search }}
-            >
-              <item.icon size={15} />
-              <span>{item.label}</span>
-              {item.to === "/approvals" && approvalCount > 0 ? <em className="nav-badge">{approvalCount}</em> : null}
-            </NavLink>
-          ))}
-          <div className="nav-group">
-            <button
-              aria-controls="nav-settings-sub"
-              aria-expanded={settingsNavOpen}
-              className={activeView === "settings" ? "nav-item nav-parent active-parent" : "nav-item nav-parent"}
-              onClick={() => setSettingsNavOpen((open) => !open)}
-              type="button"
-            >
-              <Settings size={15} />
-              <span>设置</span>
-              <ChevronDown aria-hidden="true" className="nav-chev" size={13} />
-            </button>
-            {settingsNavOpen ? (
-              <div aria-label="设置" className="nav-sub" id="nav-settings-sub" role="group">
-                {settingsNavItems.map((item) => (
-                  <NavLink
-                    className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
-                    key={item.to}
-                    to={{ pathname: item.to, search: location.search }}
-                  >
-                    <item.icon size={13} />
-                    <span>{item.label}</span>
-                  </NavLink>
-                ))}
-              </div>
+        <nav
+          className="nav-list"
+          aria-label="主导航"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setMoreNavOpen(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !moreNavOpen) return;
+            setMoreNavOpen(false);
+            moreButton.current?.focus();
+          }}
+        >
+          {visibleNav.filter((item) => item.primary).map(renderNavItem)}
+          <button
+            aria-controls="nav-extras"
+            aria-expanded={moreNavOpen}
+            aria-label="更多导航"
+            className="nav-item nav-more"
+            onClick={() => setMoreNavOpen((open) => !open)}
+            ref={moreButton}
+            type="button"
+          ><Ellipsis aria-hidden="true" size={18} /></button>
+          <div className="nav-extras" data-open={moreNavOpen} id="nav-extras">
+            {visibleNav.filter((item) => !item.primary).map(renderNavItem)}
+            <div className="nav-group">
+              <button
+                aria-controls="nav-settings-sub"
+                aria-expanded={settingsNavOpen}
+                className={activeView === "settings" ? "nav-item nav-parent active-parent" : "nav-item nav-parent"}
+                onClick={() => setSettingsNavOpen((open) => !open)}
+                type="button"
+              >
+                <Settings size={15} />
+                <span>设置</span>
+                <ChevronDown aria-hidden="true" className="nav-chev" size={13} />
+              </button>
+              {settingsNavOpen ? (
+                <div aria-label="设置" className="nav-sub" id="nav-settings-sub" role="group">
+                  {settingsNavItems.map((item) => (
+                    <NavLink
+                      className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
+                      key={item.to}
+                      state={{ settingsReturn }}
+                      to={{ pathname: item.to, search: location.search }}
+                    >
+                      <item.icon size={13} />
+                      <span>{item.to === "/settings/system" && !auth.canManageAgentAuth ? "部署状态" : item.label}</span>
+                    </NavLink>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            {auth.user.profileUrl ? (
+              <a className="nav-item nav-profile" href={auth.user.profileUrl} target="_blank" rel="noreferrer">
+                <ExternalLink aria-hidden="true" size={15} />
+                <span>GitLab 个人资料</span>
+              </a>
             ) : null}
           </div>
         </nav>
@@ -630,7 +677,9 @@ export function App() {
         <header className="topbar">
           <div className="topbar-copy">
             <h1>{activeCopy.title}</h1>
-            <p>{instanceCrumb(auth.user)}</p>
+            {activeView === "settings"
+              ? <Link className="settings-return" to={settingsReturn}>返回</Link>
+              : <p>{instanceCrumb(auth.user)}</p>}
           </div>
           <div className="topbar-actions">
             <a
@@ -656,21 +705,42 @@ export function App() {
               {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
             </button>
             <div className="topbar-identity">
-              {auth.user.profileUrl ? (
-                <a className="operator-identity" href={auth.user.profileUrl} target="_blank" rel="noreferrer">
+              <div
+                className="account-nav"
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) setAccountOpen(false);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape" || !accountOpen) return;
+                  setAccountOpen(false);
+                  accountButton.current?.focus();
+                }}
+              >
+                <button
+                  aria-controls="account-links"
+                  aria-expanded={accountOpen}
+                  aria-label={`@${auth.user.username} 的个人菜单`}
+                  className="operator-identity"
+                  onClick={() => setAccountOpen((open) => !open)}
+                  ref={accountButton}
+                  type="button"
+                >
                   {auth.user.avatarUrl ? (
                     <img alt="" className="operator-avatar" src={auth.user.avatarUrl} />
                   ) : (
                     <span aria-hidden="true" className="operator-initials">{initials(auth.user.username)}</span>
                   )}
-                  <span>@{auth.user.username}</span>
-                </a>
-              ) : (
-                <span className="operator-identity">
-                  <span aria-hidden="true" className="operator-initials">{initials(auth.user.username)}</span>
-                  <span>@{auth.user.username}</span>
-                </span>
-              )}
+                  <span className="operator-name">@{auth.user.username}</span>
+                </button>
+                <nav aria-label="个人菜单" className="account-links" hidden={!accountOpen} id="account-links">
+                  <Link className="nav-item" state={{ settingsReturn }} to="/settings/personal#preferences">
+                    <Settings aria-hidden="true" size={15} />偏好
+                  </Link>
+                  <Link className="nav-item" state={{ settingsReturn }} to="/settings/personal#credentials">
+                    <KeyRound aria-hidden="true" size={15} />凭证
+                  </Link>
+                </nav>
+              </div>
               {!auth.canWrite ? (
                 <a
                   className="text-button"

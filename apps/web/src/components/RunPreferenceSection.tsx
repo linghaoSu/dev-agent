@@ -504,7 +504,7 @@ export function RunPreferenceForm({
   });
 
   return (
-    <section className="settings-section" data-testid="run-preference">
+    <section className="settings-section run-preference" data-testid="run-preference">
       <div className="settings-label">
         <h3>运行偏好</h3>
         <p>{scopeDescription(scopeKind, scopeLabel)}</p>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import type { ProfileRule, ProfileRuleContent, ProfileRuleStatus } from "@ci-agent/shared";
+import type { ProfileRepositoryConventions, ProfileRule, ProfileRuleContent, ProfileRuleStatus } from "@ci-agent/shared";
 import {
   estimateProfileTokens,
   PROFILE_RULE_CATEGORIES,
@@ -17,6 +17,7 @@ import {
   createProfileRule,
   fetchProfileMergeRequestPaths,
   fetchProfileMergeRequests,
+  fetchProfileRepositoryConventions,
   updateProfileRule,
 } from "../../api.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
@@ -62,6 +63,52 @@ export function Globs({ rule }: { rule: Pick<ProfileRule, "pathGlobs" | "languag
   );
 }
 
+function RepositoryConventions({ projectId }: { projectId: string }) {
+  const [result, setResult] = useState<ProfileRepositoryConventions>();
+  const [error, setError] = useState<string>();
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    fetchProfileRepositoryConventions(projectId).then(
+      (next) => { if (current) setResult(next); },
+      (caught) => { if (current) setError(caught instanceof ApiError ? caught.message : "无法读取仓库约定"); },
+    );
+    return () => { current = false; };
+  }, [projectId, retry]);
+
+  return (
+    <section aria-labelledby="profile-repository-conventions" className="pp-card profile-repository-conventions">
+      <div className="pp-card-head">
+        <h2 id="profile-repository-conventions">仓库约定</h2>
+        <span className="pp-note">来自仓库文件 · 只读</span>
+      </div>
+      {error ? (
+        <InlineNotice tone="error" action={<button className="text-button" onClick={() => {
+          setError(undefined);
+          setRetry((value) => value + 1);
+        }} type="button">重试</button>}>{error}</InlineNotice>
+      ) : !result ? <p className="pp-note" role="status">正在读取仓库约定…</p> : !result.branch ? (
+        <p className="pp-note">该项目没有默认分支。</p>
+      ) : (
+        <>
+          <p className="pp-note">默认分支 <code>{result.branch}</code>{result.commit ? <> · <code>{result.commit.slice(0, 12)}</code></> : null}</p>
+          {result.files.map((file) => file.state === "available" ? (
+            <details key={file.path}>
+              <summary><code>{file.path}</code></summary>
+              <pre>{file.text || "此文件为空。"}</pre>
+            </details>
+          ) : (
+            <p className="pp-note" key={file.path}>
+              <code>{file.path}</code> · {file.state === "missing" ? "未找到" : file.state === "invalid" ? "文件不是可预览的文本或超过 64 KB" : "暂时无法读取"}
+            </p>
+          ))}
+        </>
+      )}
+    </section>
+  );
+}
+
 const STATUS_ORDER: Array<RuleFilter["status"]> = ["active", "candidate", "disabled", "rejected", "expired", "all"];
 
 export function RuleListPage({ context }: { context: ProfileContext }) {
@@ -79,6 +126,7 @@ export function RuleListPage({ context }: { context: ProfileContext }) {
 
   return (
     <>
+      <RepositoryConventions key={projectId} projectId={projectId} />
       <section className="settings-card">
         <div className="pp-filters">
           <div className="pp-filter">
