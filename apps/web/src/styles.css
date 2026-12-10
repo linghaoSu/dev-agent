@@ -1055,6 +1055,12 @@ a:focus-visible {
   gap: 8px;
 }
 .token-custom-presets { gap: 0; padding: 2px; border: 1px solid var(--border); border-radius: 7px; }
+.token-custom-presets .text-button {
+  min-height: 34px;
+  padding-inline: 10px;
+  border-color: transparent;
+  background: transparent;
+}
 .token-custom-presets button[aria-pressed="true"] { background: var(--ac-bg); color: var(--accent-strong); }
 .token-custom-range label { display: grid; gap: 4px; color: var(--text-muted); font-size: 12px; min-width: 0; }
 .token-custom-range input,
@@ -1087,7 +1093,8 @@ a:focus-visible {
 .token-range-empty p { color: var(--text-muted); margin: 8px 0 12px; }
 @media (max-width: 640px) {
   .token-custom-range label { flex: 1 1 110px; }
-  .token-custom-range input { width: 100%; }
+  .token-custom-range input { width: 100%; min-height: 36px; }
+  .token-custom-range .primary-button { min-height: 36px; padding-inline: 9px; }
   .token-kpi-row.token-range-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
