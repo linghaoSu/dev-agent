@@ -73,6 +73,7 @@ export const MAX_TOP_TASK_LIMIT = 100;
 
 export interface TokenUsageBreakdownRow extends AgentTokenUsageTotals {
   key: string;
+  projectId?: number;
   taskCount?: number;
   estimatedCostUsd?: number;
   // Tokens whose model had no pricing entry — nonzero means estimatedCostUsd
@@ -290,6 +291,7 @@ interface DimensionAccumulator {
   totals: AgentTokenUsageTotals;
   costUsd?: number;
   unpricedTokens: number;
+  project?: { id: number; path: string; timestamp: string };
   taskCount?: number;
 }
 
@@ -307,6 +309,8 @@ interface TaskAccumulator {
 }
 
 class UsageBucket {
+  constructor(private readonly groupProjectsById = false) {}
+
   total: AgentTokenUsageTotals = emptyUsage();
   costUsd: number | undefined;
   unpricedTokens = 0;
@@ -355,7 +359,10 @@ class UsageBucket {
     }
     this.taskIds.add(event.taskId);
     this.addTask(event, cost);
-    addDimension(this.dimensions.project, event.projectPath, event, cost);
+    const projectId = this.groupProjectsById ? event.projectId : undefined;
+    const projectKey = projectId === undefined ? event.projectPath : `id:${projectId}`;
+    const project = projectId === undefined ? undefined : { id: projectId, path: event.projectPath, timestamp: event.timestamp };
+    addDimension(this.dimensions.project, projectKey, event, cost, project);
     addDimension(this.dimensions.model, event.model ?? "未知模型", event, cost);
     addDimension(this.dimensions.agent, event.agent ?? "未知 Agent", event, cost);
     addDimension(this.dimensions.actor, event.triggerActorUsername ?? "未知触发者", event, cost);
@@ -422,7 +429,7 @@ export async function getTokenUsageRange(
   const openStates = new Map((await store.listReviewViewOpenStates(
     reviewViewIdsOfTasks(tasks.filter((task) => eventTaskIds.has(task.id))),
   )).map((state) => [state.id, state]));
-  const bucket = new UsageBucket();
+  const bucket = new UsageBucket(true);
   const daily = new Map<string, UsageBucket>();
   const byTrigger = new Map<string, DimensionAccumulator>();
 
@@ -439,7 +446,9 @@ export async function getTokenUsageRange(
   for (const task of tasks) {
     const createdAt = Date.parse(task.createdAt);
     if (createdAt < start.getTime() || createdAt > end.getTime()) continue;
-    countCreatedTask(bucket.dimensions.project, task.project.pathWithNamespace);
+    countCreatedTask(bucket.dimensions.project, `id:${task.project.id}`, {
+      id: task.project.id, path: task.project.pathWithNamespace, timestamp: task.createdAt,
+    });
     countCreatedTask(bucket.dimensions.model, bucket.tasks.get(task.id)?.model ?? taskAuthSource(task)?.model ?? "未知模型");
     countCreatedTask(bucket.dimensions.agent, task.agent);
     countCreatedTask(bucket.dimensions.actor, task.triggerActor?.username ?? "未知触发者");
@@ -737,9 +746,12 @@ function addDimension(
   key: string,
   usage: AgentTokenUsageTotals,
   costUsd: number | undefined,
+  project?: DimensionAccumulator["project"],
 ): void {
   const existing = rows.get(key);
+  const latestProject = !existing?.project || (project && project.timestamp > existing.project.timestamp) ? project : existing.project;
   rows.set(key, {
+    ...(latestProject ? { project: latestProject } : {}),
     totals: addUsage(existing?.totals, usage),
     unpricedTokens: (existing?.unpricedTokens ?? 0) + (costUsd === undefined ? usage.totalTokens : 0),
     ...(costUsd !== undefined || existing?.costUsd !== undefined
@@ -949,16 +961,18 @@ function reviewViewGenerationRow(bucket: UsageBucket, key: ReviewViewGenerationT
   return { total: bucket.reviewViewGeneration[key].total, taskCount: bucket.reviewViewGeneration[key].taskIds.size };
 }
 
-function countCreatedTask(rows: Map<string, DimensionAccumulator>, key: string) {
+function countCreatedTask(rows: Map<string, DimensionAccumulator>, key: string, project?: DimensionAccumulator["project"]) {
   const row = rows.get(key) ?? { totals: emptyUsage(), unpricedTokens: 0 };
+  if (project && (!row.project || project.timestamp > row.project.timestamp)) row.project = project;
   row.taskCount = (row.taskCount ?? 0) + 1;
   rows.set(key, row);
 }
 
 function breakdownRows(rows: Map<string, DimensionAccumulator>, includeTaskCount = false): TokenUsageBreakdownRow[] {
   return [...rows]
-    .map(([key, { totals, costUsd, unpricedTokens, taskCount }]) => ({
-      key,
+    .map(([key, { totals, costUsd, unpricedTokens, taskCount, project }]) => ({
+      key: project?.path ?? key,
+      ...(project ? { projectId: project.id } : {}),
       ...totals,
       ...(includeTaskCount ? { taskCount: taskCount ?? 0 } : {}),
       unpricedTokens,

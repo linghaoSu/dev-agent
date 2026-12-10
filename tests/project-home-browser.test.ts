@@ -79,17 +79,26 @@ window.fetch = (input, options) => {
     if (from) {
       const custom = from === "2026-11-18";
       if (custom) reads.push(["usage-range", id, from, url.searchParams.get("to")]);
-      else defaultRangeProjects.add(id);
+      else if (id) defaultRangeProjects.add(id);
       const count = custom ? 19 : id === "123" ? 37 : 59;
       return Promise.resolve(Response.json({
-        period: { total: { totalTokens: count }, breakdowns: { model: [], agent: [], actor: [], project: [] } },
+        period: { total: { totalTokens: count }, breakdowns: { model: [], agent: [], actor: [], project: id ? [] : [
+          { key: "old/project-456", projectId: 456, totalTokens: count },
+        ] } },
         operations: { range: { taskCount: 2, completed: 1, failed: 1, cancelled: 0, superseded: 0, successRate: 0.5 } },
         byTrigger: [{ key: "ISSUE_PLAN", totalTokens: count }], daily: [], topTasks: [],
       }));
     }
-    reads.push(["usage", id]);
+    if (id) reads.push(["usage", id]);
     const total = { totalTokens: id === "123" ? 37 : 59, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
-    return Promise.resolve(Response.json({ periods: { day: { total }, week: { total }, month: { total } } }));
+    const period = { startAt: since, total, unpricedTokens: total.totalTokens, projects: [],
+      breakdowns: { model: [], agent: [], actor: [], project: [] } };
+    const counts = { taskCount: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0, active: 0, durationSamples: 0 };
+    return Promise.resolve(Response.json({
+      generatedAt: since, timeZone: "Asia/Shanghai", periods: { day: period, week: period, month: period }, daily: [],
+      operations: { snapshot: { pending: 0, running: 0 }, periods: { day: counts, week: counts, month: counts },
+        triggers: [], agents: [], statuses: [], daily: [] },
+    }));
   }
   if (url.pathname === "/api/gitlab/projects/connect-status") {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
@@ -130,15 +139,18 @@ async function capture(page) {
 
 try {
   await waitFor(() => summary()?.textContent.includes("test-default") && document.querySelector('[aria-label="区间用量"]')?.textContent.includes("37"), "Direct project usage did not load");
-  const dateInputs = [...document.querySelectorAll('.token-custom-range input[type="date"]')];
-  const setDate = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-  for (const [input, date] of dateInputs.map((input, index) => [input, ["2026-11-18", "2026-11-21"][index]])) {
-    setDate.call(input, date);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
+  async function selectDates() {
+    const dateInputs = [...document.querySelectorAll('.token-custom-range input[type="date"]')];
+    const setDate = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    for (const [input, date] of dateInputs.map((input, index) => [input, ["2026-11-18", "2026-11-21"][index]])) {
+      setDate.call(input, date);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    document.querySelector('.token-custom-range button[type="submit"]').click();
   }
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  document.querySelector('.token-custom-range button[type="submit"]').click();
+  await selectDates();
   await waitFor(() => document.querySelector('[aria-label="区间用量"]')?.textContent.includes("50.0%")
     && document.querySelector('.token-custom-range + [role="status"]').textContent.includes("2026-11-18 至 2026-11-21"), "Project range summary did not load");
   const hasRange = document.querySelector('.token-custom-range + [role="status"]').textContent.includes("2026-11-18 至 2026-11-21");
@@ -186,9 +198,20 @@ try {
   await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
+  const starRemoved = pressed(summary()) === "false";
+  document.querySelector('a[href="/dashboard"]').click();
+  await waitFor(() => location.pathname === "/dashboard" && document.querySelector(".token-custom-range"), "Global usage did not load");
+  await waitFor(() => document.querySelector(".token-project-usage-link"), "No global project link");
+  await selectDates();
+  await waitFor(() => document.querySelector(".token-project-usage-link")?.href.includes("from=2026-11-18"), "Project link did not retain the applied dates");
+  document.querySelector(".token-project-usage-link").click();
+  await waitFor(() => summary()?.textContent.includes("sample/backend/project-456")
+    && document.querySelector('.token-custom-range + [role="status"]')?.textContent.includes("2026-11-18 至 2026-11-21"), "Linked project/date range did not load");
+  const linkedProject = location.pathname + location.search;
+  const linkReads = reads.splice(5).sort();
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
     tabs, scoped, catalog, defaultRangeProjects: [...defaultRangeProjects].sort(), hasRange, catalogSharedStar,
-    starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
+    starRemoved, linkedProject, linkReads, source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -252,8 +275,11 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, defaultRangeProjects: ["123", "456"], hasRange: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
+      scoped: true, catalog: true, defaultRangeProjects: ["123", "456"], hasRange: true, catalogSharedStar: true,
+      starRemoved: true, linkedProject: "/profile/456/usage?from=2026-11-18&to=2026-11-21", source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      linkReads: [["usage", "456"], ["usage-range", null, "2026-11-18", "2026-11-21"],
+        ["usage-range", "456", "2026-11-18", "2026-11-21"]],
     });
   } finally {
     clearTimeout(timer);

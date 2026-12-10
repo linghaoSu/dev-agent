@@ -856,8 +856,18 @@ describe("GitLab OAuth user boundary", () => {
       const ranged = await app.inject({ method: "GET", url: `/api/token-usage?${range}`, headers: { cookie: sessionCookie } });
       expect(ranged.statusCode).toBe(200);
       expect(ranged.json().period.total.totalTokens).toBe(40);
+      expect(ranged.json().period.breakdowns.project).toMatchObject([
+        { key: "group/project-789", projectId: 789, totalTokens: 30 },
+        { key: "group/project-123", projectId: 123, totalTokens: 10 },
+      ]);
+      const rangedProject = await app.inject({ method: "GET", url: `/api/token-usage?projectId=789&${range}`, headers: { cookie: sessionCookie } });
+      expect(rangedProject.statusCode).toBe(200);
+      const projectRow = ranged.json().period.breakdowns.project.find((entry: { projectId?: number }) => entry.projectId === 789);
+      expect(rangedProject.json().period.total.totalTokens).toBe(projectRow.totalTokens);
+      expect(ranged.body).not.toContain("group/project-456");
       const rangedDenied = await app.inject({ method: "GET", url: `/api/token-usage?projectId=456&${range}`, headers: { cookie: sessionCookie } });
       expect(rangedDenied.json().period.total.totalTokens).toBe(0);
+      expect(rangedDenied.json().period.breakdowns.project).toEqual([]);
       const invalidRange = await app.inject({ method: "GET", url: "/api/token-usage?from=2026-07-23", headers: { cookie: sessionCookie } });
       expect(invalidRange.statusCode).toBe(400);
 

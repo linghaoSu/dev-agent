@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import { formatCostUsd, formatDuration, formatTokenCount } from "../components/shared.ts";
 import { taskStatusLabel } from "../task-status.ts";
@@ -249,8 +250,12 @@ const rangeDimensions = [
   { id: "agent", label: "Agent" }, { id: "actor", label: "触发者" }, { id: "project", label: "项目" },
 ] as const;
 
-export function TokenUsageRangeView({ children, projectId }: { children: ReactNode; projectId?: number }) {
-  const [dates, setDates] = useState(() => recentUsageDates(30));
+export interface UsageDates { from: string; to: string }
+
+export function TokenUsageRangeView({ children, projectId, initialDates }: {
+  children: ReactNode; projectId?: number; initialDates?: UsageDates;
+}) {
+  const [dates, setDates] = useState(() => initialDates ?? recentUsageDates(30));
   const [report, setReport] = useState<{ dates: typeof dates; usage: TokenUsageRange }>();
   const [dimension, setDimension] = useState<(typeof rangeDimensions)[number]["id"]>(projectId === undefined ? "project" : "trigger");
   const [requestState, setRequestState] = useState<
@@ -278,9 +283,9 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
   }, [projectId]);
 
   useEffect(() => {
-    void applyRange(recentUsageDates(30));
+    void applyRange(initialDates ?? recentUsageDates(30));
     return () => pending.current?.abort();
-  }, [applyRange]);
+  }, [applyRange, initialDates]);
 
   function submitRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -336,7 +341,7 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
         </p>
         {requestState.kind === "error" && <p className="notice error" role="alert">{requestState.message}</p>}
       </div>
-      {usage && rows && metrics && label ? (
+      {report && usage && rows && metrics && label ? (
         <section className="token-dashboard token-range-result" aria-label="区间用量">
           {empty ? (
             <section className="token-period-card token-range-empty">
@@ -357,6 +362,7 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
               <TokenTrendPanel daily={usage.daily} range={report?.dates} />
               <BreakdownPanel
                 title="用量拆分" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens}
+                projectDates={projectId === undefined && dimension === "project" ? report.dates : undefined}
                 toolbar={
                   <label className="token-custom-range-dimension">维度
                     <select value={dimension} onChange={(event) => {
@@ -1161,12 +1167,14 @@ function BreakdownPanel({
   title,
   total,
   toolbar,
+  projectDates,
 }: {
   mono: boolean;
   rows: TokenUsageBreakdownRow[];
   title: string;
   total: number;
   toolbar?: ReactNode;
+  projectDates?: UsageDates;
 }) {
   return (
     <article className="token-breakdown-card">
@@ -1175,24 +1183,31 @@ function BreakdownPanel({
         {toolbar ?? <span className="token-card-subtitle">{rows.length} 项</span>}
       </header>
       <div className="token-card-body">
-        <BreakdownRows mono={mono} rows={rows} total={total} />
+        <BreakdownRows mono={mono} rows={rows} total={total} projectDates={projectDates} />
       </div>
     </article>
   );
 }
 
 /** The design's `.tk-rows`: label · proportional bar · amount · percentage. */
-function BreakdownRows({ mono, rows, total }: { mono: boolean; rows: TokenUsageBreakdownRow[]; total: number }) {
+function BreakdownRows({ mono, rows, total, projectDates }: {
+  mono: boolean; rows: TokenUsageBreakdownRow[]; total: number; projectDates?: UsageDates;
+}) {
   const visible = rows.slice(0, 8);
   if (visible.length === 0 || (total <= 0 && !visible.some((row) => row.taskCount))) {
     return <div className="token-period-empty">该周期暂无 Token 消耗</div>;
   }
   const max = Math.max(...visible.map((row) => row.totalTokens), 1);
+  const query = projectDates && new URLSearchParams({ from: projectDates.from, to: projectDates.to });
   return (
     <ul className="token-rows">
       {visible.map((row) => (
-        <li key={row.key}>
-          <BreakdownLabel mono={mono} value={row.key} />
+        <li key={row.projectId ?? row.key}>
+          {query && row.projectId !== undefined ? (
+            <Link className="token-project-usage-link" to={`/profile/${row.projectId}/usage?${query}`}>
+              <BreakdownLabel mono={mono} value={row.key} />
+            </Link>
+          ) : <BreakdownLabel mono={mono} value={row.key} />}
           <span aria-hidden="true" className="token-row-bar">
             <i style={{ width: `${Math.max(2, row.totalTokens / max * 100)}%` }} />
           </span>
