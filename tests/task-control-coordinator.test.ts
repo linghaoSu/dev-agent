@@ -287,6 +287,19 @@ describe("private controlled Task coordinator", () => {
     expect(state.activeTurn?.status).toBe("running");
   });
 
+  it("advances past a private child ownership retry without projecting it as root output or a result", () => {
+    const state = initial(), bindingHash = controlledBridgeBindingHash(state);
+    const diagnostic = { version: 1 as const, sequence: 1, bindingHash, kind: "native-child-read-diagnostic",
+      purpose: "ownership", attempt: 1, outcome: "not_visible", rpcCode: -32600 };
+    const after = { offset: "0", sequence: 0 }, observation = { kind: "observe" as const, nextOffset: "500", hasMore: false };
+    expect(projectControlledJournal(state, { ...observation, records: [diagnostic] }, after, text => text))
+      .toMatchObject({ nextSequence: 1, actions: [], logs: [] });
+    const end = { version: 1 as const, sequence: 2, bindingHash, kind: "turn-ended", threadId: native.threadId,
+      turnId: "original-auto-turn", status: "completed" };
+    expect(projectControlledJournal(state, { ...observation, records: [diagnostic, end] }, after, text => text))
+      .toMatchObject({ nextSequence: 2, actions: [{ kind: "turn_end", status: "completed" }], logs: [] });
+  });
+
   it("keeps AUTO running while projecting live output without any user input or control command", async () => {
     const f = fixture(initial()), state = f.state(), bindingHash = controlledBridgeBindingHash(state);
     const notice = (sequence: number, method: string, params: Record<string, unknown>) => ({ version: 1 as const, bindingHash, sequence,
