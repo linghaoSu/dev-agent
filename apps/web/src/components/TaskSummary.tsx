@@ -5,7 +5,6 @@ import type { ReviewPayloadComment } from "@ci-agent/shared";
 import { credentialSourceLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
 import { TaskFact } from "./BrowserArtifactsPanel.tsx";
 import { AuditTimeline } from "./AuditTimeline.tsx";
-import { Markdown } from "./ai-elements/markdown.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 import { TokenUsagePanel } from "./TokenUsagePanel.tsx";
 import { formatReportStatus, formatTime, trimLine } from "./shared.ts";
@@ -426,7 +425,7 @@ export function TaskSummary({
                 </span>
                 <ChevronDown aria-hidden="true" size={15} />
               </summary>
-              <Markdown className="review-finding-body">{comment.body}</Markdown>
+              <div className="review-finding-body"><ReviewComment comment={comment} /></div>
             </details>
           ))}
           {!reviewPayload ? <p className="empty-hint">暂无可查看的评审结果。</p> : null}
