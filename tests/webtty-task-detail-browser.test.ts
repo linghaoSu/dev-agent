@@ -218,6 +218,7 @@ const checkLayout = String.raw`
       fixture.querySelector(".detail-panel").style.width = width + "px";
       await render("plain", "SLASH_REVIEW", {});
       const top = tabTop();
+      if (shortcut() || !facts().includes("未记录")) throw new Error("Unexpected review action or run facts");
       await showTab("overview");
       await render("review", "SLASH_REVIEW", {}, true, "REPORTED");
       const report = () => panel().querySelector("[data-testid=review-report-status]");
@@ -258,7 +259,6 @@ const checkLayout = String.raw`
       if (tabRows.size !== 1) throw new Error("Narrow task details wrapped the tab rail");
       const titleWidth = fixture.querySelector(".detail-title h2").getBoundingClientRect().width;
       if (width <= 460 && titleWidth < width * 0.55) throw new Error("The toolbar squeezed the narrow task title");
-      if (shortcut() || !facts().includes("未记录")) throw new Error("Unexpected review action or run facts");
       await render("generation", "MR_REVIEW_VIEW", { reviewView: { viewId: "fixture-view" } }, true);
       if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/fixture-view" ||
           !facts().includes("fixture-model") || !facts().includes("fixture-credential") || !facts().includes("群组")) {
