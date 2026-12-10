@@ -146,7 +146,9 @@ async function selectDates(from, to) {
       await waitFor(() => find(".token-trend-panel canvas"), "Usage trend chart did not render");
     }
     if (scenario.includes("top-tasks")) {
-      await waitFor(() => find(".token-range-result .token-top-table")?.textContent.includes("修复空数据时的列宽抖动"), "Usage top tasks did not render");
+      await waitFor(() => find(".token-range-task-list")?.textContent.includes("修复空数据时的列宽抖动")
+        && find(".token-range-task-list")?.textContent.includes("850,300 Token")
+        && find(".token-range-task-list")?.textContent.includes("$2.31"), "Usage task title, token count, or cost did not render");
     }
     if (scenario.includes("long")) {
       const points = [...document.querySelectorAll(".token-trend-data tbody th")].map((row) => row.textContent);
