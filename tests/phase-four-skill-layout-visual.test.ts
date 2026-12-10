@@ -24,6 +24,8 @@ const scenarios = [
   { area: "skills", name: "skills-readonly-desktop", route: "/skills/fe-review", width: 1440, height: 900 },
   { area: "skills", name: "skills-disabled-desktop", route: "/skills", width: 1440, height: 900 },
   { area: "skills", name: "skills-search-empty", route: "/skills", width: 1440, height: 900 },
+  { area: "skills", name: "skills-discover-matches", route: "/skills", width: 1440, height: 900 },
+  { area: "skills", name: "skills-discover-empty", route: "/skills", width: 390, height: 844 },
 ] as const;
 
 const actor = {
@@ -78,6 +80,10 @@ function fixtureApi(url: URL, method: string): { status?: number; value: unknown
         return { value: newPackage };
       }
       return { value: { sources: url.searchParams.has("deleted") ? [] : registered ? [skill, newPackage] : [skill] } };
+    case "/api/skills/v1/search": return { value: { hits: url.searchParams.get("q") === "vue" ? [{
+      packageName: skill.name, qualifiedName: "fe-review:vue-strict", scope: "personal",
+      mine: true, owner: "alice", skill: skill.skills[0],
+    }] : [] } };
     case "/api/skills/v1/sources/inspect": return activeScenario.includes("error")
       ? { status: 400, value: { error: "模拟来源无法读取，请检查仓库地址" } }
       : { value: { kind: "package", fetchedVersion: version, name: registeredName, registrable: true,
@@ -147,6 +153,18 @@ async function waitFor(check, description) {
       }
     } else if (scenario.includes("disabled")) {
       await waitFor(() => find(".app-shell") && !find('.nav-list a[href="/skills"]') && !find(".skill-packages-view"), "Disabled registry remained available");
+    } else if (scenario.includes("discover")) {
+      await waitFor(() => byText('[role=tab]', "发现"), "Discovery tab did not render");
+      byText('[role=tab]', "发现").click();
+      await waitFor(() => find('input[aria-label="搜索所有公开技能"]'), "Discovery search did not render");
+      const input = find('input[aria-label="搜索所有公开技能"]');
+      const empty = scenario.includes("empty");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, empty ? "not-found" : "vue");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      find('form[role="search"] button[type="submit"]').click();
+      await waitFor(() => empty ? byText(".empty-state", "没有匹配的技能") : byText(".skill-discover-hit", "vue-strict"), "Discovery results did not render");
+      if (empty) find("#skill-discover-heading").scrollIntoView({ block: "start" });
     } else if (scenario.includes("search-empty")) {
       await waitFor(() => byText(".skill-pkg-name", "fe-review"), "Skill catalog did not render");
       const input = find('input[aria-label="过滤技能包"]');
