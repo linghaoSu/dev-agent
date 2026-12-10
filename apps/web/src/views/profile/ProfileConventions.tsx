@@ -1,3 +1,4 @@
+import { ArrowRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 
@@ -77,10 +78,10 @@ export function ProfileConventionsOverview({ context }: { context: ProfileContex
         {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
       <p className="pp-note">累计注入 {injected} 次 · 命中（违反）{cited} 次 · 从未命中 {uncited} 条</p>
-      <div className="pp-card-foot">
-        <Link className="text-button" to={`${base}/rules`}>管理偏好</Link>
-        <Link className="text-button" to={`${base}/queue`}>候选审批 · {queue.pending + queue.due}</Link>
-        <Link className="text-button" to={`${base}/preview`}>预览 prompt</Link>
+      <div className="pp-conventions-links">
+        <Link to={`${base}/rules`}>管理偏好 <ArrowRight aria-hidden="true" size={12} /></Link>
+        <Link to={`${base}/queue`}>候选审批 · {queue.pending + queue.due} <ArrowRight aria-hidden="true" size={12} /></Link>
+        <Link to={`${base}/preview`}>预览 prompt <ArrowRight aria-hidden="true" size={12} /></Link>
       </div>
     </section>
   );
