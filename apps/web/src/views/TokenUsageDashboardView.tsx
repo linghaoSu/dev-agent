@@ -115,6 +115,11 @@ function costLabel(costUsd: number | undefined, unpricedTokens: number): string 
     : `≈ ${formatCostUsd(costUsd)}`;
 }
 
+function rangeCostText(costUsd: number | undefined, unpricedTokens: number): string {
+  if (costUsd === undefined) return unpricedTokens > 0 ? "价格不可用" : "—";
+  return `${formatCostUsd(costUsd)}${unpricedTokens > 0 ? "（部分估算）" : ""}`;
+}
+
 const triggerLabels: Record<string, string> = {
   MR_ASSIGNED_REVIEW: "MR 指派评审",
   MR_UPDATED_REVIEW: "MR 更新评审",
@@ -343,7 +348,8 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
             <>
               <div className="token-kpi-row token-range-kpis" aria-label="区间指标">
                 <KpiCard label="Token" value={usage.period.total.totalTokens.toLocaleString("en-US")} hint="按用量记录时间" />
-                <KpiCard label="估算成本" value={costLabel(usage.period.estimatedCostUsd, usage.period.unpricedTokens) ?? "—"} hint="USD" />
+                <KpiCard label="估算成本" value={costLabel(usage.period.estimatedCostUsd, usage.period.unpricedTokens) ?? "—"}
+                  hint={usage.period.estimatedCostUsd === undefined && usage.period.unpricedTokens > 0 ? "价格不可用" : "USD"} />
                 <KpiCard label="任务数" value={String(metrics.taskCount)} hint="按任务创建时间" />
                 <KpiCard label="成功率" value={metrics.successRate === undefined ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`}
                   hint={`按完成时间 · ${metrics.completed} 完成 / ${metrics.completed + metrics.failed} 完成或失败`} />
@@ -584,7 +590,7 @@ function RangeTopTasks({ tasks }: { tasks: TokenUsageTaskRow[] }) {
             </div>
             <span>{task.model ?? task.agent ?? "—"}</span>
             <span>{task.totalTokens.toLocaleString("en-US")} Token</span>
-            <span title={task.unpricedTokens > 0 ? "部分模型无定价，成本为部分估算" : undefined}>{taskCost(task)}</span>
+            <span>{rangeCostText(task.estimatedCostUsd, task.unpricedTokens)}</span>
           </li>
         ))}
       </ul>
@@ -777,7 +783,6 @@ export function usageTrendBuckets(daily: TokenUsageDailyPoint[], dates: { from: 
   if (!Number.isFinite(span) || span < 1) return [];
   const daysPerBucket = Math.ceil(span / 40);
   const dayAt = (offset: number) => new Date(start + offset * dayMs).toISOString().slice(0, 10);
-  const priced = daily.some((point) => point.estimatedCostUsd !== undefined);
   const buckets: UsageTrendPoint[] = Array.from({ length: Math.ceil(span / daysPerBucket) }, (_, index) => ({
     date: dayAt(index * daysPerBucket),
     ...(daysPerBucket > 1 ? { endDate: dayAt(Math.min(span - 1, (index + 1) * daysPerBucket - 1)) } : {}),
@@ -796,14 +801,12 @@ export function usageTrendBuckets(daily: TokenUsageDailyPoint[], dates: { from: 
     bucket.total.totalTokens += point.total.totalTokens;
     bucket.unpricedTokens += point.unpricedTokens;
     bucket.taskCount += point.taskCount;
-    if (point.estimatedCostUsd !== undefined) {
+    if (point.estimatedCostUsd !== undefined && (point.total.totalTokens > 0 || point.estimatedCostUsd !== 0)) {
       bucket.estimatedCostUsd = (bucket.estimatedCostUsd ?? 0) + point.estimatedCostUsd;
     }
   }
-  if (priced) {
-    for (const bucket of buckets) {
-      if (bucket.total.totalTokens === 0) bucket.estimatedCostUsd ??= 0;
-    }
+  for (const bucket of buckets) {
+    if (bucket.total.totalTokens === 0) bucket.estimatedCostUsd ??= 0;
   }
   return buckets;
 }
@@ -825,7 +828,7 @@ function dailyTable(points: UsageTrendPoint[], label: string, visuallyHidden: bo
             <th scope="row">{trendPointLabel(point)}</th>
             <td>{formatTokenCount(point.total.totalTokens)}</td>
             <td>{point.taskCount}</td>
-            <td>{point.estimatedCostUsd !== undefined ? formatCostUsd(point.estimatedCostUsd) : "—"}</td>
+            <td>{rangeCostText(point.estimatedCostUsd, point.unpricedTokens)}</td>
           </tr>
         ))}
       </tbody>
@@ -847,7 +850,8 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
     undefined,
   );
   const rangeUnpriced = points.reduce((sum, point) => sum + (point.unpricedTokens ?? 0), 0);
-  const hasCost = points.some((point) => point.estimatedCostUsd !== undefined);
+  const hasCost = points.some((point) => point.estimatedCostUsd !== undefined
+    && (!rangeLabel || point.total.totalTokens > 0 || point.estimatedCostUsd !== 0));
 
   const option = useMemo<EChartsOption | null>(() => {
     if (points.length === 0) {
@@ -957,6 +961,7 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
                   {rangeLabel ? "估算成本 USD（右轴）" : "成本（USD）"}
                 </span>
               ) : null}
+              {rangeLabel && rangeUnpriced > 0 && <span>{hasCost ? "含未定价用量" : "价格不可用"}</span>}
             </div>
             {rangeLabel ? (
               <details className="token-trend-data">
@@ -1193,7 +1198,8 @@ function BreakdownRows({ mono, rows, total }: { mono: boolean; rows: TokenUsageB
           </span>
           <span className="token-row-amt">
             {formatTokenCount(row.totalTokens)}
-            {row.estimatedCostUsd !== undefined ? ` · ${formatCostUsd(row.estimatedCostUsd)}` : ""}
+            {(row.estimatedCostUsd !== undefined || row.unpricedTokens > 0)
+              && ` · ${rangeCostText(row.estimatedCostUsd, row.unpricedTokens)}`}
           </span>
           <span className="token-row-pct">{row.taskCount === undefined ? percentage(row.totalTokens, total) : `${row.taskCount} 个任务`}</span>
         </li>
