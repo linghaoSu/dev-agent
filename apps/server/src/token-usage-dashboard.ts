@@ -13,6 +13,7 @@ import {
   summarizeDeferredReviewViews,
   type ReviewViewTaskOpenInfo,
 } from "./modules/review-view/usage.ts";
+import { taskAuthSource } from "./auth-sources.ts";
 import type { TaskStore, TokenUsageEvent } from "./store.ts";
 
 export const TOKEN_USAGE_TIME_ZONE = "Asia/Shanghai";
@@ -73,6 +74,7 @@ export const MAX_TOP_TASK_LIMIT = 100;
 export interface TokenUsageBreakdownRow extends AgentTokenUsageTotals {
   key: string;
   projectId?: number;
+  taskCount?: number;
   estimatedCostUsd?: number;
   // Tokens whose model had no pricing entry — nonzero means estimatedCostUsd
   // only covers part of the usage.
@@ -290,6 +292,7 @@ interface DimensionAccumulator {
   costUsd?: number;
   unpricedTokens: number;
   project?: { id: number; path: string; timestamp: string };
+  taskCount?: number;
 }
 
 /** Per-task rollup inside one bucket, backing both percentiles and top-N. */
@@ -440,14 +443,26 @@ export async function getTokenUsageRange(
     daily.set(date, day);
   }
 
+  for (const task of tasks) {
+    const createdAt = Date.parse(task.createdAt);
+    if (createdAt < start.getTime() || createdAt > end.getTime()) continue;
+    countCreatedTask(bucket.dimensions.project, `id:${task.project.id}`, {
+      id: task.project.id, path: task.project.pathWithNamespace, timestamp: task.createdAt,
+    });
+    countCreatedTask(bucket.dimensions.model, bucket.tasks.get(task.id)?.model ?? taskAuthSource(task)?.model ?? "未知模型");
+    countCreatedTask(bucket.dimensions.agent, task.agent);
+    countCreatedTask(bucket.dimensions.actor, task.triggerActor?.username ?? "未知触发者");
+    countCreatedTask(byTrigger, task.trigger);
+  }
+
   const { periods, ...operations } = computeOperations(tasks, { range: start }, start, end, false);
   return {
     startAt,
     endAt,
     timeZone: TOKEN_USAGE_TIME_ZONE,
-    period: periodResult(start, bucket),
+    period: periodResult(start, bucket, undefined, true),
     topTasks: topTaskRows(bucket, tasksById, topTaskLimitFor(options)),
-    byTrigger: breakdownRows(byTrigger),
+    byTrigger: breakdownRows(byTrigger, true),
     daily: [...daily].sort(([left], [right]) => left.localeCompare(right)).map(usageDailyPoint),
     operations: { ...operations, range: periods.range },
   };
@@ -754,8 +769,8 @@ interface PeriodExtras {
   topTaskLimit: number;
 }
 
-function periodResult(start: Date, bucket: UsageBucket, extras?: PeriodExtras): TokenUsagePeriod {
-  const projectRows = breakdownRows(bucket.dimensions.project);
+function periodResult(start: Date, bucket: UsageBucket, extras?: PeriodExtras, includeTaskCount = false): TokenUsagePeriod {
+  const projectRows = breakdownRows(bucket.dimensions.project, includeTaskCount);
   return {
     startAt: start.toISOString(),
     total: bucket.total,
@@ -770,9 +785,9 @@ function periodResult(start: Date, bucket: UsageBucket, extras?: PeriodExtras): 
     })),
     breakdowns: {
       project: projectRows,
-      model: breakdownRows(bucket.dimensions.model),
-      agent: breakdownRows(bucket.dimensions.agent),
-      actor: breakdownRows(bucket.dimensions.actor),
+      model: breakdownRows(bucket.dimensions.model, includeTaskCount),
+      agent: breakdownRows(bucket.dimensions.agent, includeTaskCount),
+      actor: breakdownRows(bucket.dimensions.actor, includeTaskCount),
     },
     reviewView: {
       generate: reviewViewPartRow(bucket, "generate"),
@@ -946,12 +961,20 @@ function reviewViewGenerationRow(bucket: UsageBucket, key: ReviewViewGenerationT
   return { total: bucket.reviewViewGeneration[key].total, taskCount: bucket.reviewViewGeneration[key].taskIds.size };
 }
 
-function breakdownRows(rows: Map<string, DimensionAccumulator>): TokenUsageBreakdownRow[] {
+function countCreatedTask(rows: Map<string, DimensionAccumulator>, key: string, project?: DimensionAccumulator["project"]) {
+  const row = rows.get(key) ?? { totals: emptyUsage(), unpricedTokens: 0 };
+  if (project && (!row.project || project.timestamp > row.project.timestamp)) row.project = project;
+  row.taskCount = (row.taskCount ?? 0) + 1;
+  rows.set(key, row);
+}
+
+function breakdownRows(rows: Map<string, DimensionAccumulator>, includeTaskCount = false): TokenUsageBreakdownRow[] {
   return [...rows]
-    .map(([key, { totals, costUsd, unpricedTokens, project }]) => ({
+    .map(([key, { totals, costUsd, unpricedTokens, taskCount, project }]) => ({
       key: project?.path ?? key,
       ...(project ? { projectId: project.id } : {}),
       ...totals,
+      ...(includeTaskCount ? { taskCount: taskCount ?? 0 } : {}),
       unpricedTokens,
       ...(costUsd !== undefined ? { estimatedCostUsd: costUsd } : {}),
     }))

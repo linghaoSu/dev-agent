@@ -1658,6 +1658,13 @@ a:focus-visible {
   white-space: nowrap;
 }
 
+.token-range-result .token-row-pct { white-space: nowrap; }
+.token-range-result .token-rows li { grid-template-columns: minmax(0, 2fr) minmax(32px, 2fr) auto max-content; }
+@media (max-width: 640px) {
+  .token-range-result .token-rows li { grid-template-columns: minmax(0, 1fr) auto max-content; }
+  .token-range-result .token-row-bar { grid-column: 1 / -1; grid-row: 2; }
+}
+
 .token-row-pct {
   color: var(--text-faint);
   font-family: var(--mono);

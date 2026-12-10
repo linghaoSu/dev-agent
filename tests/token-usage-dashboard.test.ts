@@ -33,7 +33,8 @@ describe("token usage dashboard", () => {
       expect(report.period.total.totalTokens).toBe(30);
       expect(report.daily).toMatchObject([{ date: "2026-07-23", total: { totalTokens: 30 } }]);
       expect(report.topTasks).toMatchObject([{ taskId: task.id, totalTokens: 30 }]);
-      expect(report.byTrigger).toMatchObject([{ key: task.trigger, totalTokens: 30 }]);
+      expect(report.byTrigger).toMatchObject([{ key: task.trigger, totalTokens: 30, taskCount: 0 }]);
+      expect(report.period.breakdowns.project).toMatchObject([{ key: "group/alpha", totalTokens: 30, taskCount: 0 }]);
       expect(report.operations.range).toMatchObject({ taskCount: 0, completed: 1, failed: 0, successRate: 1 });
     } finally {
       vi.useRealTimers();
@@ -64,6 +65,21 @@ describe("token usage dashboard", () => {
         { projectId: 17, key: "group/renamed", totalTokens: 30 },
         { projectId: 28, key: "group/shared", totalTokens: 7 },
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts new tasks in breakdowns before any usage is recorded", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime("2026-07-23T01:00:00.000Z");
+      const store = new InMemoryStore();
+      const task = await createTask(store, "group/queued");
+      const report = await getTokenUsageRange(store, parseShanghaiUsageRange("2026-07-23", "2026-07-23")!);
+      expect(report.byTrigger).toMatchObject([{ key: task.trigger, totalTokens: 0, taskCount: 1 }]);
+      expect(report.period.breakdowns.project).toMatchObject([{ key: "group/queued", totalTokens: 0, taskCount: 1 }]);
+      expect(report.operations.range.taskCount).toBe(1);
     } finally {
       vi.useRealTimers();
     }
