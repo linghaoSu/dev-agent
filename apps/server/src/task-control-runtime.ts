@@ -29,7 +29,7 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // This exception depends on these audited modules' guard-before-launch and
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
-  bridgeModuleHash: CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+  bridgeModuleHash: "803e0678627236f886fcdddcd9033847855b85226e451a2850cbed1c3701be48",
   executeModuleHash: "661db36f54d384ecf0b76278e4d6c2274e1e94213668b560f0a4b08cc6e1d331",
   environmentModuleHash: "d49bd185343d7fba0f9ac13afc710398edc50af93b190066e3b5de3b799a717e",
 } as const;
@@ -42,8 +42,9 @@ function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
     "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
     "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
   ];
-  if (pins.bridgeModuleHash !== CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash &&
-      pins.bridgeModuleHash !== "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e") return false;
+  const auditedBridges = [CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+    "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e"];
+  if (!auditedBridges.includes(pins.bridgeModuleHash)) return false;
   if (pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash ||
       pins.environmentModuleHash === "dc59cd51d06d96de94960b1ab3474c59b16e952041d383e25babd8d9d638adb2") {
     return pins.executeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash;
