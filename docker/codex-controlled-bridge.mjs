@@ -25,6 +25,9 @@ const NATIVE_ARGS = [
 ];
 const MAX_CHILDREN = 64;
 const MAX_CHILD_RECORDS = 32;
+const CHILD_READ_RETRY_DELAYS_MS = [250, 1000, 2500];
+// The native recorder can spend two five-second Git reads before writing a fresh header.
+const CHILD_HEADER_RETRY_DELAYS_MS = [250, 1250, 9000];
 const NON_WRITING_ITEMS = ["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan", "contextCompaction"];
 const passiveChildNotice = record => record.kind === "native-child-evidence" && (record.method === "thread/closed" ||
   (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(record.status)) || (record.method === "turn/completed" && record.replay === true));
@@ -34,6 +37,36 @@ const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof i
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+// Fixed Codex 0.174 thread/read error paths. Keep only a code from this list:
+// RPC messages can contain private workspace paths, thread IDs or store data.
+function childReadInternalFailure(message) {
+  if (typeof message !== "string") return "other";
+  if (message.startsWith("failed to read pending thread metadata: ")) return "pending_metadata";
+  if (message === "cannot encode thread cwd: path contains invalid UTF-8") return "cwd_encoding";
+  const storePrefix = "failed to read thread: thread-store internal error: ";
+  if (!message.startsWith(storePrefix)) return "other";
+  const reason = message.slice(storePrefix.length);
+  if (reason.startsWith("failed to read thread metadata for ")) return "stored_metadata_query";
+  if (reason.startsWith("session metadata ") && reason.includes(" belongs to thread ")) return "rollout_header_thread_mismatch";
+  if (reason.startsWith("failed to read session metadata ")) {
+    if (reason.includes(": rollout at ") && reason.endsWith(" is empty")) return "rollout_header_empty";
+    if (reason.includes(": rollout at ") && reason.endsWith(" does not start with session metadata")) return "rollout_header_out_of_order";
+    if (reason.endsWith(" (os error 2)")) return "rollout_header_missing_file";
+    if (reason.endsWith(" (os error 13)")) return "rollout_header_permission_denied";
+    return "rollout_header_read";
+  }
+  if (reason.startsWith("failed to read thread id from ")) return "rollout_thread_id";
+  return "stored_thread_other";
+}
+function childRolloutHeaderPending(message, threadId) {
+  if (typeof message !== "string" || message.length > 16 * 1024) return false;
+  // Both Rust layers report the same path. Only ordinary fresh rollouts use
+  // the thread UUID as the sole ID in the filename.
+  const error = /^failed to read thread: thread-store internal error: failed to read session metadata (\/[^\x00-\x1f\x7f]+): rollout at \1 is empty$/u.exec(message);
+  if (!error || error[0] !== message) return false;
+  const file = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/u.exec(path.basename(error[1]));
+  return file !== null && file[1] === threadId;
+}
 // User-message echoes are input provenance, not report output. Hash them before
 // any durable append or deferred queue, so a large initial prompt cannot double
 // the journal budget or retain its plaintext outside the encrypted intent.
@@ -292,6 +325,7 @@ async function daemon(root) {
     for (const operation of pending.values()) operation.state = "UNKNOWN";
     for (const { timer } of childReads.values()) clearTimeout(timer);
     childReads.clear();
+    for (const child of children.values()) clearTimeout(child.retryRead);
   };
   native.on("error", () => markUnknown("native_process_error"));
   native.stdin.on("error", () => markUnknown("native_input_unknown"));
@@ -301,7 +335,7 @@ async function daemon(root) {
   native.on("close", (code, signal) => {
     nativeExit ??= { code, signal };
     const receipt=append("native-exit", {...nativeExit,pid:native.pid,birth:nativeBirth});
-    if (pending.size || childReads.size) markUnknown("native_exit_with_pending_operation");
+    if (pending.size || childReads.size || [...children.values()].some(child => child.retryRead)) markUnknown("native_exit_with_pending_operation");
     if(shutdownPending && shutdownPending.state==="DISPATCHING"){
       shutdownPending.state=code===0 && signal===null && !fault && !activeToolItems.size && !unknownNativeRequests && !busyChildren(terminalStop) ? "ACKNOWLEDGED":"UNKNOWN";
       if(shutdownPending.state==="UNKNOWN") shutdownPending.code="native_exit_unconfirmed";
@@ -359,19 +393,24 @@ async function daemon(root) {
     if (!threadId || !nativeId(sessionId) || !nativeId(id) || id === threadId || (!children.has(id) && children.size >= MAX_CHILDREN)) {
       fail("native_child_binding_mismatch");
     }
-    if (!children.has(id)) children.set(id, { id, verified: false, awaitingTurn: true, evidence: [], turns: new Map(), items: new Map(), activities: new Map(), statusVersion: 0 });
+    if (!children.has(id)) children.set(id, { id, verified: false, awaitingTurn: true, evidence: [], turns: new Map(), items: new Map(), activities: new Map(), statusVersion: 0, readAttempts: 0 });
     return children.get(id);
   };
   const readChild = (child, refresh = false) => {
-    if (fault || closing) return;
-    if (child.reading) { child.refresh ||= refresh; return; }
+    if (fault || closing || nativeExit) return;
+    if (child.reading || child.retryRead) { child.refresh ||= refresh; return; }
     if (child.verified && !refresh) return;
     if (++childReadCount > MAX_OPERATIONS) fail("native_child_read_limit");
     const id = ++nextId;
-    const timer = setTimeout(() => markUnknown("native_child_read_unconfirmed"), 5000);
+    const purpose = child.parent ? "refresh" : "ownership";
+    const attempt = child.parent ? 1 : ++child.readAttempts;
+    const timer = setTimeout(() => {
+      append("native-child-read-diagnostic", { purpose, attempt, outcome: "timeout" });
+      markUnknown("native_child_read_unconfirmed");
+    }, 5000);
     timer.unref();
     child.reading = true;
-    childReads.set(id, { child, timer, statusVersion: child.statusVersion });
+    childReads.set(id, { child, timer, statusVersion: child.statusVersion, purpose, attempt });
     native.stdin.write(JSON.stringify({ id, method: "thread/read", params: { threadId: child.id, includeTurns: false } }) + "\n");
   };
   const childStatus = (status) => {
@@ -400,11 +439,29 @@ async function daemon(root) {
     }
   };
   const receiveChildRead = (message, read) => {
-    const { child, timer, statusVersion } = read;
+    const { child, timer, statusVersion, purpose, attempt } = read;
     clearTimeout(timer);
     childReads.delete(message.id);
     child.reading = false;
-    if (Object.hasOwn(message, "error")) fail("native_child_read_unconfirmed");
+    if (Object.hasOwn(message, "error")) {
+      const code = message.error?.code;
+      const notVisible = code === -32600 && message.error.message === `thread not loaded: ${child.id}`;
+      const emptyHeader = code === -32603 && childRolloutHeaderPending(message.error.message, child.id);
+      const delay = (emptyHeader ? CHILD_HEADER_RETRY_DELAYS_MS : CHILD_READ_RETRY_DELAYS_MS)[attempt - 1];
+      const retry = (notVisible || emptyHeader) && purpose === "ownership" && Boolean(delay) && !nativeExit && !closing;
+      append("native-child-read-diagnostic", { purpose, attempt, outcome: notVisible ? "not_visible" : "rpc_error",
+        ...([-32600, -32601, -32602, -32603, -32001].includes(code) ? { rpcCode: code } : {}),
+        ...(code === -32603 ? { readFailure: childReadInternalFailure(message.error.message) } : {}), retry });
+      if (!retry) fail("native_child_read_unconfirmed");
+      child.retryRead = setTimeout(() => {
+        child.retryRead = undefined;
+        try { readChild(child); } catch (error) {
+          markUnknown(error?.code === "native_child_read_limit" ? error.code : "native_child_read_unconfirmed");
+        }
+      }, delay);
+      child.retryRead.unref();
+      return;
+    }
     const thread = message.result?.thread;
     const spawn = thread?.source?.subAgent?.thread_spawn;
     if (thread?.id !== child.id || thread.sessionId !== sessionId || !nativeId(thread.parentThreadId) ||
