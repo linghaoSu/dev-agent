@@ -13,6 +13,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
  */
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
+  clip?: { x: number; y: number; width: number; height: number },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -38,7 +39,8 @@ export async function captureConsoleVisual(
       browser.addEventListener("error", () => reject(new Error("Chrome debugger connection failed")), { once: true });
       browser.addEventListener("close", () => reject(new Error("Chrome debugger closed before capturing the screenshot")), { once: true });
       browser.addEventListener("open", () => browser.send(JSON.stringify({
-        id: 1, method: "Page.captureScreenshot", params: { format: "png", fromSurface: true },
+        id: 1, method: "Page.captureScreenshot",
+        params: { format: "png", fromSurface: true, ...(clip ? { clip: { ...clip, scale: 1 } } : {}) },
       })), { once: true });
       browser.addEventListener("message", (event) => {
         const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string }; error?: { message?: string } };
