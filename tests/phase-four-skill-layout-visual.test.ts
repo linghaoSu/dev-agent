@@ -17,6 +17,7 @@ const scenarios = [
   { area: "skills", name: "skills-catalog-desktop", route: "/skills", width: 1440, height: 900 },
   { area: "skills", name: "skills-detail-desktop", route: "/skills/fe-review", width: 1440, height: 900 },
   { area: "skills", name: "skills-file-desktop", route: "/skills/fe-review", width: 1440, height: 900 },
+  { area: "skills", name: "skills-binding-destination", route: "/skills", width: 1440, height: 900 },
   { area: "skills", name: "skills-bindings-narrow", route: "/skills/fe-review", width: 390, height: 844 },
   { area: "skills", name: "skills-register-narrow", route: "/skills/new", width: 390, height: 844 },
   { area: "skills", name: "skills-register-error", route: "/skills/new", width: 390, height: 844 },
@@ -74,6 +75,12 @@ function fixtureApi(url: URL, method: string): { status?: number; value: unknown
     case "/api/task-groups": return { value: { groups: [], total: 0 } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
+    case "/api/credential-targets/bound": return { value: { targets: [], degraded: false } };
+    case "/api/projects/43/credential-bindings": return { value: { bindings: [] } };
+    case "/api/skills/v1/bindings/project/43": return { value: {
+      own: { roles: { review: { skill: "fe-review:ts-review", pinnedSha: "b".repeat(40) } }, extraSkills: [], updatedAt: "2026-12-01" },
+      slots: [], extraSkills: [], canWrite: true,
+    } };
     case "/api/skills/v1/sources":
       if (method === "POST") {
         registered = true;
@@ -124,6 +131,19 @@ async function waitFor(check, description) {
         await waitFor(() => scenario.includes("readonly")
           ? byText(".skill-item-details", "只有技能包管理者") : find(".skill-file-content")?.textContent.includes("# vue-strict"), "Skill visibility did not render");
       }
+    } else if (scenario === "skills-binding-destination") {
+      await waitFor(() => byText(".skill-pkg-name", "fe-review"), "No catalog link");
+      byText(".skill-pkg-name", "fe-review").click();
+      await waitFor(() => location.pathname === "/skills/fe-review"
+        && byText('[aria-controls="skill-detail-bindings"]', "5 处"), "Catalog detail did not open");
+      byText('[aria-controls="skill-detail-bindings"]', "5 处").click();
+      await waitFor(() => byText(".skill-bind-scope a", "sample/frontend/fe-sdk"), "Missing visible project binding");
+      byText(".skill-bind-scope a", "sample/frontend/fe-sdk").click();
+      await waitFor(() => location.pathname === "/settings/project" && location.hash === "#skill-binding"
+        && new URLSearchParams(location.search).get("scope") === "project:43"
+        && find('[data-skill-slot="review"].skill-slot-focus select')?.value === "fe-review:ts-review",
+        "Binding destination did not open the correct project and existing slot");
+      find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
     } else if (scenario === "skills-bindings-narrow") {
       await waitFor(() => byText('[aria-controls="skill-detail-bindings"]', "5 处"), "Visible binding count did not render");
       byText('[aria-controls="skill-detail-bindings"]', "5 处").click();
@@ -206,7 +226,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
       response.writeHead(204).end();
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
-    } else if (url.pathname.startsWith("/skills") || url.pathname === "/tasks") {
+    } else if (url.pathname.startsWith("/skills") || url.pathname === "/settings/project" || url.pathname === "/tasks") {
       response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, html));
     } else {
       vite.middlewares(request, response);
