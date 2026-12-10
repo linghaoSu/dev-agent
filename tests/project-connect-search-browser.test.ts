@@ -73,8 +73,8 @@ window.fetch = async (input, options) => {
   }
   if (url.pathname === endpoint + "/connect-status") return Response.json({
     projects: JSON.parse(options.body).projectIds.map((id) => {
-      const configured = id === 2 || (id !== 21 && writes.flat().includes(id));
-      const partial = id === 21 && writes.flat().includes(id);
+      const configured = id === 2 || writes.filter((batch) => batch.includes(id)).length >= (id === 21 ? 2 : 1);
+      const partial = id === 21 && writes.filter((batch) => batch.includes(id)).length === 1;
       return { ...project(id), status: configured ? "configured" : partial ? "partial" : "unconfigured",
         botAccessLevel: configured || partial ? 30 : 0, missing: configured ? [] : partial ? ["webhook"] : ["bot_access", "webhook"] };
     }),
@@ -83,8 +83,9 @@ window.fetch = async (input, options) => {
     const ids = JSON.parse(options.body).projectIds;
     writes.push(ids);
     return Response.json({ results: ids.map((id) => ({
-      ...project(id), status: id === 21 ? "partial" : "ok", member: { action: "added" },
-      hook: id === 21 ? { action: "failed", error: "Webhook unavailable" } : { action: "created" },
+      ...project(id), status: id === 21 && writes.length === 1 ? "partial" : "ok",
+      member: { action: writes.length > 1 ? "skipped" : "added" },
+      hook: id === 21 && writes.length === 1 ? { action: "failed", error: "Webhook unavailable" } : { action: "created" },
     })) });
   }
   return nativeFetch(input, options);
@@ -147,9 +148,16 @@ try {
   const partialBlocked = !document.querySelector(".project-first-review") && Boolean(find(".chip", "Webhook"));
   find("button", "检查并修复接入").click();
   await waitFor(() => checkbox(21) && reads.some(([value]) => value === "21"), "Exact project retry did not load");
+  if (!checkbox(21).checked) checkbox(21).click();
+  find("button", "接入所选项目").click();
+  await waitFor(() => find("dialog button", "确认接入 1 个"), "Exact project retry did not reach confirmation");
+  const noEarlyRetry = writes.length === 1;
+  find("dialog button", "确认接入 1 个").click();
+  await waitFor(() => writes.length === 2 && document.querySelector('.repo-other-results a[href="/profile/21/connection"]')
+    && !find(".repo-other-results a", "检查缺失项"), "Retry did not connect just the incomplete project");
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({
     noSearchOnOpen, focusedSearch, configuredShown, cooldown, appended, noEarlyWrite: Boolean(noEarlyWrite),
-    firstReview, partialLink, partialBlocked, reads, writes,
+    firstReview, partialLink, partialBlocked, noEarlyRetry, reads, writes,
   }) });
 } catch (error) {
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -194,8 +202,8 @@ it.skipIf(!chrome)("searches GitLab a page at a time and confirms project IDs se
     ])).toEqual({
       noSearchOnOpen: true, focusedSearch: true, configuredShown: true, cooldown: true, appended: true, noEarlyWrite: true,
       firstReview: "https://gitlab.example/sample/alpha-1/-/merge_requests",
-      partialLink: "/profile/21/connection", partialBlocked: true,
-      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1], ["21", 1]], writes: [[1, 21, 31]],
+      partialLink: "/profile/21/connection", partialBlocked: true, noEarlyRetry: true,
+      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1], ["21", 1]], writes: [[1, 21, 31], [21]],
     });
   } finally {
     clearTimeout(timer);
