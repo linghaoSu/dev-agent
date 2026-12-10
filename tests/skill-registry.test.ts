@@ -8,7 +8,7 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
-import { registerSkillRoutes } from "../apps/server/src/http/skills-api.ts";
+import { registerSkillRoutes, type SkillRoutesDeps } from "../apps/server/src/http/skills-api.ts";
 import { fixMethodology, planMethodology, reviewMethodology } from "../apps/server/src/prompt-methodology.ts";
 import { SKILL_ROLES } from "../apps/server/src/skill-roles.ts";
 import { PROMPT_BLOCKS } from "../packages/shared/src/index.ts";
@@ -672,6 +672,7 @@ async function skillApp(
     agentAuthManagerUsers?: string[];
     projectAccess?: (projectId: string) => number;
     skillStore?: SkillStore;
+    gitlabUserClientFactory?: SkillRoutesDeps["gitlabUserClientFactory"];
   } = {},
 ) {
   const { registry: r, store, removePackage } = registry();
@@ -687,6 +688,7 @@ async function skillApp(
     registry: r,
     store,
     config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: options.agentAuthManagerUsers ?? ["root"] },
+    ...(options.gitlabUserClientFactory ? { gitlabUserClientFactory: options.gitlabUserClientFactory } : {}),
     ...(options.skillStore ? { skillStore: options.skillStore } : {}),
     userAuth: {
       enabled: true,
@@ -1332,6 +1334,51 @@ describe("permanent delete (D10 purge)", () => {
     // The audit keeps every scope.
     const audit = (await store.listAuditEvents({})).find((event) => event.action === "skill_source_purged");
     expect(audit?.detail).toBe("force=true scopes=project:7,project:8,group:secret/team");
+  });
+
+  it("reports upgradeable role bindings only for caller-editable scopes and keeps project queries scoped", async () => {
+    const listMemberProjects = vi.fn(async () => ({ items: [{ id: 7, path_with_namespace: "sample/allowed" }], truncated: true }));
+    const listMemberGroups = vi.fn(async () => ({ items: [{ id: 17, full_path: "sample" }], truncated: false }));
+    const projectAccess = vi.fn((id: string) => id === "7" ? 30 : 10);
+    const { app, store, registry: r } = await skillApp({}, {
+      projectAccess, gitlabUserClientFactory: () => ({ listMemberProjects, listMemberGroups }),
+    });
+    await r.register(BOB, gitInput("bob-tools"));
+    await r.sync(BOB, "bob-tools");
+    const pinned = { skill: "bob-tools:go-review", pinnedSha: "d".repeat(40) };
+    await store.putSkillBinding({ scopeKind: "project", scopeRef: "7" }, {
+      roles: { review: pinned, fix: { ...pinned, incarnation: "previous-owner" } }, extraSkills: [],
+    }, ALICE.userId);
+    await store.putSkillBinding({ scopeKind: "group", scopeRef: "sample" }, {
+      roles: { review: pinned }, extraSkills: [],
+    }, BOB.userId);
+    await store.putSkillBinding({ scopeKind: "project", scopeRef: "8" }, {
+      roles: { review: pinned }, extraSkills: [],
+    }, ALICE.userId);
+    await store.putSkillBinding({ scopeKind: "system" }, { roles: { review: pinned }, extraSkills: [] }, ALICE.userId);
+    const route = "/api/skills/v1/binding-attention";
+
+    const scoped = await app.inject({ method: "GET", url: `${route}?projectId=7` });
+    const item = { scope: { kind: "project", ref: "7" }, skill: pinned.skill, slot: "review", version: "a".repeat(40), mine: true };
+    expect(scoped.statusCode).toBe(200);
+    expect(scoped.json()).toEqual({ items: [{ ...item, label: "项目 #7" }], truncated: false });
+    expect(projectAccess.mock.calls).toEqual([["7"]]);
+    expect(listMemberProjects).not.toHaveBeenCalled();
+    expect(listMemberGroups).not.toHaveBeenCalled();
+    expect((await app.inject({ method: "GET", url: `${route}?projectId=8` })).statusCode).toBe(403);
+
+    const broader = await app.inject({ method: "GET", url: route });
+    expect(broader.statusCode).toBe(200);
+    expect(broader.json()).toEqual({ items: expect.arrayContaining([
+      { ...item, label: "sample/allowed" },
+      { ...item, label: "sample", scope: { kind: "group", ref: "sample" }, mine: false },
+    ]), truncated: true });
+    expect(broader.json().items).toHaveLength(2);
+    expect(listMemberProjects).toHaveBeenCalledWith({ archived: false, maxPages: 5, minAccessLevel: 30 });
+    expect(listMemberGroups).toHaveBeenCalledWith({ maxPages: 5, minAccessLevel: 30 });
+
+    const reader = await skillApp({ scopes: ["read_api"] });
+    expect((await reader.app.inject({ method: "GET", url: route })).statusCode).toBe(403);
   });
 
   it("keeps the plain DELETE a soft delete and lists soft-deleted packages for their managers", async () => {

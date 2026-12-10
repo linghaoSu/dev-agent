@@ -497,6 +497,7 @@ export async function createServerApp({
       store,
       config,
       userAuth,
+      gitlabUserClientFactory,
       projectPath: async (user, projectId) => (await gitlabUserClientFactory(user.accessToken).getProject(projectId)).path_with_namespace,
       ...(skillStore ? { skillStore } : {}),
     });
