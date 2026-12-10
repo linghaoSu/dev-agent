@@ -1829,7 +1829,7 @@ export class Worker {
                 chromiumSandbox: false,
                 ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
               } : undefined);
-          } else if (!ax.controlled && !this.config.taskControl &&
+          } else if (!(executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend &&
               (providerLaunch.resolved.provider === "default" || browserGateway === "claude-apikey" || browserGateway === "codex-native-oauth")) {
             playwrightBrowser = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
               origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, chromiumSandbox: false, preview: true as const,
@@ -5713,8 +5713,8 @@ export class Worker {
     if (task.trigger === "SESSION_ASK" && !publicQuestion) {
       throw new AxDeterministicRefusalError("旧 AX /ask 任务只能恢复原有执行");
     }
-    if (task.trigger === "SESSION_ASK" && (this.config.taskControl || !publicQuestion || credential?.method !== "oauth" ||
-        credential.credentialId !== publicQuestion.credentialId || !await this.axAskScopeCurrent(task, runOwner))) {
+    if (task.trigger === "SESSION_ASK" && (credential?.method !== "oauth" ||
+        credential.credentialId !== publicQuestion?.credentialId || !await this.axAskScopeCurrent(task, runOwner))) {
       throw new AxDeterministicRefusalError("AX /ask 缺少当前公开评审、登录授权或原凭证");
     }
     const issuePlan = task.issue && !task.mergeRequest && isIssueContextTask(task);
@@ -5760,11 +5760,10 @@ export class Worker {
         task = pinned;
       }
     } else await this.ensureTaskRunnableForCompletion(task, runOwner);
-    // Controlled Codex tasks (TASK_CONTROL on, native OAuth / API-key
-    // credential) get the backend-owned controlled sandbox; a task that already
-    // recorded one keeps it. Without the controlled backend the route is retained.
+    // Issue planning and implementation keep their ordinary Issue lifecycle.
+    // A task that already recorded a controlled sandbox keeps that sandbox.
     const controlledSandbox = (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
-      || Boolean(this.config.taskControl && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
+      || Boolean(this.config.taskControl && !publicQuestion && !issuePlan && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
         && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
         && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
     if (controlledSandbox && !ax.controlled) {

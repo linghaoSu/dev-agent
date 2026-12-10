@@ -314,11 +314,11 @@ describe("AX public MR question admission", () => {
     await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
   });
 
-  it("refuses a controlled deployment instead of switching to ordinary execution", async () => {
+  it("queues the ordinary public question when task control is available for other tasks", async () => {
     const f = await fixture();
     const config = { ...f.request.config, taskControl: { codexModel: "fixture-model" } };
-    expect((await queueAxPublicMrQuestion({ ...f.request, config })).reason).toBe("controlled_ax_question_unsupported");
-    expect(f.enqueue).not.toHaveBeenCalled();
+    await expect(queueAxPublicMrQuestion({ ...f.request, config })).resolves.toMatchObject({ status: "queued" });
+    expect(f.enqueue).toHaveBeenCalledOnce();
   });
 
   it("treats an invalid or edited command as unavailable at writeback", () => {

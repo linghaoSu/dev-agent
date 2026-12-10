@@ -179,7 +179,7 @@ const config = loadConfig({
   GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   GITLAB_WEBHOOK_SECRET: "synthetic-issue-webhook",
   PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost && !mixedAxBrowser ? "ax" : "docker",
-  RUNNER_AX_PROJECTS: mixedAxBrowser ? "1" : "", TASK_CONTROL_ENABLED: controlledRebase ? "true" : "false",
+  RUNNER_AX_PROJECTS: mixedAxBrowser ? "1" : "", TASK_CONTROL_ENABLED: controlledRebase || axBrowser ? "true" : "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: runnerDockerNetwork, CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
   ...(browserSocksFile ? { AX_SOCKS_PROXY_FILE: browserSocksFile, AX_HTTP_PROXY: "" } : {}),
@@ -208,8 +208,8 @@ async function connectAx() {
   const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
   const backend = await loadAxBackend(config, store, { credentialDelivery });
   assert(backend?.runner && backend.worker, "AX backend assembly was not ready");
-  assert.equal(Boolean(backend.worker.controlled), controlledRebase);
-  // Substrate provenance is a fixture read. Keep the normal Issue Worker out of controlled mode.
+  assert.equal(Boolean(backend.worker.controlled), controlledRebase || axBrowser);
+  // Observe Substrate provenance for both the controlled and ordinary Issue paths.
   const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, authority });
   return { store, backend, substrate, close: async () => {
     substrate.close();

@@ -236,6 +236,8 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     WORKSPACE_ROOT: input.workspaceRoot, CREDENTIALS_ROOT: input.credentialRoot,
     GITLAB_OAUTH_CLIENT_ID: "synthetic-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-secret",
     GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 73).toString("base64") });
+  // The Docker route stays available while this application offers task takeover on AX.
+  config.taskControl = { codexModel: "gpt-6.2-sol" };
   const userAuth = new GitLabUserAuth(config, tasks);
   let temporaryOauthUnavailable = false;
   let currentHead = selection.position.headSha;
