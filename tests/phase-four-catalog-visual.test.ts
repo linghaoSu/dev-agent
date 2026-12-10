@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -94,13 +94,29 @@ const retryFitsNarrow = `(() => {
   const frame = dialog.getBoundingClientRect();
   return innerWidth === 390 && range.getClientRects().length === 1 && button.left >= frame.left && button.right <= frame.right;
 })()`;
-const rowsFit = `(() => {
+const rowsFit = `(async () => {
   const dialog = document.querySelector(".repo-picker");
   const rows = document.querySelector(".repo-picker .repo-table-wrap");
   const selected = document.querySelector(".repo-picker .repo-row input:checked");
   const primary = document.querySelector(".repo-picker .repo-foot .btn-primary");
-  return dialog && rows && selected && primary && dialog.scrollWidth <= dialog.clientWidth + 1
-    && rows.scrollWidth <= rows.clientWidth + 1 && getComputedStyle(primary).backgroundColor !== "rgba(0, 0, 0, 0)";
+  const picked = [...dialog.querySelectorAll(".repo-table tbody tr")];
+  const rect = (element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  };
+  const geometry = {
+    viewport: { width: innerWidth, height: innerHeight },
+    dialog: rect(dialog),
+    rows: picked.map((row) => ({
+      ...rect(row), name: row.querySelector(".repo-path-t").textContent, path: row.querySelector(".repo-project-label small").textContent,
+    })),
+    button: { ...rect(primary), text: primary.textContent.trim() },
+    selection: dialog.querySelector(".repo-selected").textContent.trim(),
+  };
+  const response = await fetch("/visual-layout", { method: "POST", body: JSON.stringify(geometry) });
+  return response.ok && picked.length === 3 && selected && primary && dialog.scrollWidth <= dialog.clientWidth + 1
+    && rows.scrollWidth <= rows.clientWidth + 1 && getComputedStyle(primary).backgroundColor !== "rgba(0, 0, 0, 0)"
+    && geometry.selection.includes("已选 1 个项目") && geometry.rows.map((row) => row.path).join(",") === "sample/frontend,sample/frontend,sample/ui";
 })()`;
 
 const browserScript = String.raw`
@@ -176,6 +192,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill and onboarding pages in
   const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
     .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
   let receive: ((value: unknown) => void) | undefined;
+  let geometry: unknown;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (url.pathname.startsWith("/api/")) {
@@ -190,6 +207,11 @@ it.skipIf(!chrome || !visual)("captures the actual skill and onboarding pages in
       let body = "";
       for await (const chunk of request) body += chunk;
       receive?.(JSON.parse(body));
+      response.writeHead(204).end();
+    } else if (url.pathname === "/visual-layout" && request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      geometry = JSON.parse(body);
       response.writeHead(204).end();
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
@@ -206,6 +228,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill and onboarding pages in
   const origin = `http://127.0.0.1:${address.port}`;
   try {
     for (const { name, route, area, width, height } of scenarios) {
+      geometry = undefined;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-catalog-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
@@ -223,6 +246,10 @@ it.skipIf(!chrome || !visual)("captures the actual skill and onboarding pages in
           width, height, ...(name.includes("limit") ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
+        if (name.includes("search")) {
+          expect(geometry).toBeTruthy();
+          await writeFile(path.join(visual!, area, `${name}-geometry.json`), JSON.stringify(geometry, null, 2));
+        }
       } finally {
         clearTimeout(timer);
         child.kill();
