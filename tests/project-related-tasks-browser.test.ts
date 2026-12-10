@@ -87,6 +87,29 @@ async function captureQueue(profile: string, root: string, prefix = ""): Promise
       frames.push({ name, observation });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
       await writeFile(path.join(directory, `${prefix}${name}.png`), Buffer.from(String(screenshot.data), "base64"));
+      if (prefix) {
+        const lower = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+          (() => {
+            const section = document.querySelector(".queue-attention");
+            const last = section.querySelector(".queue-attention-group:last-of-type");
+            const list = section.closest(".task-table");
+            window.restoreAttentionCapture = { list, innerTop: list.scrollTop, windowTop: scrollY };
+            last.scrollIntoView({ block: "end" });
+            return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+              const bounds = last.getBoundingClientRect();
+              resolve(bounds.top >= 0 && bounds.bottom <= innerHeight + 1);
+            })));
+          })()` });
+        if ((lower.result as { value?: boolean }).value !== true) throw new Error("Last attention category is not visible after scrolling");
+        const scrolled = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
+        await writeFile(path.join(directory, `${prefix}lower-${name}.png`), Buffer.from(String(scrolled.data), "base64"));
+        await cdp("Runtime.evaluate", { expression: `
+          const { list, innerTop, windowTop } = window.restoreAttentionCapture;
+          list.scrollTop = innerTop;
+          window.scrollTo(0, windowTop);
+          delete window.restoreAttentionCapture;
+        ` });
+      }
     }
     await writeFile(path.join(directory, `${prefix}observations.json`), JSON.stringify(frames, null, 2));
   } finally {
