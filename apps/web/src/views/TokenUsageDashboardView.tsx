@@ -369,7 +369,7 @@ export function TokenUsageRangeView({ children, projectId, initialDates }: {
                   </label>
                 }
               />
-              <TopTasksPanel period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" />
+              <RangeTopTasks tasks={usage.topTasks} />
             </>
           )}
         </section>
@@ -576,17 +576,47 @@ function TopTasksPanel({ period, periodLabel }: { period: TokenUsagePeriod; peri
   );
 }
 
+function RangeTopTasks({ tasks }: { tasks: TokenUsageTaskRow[] }) {
+  if (tasks.length === 0) return null;
+  return (
+    <article className="token-top-tasks">
+      <header><h2>Top 消耗任务</h2></header>
+      <ul className="token-range-task-list">
+        {tasks.map((task) => (
+          <li key={task.taskId}>
+            <div className="token-range-task-name">
+              <div>{taskReference(task)} <strong>{task.title ?? task.projectPath}</strong></div>
+              <small>{task.taskId} · {task.projectPath.split("/").at(-1)}</small>
+            </div>
+            <span>{task.model ?? task.agent ?? "—"}</span>
+            <span>{task.totalTokens.toLocaleString("en-US")} Token</span>
+            <span title={task.unpricedTokens > 0 ? "部分模型无定价，成本为部分估算" : undefined}>{taskCost(task)}</span>
+          </li>
+        ))}
+      </ul>
+    </article>
+  );
+}
+
+function taskReference(task: TokenUsageTaskRow) {
+  if (!task.reference) return null;
+  return task.referenceUrl
+    ? <a className="token-top-ref" href={task.referenceUrl} rel="noreferrer" target="_blank">{task.reference}</a>
+    : <span className="token-top-ref">{task.reference}</span>;
+}
+
+function taskCost(task: TokenUsageTaskRow) {
+  return task.estimatedCostUsd !== undefined
+    ? `${formatCostUsd(task.estimatedCostUsd)}${task.unpricedTokens > 0 ? "+" : ""}`
+    : "—";
+}
+
 function TopTaskRow({ task }: { task: TokenUsageTaskRow }) {
-  const reference = task.reference
-    ? (task.referenceUrl
-      ? <a className="token-top-ref" href={task.referenceUrl} rel="noreferrer" target="_blank">{task.reference}</a>
-      : <span className="token-top-ref">{task.reference}</span>)
-    : null;
   return (
     <tr>
       <td className="token-top-id" title={task.taskId}>{task.taskId}</td>
       <td className="token-top-target">
-        {reference}
+        {taskReference(task)}
         <span className="token-top-title" title={task.projectPath}>
           {task.title ?? task.projectPath}
         </span>
@@ -594,9 +624,7 @@ function TopTaskRow({ task }: { task: TokenUsageTaskRow }) {
       <td>{task.model ?? task.agent ?? "—"}</td>
       <td className="num">{formatTokenCount(task.totalTokens)}</td>
       <td className="num" title={task.unpricedTokens > 0 ? "部分模型无定价，成本为部分估算" : undefined}>
-        {task.estimatedCostUsd !== undefined
-          ? `${formatCostUsd(task.estimatedCostUsd)}${task.unpricedTokens > 0 ? "+" : ""}`
-          : "—"}
+        {taskCost(task)}
       </td>
       <td className="num">{task.durationMs !== undefined ? formatDuration(task.durationMs) : "—"}</td>
       <td>
