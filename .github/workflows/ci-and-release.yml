@@ -85,9 +85,12 @@ jobs:
           test -x "$chrome"
           "$chrome" --version
           printf 'WEBTTY_TEST_CHROMIUM=%s\n' "$chrome" >> "$GITHUB_ENV"
-      - name: Prepare console visual evidence directory
+      - name: Prepare console visual evidence
         if: env.RUN_PRODUCT == 'true'
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fc-match --format='%{family}\n' 'sans-serif:lang=zh-cn'
           mkdir -p "$RUNNER_TEMP/console-visual-artifacts"
           printf 'CONSOLE_VISUAL_ARTIFACTS=%s\n' "$RUNNER_TEMP/console-visual-artifacts" >> "$GITHUB_ENV"
       - run: pnpm test

@@ -1,7 +1,15 @@
+import { useLayoutEffect } from "react";
+import { useLocation } from "react-router-dom";
 import { MyCredentialsSection } from "../../components/credentials/MyCredentialsSection.tsx";
 import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function PersonalSettingsPage() {
+  const { hash } = useLocation();
+  useLayoutEffect(() => {
+    if (hash === "#preferences" || hash === "#credentials") {
+      document.getElementById(hash.slice(1))?.focus();
+    }
+  }, [hash]);
   const {
     approvalNotificationsEnabled,
     approvalNotificationScope,
@@ -20,7 +28,7 @@ export function PersonalSettingsPage() {
         <span>本地偏好保存在当前浏览器，凭证安全存储于服务端。</span>
       </div>
 
-      <section className="settings-section">
+      <section className="settings-section" id="preferences" tabIndex={-1}>
         <div className="settings-label">
           <h3>本地偏好</h3>
           <p>主题与通知提醒。</p>
@@ -92,7 +100,9 @@ export function PersonalSettingsPage() {
         </div>
       </section>
 
-      <MyCredentialsSection gitlabUsername={gitlabUsername} onUnauthorized={onUnauthorized} />
+      <div id="credentials" tabIndex={-1}>
+        <MyCredentialsSection gitlabUsername={gitlabUsername} onUnauthorized={onUnauthorized} />
+      </div>
     </div>
   );
 }
