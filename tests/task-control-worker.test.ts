@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runControlledTaskWorker, type ControlledTaskWorkerInput, type ControlledWorkerFinalization } from "../apps/server/src/task-control-worker.ts";
 import { ControlledRuntimeError, prepareControlledRuntime, type ControlledRuntimeSnapshot } from "../apps/server/src/task-control-runtime.ts";
 import { createTaskControl, reduceTaskControl, registerTaskControlInitialTurn, claimTaskControlInitialTurn,
-  markTaskControlInitialTurnUnknown, taskControlHash as hash, type PrismaTaskControlStore } from "../apps/server/src/task-control.ts";
-import { controlledBridgeBindingHash, type ControlledTaskRuntime } from "../apps/server/src/task-control-coordinator.ts";
+  controlledCompletionStopFence, markTaskControlInitialTurnUnknown, requestTaskControl, taskControlHash as hash, type PrismaTaskControlStore } from "../apps/server/src/task-control.ts";
+import { claimControlledCompletion, controlledBridgeBindingHash, type ControlledTaskRuntime } from "../apps/server/src/task-control-coordinator.ts";
 import type { CodexBridgeJournalRecord, CodexBridgeStatus } from "../packages/runner/src/codex-controlled-bridge.ts";
 
 const key = Buffer.alloc(32, 7), digest = hash("synthetic-runtime");
@@ -193,6 +193,28 @@ describe("private original Task worker adapter", () => {
     expect(f.factory.recover).not.toHaveBeenCalled(); expect(f.factory.launch).not.toHaveBeenCalled();
     expect(f.factory.coordinatorRuntime).not.toHaveBeenCalled(); expect(f.runtime.client.status).not.toHaveBeenCalled();
     expect(hash(f.state())).toBe(before);
+  });
+
+  it("seals an observed terminal-only AUTO result at the durable cursor and excludes takeover", async () => {
+    const f = fixture(), turnId = "original-auto-turn", endReceiptHash = hash("terminal-auto-end");
+    await f.store.apply({ ...f.input.claim, action: { kind: "turn_end", nativeHash: hash(f.native), turnId, epoch: 0, status: "completed", receiptHash: endReceiptHash } });
+    f.state().journal = { offset: "10", lastSequence: 2, lastLogCursor: "5", batches: [],
+      turnLogs: [{ turnId, epoch: 0, count: 1, firstCursor: "5", lastCursor: "5" }] };
+    const readyStatus: CodexBridgeStatus = { ...await f.runtime.client.status(), journalOffset: "11",
+      turnObservation: { turnId, turnEnded: true, turnEndReceiptHash: endReceiptHash, activeToolItems: [], unknownNativeRequests: 0,
+        unsupportedChildThreads: false, activeChildThreads: 1, terminalStopReady: true } };
+    vi.mocked(f.runtime.client.status).mockResolvedValueOnce(readyStatus).mockResolvedValueOnce({ ...readyStatus, journalOffset: "10" });
+    expect((await claimControlledCompletion(f.store, f.input.claim, f.runtime))?.completion).toBeUndefined();
+    const completed = await claimControlledCompletion(f.store, f.input.claim, f.runtime);
+    expect(completed?.activeTurn?.quiescence).toBeUndefined();
+    expect(completed?.completion).toMatchObject({ terminalStopCursor: "10", endReceiptHash, logCursor: "5" });
+    expect(controlledCompletionStopFence(completed!)).toMatchObject({ terminalOnly: true, journalCursor: "10", turnId });
+    expect(() => requestTaskControl(completed!, "takeover", { opId: "attempt-takeover", userId: completed!.launch.userId,
+      connectionId: "synthetic-client", text: "manual input", observedEpoch: 0, accessLevel: 40 }, key)).toThrow("completion_already_claimed");
+    vi.mocked(f.input.finalize).mockResolvedValueOnce({ state: "pending" });
+    await expect(runControlledTaskWorker(f.input)).rejects.toMatchObject({ code: "controlled_worker_finalization_pending" });
+    expect(f.input.finalize).toHaveBeenCalledTimes(1);
+    expect(f.runtime.client.startTurn).not.toHaveBeenCalled();
   });
 
   it("returns from a running original Task only after its durable completion reaches the loop and finalize confirms", async () => {
