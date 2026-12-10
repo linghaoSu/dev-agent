@@ -5325,6 +5325,7 @@ a.actor-badge:hover .actor-name {
 }
 
 .repo-section .btn,
+.repo-picker .btn,
 .repo-confirm .btn {
   min-height: 32px;
   padding: 6px 14px;
@@ -5337,18 +5338,21 @@ a.actor-badge:hover .actor-name {
 }
 
 .repo-section .btn:active:not(:disabled),
+.repo-picker .btn:active:not(:disabled),
 .repo-confirm .btn:active:not(:disabled),
 .repo-fold-btn:active {
   transform: translateY(1px);
 }
 
 .repo-section .btn:disabled,
+.repo-picker .btn:disabled,
 .repo-confirm .btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
 .repo-section .btn-primary,
+.repo-picker .btn-primary,
 .repo-confirm .btn-primary {
   border-color: var(--accent);
   background: var(--accent);
@@ -5616,7 +5620,7 @@ a.actor-badge:hover .actor-name {
 }
 
 .project-catalog-actions { display: flex; align-items: center; gap: 8px; }
-.repo-picker { width: min(620px, calc(100vw - 24px)); }
+.repo-picker { width: min(620px, calc(100vw - 24px)); max-width: calc(100% - 20px); }
 .repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 16px; }
 .repo-picker .repo-card { padding: 0; border: 0; background: transparent; box-shadow: none; }
 .repo-picker .repo-table-wrap {
@@ -5625,7 +5629,9 @@ a.actor-badge:hover .actor-name {
   overflow: auto;
 }
 .repo-picker .repo-row:has(input:checked) { background: var(--ac-bg); }
-.repo-picker .repo-foot { position: sticky; bottom: 0; background: var(--surface-2); }
+.repo-picker .repo-foot { position: sticky; bottom: 0; flex-wrap: wrap; background: var(--surface-2); }
+.repo-picker .repo-notice > .btn { flex: none; white-space: nowrap; }
+.repo-picker .repo-notice > span { min-width: 0; overflow-wrap: anywhere; }
 .repo-other-results { margin: 8px 0; padding-inline-start: 20px; color: var(--text-muted); font-size: 12px; }
 .repo-picker .repo-table { min-width: 0; table-layout: fixed; }
 .repo-picker .repo-table thead,
