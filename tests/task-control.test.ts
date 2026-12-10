@@ -425,6 +425,40 @@ describe("durable TaskControl domain", () => {
     expect(() => reduceTaskControl(takeover, completionAction(ready))).toThrow("final_auto_turn_required");
   });
 
+  it("withdraws only the original unsent AX takeover after AUTO ends naturally", () => {
+    const ax = createTaskControl({ ...launch, backend: "ax", route: { name: "owned-ax", atespace: "owned-space" } }, hash("task-facts"));
+    const running = reduceTaskControl(ax, { kind: "bind_native", native, initialTurnId: "initial-auto-turn", receiptHash: hash("initial-start") });
+    const queued = requestTaskControl(running, "takeover", request(), key);
+    const withdrawal = { ...request(), observedEpoch: 1, text: "" };
+    const withdraw = (state: TaskControlState) => requestTaskControl(state, "withdraw_takeover", withdrawal, key);
+    expect(() => withdraw(queued)).toThrow("takeover_withdrawal_unavailable");
+    expect(() => withdraw(end(queued, "interrupted"))).toThrow("takeover_withdrawal_unavailable");
+    expect(() => requestTaskControl(end(queued), "withdraw_takeover", { ...withdrawal, connectionId: "new-connection" }, key)).toThrow("controller_changed");
+
+    const completed = end(dispatchTaskControl(queued, "first-input", key).state);
+    expect(() => withdraw(completed)).toThrow("takeover_withdrawal_unavailable");
+    const receipt = { kind: "interrupt_already_ended" as const, opId: "first-input", bridgeOpId: bridgeOp(completed, "first-input", "interrupt"),
+      bridgeBodyHash: bridgeBody(completed, "first-input", "interrupt"), nativeHash, turnId: "initial-auto-turn",
+      turnEndReceiptHash: completed.activeTurn!.endReceiptHash!, receiptHash: hash("interrupt-not-sent") };
+    for (const eligible of [end(queued), reduceTaskControl(completed, receipt)]) {
+      const settled = withdraw(eligible);
+      expect(settled).toMatchObject({ mode: "AUTO", activeTurn: { status: "completed", epoch: 0 }, operations: [{ phase: "REJECTED",
+        rejection: { reason: "withdrawn_by_requester", endReceiptHash: eligible.activeTurn!.endReceiptHash } }] });
+      expect(settled.pendingOpId).toBeUndefined();
+      expect(settled.controller).toBeUndefined();
+      expect(withdraw(settled)).toBe(settled);
+      expect(() => dispatchTaskControl(settled, "first-input", key)).toThrow("pending_operation_changed");
+      if (eligible.operations[0]!.interruptReceiptHash) expect(reduceTaskControl(settled, receipt)).toBe(settled);
+      settled.journal = { offset: "10", lastSequence: 2, lastLogCursor: "5", batches: [],
+        turnLogs: [{ turnId: "initial-auto-turn", epoch: 0, count: 1, firstCursor: "5", lastCursor: "5" }] };
+      expect(reduceTaskControl(settled, { kind: "claim_completion", turnId: "initial-auto-turn", epoch: 0,
+        endReceiptHash: settled.activeTurn!.endReceiptHash!, terminalStopCursor: "10", logCursor: "5" }).completion)
+        .toMatchObject({ terminalStopCursor: "10", turnId: "initial-auto-turn", epoch: 0 });
+    }
+    const manualSent = dispatchTaskControl(requestTaskControl(quiet(end(running)), "takeover", request(), key), "first-input", key).state;
+    expect(() => withdraw(manualSent)).toThrow("takeover_withdrawal_unavailable");
+  });
+
   it("finalizes a failed original AUTO turn through completion so its native is stopped and reported", () => {
     const failed = quiet(end(fixture(), "failed"));
     expect(reduceTaskControl(failed, completionAction(failed))).toMatchObject({ completion: { turnId: completionAction(failed).turnId } });

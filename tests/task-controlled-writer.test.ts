@@ -166,7 +166,11 @@ describe("controlled AX MR writer proofs", () => {
     const f = await fixture("interrupted"), checkpoint = f.row.runnerExecutionJson;
     checkpoint.phase = "running"; delete checkpoint.exitCode; checkpoint.controlledRuntime.phase = "running";
     delete checkpoint.controlledRuntime.shutdown; delete f.row.payloadJson.runnerControlledFailureStop;
-    if (fault === "full-state") f.state.operations[0]!.rejection!.proof.hash = hash("forged-rejection");
+    if (fault === "full-state") {
+      const rejection = f.state.operations[0]!.rejection;
+      if (rejection?.reason !== "original_auto_head_advanced") throw new Error("missing fixture writer rejection");
+      rejection.proof.hash = hash("forged-rejection");
+    }
     if (fault === "launch") checkpoint.controlledRuntime.plan.launch.model = "another-model";
     if (fault === "native") checkpoint.controlledRuntime.frozen.native.pid++;
     if (fault === "early-pair") delete checkpoint.controlledRuntime.plan.pins.gitProof;

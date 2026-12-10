@@ -108,7 +108,7 @@ export function createTaskControlledStopAttestation(taskId: string, state: TaskC
 export function createTaskControlledFailureStopAttestation(taskId: string, state: TaskControlState, record: ControlledRuntimeRecord): TaskControlledFailureStopAttestation {
   const failure = state.failure, operation = state.operations.find(value => value.opId === failure?.opId), turn = state.activeTurn;
   if (state.taskId !== taskId || state.launch.backend !== "ax" || !state.launch.writeScope || state.mode !== "AUTO"
-    || state.pendingOpId || state.controller || state.completion || !failure || !operation?.rejection || !state.native
+    || state.pendingOpId || state.controller || state.completion || !failure || operation?.rejection?.reason !== "original_auto_head_advanced" || !state.native
     || state.initial?.phase !== "ACKNOWLEDGED" || state.operations.some(value => !["ACKNOWLEDGED", "REJECTED"].includes(value.phase))) fail();
   reduceTaskControl(state, { kind: "reject_fenced_takeover", opId: failure.opId, proof: operation.rejection.proof });
   assertControlledRuntimeTransition(record, record);

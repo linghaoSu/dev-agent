@@ -644,6 +644,25 @@ integration("TaskControl PostgreSQL ownership and completion fences", () => {
     await expect(two.request({ ...f.claim, kind: "takeover", request: { ...request(), text: "different input" } })).rejects.toThrow("operation_payload_changed");
   });
 
+  it("serializes withdrawal against the coordinator's first HUMAN dispatch claim", async () => {
+    const f = await fixture(); await one.ingestBridgeBatch({ ...f.claim, batch: initialBatch() }); await ready(f);
+    await one.request({ ...f.claim, kind: "takeover", request: request() });
+    const [withdrawal, dispatch] = await Promise.allSettled([
+      one.request({ ...f.claim, kind: "withdraw_takeover", request: { ...request(), observedEpoch: 1, text: "" } }),
+      two.claimDispatch({ ...f.claim, opId: "first-input" }),
+    ]);
+    expect([withdrawal, dispatch].filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const actual = await two.get(f.task.id);
+    if (withdrawal.status === "fulfilled") {
+      expect(actual).toMatchObject({ mode: "AUTO", operations: [{ phase: "REJECTED", rejection: { reason: "withdrawn_by_requester" } }] });
+      expect(actual?.pendingOpId).toBeUndefined();
+    } else {
+      expect(dispatch).toMatchObject({ value: { kind: "turn_start", turnKind: "HUMAN" } });
+      expect(actual?.operations[0]?.phase).toBe("DISPATCHING");
+      expect(actual?.operations[0]?.rejection).toBeUndefined();
+    }
+  });
+
   it("concurrent dispatch yields exactly one authorization and UNKNOWN survives coordinator reclaim", async () => {
     const f = await fixture(); await one.request({ ...f.claim, kind: "takeover", request: request() });
     const results = await Promise.allSettled([one.claimDispatch({ ...f.claim, opId: "first-input" }), two.claimDispatch({ ...f.claim, opId: "first-input" })]);
