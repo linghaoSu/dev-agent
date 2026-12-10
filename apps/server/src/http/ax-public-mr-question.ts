@@ -52,9 +52,6 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     await gitlabClient.createMergeRequestNote?.({ projectId, mergeRequestIid, body });
     return refused(reason);
   };
-  if (input.config.taskControl) {
-    return refuse("controlled_ax_question_unsupported", "此项目使用受控 AX 执行，暂不支持 MR /ask。请在终端中提问。");
-  }
   const user = await userAuth.authenticateUserId(userId);
   const access = user && user.id === userId && hasReadScope(user) && Date.parse(user.accessTokenExpiresAt) > Date.now()
     ? await userAuth.projectAccessLevel(user, projectId)

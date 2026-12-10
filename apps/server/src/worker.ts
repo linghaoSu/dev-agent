@@ -5713,8 +5713,8 @@ export class Worker {
     if (task.trigger === "SESSION_ASK" && !publicQuestion) {
       throw new AxDeterministicRefusalError("旧 AX /ask 任务只能恢复原有执行");
     }
-    if (task.trigger === "SESSION_ASK" && (this.config.taskControl || !publicQuestion || credential?.method !== "oauth" ||
-        credential.credentialId !== publicQuestion.credentialId || !await this.axAskScopeCurrent(task, runOwner))) {
+    if (task.trigger === "SESSION_ASK" && (credential?.method !== "oauth" ||
+        credential.credentialId !== publicQuestion?.credentialId || !await this.axAskScopeCurrent(task, runOwner))) {
       throw new AxDeterministicRefusalError("AX /ask 缺少当前公开评审、登录授权或原凭证");
     }
     const issuePlan = task.issue && !task.mergeRequest && isIssueContextTask(task);
@@ -5764,7 +5764,7 @@ export class Worker {
     // credential) get the backend-owned controlled sandbox; a task that already
     // recorded one keeps it. Without the controlled backend the route is retained.
     const controlledSandbox = (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
-      || Boolean(this.config.taskControl && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
+      || Boolean(this.config.taskControl && !publicQuestion && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
         && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
         && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
     if (controlledSandbox && !ax.controlled) {
