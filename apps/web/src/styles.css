@@ -12250,6 +12250,19 @@ a.actor-badge:hover .actor-name {
 .pp-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .pp-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 18px 20px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-grad); box-shadow: var(--shadow-sm); }
 .pp-card.planned { background: var(--surface-2); border-style: dashed; }
+.profile-repository-conventions details { margin-top: 10px; }
+.profile-repository-conventions summary { width: fit-content; cursor: pointer; }
+.profile-repository-conventions pre {
+  max-height: 280px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .pp-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .pp-card-head h2 { display: flex; gap: 8px; align-items: center; font-size: 14px; font-weight: 600; color: var(--text); }
 .pp-num { font: 12px var(--mono); color: var(--text-faint); }

@@ -22,6 +22,7 @@ import { ProjectProfileView } from "./src/views/profile/ProjectProfileView.tsx";
 import { ProjectStarsContext, useProjectStars } from "./src/use-project-stars.ts";
 
 const reads = [];
+const repositoryRequests = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
@@ -43,6 +44,16 @@ window.fetch = (input, options) => {
     projectId: Number(profile[1]), projectPath: "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
     settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "developer",
   }));
+  if (url.pathname.endsWith("/repository-conventions")) {
+    repositoryRequests.push(options?.method ?? "GET");
+    return Promise.resolve(Response.json({
+      branch: "main", commit: "a".repeat(40),
+      files: [
+        { path: "AGENTS.md", state: "available", text: "# 仓库说明\n<script>window.repositoryScriptRan = true</script>" },
+        { path: "CLAUDE.md", state: "missing" },
+      ],
+    }));
+  }
   if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
@@ -96,6 +107,15 @@ try {
   ]) {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
+    if (path === "/rules") {
+      await waitFor(() => document.querySelector('.profile-repository-conventions summary'), "Repository conventions did not load");
+      document.querySelector('.profile-repository-conventions summary').click();
+      const card = document.querySelector('.profile-repository-conventions');
+      if (!card.querySelector("details").open || !card.textContent.includes("来自仓库文件")
+        || !card.textContent.includes("CLAUDE.md · 未找到") || window.repositoryScriptRan) {
+        throw new Error("Repository conventions did not show literal read-only text and missing state");
+      }
+    }
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
@@ -112,7 +132,7 @@ try {
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), reads,
+    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -156,7 +176,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true,
+      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
     });
   } finally {

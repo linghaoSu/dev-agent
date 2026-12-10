@@ -18,9 +18,11 @@ import {
   type ProfileHarvestEffectiveAgent,
   type ProfileHarvestView,
   type ProfileTaskAgentSource,
+  type ProfileRepositoryConventions,
   type ProfileOutcomeStatsView,
 } from "@ci-agent/shared";
-import type { GitLabMergeRequestDetails, GitLabMergeRequestDiff, GitLabProject } from "@ci-agent/gitlab";
+import { GitLabResponseTooLargeError, isGitLabNotFoundError, readBodyUpTo } from "@ci-agent/gitlab";
+import type { GitLabClient, GitLabMergeRequestDetails, GitLabMergeRequestDiff, GitLabProject } from "@ci-agent/gitlab";
 import { actorIdentityFromOAuth } from "../../../actor-identity.ts";
 import type { AppConfig } from "../../../config.ts";
 import {
@@ -101,6 +103,7 @@ export interface ProjectProfileRoutesDeps {
   /** Creates and queues a manual harvest task through the module task port; absent = 「立即收集」 answers 503. */
   tasks?: Pick<TaskEnqueuePort, "create" | "enqueue">;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel">;
+  viewerGitLab?: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getProject" | "getBranchHeadSha" | "downloadProjectFileRaw">;
   /** The bot's client: the caller's own access was checked first. */
   gitlab?: {
     listRecentMergeRequests?(projectId: number | string, limit?: number): Promise<GitLabMergeRequestDetails[]>;
@@ -197,6 +200,40 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
       const { projectId } = params(request);
       const caller = await authorize(request, projectId, "reporter");
       return view(Number(projectId), caller);
+    }));
+
+  fastify.get("/api/projects/:projectId/profile/repository-conventions", async (request, reply) =>
+    guard(reply, async (): Promise<ProfileRepositoryConventions> => {
+      const { projectId } = params(request);
+      const caller = await authorize(request, projectId, "reporter");
+      reply.header("Cache-Control", "private, no-store");
+      if (!caller.user || !deps.viewerGitLab) {
+        throw new ScopeGateError(403, "需要 GitLab 登录才能读取仓库约定", "repository_access_required");
+      }
+      const client = deps.viewerGitLab(caller.user);
+      try {
+        const project = await client.getProject(projectId);
+        const branch = project.default_branch;
+        if (!branch) return { files: [] };
+        const commit = await client.getBranchHeadSha(projectId, branch);
+        const files: ProfileRepositoryConventions["files"] = await Promise.all(
+          (["AGENTS.md", "CLAUDE.md"] as const).map(async (path) => {
+            try {
+              const file = await client.downloadProjectFileRaw(projectId, path, commit);
+              const headers = file.contentLength ? { "content-length": file.contentLength } : undefined;
+              const text = await readBodyUpTo(new Response(file.body, { headers }), 64 * 1024);
+              return text.includes("\0") ? { path, state: "invalid" } : { path, state: "available", text };
+            } catch (error) {
+              if (isGitLabNotFoundError(error)) return { path, state: "missing" };
+              return { path, state: error instanceof GitLabResponseTooLargeError ? "invalid" : "unavailable" };
+            }
+          }),
+        );
+        return { branch, commit, files };
+      } catch (error) {
+        if (isGitLabNotFoundError(error)) throw new ScopeGateError(404, "读不到目标项目或默认分支", "repository_unavailable");
+        throw new ScopeGateError(502, "暂时无法从 GitLab 读取仓库约定", "gitlab_unavailable");
+      }
     }));
 
   fastify.post("/api/projects/:projectId/profile/rules", async (request, reply) =>
