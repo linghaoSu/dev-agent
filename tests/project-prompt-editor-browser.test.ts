@@ -20,10 +20,8 @@ import { ProjectPromptSettingSection } from "./src/components/ProjectPromptSetti
 
 const root = createRoot(document.querySelector("#fixture"));
 const network = window.fetch.bind(window);
-const initial = "请检查权限校验与错误处理。
-优先复用项目已有组件。";
-const updated = "请检查权限校验与错误处理。
-追加测试说明和边界条件。";
+const initial = "请检查权限校验与错误处理。\n优先复用项目已有组件。";
+const updated = "请检查权限校验与错误处理。\n追加测试说明和边界条件。";
 let prompt = initial;
 let writes = 0;
 window.fetch = async (input, options) => {
