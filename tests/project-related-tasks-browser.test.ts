@@ -51,7 +51,8 @@ async function captureQueue(profile: string, root: string): Promise<void> {
           const run = panel.querySelector('[data-task-id="gallery-review"]');
           const view = panel.querySelector('[data-task-id="gallery-view"]');
           const activeRun = run.getBoundingClientRect();
-          const flow = { topbarGap: Math.round(topbar.top - nav.bottom),
+          const columns = [...panel.querySelectorAll(".queue-caption > span")].map((column) => Math.round(column.getBoundingClientRect().x));
+          const flow = { columns, topbarGap: Math.round(topbar.top - nav.bottom),
             runIconX: Math.round(run.querySelector('.queue-object-status').getBoundingClientRect().x),
             viewIconX: Math.round(view.querySelector('.queue-object-status').getBoundingClientRect().x),
             selectedRun: [Math.round(activeRun.x), Math.round(activeRun.width)],
@@ -63,12 +64,13 @@ async function captureQueue(profile: string, root: string): Promise<void> {
             attention: panel.querySelector('.queue-attention-toggle').innerText, flow });
         }))))` });
       const observation = (dom.result as { value?: {
-        flow: { topbarGap: number; runIconX: number; viewIconX: number; selectedRun: [number, number]; selected: string | null };
+        flow: { columns: number[]; topbarGap: number; runIconX: number; viewIconX: number; selectedRun: [number, number]; selected: string | null };
       } }).value;
       if (name === "narrow") {
         const flow = observation?.flow;
         if (!flow || flow.topbarGap > 8 || flow.runIconX < 37 || flow.runIconX > 50 || flow.viewIconX < 55 ||
-            flow.viewIconX > 70 || flow.selectedRun[0] < 30 || flow.selectedRun[1] >= 350 || flow.selected !== "true") {
+            flow.viewIconX > 70 || flow.selectedRun[0] < 30 || flow.selectedRun[1] > 316 ||
+            flow.columns[1]! < 183 || flow.columns[1]! > 194 || flow.selected !== "true") {
           throw new Error(`Narrow queue geometry did not fit the design: ${JSON.stringify(flow)}`);
         }
       }
