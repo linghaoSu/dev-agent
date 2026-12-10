@@ -1,3 +1,4 @@
+import { isSystemLocale } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
@@ -2719,6 +2720,7 @@ export class PrismaTaskStore implements TaskStore {
 
   async updateSystemSettings(patch: SystemSettingsPatch, updatedByUserId?: number): Promise<SystemSettingsRecord> {
     const data = {
+      ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
@@ -6142,6 +6144,7 @@ function promptBlockFromRow(row: PrismaPromptBlockSnapshotRow): PromptBlockSnaps
 export function taskFromRow(row: PrismaTaskRow): Task {
   return {
     id: row.id,
+    ...(isSystemLocale(row.outputLocale) ? { outputLocale: row.outputLocale } : {}),
     ...(row.privateReviewQuestion ? { privateReviewQuestion: true } : {}),
     trigger: row.trigger,
     status: row.status,
@@ -7192,6 +7195,7 @@ function groupSettingsFromRow(row: PrismaGroupSettingRow): GroupSettingsRecord {
 
 function systemSettingsFromRow(row: PrismaSystemSettingRow): SystemSettingsRecord {
   return {
+    ...(isSystemLocale(row.locale) ? { locale: row.locale } : {}),
     reviewViewMode: parseReviewViewSystemMode(row.reviewViewMode),
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, false),
     reviewAutoResolveMode: parseReviewViewSystemMode(row.reviewAutoResolveMode, DEFAULT_REVIEW_AUTO_RESOLVE_SYSTEM_MODE),

@@ -190,6 +190,8 @@ First choose a project or group under "Scope".
 
 ### System
 
+**System language** selects Simplified Chinese or English for console navigation, sign-in and the review view’s sign-in, access and loading-error screens. The selection applies before and after login. New tasks record the language selected at creation. A retry or recovery of the same task keeps that value.
+
 Deployment-level information visible only to administrators: runner status (image, tool versions, default agent), auth sources, deployment default credentials and system-layer bindings, deployment variables, and the system-layer slot skills (editable by skill admins only). This content belongs to the [operations handbook](../operations/deploy.md).
 
 The 版本信息 (version information) card, also administrators only, lists what the deployment is actually running, for troubleshooting:

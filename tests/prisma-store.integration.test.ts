@@ -78,6 +78,63 @@ afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
 });
 
+describePrisma("system locale snapshot", () => {
+  it("keeps migrated tasks in Chinese and snapshots real review and private question inserts", async () => {
+    const db = await freshPrismaClient();
+    await db.$executeRawUnsafe('ALTER TABLE "Task" DROP COLUMN "outputLocale"');
+    await db.$executeRawUnsafe('DROP FUNCTION ci_agent_current_locale()');
+    await db.$executeRawUnsafe('ALTER TABLE "SystemSetting" DROP COLUMN "locale"');
+    await db.$executeRawUnsafe(`INSERT INTO "Task" (id, trigger, "projectId", "projectPath", "dedupeKey", "payloadJson")
+      VALUES ('legacy-locale-task', 'SLASH_REVIEW', 123, 'group/project', 'legacy-locale', '{}')`);
+    const migration = fileURLToPath(new URL(
+      "../apps/server/prisma/migrations/20261210170000_system_locale/migration.sql", import.meta.url,
+    ));
+    await promisify(execFile)("pnpm", ["--filter", "@ci-agent/server", "exec", "prisma", "db", "execute",
+      "--schema", "prisma/schema.prisma", "--file", migration], {
+      env: { ...process.env, DATABASE_URL: preparedDatabaseUrl },
+    });
+    const store = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    await store.updateSystemSettings({ locale: "en" }, 3);
+
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const review = createReviewInput({ headSha });
+    const mr = { projectId: review.project.id, mergeRequestIid: review.mergeRequest!.iid, generation: 1, headSha };
+    const reserved = await store.reserveMergeRequestReviewTask(review);
+    expect(reserved.status).toBe("enqueue");
+    const reviewId = reserved.task!.id;
+    expect(await store.getTask(reviewId)).toMatchObject({ outputLocale: "en" });
+    expect(await store.getTask("legacy-locale-task")).toMatchObject({ outputLocale: "zh-CN" });
+    const claim = { taskId: reviewId, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString() };
+    expect(await store.claimProcessTask({ ...claim, runOwner: "first", workerPhase: "PREPARING" })).toMatchObject({ outputLocale: "en" });
+
+    const producer = await store.createTask({ ...review, trigger: "MR_REVIEW_VIEW", generation: 1 });
+    const { view } = await store.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: reviewId, status: "GENERATING" });
+    await store.updateReviewView(view.id, { status: "READY", viewTaskId: producer.id });
+    const selection = { viewId: view.id, viewTaskId: producer.id, projectId: mr.projectId, generation: mr.generation,
+      iid: mr.mergeRequestIid, fileId: "fixture", anchor: { hunkId: "hunk", side: "old" as const, line: 1 },
+      position: { oldPath: "a.ts", newPath: "a.ts", oldLine: 1, baseSha, startSha, headSha } };
+    const viewer = { viewId: view.id, projectId: mr.projectId, gitlabUserId: 31 };
+    const expiresAt = new Date(Date.now() + 60_000);
+    const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
+    const requestId = randomUUID();
+    const question = await privateTasks.create(viewer, requestId, selection, "Synthetic question", expiresAt);
+    const readPrivateLocale = async (taskId: string) => (
+      await db.$queryRawUnsafe<{ outputLocale: string }[]>('SELECT "outputLocale" FROM "Task" WHERE id = $1', taskId)
+    )[0]?.outputLocale;
+    expect(question).toBeDefined();
+    expect(await readPrivateLocale(question!.taskId)).toBe("en");
+
+    await store.updateSystemSettings({ locale: "zh-CN" }, 3);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runClaimUntil" = CURRENT_TIMESTAMP - INTERVAL '1 minute' WHERE id = $1`, reviewId);
+    expect(await store.claimProcessTask({ ...claim, runOwner: "retry", workerPhase: "PREPARING" })).toMatchObject({ outputLocale: "en" });
+    expect(await privateTasks.create(viewer, requestId, selection, "Synthetic question", expiresAt)).toEqual(question);
+    expect(await readPrivateLocale(question!.taskId)).toBe("en");
+    const next = await privateTasks.create(viewer, randomUUID(), selection, "New question", expiresAt);
+    expect(await readPrivateLocale(next!.taskId)).toBe("zh-CN");
+    expect(await store.createTask({ ...review, trigger: "SLASH_REVIEW" })).toMatchObject({ outputLocale: "zh-CN" });
+  }, 60_000);
+});
+
 describePrisma("Cursor enum removal migration", () => {
   it("rolls back on a stale preference and preserves existing supported tasks and sessions", async () => {
     const db = await freshPrismaClient();

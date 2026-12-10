@@ -25,6 +25,43 @@ const OPERATOR_TOKEN = "operator-secret";
 const WEBHOOK_SECRET = "gitlab-secret";
 
 describe("operator/API auth boundary", () => {
+  it("publishes one locale enum before sign-in while keeping the setting protected", async () => {
+    const harness = await createHarness({
+      gitlabOAuthClientId: "sample-id",
+      gitlabOAuthClientSecret: "sample-secret",
+      gitlabUserTokenEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+    });
+    try {
+      const first = await harness.app.inject({ method: "GET", url: "/api/locale" });
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toEqual({ locale: "zh-CN" });
+      expect(first.headers["cache-control"]).toBe("no-store");
+      expect((await harness.app.inject({
+        method: "PUT", url: "/api/system/locale", headers: { origin: "http://localhost:8787" },
+        payload: { locale: "en" },
+      })).statusCode).toBe(401);
+      await harness.store.updateSystemSettings({ locale: "en" }, 3);
+      expect((await harness.app.inject({ method: "GET", url: "/api/locale" })).json()).toEqual({ locale: "en" });
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it("uses the configured system locale when the GitLab webhook reserves a task", async () => {
+    const harness = await createHarness();
+    try {
+      await harness.store.updateSystemSettings({ locale: "en" });
+      const reply = await harness.app.inject({ method: "POST", url: "/gitlab/webhook",
+        headers: { "x-gitlab-token": WEBHOOK_SECRET }, payload: assignedMergeRequestPayload() });
+      expect(reply.json()).toMatchObject({ status: "queued" });
+      const task = (await harness.store.listTasks())[0]!;
+      await harness.store.updateSystemSettings({ locale: "zh-CN" });
+      expect(await harness.store.getTask(task.id)).toMatchObject({ outputLocale: "en" });
+    } finally {
+      await harness.close();
+    }
+  });
+
   it("keeps GitLab webhook auth isolated from the open console API", async () => {
     const harness = await createHarness();
     try {

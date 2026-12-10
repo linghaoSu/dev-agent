@@ -1,3 +1,4 @@
+import { useSystemLocale } from "../../system-locale.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -139,7 +140,7 @@ type LoadState =
   | { kind: "ready"; data: ReviewViewResponse }
   | { kind: "not_found" }
   | { kind: "unauthorized" }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; restricted?: boolean };
 
 /**
  * Keep polling while this view, or the newer one that will supersede it, is
@@ -156,6 +157,7 @@ function errorMessage(error: unknown): string {
 
 /** `/reviews/:id`, or with `compare` the §15.3.4 comparison page `/reviews/:id/compare?from=`. */
 export function ReviewViewPage({ id, compare = false }: { id: string; compare?: boolean }) {
+  const { text } = useSystemLocale();
   const [theme, toggleTheme] = useTheme();
   const navigate = useNavigate();
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
@@ -189,7 +191,7 @@ export function ReviewViewPage({ id, compare = false }: { id: string; compare?: 
           setLoad({ kind: "unauthorized" });
         } else {
           // A failed refresh keeps whatever was already on screen.
-          setLoad((previous) => (previous.kind === "ready" ? previous : { kind: "error", message: errorMessage(error) }));
+          setLoad((previous) => (previous.kind === "ready" ? previous : { kind: "error", message: errorMessage(error), restricted: error instanceof ApiError && error.status === 403 }));
         }
       })
       .finally(() => {
@@ -264,11 +266,11 @@ export function ReviewViewPage({ id, compare = false }: { id: string; compare?: 
   useEffect(() => {
     document.title =
       load.kind === "not_found"
-        ? "视图已过期删除 · CI Agent"
+        ? text("视图已过期删除 · CI Agent", "Review view expired · CI Agent")
         : data
-          ? `MR !${data.view.mergeRequestIid} ${compare ? "版本对比" : "审查视图"} · CI Agent`
-          : "审查视图 · CI Agent";
-  }, [load.kind, data, compare]);
+          ? `MR !${data.view.mergeRequestIid} ${compare ? text("版本对比", "Compare reviews") : text("审查视图", "Review view")} · CI Agent`
+          : text("审查视图 · CI Agent", "Review view · CI Agent");
+  }, [load.kind, data, compare, text]);
 
   const regenerate = useCallback(async () => {
     setRegenerating(true);
@@ -314,7 +316,7 @@ export function ReviewViewPage({ id, compare = false }: { id: string; compare?: 
       <div className="rv-workspace rv-without-sidebar">
         <main className="rv-main">
           <div className="rv-main-inner">
-            {load.kind === "unauthorized" ? <LoginPage /> : <ErrorPage message={load.message} onRetry={() => setReloadToken((token) => token + 1)} />}
+            {load.kind === "unauthorized" ? <LoginPage /> : <ErrorPage message={load.message} restricted={load.restricted} onRetry={() => setReloadToken((token) => token + 1)} />}
           </div>
         </main>
       </div>

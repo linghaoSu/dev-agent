@@ -6,6 +6,7 @@ import { SystemReviewViewSection } from "../../components/ReviewViewSettingSecti
 import { SystemReviewAutoResolveSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
+import { SystemLocaleSetting } from "../../components/SystemLocaleSetting.tsx";
 import { VersionInfoSection } from "../../components/VersionInfoSection.tsx";
 import { useSearchParams } from "react-router-dom";
 import { WEB_AGENT_EFFORT_OPTIONS } from "../../agent-effort.ts";
@@ -111,6 +112,7 @@ export function SystemSettingsPage() {
         every OAuth-less deployment because `/api/auth/gitlab/me` cannot answer
         there. Using it would lock a page that is writable today.
       */}
+      <SystemLocaleSetting readOnly={systemPreferenceReadOnly(overview)} />
       <RunPreferenceSection
         providerRoutedAgents={providerRouted}
         defaultAgentState={defaultAgentState}

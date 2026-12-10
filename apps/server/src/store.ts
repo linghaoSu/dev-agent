@@ -43,6 +43,7 @@ import type {
   ValidationReport,
   SkillSnapshot,
   SlashCommand,
+  SystemLocale,
   Task,
   TriggerType,
   WorkerPhase,
@@ -1062,6 +1063,7 @@ export function defaultGroupSettings(groupPath: string): GroupSettingsRecord {
 
 /** The deployment-wide switches edited from the console (one row). */
 export interface SystemSettingsRecord {
+  locale?: SystemLocale;
   reviewViewMode: ReviewViewSystemMode;
   /** §18.2: the system's ignore rules. */
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
@@ -1073,6 +1075,7 @@ export interface SystemSettingsRecord {
 }
 
 export interface SystemSettingsPatch {
+  locale?: SystemLocale;
   reviewViewMode?: ReviewViewSystemMode;
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewSystemMode;
@@ -2825,6 +2828,7 @@ export class InMemoryStore implements TaskStore {
   private tryCreateTaskUnlocked(input: CreateTaskInput): CreateTaskResult {
     const dedupeKey = makeTaskDedupeKey(input);
     const reviewNoteId = verifiedGitLabReviewNoteId(input);
+    const outputLocale = this.systemSettings?.locale;
     if (input.terminalStatus) {
       const priorRecord = Array.from(this.tasks.values()).find((task) => task.dedupeKey === dedupeKey);
       if (priorRecord) {
@@ -2833,6 +2837,7 @@ export class InMemoryStore implements TaskStore {
       const now = new Date().toISOString();
       const record: Task = {
         ...terminalTaskBase(input, dedupeKey, now),
+        ...(outputLocale ? { outputLocale } : {}),
         status: input.terminalStatus,
         errorMessage: input.errorMessage,
         completedAt: now,
@@ -2877,6 +2882,7 @@ export class InMemoryStore implements TaskStore {
 
     const task: Task = {
       id: randomUUID(),
+      ...(outputLocale ? { outputLocale } : {}),
       trigger: input.trigger,
       status: "PENDING",
       project: input.project,
@@ -4279,6 +4285,7 @@ export class InMemoryStore implements TaskStore {
   async updateSystemSettings(patch: SystemSettingsPatch, updatedByUserId?: number): Promise<SystemSettingsRecord> {
     const next: SystemSettingsRecord = {
       ...(this.systemSettings ?? defaultSystemSettings()),
+      ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),

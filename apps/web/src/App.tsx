@@ -18,6 +18,7 @@ import { SystemSettingsPage } from "./views/settings/SystemSettingsPage.tsx";
 import { TasksView } from "./views/TasksView.tsx";
 import { knownTasks } from "./task-groups.ts";
 import { useTaskGroupQueue } from "./use-task-groups.ts";
+import { SystemLocaleProvider, useSystemLocale } from "./system-locale.tsx";
 import { TokenUsageDashboardView } from "./views/TokenUsageDashboardView.tsx";
 
 export { BrowserArtifactsPanel } from "./components/BrowserArtifactsPanel.tsx";
@@ -90,6 +91,12 @@ function viewFromPath(pathname: string): View {
   return "tasks";
 }
 
+const shellEnglish: Record<string, string> = {
+  "任务": "Tasks", "项目": "Projects", "Token 消耗": "Token usage", "待审批": "Approvals",
+  "制品源": "Artifact sources", "技能包": "Skill packages", "设置": "Settings",
+  "个人设置": "Personal settings", "项目设置": "Project settings", "系统管理": "System settings",
+};
+
 const settingsSubTitles: Array<[string, string]> = [
   ["/settings/project", "项目设置"],
   ["/settings/system", "系统管理"],
@@ -129,6 +136,10 @@ function instanceCrumb(user: AuthSession["user"]): string {
 const ReviewViewPage = lazy(() => import("./views/review/ReviewViewPage.tsx").then((module) => ({ default: module.ReviewViewPage })));
 
 export function Root() {
+  return <SystemLocaleProvider><ConsoleRoutes /></SystemLocaleProvider>;
+}
+
+function ConsoleRoutes() {
   const location = useLocation();
   const compareId = matchPath("/reviews/:id/compare", location.pathname)?.params.id;
   const reviewId = compareId ?? matchPath("/reviews/:id", location.pathname)?.params.id;
@@ -143,6 +154,7 @@ export function Root() {
 }
 
 export function App() {
+  const { text } = useSystemLocale();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [theme, toggleTheme] = useTheme();
@@ -551,6 +563,7 @@ export function App() {
   const activeCopy = activeView === "settings"
     ? { title: settingsTitle(location.pathname, Boolean(auth?.canManageAgentAuth)) }
     : viewCopy[activeView];
+  const localizeTitle = (title: string) => text(title, shellEnglish[title] ?? title);
   const visibleError = activeView === "approvals"
     ? approvalsError
     : activeView === "dashboard"
@@ -564,17 +577,18 @@ export function App() {
   if (auth === undefined) {
     return (
       <main className="oauth-login">
-        <p>正在验证 GitLab 身份…</p>
+        <p>{text("正在验证 GitLab 身份…", "Checking your GitLab sign-in…")}</p>
       </main>
     );
   }
   if (auth === null) {
-    const returnTo = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
+    const returnTo = encodeURIComponent(`${window.location.pathname}${window.location.search}${window.location.hash}`);
     return (
       <main className="oauth-login">
-        <h1>使用 GitLab 登录</h1>
-        <p>授权 CI Agent 读取项目并以你的身份执行写操作；项目权限仍由你的 GitLab 成员权限决定。</p>
-        <a className="text-button" href={`/api/auth/gitlab/start?returnTo=${returnTo}`}>使用 GitLab 登录</a>
+        <h1>{text("使用 GitLab 登录", "Sign in with GitLab")}</h1>
+        <p>{text("授权 CI Agent 读取项目并以你的身份执行写操作；项目权限仍由你的 GitLab 成员权限决定。",
+          "CI Agent accesses projects with your GitLab identity and follows your GitLab project permissions.")}</p>
+        <a className="text-button" href={`/api/auth/gitlab/start?returnTo=${returnTo}`}>{text("使用 GitLab 登录", "Sign in with GitLab")}</a>
       </main>
     );
   }
@@ -590,7 +604,7 @@ export function App() {
       to={{ pathname: item.to, search: location.search }}
     >
       <item.icon aria-hidden="true" size={15} />
-      <span>{item.label}</span>
+      <span>{localizeTitle(item.label)}</span>
       {item.to === "/approvals" && approvalCount > 0 ? <em className="nav-badge">{approvalCount}</em> : null}
     </NavLink>
   );
@@ -640,7 +654,7 @@ export function App() {
                 type="button"
               >
                 <Settings size={15} />
-                <span>设置</span>
+                <span>{text("设置", "Settings")}</span>
                 <ChevronDown aria-hidden="true" className="nav-chev" size={13} />
               </button>
               {settingsNavOpen ? (
@@ -676,9 +690,9 @@ export function App() {
       <section className="workspace">
         <header className="topbar">
           <div className="topbar-copy">
-            <h1>{activeCopy.title}</h1>
+            <h1>{localizeTitle(activeCopy.title)}</h1>
             {activeView === "settings"
-              ? <Link className="settings-return" to={settingsReturn}>返回</Link>
+              ? <Link className="settings-return" to={settingsReturn}>{text("返回", "Back")}</Link>
               : <p>{instanceCrumb(auth.user)}</p>}
           </div>
           <div className="topbar-actions">
