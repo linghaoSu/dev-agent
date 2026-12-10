@@ -5,7 +5,11 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import Fastify, { type HTTPMethods } from "fastify";
 import { expect, it } from "vitest";
+import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { registerPreferenceRoutes } from "../apps/server/src/http/preferences.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 
 const require = createRequire(import.meta.url);
@@ -24,17 +28,10 @@ const readOnlySession = new URLSearchParams(location.search).get("fixture") === 
 const reads = [];
 const preferenceWrites = [];
 const effectiveReads = [];
-let projectDefault = null;
 const repositoryRequests = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
-const source = { scopeKind: "group", scopeRef: "sample" };
 const since = "2026-10-25T00:00:00.000Z";
-const preference = {
-  defaultAgent: { value: "codex", source },
-  perAgent: { codex: { model: { value: "test-default", source } } },
-  chain: [source], layeredPreferenceEffective: true,
-};
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
@@ -75,33 +72,16 @@ window.fetch = (input, options) => {
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
     }));
   }
-  if (url.pathname === "/api/preferences/effective") {
-    const projectId = url.searchParams.get("projectId");
-    const groupPath = url.searchParams.get("groupPath");
-    effectiveReads.push([projectId, groupPath]);
-    if (!projectId && groupPath === "sample/frontend") return Promise.resolve(Response.json({
-      ...preference,
-      defaultAgent: { value: "codex", source: { scopeKind: "group", scopeRef: groupPath } },
-      inherited: { defaultAgent: { value: "codex", source: { scopeKind: "system", scopeRef: null } }, perAgent: {} },
-    }));
-    return Promise.resolve(Response.json(projectId === "123" && projectDefault ? {
-      ...preference,
-      defaultAgent: { value: projectDefault, source: { scopeKind: "project", scopeRef: "123" } },
-      inherited: { defaultAgent: preference.defaultAgent, perAgent: preference.perAgent },
-    } : preference));
-  }
-  const scope = /^\/api\/preferences\/(group|project)\/(.+)$/.exec(url.pathname);
-  if (scope) {
-    const scopeKind = scope[1];
-    const scopeRef = decodeURIComponent(scope[2]);
-    if (scopeKind === "project" && options?.method === "PUT") {
-      projectDefault = JSON.parse(options.body).defaultAgent;
-      preferenceWrites.push([scopeRef, projectDefault]);
+  if (url.pathname.startsWith("/api/preferences/")) {
+    if (url.pathname === "/api/preferences/effective") {
+      effectiveReads.push([url.searchParams.get("projectId"), url.searchParams.get("groupPath")]);
     }
-    return Promise.resolve(Response.json({
-      scopeKind, scopeRef, defaultAgent: scopeKind === "project" ? projectDefault : "codex", perAgent: null,
-      updatedByUserId: null, updatedAt: null, layeredPreferenceEffective: true,
-    }));
+    if (options?.method === "PATCH") {
+      preferenceWrites.push([decodeURIComponent(url.pathname.split("/").at(-1)), JSON.parse(options.body)]);
+    } else if (options?.method && options.method !== "GET") {
+      return Promise.resolve(Response.json({ error: "Expected a field patch" }, { status: 405 }));
+    }
+    return networkFetch(input, options);
   }
   if (url.pathname === "/api/auth-sources") return Promise.resolve(Response.json({ agents: [], readOnly: true }));
   if (url.pathname === "/api/runners") return Promise.resolve(Response.json({ runners: [], defaultAgent: "codex", readOnly: true }));
@@ -121,8 +101,48 @@ window.fetch = (input, options) => {
       { projectId: 456, path: "sample/backend/project-456" },
     ],
   }));
+  if (url.pathname === "/api/credentials") return Promise.resolve(Response.json({ credentials: [] }));
+  if (url.pathname === "/api/credential-targets/bound") return Promise.resolve(Response.json({ targets: [], degraded: false }));
+  const setting = /^\/api\/(projects\/123|groups\/sample%2Ffrontend)\/(.+)$/.exec(url.pathname);
+  if (setting) {
+    const layer = setting[1].startsWith("groups") ? "group" : "project";
+    const target = layer === "group" ? { groupPath: "sample/frontend" } : { projectId: 123 };
+    switch (setting[2]) {
+      case "credential-bindings":
+        return Promise.resolve(Response.json({ bindings: [], canUnbindOthers: true }));
+      case "prompt":
+        return Promise.resolve(Response.json({ prompt: "", canEdit: !readOnlySession }));
+      case "review-view":
+      case "review-auto-resolve": {
+        const decision = { enabled: true, source: { layer: "system", mode: "enabled" } };
+        return Promise.resolve(Response.json({
+          scope: layer, ...target, mode: "inherit", systemMode: "enabled", deploymentEnabled: true,
+          effective: decision, inherited: decision, operatorDisabled: false, lock: null, updatedAt: null, updatedByUserId: null,
+        }));
+      }
+      case "review-view/usage": {
+        const usage = { taskCount: 0, totalTokens: 0, uncachedTokens: 0 };
+        return Promise.resolve(Response.json({
+          windowDays: 30, since, until: "2026-11-24T00:00:00.000Z", view: usage, review: usage,
+          viewParts: { generate: usage, autoCompare: usage, manualCompare: usage }, ratio: { total: null, uncached: null },
+        }));
+      }
+      case "review-view/ignore-rules":
+        return Promise.resolve(Response.json({
+          scope: { layer, ...target }, rules: [], inherited: [], effective: [],
+          readOnly: readOnlySession, updatedAt: null, updatedByUserId: null,
+        }));
+    }
+  }
+  if (url.pathname === "/api/gitlab/connect-config") return Promise.resolve(Response.json({
+    gitlabUrl: "https://gitlab.example.com", publicBaseUrl: new URL(location.href).origin,
+    webhookUrl: new URL("/gitlab/webhook", location.href).href, sslVerification: true, botUsername: "ci-agent",
+    requiredEvents: ["merge_requests", "issues", "note"], oauthEnabled: true,
+  }));
   if (url.pathname === "/api/credential-targets") return Promise.resolve(Response.json({
-    targets: [{ kind: "project", ref: "123", label: "sample/frontend/project-123", accessLevel: 30, bindingCount: 0 }],
+    targets: url.searchParams.get("kind") === "group"
+      ? [{ kind: "group", ref: "sample/frontend", label: "sample/frontend", accessLevel: 40, bindingCount: 0 }]
+      : [{ kind: "project", ref: "123", label: "sample/frontend/project-123", accessLevel: 30, bindingCount: 0 }],
     truncated: false,
   }));
   if (url.pathname === "/api/task-groups") return Promise.resolve(Response.json({ groups: [] }));
@@ -150,16 +170,27 @@ async function capture(page) {
   if (!response.ok) throw new Error(await response.text());
 }
 
+const field = (id = "defaultAgent") => document.querySelector('[data-preference-field="' + id + '"]');
+const action = (id) => document.querySelector('[data-testid="run-preference-' + id + '"]');
+const fieldText = (id = "defaultAgent") => field(id)?.textContent ?? "";
+const scopeLink = (scope) => document.querySelector('[data-fixture-settings="' + scope + '"]');
+async function changeDefault(agent) {
+  action("edit-defaultAgent").click();
+  await waitFor(() => document.activeElement === action("default-agent"), "Editing did not focus the default Agent");
+  const selector = action("default-agent");
+  selector.value = agent;
+  selector.dispatchEvent(new Event("change", { bubbles: true }));
+  await waitFor(() => selector.value === agent && typeof action("save")?.click === "function", "Agent override did not load");
+}
+
 try {
   if (readOnlySession) {
-    const field = () => document.querySelector('[data-testid="run-preference-default-agent"]');
-    const save = () => document.querySelector('[data-testid="run-preference-save"]');
-    const chip = () => document.querySelector('[data-testid="run-preference-effective-defaultAgent"]')?.textContent;
-    await waitFor(() => chip()?.includes("群组 sample") && field()?.disabled && save()?.disabled, "Read-only project preferences were editable or lost their source");
+    await waitFor(() => fieldText().includes("Codex") && fieldText().includes("来源：系统") &&
+      !action("edit-defaultAgent") && !action("save"), "Read-only project preferences were editable or lost their source");
     await capture("project-readonly");
-    document.querySelector('[data-fixture-settings="group"]').click();
-    await waitFor(() => field()?.value === "codex" && field().disabled && save()?.disabled,
-      "Read-only group preferences were editable or never loaded");
+    scopeLink("group").click();
+    await waitFor(() => location.search.includes("group") && fieldText().includes("来源：系统") &&
+      !action("edit-defaultAgent") && !action("inherit-defaultAgent"), "Read-only group preferences offered a write action");
     await fetch("/receipt", { method: "POST", body: JSON.stringify({ readOnly: true, preferenceWrites }) });
   } else {
     await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
@@ -216,37 +247,62 @@ try {
     catalogLink().click();
     await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
     const starRemoved = pressed(summary()) === "false";
-    const scopeLink = (scope) => document.querySelector('[data-fixture-settings="' + scope + '"]');
-    const agent = () => document.querySelector('[data-testid="run-preference-default-agent"]');
-    const save = () => document.querySelector('[data-testid="run-preference-save"]');
-    const currentLabel = () => document.querySelector(".run-pref-state")?.textContent;
-    const sourceChip = () => document.querySelector('[data-testid="run-preference-effective-defaultAgent"]')?.textContent;
     scopeLink("group").click();
-    await waitFor(() => agent()?.value === "codex" && currentLabel()?.includes("在 sample/frontend 层设置") &&
-      document.querySelector('[data-testid="run-preference-restore-defaultAgent"]')?.textContent.includes("恢复沿用后：Codex（来源：系统）"),
-      "Group deep link did not show its own preference and the system value after restore");
+    await waitFor(() => fieldText().includes("Codex") && fieldText().includes("来源：系统") &&
+      action("edit-defaultAgent")?.textContent === "覆盖" && !action("default-agent"), "Group did not start with a readable inherited value");
+    await waitFor(() => document.querySelector(".runner-route-list"), "Group credential routes did not finish loading");
+    await capture("group-settings-context");
     await capture("group-inheritance");
     scopeLink("project").click();
-    await waitFor(() => agent()?.value === "" && currentLabel()?.includes("未设置项目偏好") && sourceChip()?.includes("群组 sample"), "Project deep link did not display the inherited default");
-    agent().value = "claude";
-    agent().dispatchEvent(new Event("change", { bubbles: true }));
-    await waitFor(() => sourceChip()?.includes("本层自定义（未保存）"), "Project edit did not update its source");
-    save().click();
-    await waitFor(() => currentLabel()?.includes("在 sample/frontend/project-123 层设置") && preferenceWrites.length === 1,
-      "Project override did not save in its own scope");
-    await waitFor(() => document.querySelector('[data-testid="run-preference-restore-defaultAgent"]')?.textContent
-      .includes("恢复沿用后：Codex（来源：群组 sample）"), "Override did not preview the inherited value and source");
+    await waitFor(() => location.search.includes("project") && fieldText().includes("来源：系统") &&
+      action("edit-defaultAgent")?.textContent === "覆盖", "Project deep link did not display the inherited default");
+    await waitFor(() => document.querySelector(".runner-route-list"), "Project credential routes did not finish loading");
+    await capture("project-settings-context");
+    await changeDefault("claude");
+    await capture("project-editing");
+    [...field().querySelectorAll("button")].find((button) => button.textContent === "取消").click();
+    await waitFor(() => !action("default-agent") && fieldText().includes("Codex") && preferenceWrites.length === 0 &&
+      document.activeElement === action("edit-defaultAgent"), "Cancelling the edit changed the setting or lost keyboard focus");
+    await changeDefault("claude");
+    action("save").click();
+    await waitFor(() => fieldText().includes("Claude Code") && fieldText().includes("来源：本项目") &&
+      fieldText().includes("恢复沿用后：Codex（来源：系统）") && !action("default-agent"), "Project override lost its saved value or restoration source");
     await capture("project-override");
-    document.querySelector('[data-testid="run-preference-clear"]').click();
-    await waitFor(() => sourceChip()?.includes("沿用上层（未保存）"), "Restoring inheritance did not clear the draft");
-    save().click();
-    await waitFor(() => preferenceWrites.length === 2 && agent()?.value === "" && currentLabel()?.includes("未设置项目偏好") && sourceChip()?.includes("群组 sample"),
-      "Project did not restore its group default");
+    const parallelEdit = await networkFetch("/api/preferences/project/123", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", "x-fixture-actor": "parallel" },
+      body: JSON.stringify({ agent: "codex", field: "effort", value: "medium" }),
+    });
+    if (!parallelEdit.ok) throw new Error("The second maintainer could not save their effort");
+    action("edit-codex-model").click();
+    await waitFor(() => document.activeElement === action("model-codex"), "Model row did not open its own editor");
+    const model = action("model-codex");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(model, "project-codex");
+    model.dispatchEvent(new Event("input", { bubbles: true }));
+    action("save").click();
+    await waitFor(() => fieldText("codex-model").includes("project-codex") && !action("model-codex"), "Project model did not save");
+    const savedPreference = await (await fetch("/api/preferences/project/123")).json();
+    if (savedPreference.perAgent?.codex?.effort !== "medium") throw new Error("Model save overwrote a parallel effort edit");
+    action("inherit-defaultAgent").click();
+    await waitFor(() => !action("inherit-defaultAgent") && fieldText().includes("来源：系统") &&
+      fieldText("codex-model").includes("project-codex"), "Restoring Agent cleared a different setting");
     await capture("project-inheritance");
     history.back();
-    await waitFor(() => agent()?.value === "codex" && currentLabel()?.includes("在 sample/frontend 层设置"), "Browser Back retained stale project scope");
+    await waitFor(() => location.search.includes("group") && action("edit-defaultAgent")?.textContent === "覆盖" &&
+      fieldText().includes("来源：系统"), "Browser Back retained stale project scope");
+    await changeDefault("claude");
+    action("save").click();
+    await waitFor(() => fieldText().includes("Claude Code") && fieldText().includes("来源：本群组"), "Group override did not save");
+    await capture("group-override");
+    scopeLink("project").click();
+    await waitFor(() => fieldText().includes("Claude Code") && fieldText().includes("来源：群组 sample/frontend"),
+      "Project did not receive the updated parent setting");
+    history.back();
+    await waitFor(() => location.search.includes("group") && action("inherit-defaultAgent"), "Group restore control was absent");
+    action("inherit-defaultAgent").click();
+    await waitFor(() => fieldText().includes("来源：系统") && !action("inherit-defaultAgent"), "Group restore did not resume the system setting");
     await fetch("/receipt", { method: "POST", body: JSON.stringify({
-      tabs, scoped, catalog, catalogSharedStar, starRemoved, source: first.textContent.includes("群组 sample"), reads, repositoryRequests,
+      tabs, scoped, catalog, catalogSharedStar, starRemoved, source: first.textContent.includes("系统"), reads, repositoryRequests,
       preferenceWrites, canonicalProjectReads: effectiveReads.some(([project]) => project === "123") &&
         effectiveReads.every(([project, group]) => !project || !group),
     }) });
@@ -271,20 +327,58 @@ it.skipIf(!chrome).each([
   const stylesheet = await readFile(path.resolve("apps/web/src/styles.css"), "utf8");
   const logo = await readFile(path.resolve("apps/web/public/logo.svg"));
   const logoDark = await readFile(path.resolve("apps/web/public/logo-dark.svg"));
+  const store = new InMemoryStore();
+  await store.upsertRunPreference({ scopeKind: "system" }, { defaultAgent: "codex", perAgent: { codex: { model: "test-default" } } });
+  await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { codex: { effort: "high" } } });
+  const preferences = Fastify();
+  preferences.addHook("preHandler", async (request) => {
+    const parallel = request.headers["x-fixture-actor"] === "parallel";
+    setOauthUser(request, {
+      id: parallel ? 99 : 42, username: parallel ? "second-maintainer" : "alice",
+      accessToken: "synthetic-token", accessTokenExpiresAt: "2030-01-01T00:00:00Z",
+      scopes: readOnly ? ["read_api"] : ["api", "write_repository"],
+    });
+  });
+  registerPreferenceRoutes(preferences, {
+    store,
+    config: { gitlabUrl: "https://gitlab.example.com", agentAuthManagerUsers: [], defaultAgent: "codex" },
+    userAuth: {
+      enabled: true,
+      projectAccessLevel: async (_user, id) => id === "123" || id === "456" ? 40 : 0,
+      groupAccessLevel: async (_user, group) => group === "sample/frontend" ? 40 : 0,
+    },
+    providerInput: () => ({ proxyBaseUrl: "https://example.com" }),
+    projectPath: async (_user, id) => id === "123" ? "sample/frontend/project-123" : "sample/backend/project-456",
+  });
+  await preferences.ready();
   const server = createServer(async (request, response) => {
-    if (request.url === "/fixture.js") {
+    if (request.url?.startsWith("/api/preferences/")) {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const result = await preferences.inject({
+        method: request.method as HTTPMethods, url: request.url,
+        headers: {
+          ...(request.headers["content-type"] ? { "content-type": request.headers["content-type"] } : {}),
+          ...(request.headers["x-fixture-actor"] ? { "x-fixture-actor": request.headers["x-fixture-actor"] } : {}),
+        },
+        ...(body ? { payload: body } : {}),
+      });
+      response.writeHead(result.statusCode, { "content-type": "application/json" }).end(result.body);
+    } else if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (request.url === "/console.css") {
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
-    } else if (["/star-visual/project-detail", "/star-visual/project-list", "/star-visual/group-inheritance", "/star-visual/project-inheritance", "/star-visual/project-override", "/star-visual/project-readonly"].includes(request.url ?? "")) {
+    } else if (["/star-visual/project-detail", "/star-visual/project-list", "/star-visual/group-inheritance", "/star-visual/project-inheritance", "/star-visual/project-override", "/star-visual/project-readonly", "/star-visual/project-editing", "/star-visual/group-override", "/star-visual/group-settings-context", "/star-visual/project-settings-context"].includes(request.url ?? "")) {
       const name = request.url!.split("/").at(-1);
-      const area = name?.endsWith("-inheritance") || name === "project-override" || name === "project-readonly" ? "inheritance" : "stars";
+      const scopeContext = name?.endsWith("-settings-context");
+      const area = scopeContext || name?.endsWith("-inheritance") || name?.endsWith("-override") || name === "project-editing" || name === "project-readonly" ? "inheritance" : "stars";
       try {
-        const inheritedSelector = area === "inheritance" ? '[data-testid="run-preference"]' : undefined;
+        const inheritedSelector = area === "inheritance" && !scopeContext ? '[data-preference-field="defaultAgent"]' : undefined;
         await captureConsoleVisual(profile, origin, area, `${name}-desktop.png`, undefined, {
           width: 1440, height: 900, scrollTo: inheritedSelector,
+          ...(area === "inheritance" ? { check: "!document.body.innerText.includes('Fixture endpoint unavailable')" } : {}),
         });
         await captureConsoleVisual(profile, origin, area, `${name}-narrow.png`, undefined, {
           width: 390, height: 844,
@@ -292,7 +386,8 @@ it.skipIf(!chrome).each([
             : inheritedSelector,
           ...(inheritedSelector ? { check: `(() => {
             const card = document.querySelector(${JSON.stringify(inheritedSelector)});
-            return card.getBoundingClientRect().width <= innerWidth && card.scrollWidth <= card.clientWidth;
+            return card.getBoundingClientRect().width <= innerWidth && card.scrollWidth <= card.clientWidth &&
+              document.documentElement.scrollWidth <= innerWidth;
           })()` } : {}),
         });
         response.writeHead(204).end();
@@ -322,12 +417,18 @@ it.skipIf(!chrome).each([
     expect(await Promise.race([
       receipt,
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 39_000); }),
     ])).toEqual(readOnly ? { readOnly: true, preferenceWrites: [] } : {
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
       scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
-      preferenceWrites: [["123", "claude"], ["123", null]], canonicalProjectReads: true,
+      preferenceWrites: [
+        ["123", { field: "defaultAgent", value: "claude" }],
+        ["123", { agent: "codex", field: "model", value: "project-codex" }],
+        ["123", { field: "defaultAgent", value: null }],
+        ["sample/frontend", { field: "defaultAgent", value: "claude" }],
+        ["sample/frontend", { field: "defaultAgent", value: null }],
+      ], canonicalProjectReads: true,
     });
   } finally {
     clearTimeout(timer);
@@ -335,6 +436,7 @@ it.skipIf(!chrome).each([
     await closed.catch(() => undefined);
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await preferences.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
-}, 30_000);
+}, 45_000);
