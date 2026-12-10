@@ -271,20 +271,11 @@ describe("preference API client", () => {
     expect(fetchMock.mock.calls[0]![0]).toBe("/api/preferences/effective?projectId=7&groupPath=fe%2Falpha");
   });
 
-  it("retries without the group layer when the caller cannot read it", async () => {
-    // Maintainer on the project but not on its parent group is a common GitLab
-    // layout, and the server gates each layer separately: without the retry the
-    // whole effective read would vanish for those users.
+  it("keeps an explicit scope refusal visible", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ error: "no", code: "forbidden" }, { status: 403 }))
-      .mockResolvedValueOnce(Response.json(effectiveView()));
-    const result = await fetchEffectivePreference({ projectId: "7", groupPath: "fe/alpha" });
-    expect(fetchMock.mock.calls[1]![0]).toBe("/api/preferences/effective?projectId=7");
-    expect(result.groupPathMissing).toBe(true);
-
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ error: "no", code: "forbidden" }, { status: 403 }));
-    await expect(fetchEffectivePreference({ projectId: "7", groupPath: "fe/alpha" })).rejects.toBeInstanceOf(CodedApiError);
+      .mockResolvedValue(Response.json({ error: "no", code: "forbidden" }, { status: 403 }));
+    await expect(fetchEffectivePreference({ projectId: "7", groupPath: "other/group" })).rejects.toBeInstanceOf(CodedApiError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("derives a project's parent group from its path_with_namespace label", () => {

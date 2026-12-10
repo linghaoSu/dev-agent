@@ -25,7 +25,7 @@ import { ProjectRelatedTasks } from "./ProjectRelatedTasks.tsx";
  * candidate queue and the false-positive page; phase 3 the dependency and
  * change-notice cards and pages (ProfileDependencies.tsx).
  */
-export function ProjectProfileView() {
+export function ProjectProfileView({ canWrite = true }: { canWrite?: boolean } = {}) {
   return (
     <Routes>
       {/* §2.7.5: the default page is 依赖画像; the project search moved into its head. */}
@@ -199,7 +199,7 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
       <Routes>
         <Route index element={<OverviewPage context={context} />} />
         <Route path="settings" element={<>
-          <ProjectRunnerSettings profile={profile} onSaved={() => setPreferenceRevision((value) => value + 1)} />
+          <ProjectRunnerSettings profile={profile} readOnly={!canWrite} onSaved={() => setPreferenceRevision((value) => value + 1)} />
           <SettingsCard context={context} />
         </>} />
         <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />

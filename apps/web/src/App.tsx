@@ -771,7 +771,7 @@ export function App() {
               />
             ) : null}
             <Route path="/projects" element={<ProjectsView />} />
-            <Route path="/profile/*" element={<ProjectProfileView />} />
+            <Route path="/profile/*" element={<ProjectProfileView canWrite={auth.canWrite} />} />
             <Route
               path="/settings"
               element={
@@ -800,7 +800,7 @@ export function App() {
                 element={<Navigate to={{ pathname: "/settings/personal", search: location.search }} replace />}
               />
               <Route path="personal" element={<PersonalSettingsPage />} />
-              <Route path="project" element={<ProjectSettingsPage />} />
+              <Route path="project" element={<ProjectSettingsPage canWrite={auth.canWrite} key={searchParams.get("scope")} />} />
               <Route path="system" element={<SystemSettingsPage />} />
               <Route
                 path="*"

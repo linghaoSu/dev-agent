@@ -4,6 +4,8 @@ The console address is provided by your administrator (in the form `https://<hos
 
 Left navigation: Tasks, Projects, Token usage, Approvals, Artifact sources, Skill packages, Settings (Personal settings / Project settings / System).
 
+A project’s effective Agent and model include settings inherited from its GitLab parent groups. Users with Developer access to the project can see the effective values and their sources. To open or edit a group’s own settings, you also need Developer access to that group. Clearing a project override restores the inherited value.
+
 The “文档” (Docs) button in the top action bar includes an external-link icon and opens the documentation site in a new tab. Administrators configure its destination with the server-side `DOCS_URL` variable.
 
 For task failures, open the task’s run history and choose **Export redacted logs**. The download contains task status, recognized diagnostic events and relative timing. Repository names, URLs, credentials, prompts and raw output are omitted. Use **File a GitHub issue** to open the issue form, then attach the download yourself.

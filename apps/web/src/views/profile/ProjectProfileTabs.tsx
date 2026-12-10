@@ -7,9 +7,9 @@ import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge } from "../../co
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
-import { parentGroupPath, RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
+import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 
-export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectProfileView; onSaved: () => void }) {
+export function ProjectRunnerSettings({ profile, readOnly, onSaved }: { profile: ProjectProfileView; readOnly: boolean; onSaved: () => void }) {
   if (profile.role === "reporter") return <p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>;
   const projectId = String(profile.projectId);
   const label = profile.projectPath ?? `项目 ${projectId}`;
@@ -17,7 +17,7 @@ export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectPr
   return (
     <>
       <RunPreferenceSection scope={{ kind: "project", ref: projectId }} scopeLabel={label}
-        groupPath={parentGroupPath(profile.projectPath)} onSaved={onSaved} />
+        readOnly={readOnly} onSaved={onSaved} />
       <ProjectPromptSettingSection key={projectId} projectId={projectId} />
       <ReviewViewSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />
       <ReviewAutoResolveSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />

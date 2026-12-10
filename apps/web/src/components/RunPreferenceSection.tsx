@@ -247,7 +247,6 @@ export function RunPreferenceSection({
   scope,
   scopeLabel,
   providerRoutedAgents,
-  groupPath,
   effortCatalog,
   opencodeCatalog,
   readOnly,
@@ -260,8 +259,6 @@ export function RunPreferenceSection({
   scopeLabel: string;
   /** System overview; project/group reads carry their own scope-resolved routes. */
   providerRoutedAgents?: readonly AgentName[];
-  /** project: the parent group, so the effective read covers that layer too. */
-  groupPath?: string;
   /**
    * Values the effort control may offer per agent. codex and
    * claude come from the fixed table; opencode's come from the saved model's
@@ -271,7 +268,7 @@ export function RunPreferenceSection({
   effortCatalog?: Partial<Record<AgentName, readonly string[]>>;
   /** opencode model ids the runner probed, offered as suggestions. */
   opencodeCatalog?: readonly Pick<OpencodeCatalogModel, "id" | "variants">[];
-  /** system only: must be the server's `overview.readOnly`, not the session flag. */
+  /** For system settings use the server's `overview.readOnly`. */
   readOnly?: boolean;
   /** system only: anything but `writable` restricts the default-agent control. */
   defaultAgentState?: DefaultAgentState;
@@ -296,7 +293,7 @@ export function RunPreferenceSection({
 
   const scopeKey = `${scope.kind}:${"ref" in scope ? scope.ref : ""}`;
   const effectiveQuery = scope.kind === "project"
-    ? { projectId: scope.ref, ...(groupPath ? { groupPath } : {}) }
+    ? { projectId: scope.ref }
     : scope.kind === "group"
       ? { groupPath: scope.ref }
       : {};

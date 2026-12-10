@@ -8,6 +8,7 @@ import { isCustomProviderMethod } from "../custom-provider.ts";
 import { assertAgentModelChoice, getModelSelection, replaceModelSelection } from "../model-selection.ts";
 import type { ProviderConfigInput } from "../provider-config.ts";
 import type { TaskLaunchGate } from "../task-launch-request.ts";
+import { groupPathFromProjectPath } from "../preference-resolver.ts";
 import { ProviderAuthError } from "../provider-auth.ts";
 import {
   mirrorSystemPreference,
@@ -109,7 +110,7 @@ export interface EffectivePreferenceView {
   }>>;
   /** The layers that actually took part, nearest first. */
   chain: Array<{ scopeKind: RunPreferenceScopeKind; scopeRef: string | null }>;
-  /** Set when a `projectId` came without a `groupPath`: the group layer is missing entirely. */
+  /** Set when the project’s actual parent could not be established. */
   groupPathMissing?: true;
   /** See `PreferenceView.layeredPreferenceEffective`. */
   layeredPreferenceEffective: boolean;
@@ -466,11 +467,19 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
       }
       const user = requireUser(request);
       const projectId = wantsProject ? parseProjectId(query.projectId) : undefined;
-      const groupPath = wantsGroup ? parseGroupPath(query.groupPath) : undefined;
-      // Each layer is gated on its own: holding Maintainer on some project must
-      // not open an unrelated group's preferences.
-      if (projectId !== undefined) requireLevel(await userAuth.projectAccessLevel(user, projectId));
-      if (groupPath !== undefined) requireLevel(await userAuth.groupAccessLevel(user, groupPath));
+      const requestedGroup = wantsGroup ? parseGroupPath(query.groupPath) : undefined;
+      let groupPath = requestedGroup;
+      if (projectId !== undefined) {
+        requireLevel(await userAuth.projectAccessLevel(user, projectId));
+        const projectPath = await deps.projectPath?.(user, projectId).catch(() => undefined);
+        groupPath = projectPath ? groupPathFromProjectPath(projectPath) : undefined;
+        if (requestedGroup !== undefined && requestedGroup !== groupPath) {
+          if (!groupPath) throw new PreferenceRouteError(503, "暂时无法读取项目所属群组，请稍后重试", "access_check_unavailable");
+          throw new PreferenceRouteError(403, "请求的群组不是该项目的所属群组", "forbidden");
+        }
+      } else if (requestedGroup !== undefined) {
+        requireLevel(await userAuth.groupAccessLevel(user, requestedGroup));
+      }
       return resolveEffectiveLocally(deps, readSystemView, {
         ...(projectId !== undefined ? { projectId } : {}),
         ...(groupPath !== undefined ? { groupPath } : {}),
