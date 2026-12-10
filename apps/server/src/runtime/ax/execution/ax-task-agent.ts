@@ -36,7 +36,7 @@ import { importAxBrowserScreenshot } from "../browser-artifact.ts";
 import { AxRoundOutput } from "./round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "../../../proxy-task-token.ts";
-import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
+import { canStopAxFailedAutoReview, stopAxTerminalControlledBackend, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
 import { controlledAxExecutionKey } from "../../native-credential-key.ts";
 import { hasAxOrdinaryWriterStopIntent } from "../task/ax-ordinary-stop-evidence.ts";
 import { settleAxOrdinaryWriterStop } from "../task/ax-ordinary-writer-stop.ts";
@@ -697,9 +697,10 @@ export async function cleanupTaskAxNativeAgent(input: {
       for (const row of rows) await releaseAxUnstartedCredentialReservation(input.db, owned(row));
       return "released";
     }
-    if (input.backendStop && cleanupStatus === "CANCELLED" && controlled?.phase === "running"
-      && controlled.initialize.state === "PLANNED" && controlled.threadStart.state === "PLANNED" && !controlled.frozen) {
-      await stopAxCancelledPristineBootstrap({ db: input.db, config: input.config, taskId: task.id, runOwner, adapter: input.backendStop });
+    const cancelledPristine = cleanupStatus === "CANCELLED" && controlled?.phase === "running"
+      && controlled.initialize.state === "PLANNED" && controlled.threadStart.state === "PLANNED" && !controlled.frozen;
+    if (input.backendStop && (cancelledPristine || canStopAxFailedAutoReview(task, controlled))) {
+      await stopAxTerminalControlledBackend({ db: input.db, config: input.config, taskId: task.id, runOwner, adapter: input.backendStop });
       return "released";
     }
     if (task.runnerExecution && Object.prototype.hasOwnProperty.call(task.runnerExecution, "controlledRuntime")) {

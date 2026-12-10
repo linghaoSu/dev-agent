@@ -35,7 +35,9 @@ An AX prewarm can hold a worker before the agent starts. The idle sandbox sweep 
 
 An ordinary provider review whose writer was released with a saved physical stop receipt becomes eligible for the existing terminal TTL. The sweep verifies the original Task generation and matching Control receipt before retiring the Task and its generated template. It clears the local route only after AX confirms removal and keeps the physical receipt for audit.
 
-For a controlled Codex startup that fails before the first execution checkpoint, the sweep checks the saved creation intent against the sandbox. It retires a failed sandbox and suspends a matching sandbox that started after the caller lost its response. A task that reached controlled execution still requires its execution stop evidence.
+For a controlled Codex startup that fails before the first execution checkpoint, the sweep checks the saved creation intent against the sandbox. It retires a failed sandbox and suspends a matching sandbox that started after the caller lost its response. A task that reached controlled execution still requires stop evidence.
+
+When strict backend stop is enabled, terminal cleanup can stop a failed Codex merge request review whose first automatic turn was acknowledged and whose credential was served by the server proxy. The saved launch, first turn, dedicated Actor, template, Worker, pod, and two reservations must all match. The cleanup releases both reservations atomically with the matching physical stop receipt. It preserves the failure, existing usage, and server-owned credential, and does not submit a turn or record a model result. If the Substrate Worker lookup is unavailable, the sweeper keeps both reservations without sending a stop request. If the stop reply is lost, the sweeper reads the receipt for the original operation ID without submitting a second request.
 
 ## Routing and sessions
 
