@@ -35,6 +35,27 @@ const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof i
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+// Fixed Codex 0.174 thread/read error paths. Keep only a code from this list:
+// RPC messages can contain private workspace paths, thread IDs or store data.
+function childReadInternalFailure(message) {
+  if (typeof message !== "string") return "other";
+  if (message.startsWith("failed to read pending thread metadata: ")) return "pending_metadata";
+  if (message === "cannot encode thread cwd: path contains invalid UTF-8") return "cwd_encoding";
+  const storePrefix = "failed to read thread: thread-store internal error: ";
+  if (!message.startsWith(storePrefix)) return "other";
+  const reason = message.slice(storePrefix.length);
+  if (reason.startsWith("failed to read thread metadata for ")) return "stored_metadata_query";
+  if (reason.startsWith("session metadata ") && reason.includes(" belongs to thread ")) return "rollout_header_thread_mismatch";
+  if (reason.startsWith("failed to read session metadata ")) {
+    if (reason.includes(": rollout at ") && reason.endsWith(" is empty")) return "rollout_header_empty";
+    if (reason.includes(": rollout at ") && reason.endsWith(" does not start with session metadata")) return "rollout_header_out_of_order";
+    if (reason.endsWith(" (os error 2)")) return "rollout_header_missing_file";
+    if (reason.endsWith(" (os error 13)")) return "rollout_header_permission_denied";
+    return "rollout_header_read";
+  }
+  if (reason.startsWith("failed to read thread id from ")) return "rollout_thread_id";
+  return "stored_thread_other";
+}
 // User-message echoes are input provenance, not report output. Hash them before
 // any durable append or deferred queue, so a large initial prompt cannot double
 // the journal budget or retain its plaintext outside the encrypted intent.
@@ -417,7 +438,8 @@ async function daemon(root) {
       // and persisted views are missing. Only a fresh, unproven thread can retry.
       const notVisible = code === -32600 && message.error.message === `thread not loaded: ${child.id}`;
       append("native-child-read-diagnostic", { purpose, attempt, outcome: notVisible ? "not_visible" : "rpc_error",
-        ...([-32600, -32601, -32602, -32603, -32001].includes(code) ? { rpcCode: code } : {}) });
+        ...([-32600, -32601, -32602, -32603, -32001].includes(code) ? { rpcCode: code } : {}),
+        ...(code === -32603 ? { readFailure: childReadInternalFailure(message.error.message) } : {}) });
       const delay = CHILD_READ_RETRY_DELAYS_MS[attempt - 1];
       if (!notVisible || purpose !== "ownership" || !delay || nativeExit || closing) fail("native_child_read_unconfirmed");
       child.retryRead = setTimeout(() => {

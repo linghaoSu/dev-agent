@@ -81,6 +81,10 @@ const childStatus = type => childEvent("thread/status/changed",{status:{type}});
 const childItem = {id:"child-writer",type:"commandExecution",command:"synthetic-child-secret"};
 const childResponse = (request) => {
   childReadCount++;
+  if (scenario.childRpcInternalError) {
+    send({id:request.id,error:{code:-32603,message:scenario.childRpcInternalError}});
+    return;
+  }
   if (scenario.childRefusal === "always-unpublished" ||
       (scenario.childRefusal === "early-visibility" && childReadCount === 1) ||
       (scenario.childRefusal === "refresh-not-visible" && childReadCount === 2)) {
@@ -716,6 +720,26 @@ describe("private Codex controlled bridge", () => {
       expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "refresh", attempt: 1, outcome: "not_visible", rpcCode: -32600 }),
     ]));
     expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(2);
+  });
+
+  it.each([
+    ["failed to read pending thread metadata: fixture-private-value", "pending_metadata"],
+    ["failed to read thread: thread-store internal error: failed to read thread metadata for fixture-private-value: I/O", "stored_metadata_query"],
+    ["failed to read thread: thread-store internal error: failed to read session metadata /fixture-private-value: rollout at /fixture-private-value is empty", "rollout_header_empty"],
+    ["failed to read thread: thread-store internal error: failed to read session metadata /fixture-private-value: Permission denied (os error 13)", "rollout_header_permission_denied"],
+    ["fixture-private-value", "other"],
+  ])("classifies stock internal child read failures without retaining messages or retrying (%#)", async (childRpcInternalError, readFailure) => {
+    const f = fixture({ ownedChild: true, childRpcInternalError, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN"))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    const observed = await f.client.observe();
+    expect(observed.records).toContainEqual(expect.objectContaining({
+      kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, outcome: "rpc_error", rpcCode: -32603, readFailure,
+    }));
+    expect(JSON.stringify(observed.records)).not.toContain("fixture-private-value");
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(1);
   });
 
   it("drains native stdout before accepting the stop receipt", async () => {

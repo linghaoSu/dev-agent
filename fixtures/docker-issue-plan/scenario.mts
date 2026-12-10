@@ -1258,6 +1258,11 @@ async function controlledRebaseDiagnostic(guest: AxGuestClient, record: Controll
       "native_process_error", "native_protocol_or_frame_error", "native_thread_binding_mismatch", "native_turn_binding_mismatch",
       "native_turn_identity_mismatch", "native_turn_not_requested", "pending_turn_projection_limit", "rejected_turn_with_notifications", "unsupported_native_server_request",
     ]);
+    const childReadFailures = new Set([
+      "pending_metadata", "cwd_encoding", "stored_metadata_query", "rollout_header_thread_mismatch", "rollout_header_empty",
+      "rollout_header_out_of_order", "rollout_header_missing_file", "rollout_header_permission_denied", "rollout_header_read",
+      "rollout_thread_id", "stored_thread_other", "other",
+    ]);
     const childReadDiagnostics = rows.filter(row => row.kind === "native-child-read-diagnostic").slice(-16)
       .map(row => ({
         sequence: row.sequence,
@@ -1265,6 +1270,7 @@ async function controlledRebaseDiagnostic(guest: AxGuestClient, record: Controll
         attempt: Number.isInteger(row.attempt) && row.attempt >= 1 && row.attempt <= 4 ? row.attempt : undefined,
         outcome: ["timeout", "not_visible", "rpc_error"].includes(row.outcome) ? row.outcome : "unclassified",
         rpcCode: [-32600, -32601, -32602, -32603, -32001].includes(row.rpcCode) ? row.rpcCode : undefined,
+        readFailure: childReadFailures.has(row.readFailure) ? row.readFailure : undefined,
       }));
     const labels = rows.filter(row => row.kind === "turn-ended" || row.kind === "runtime-unknown"
       || row.kind === "native-child-evidence" && watchedMethods.includes(row.method)
