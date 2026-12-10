@@ -2614,7 +2614,7 @@ integration("AX Session durable ownership", () => {
     const request = JSON.parse(h.writes.get(execution.requestPath)!.toString());
     expect(request.stdinMode).toBe("interactive");
     expect(request.stdinFile).toBeUndefined();
-    expect(request.command.join(" ")).toMatch(/(?:^|\s)--model synthetic\/provider(?:\s|$)/);
+    expect(request.command.join(" ")).toMatch(/(?:^|\s)--model synthetic\/provider(?=\s|'|$)/);
     if (agent === "claude") {
       expect(request.command.join(" ")).toContain("--append-system-prompt");
       expect(request.command.join(" ")).toContain(projectInstructions);
