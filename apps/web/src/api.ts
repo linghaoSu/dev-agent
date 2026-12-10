@@ -2264,6 +2264,8 @@ export interface EffectivePreferenceView {
     model: { value: string | null; source: PreferenceSource };
     effort: { value: string | null; source: PreferenceSource };
   }>>;
+  /** Effective values with the current project or group override removed. */
+  inherited?: Pick<EffectivePreferenceView, "defaultAgent" | "perAgent">;
   chain: Array<{ scopeKind: string; scopeRef: string | null }>;
   groupPathMissing?: true;
   layeredPreferenceEffective: boolean;

@@ -580,6 +580,7 @@ describe("preference API — effective view", () => {
     });
     const view = (await app.inject({ method: "GET", url: "/api/preferences/effective?projectId=7" })).json();
     expect(view.groupPathMissing).toBe(true);
+    expect(view.inherited).toBeUndefined();
     expect(view.chain.some((layer: { scopeKind: string }) => layer.scopeKind === "group")).toBe(false);
   });
 
@@ -607,7 +608,9 @@ describe("preference API — effective view", () => {
     expect((await write(group, "codex")).statusCode).toBe(403);
 
     expect((await write(project, "codex")).statusCode).toBe(200);
-    expect((await effective()).defaultAgent).toMatchObject({ value: "codex", source: { scopeKind: "project" } });
+    const overridden = await effective();
+    expect(overridden.defaultAgent).toMatchObject({ value: "codex", source: { scopeKind: "project" } });
+    expect(overridden.inherited.defaultAgent).toEqual({ value: "claude", source: { scopeKind: "group", scopeRef: "fe/team" } });
     expect((await write(project, null)).statusCode).toBe(200);
     expect((await effective()).defaultAgent).toMatchObject({ value: "claude", source: { scopeKind: "group" } });
   });

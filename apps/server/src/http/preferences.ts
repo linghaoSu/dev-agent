@@ -108,6 +108,8 @@ export interface EffectivePreferenceView {
     model: { value: string | null; source: PreferenceSource };
     effort: { value: string | null; source: PreferenceSource };
   }>>;
+  /** Effective values with the current project or group override removed. */
+  inherited?: Pick<EffectivePreferenceView, "defaultAgent" | "perAgent">;
   /** The layers that actually took part, nearest first. */
   chain: Array<{ scopeKind: RunPreferenceScopeKind; scopeRef: string | null }>;
   /** Set when the project’s actual parent could not be established. */
@@ -743,25 +745,31 @@ async function resolveEffectiveLocally(
     });
   }
 
-  const fallback: PreferenceSource = { scopeKind: "default", scopeRef: null };
-  const defaultAgentHit = layers.find((layer) => layer.defaultAgent !== null);
-  const perAgent: EffectivePreferenceView["perAgent"] = {};
-  for (const agent of AGENT_NAMES) {
-    const field = (key: "model" | "effort") => {
-      const hit = layers.find((layer) => layer.perAgent[agent]?.[key] != null);
-      return hit
-        ? { value: hit.perAgent[agent]![key], source: hit.source }
-        : { value: null, source: fallback };
+  const resolveFields = (candidateLayers: typeof layers) => {
+    const fallback: PreferenceSource = { scopeKind: "default", scopeRef: null };
+    const defaultAgentHit = candidateLayers.find((layer) => layer.defaultAgent !== null);
+    const perAgent: EffectivePreferenceView["perAgent"] = {};
+    for (const agent of AGENT_NAMES) {
+      const field = (key: "model" | "effort") => {
+        const hit = candidateLayers.find((layer) => layer.perAgent[agent]?.[key] != null);
+        return hit
+          ? { value: hit.perAgent[agent]![key], source: hit.source }
+          : { value: null, source: fallback };
+      };
+      const model = field("model");
+      const effort = field("effort");
+      if (model.value !== null || effort.value !== null) perAgent[agent] = { model, effort };
+    }
+    return {
+      defaultAgent: defaultAgentHit
+        ? { value: defaultAgentHit.defaultAgent, source: defaultAgentHit.source }
+        : { value: deps.config.defaultAgent, source: fallback },
+      perAgent,
     };
-    const model = field("model");
-    const effort = field("effort");
-    if (model.value !== null || effort.value !== null) perAgent[agent] = { model, effort };
-  }
+  };
   return {
-    defaultAgent: defaultAgentHit
-      ? { value: defaultAgentHit.defaultAgent, source: defaultAgentHit.source }
-      : { value: deps.config.defaultAgent, source: fallback },
-    perAgent,
+    ...resolveFields(layers),
+    ...(layered && input.groupPath ? { inherited: resolveFields(layers.slice(1)) } : {}),
     chain,
     // Carried from the system view rather than recomputed: one derivation of
     // the precedence rule per process.

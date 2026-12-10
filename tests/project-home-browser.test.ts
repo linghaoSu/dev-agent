@@ -70,6 +70,7 @@ window.fetch = (input, options) => {
     return Promise.resolve(Response.json(projectId === "123" && projectDefault ? {
       ...preference,
       defaultAgent: { value: projectDefault, source: { scopeKind: "project", scopeRef: "123" } },
+      inherited: { defaultAgent: preference.defaultAgent, perAgent: preference.perAgent },
     } : preference));
   }
   const scope = /^\/api\/preferences\/(group|project)\/(.+)$/.exec(url.pathname);
@@ -196,6 +197,8 @@ try {
     save().click();
     await waitFor(() => currentLabel()?.includes("在 sample/frontend/project-123 层设置") && preferenceWrites.length === 1,
       "Project override did not save in its own scope");
+    await waitFor(() => document.querySelector('[data-testid="run-preference-restore-defaultAgent"]')?.textContent
+      .includes("恢复沿用后：Codex（来源：群组 sample）"), "Override did not preview the inherited value and source");
     await capture("project-override");
     document.querySelector('[data-testid="run-preference-clear"]').click();
     await waitFor(() => sourceChip()?.includes("沿用上层（未保存）"), "Restoring inheritance did not clear the draft");

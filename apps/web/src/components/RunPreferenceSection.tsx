@@ -166,6 +166,17 @@ export function inheritOptionLabel(source: FieldSource, scopeKind: PreferenceSco
   return source.value === undefined ? "沿用上层" : `沿用上层：${source.value}`;
 }
 
+function RestorePreferenceHint({ active, value, testId, label }: {
+  active: boolean;
+  value?: { value: string | null; source: PreferenceSource };
+  testId?: string;
+  label?: (raw: string) => string;
+}) {
+  if (!active) return null;
+  const text = value?.value ? `${label?.(value.value) ?? value.value}（来源：${sourceLabel(value.source)}）` : "值与来源待确认";
+  return <small className="run-pref-effective" data-testid={testId}>恢复沿用后：{text}</small>;
+}
+
 function scopeDescription(scopeKind: PreferenceScope["kind"], scopeLabel: string): string {
   if (scopeKind === "system") {
     return `设置整个部署的默认 Agent 与各 Runner 的模型 / 推理强度。Codex / Claude 未填写时使用 Runner / CLI 默认，opencode 模型必填；群组和项目可覆盖这里。${HARD_FAIL_TEXT}`;
@@ -526,6 +537,9 @@ export function RunPreferenceForm({
               </select>
               <FieldSourceChip scopeKind={scopeKind} source={defaultAgentSource} testId="run-preference-effective-defaultAgent" />
             </div>
+            <RestorePreferenceHint active={scopeKind !== "system" && !layeredOff && Boolean(draft.defaultAgent || view?.defaultAgent)}
+              value={effective?.inherited?.defaultAgent} label={(raw) => labelForAgent(raw as AgentName)}
+              testId="run-preference-restore-defaultAgent" />
           </div>
         </label>
 
@@ -539,6 +553,7 @@ export function RunPreferenceForm({
             key={agent}
             layeredOff={layeredOff}
             modelRequired={agent === "opencode" && opencodeModelRequired}
+            restore={effective?.inherited?.perAgent[agent]}
             onChange={(next) => onDraft({ ...draft, perAgent: { ...draft.perAgent, [agent]: next } })}
             saved={{ model: view?.perAgent?.[agent]?.model ?? "", effort: view?.perAgent?.[agent]?.effort ?? "" }}
             scopeKind={scopeKind}
@@ -622,6 +637,7 @@ function AgentPreferenceRow({
   layeredOff,
   modelRequired,
   modelSuggestions,
+  restore,
   onChange,
   saved,
   scopeKind,
@@ -640,6 +656,7 @@ function AgentPreferenceRow({
   layeredOff: boolean;
   modelRequired: boolean;
   modelSuggestions?: readonly Pick<OpencodeCatalogModel, "id" | "variants">[];
+  restore?: EffectivePreferenceView["perAgent"][AgentName];
   onChange: (next: { model: string; effort: string }) => void;
   saved: { model: string; effort: string };
   scopeKind: PreferenceScope["kind"];
@@ -704,6 +721,8 @@ function AgentPreferenceRow({
             />
             <FieldSourceChip scopeKind={scopeKind} source={modelSource} testId={`run-preference-effective-${agent}-model`} />
           </div>
+          <RestorePreferenceHint active={scopeKind !== "system" && !layeredOff && !providerRouted && Boolean(draft.model || saved.model)}
+            value={restore?.model} />
           {listId ? (
             <datalist id={listId}>
               {modelSuggestions!.map((model) => <option key={model.id} value={model.id} />)}
@@ -745,6 +764,7 @@ function AgentPreferenceRow({
             )}
             <FieldSourceChip scopeKind={scopeKind} source={effortSource} testId={`run-preference-effective-${agent}-effort`} />
           </div>
+          <RestorePreferenceHint active={scopeKind !== "system" && !layeredOff && Boolean(draft.effort || saved.effort)} value={restore?.effort} />
           {options?.length === 0 ? <span className="run-pref-effective">{NO_EFFORT_TIERS_TEXT}</span> : null}
           {options === undefined
             ? <span className="run-pref-effective">当前模型的档位未知，可手动输入 variant；请确认上游支持该值</span>
