@@ -502,7 +502,7 @@ jobs:
         if: matrix.scenario == 'controlled-rebase' && inputs.controlled-subagent-rebase
         run: >-
           pnpm exec vitest run tests/codex-controlled-bridge.test.ts tests/task-control-coordinator.test.ts
-          --testNamePattern 'retries a fresh ownership read|fails closed after exhausting the fresh ownership retries|fails closed when a confirmed child|leaves a missing child ownership response|advances past a private child ownership retry|classifies stock internal child read failures'
+          --testNamePattern 'retries a fresh ownership read|fails closed after exhausting the fresh ownership retries|fails closed when a confirmed child|fails closed for empty header errors|leaves a missing child ownership response|advances past a private child ownership retry|classifies stock internal child read failures'
       - name: Verify the host snapshot and Docker runtime lifecycle
         if: matrix.scenario == 'data' || matrix.scenario == 'controlled'
         run: |
@@ -661,6 +661,19 @@ jobs:
                 runner=dev-agent-rebase-runner:fixture
                 ax_runner=localhost:5001/ax-rebase-native:fixture
                 docker build --platform linux/amd64 --target runner -f docker/runner.Dockerfile -t "$runner" .
+                if [[ "$AX_VERIFICATION_SCENARIO" == controlled-rebase && "${{ inputs.controlled-subagent-rebase }}" == true ]]; then
+                  stock_native="$RUNNER_TEMP/ax-controlled-codex-native"
+                  docker run --pull=never --rm --network none --entrypoint node "$runner" -e '
+                    const pin = require("/opt/ci-agent/codex-controlled-image-pins.json").executables.codex;
+                    const bytes = require("node:fs").readFileSync(pin.path);
+                    if (require("node:crypto").createHash("sha256").update(bytes).digest("hex") !== pin.sha256) process.exit(1);
+                    process.stdout.write(bytes);
+                  ' > "$stock_native"
+                  chmod 0700 "$stock_native"
+                  version=$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)
+                  test "$("$stock_native" --version)" = "codex-cli $version"
+                  CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE="$stock_native" pnpm exec vitest run tests/codex-controlled-bridge.test.ts --testNamePattern 'pinned Codex reproduces the empty rollout header read error'
+                fi
                 docker build --platform linux/amd64 --build-arg "AX_AGENT_IMAGE=$runner" \
                   --label "org.opencontainers.image.revision=$GITHUB_SHA" -f docker/ax-runner.Dockerfile -t "$ax_runner" .
                 docker push "$ax_runner"

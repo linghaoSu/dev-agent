@@ -1271,6 +1271,7 @@ async function controlledRebaseDiagnostic(guest: AxGuestClient, record: Controll
         outcome: ["timeout", "not_visible", "rpc_error"].includes(row.outcome) ? row.outcome : "unclassified",
         rpcCode: [-32600, -32601, -32602, -32603, -32001].includes(row.rpcCode) ? row.rpcCode : undefined,
         readFailure: childReadFailures.has(row.readFailure) ? row.readFailure : undefined,
+        retry: typeof row.retry === "boolean" ? row.retry : undefined,
       }));
     const labels = rows.filter(row => row.kind === "turn-ended" || row.kind === "runtime-unknown"
       || row.kind === "native-child-evidence" && watchedMethods.includes(row.method)
@@ -1359,6 +1360,9 @@ async function verifyRebase() {
           assert.equal(reservation?.attemptId, original.plan.execution.executionId);
         }
         assert.equal(original.processId, control.native?.processId);
+        const journal = await controlledRebaseDiagnostic(ax.backend.worker.guest, original, control);
+        assert(journal.rootNativeTurnCompleted && journal.rootControlledTurnEnded && journal.childOwnershipReceipts === 1);
+        console.log(`Controlled AX child ownership after AUTO ended ${JSON.stringify(journal.childReadDiagnostics)}`);
         assert.equal(git.authorizedPushes, 0);
         held = { processId: original.processId, executionId: original.plan.execution.executionId,
           requestHash: original.plan.execution.requestHash, writerKey };
