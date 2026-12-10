@@ -828,6 +828,14 @@ describe("GitLab OAuth user boundary", () => {
       expect(scoped123.json().periods.day.total.totalTokens).toBe(10);
       const scoped789 = await app.inject({ method: "GET", url: "/api/token-usage?projectId=789", headers: { cookie: sessionCookie } });
       expect(scoped789.json().periods.day.total.totalTokens).toBe(30);
+      const range = "from=2020-01-01&to=2099-12-31";
+      const ranged = await app.inject({ method: "GET", url: `/api/token-usage?${range}`, headers: { cookie: sessionCookie } });
+      expect(ranged.statusCode).toBe(200);
+      expect(ranged.json().period.total.totalTokens).toBe(40);
+      const rangedDenied = await app.inject({ method: "GET", url: `/api/token-usage?projectId=456&${range}`, headers: { cookie: sessionCookie } });
+      expect(rangedDenied.json().period.total.totalTokens).toBe(0);
+      const invalidRange = await app.inject({ method: "GET", url: "/api/token-usage?from=2026-07-23", headers: { cookie: sessionCookie } });
+      expect(invalidRange.statusCode).toBe(400);
 
       const reporterSession = await app.inject({
         method: "POST",

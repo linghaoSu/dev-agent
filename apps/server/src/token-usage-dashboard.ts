@@ -390,8 +390,78 @@ export interface TokenUsageDashboardOptions {
   topTaskLimit?: number;
 }
 
+type UsageStore = Pick<TaskStore, "listTokenUsageEvents" | "listTasks" | "listReviewViewOpenStates" | "listDeferredReviewViews">;
+
+export function parseShanghaiUsageRange(from: unknown, to: unknown): { start: Date; end: Date } | undefined {
+  const start = parseShanghaiDay(from);
+  const last = parseShanghaiDay(to);
+  if (!start || !last || start > last) return undefined;
+  return { start, end: new Date(last.getTime() + DAY_MS - 1) };
+}
+
+function parseShanghaiDay(value: unknown): Date | undefined {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+  const utc = new Date(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(utc.getTime()) || utc.toISOString().slice(0, 10) !== value) return undefined;
+  return new Date(utc.getTime() - SHANGHAI_OFFSET_MS);
+}
+
+export async function getTokenUsageRange(
+  store: UsageStore,
+  { start, end }: { start: Date; end: Date },
+  options: TokenUsageDashboardOptions = {},
+) {
+  const startAt = start.toISOString();
+  const endAt = end.toISOString();
+  const [events, tasks] = await Promise.all([store.listTokenUsageEvents(startAt, endAt), store.listTasks()]);
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  const eventTaskIds = new Set(events.map((event) => event.taskId));
+  const openStates = new Map((await store.listReviewViewOpenStates(
+    reviewViewIdsOfTasks(tasks.filter((task) => eventTaskIds.has(task.id))),
+  )).map((state) => [state.id, state]));
+  const bucket = new UsageBucket();
+  const daily = new Map<string, UsageBucket>();
+  const byTrigger = new Map<string, DimensionAccumulator>();
+
+  for (const event of events) {
+    const task = tasksById.get(event.taskId);
+    bucket.add(event, reviewViewUsagePart(task?.trigger, event.phase), reviewViewTaskOpenInfo(task, openStates));
+    addDimension(byTrigger, task?.trigger ?? "未知任务类型", event, estimateCostUsd(event.model, event));
+    const date = dayKey(new Date(event.timestamp));
+    const day = daily.get(date) ?? new UsageBucket();
+    day.add(event);
+    daily.set(date, day);
+  }
+
+  const { periods, ...operations } = computeOperations(tasks, { range: start }, start, end, false);
+  return {
+    startAt,
+    endAt,
+    timeZone: TOKEN_USAGE_TIME_ZONE,
+    period: periodResult(start, bucket),
+    topTasks: topTaskRows(bucket, tasksById, topTaskLimitFor(options)),
+    byTrigger: breakdownRows(byTrigger),
+    daily: [...daily].sort(([left], [right]) => left.localeCompare(right)).map(usageDailyPoint),
+    operations: { ...operations, range: periods.range },
+  };
+}
+
+function topTaskLimitFor(options: TokenUsageDashboardOptions): number {
+  return Math.min(MAX_TOP_TASK_LIMIT, Math.max(1, Math.trunc(options.topTaskLimit ?? DEFAULT_TOP_TASK_LIMIT)));
+}
+
+function usageDailyPoint([date, bucket]: [string, UsageBucket]): TokenUsageDailyPoint {
+  return {
+    date,
+    total: bucket.total,
+    ...(bucket.costUsd !== undefined ? { estimatedCostUsd: bucket.costUsd } : {}),
+    unpricedTokens: bucket.unpricedTokens,
+    taskCount: bucket.taskIds.size,
+  };
+}
+
 export async function getTokenUsageDashboard(
-  store: Pick<TaskStore, "listTokenUsageEvents" | "listTasks" | "listReviewViewOpenStates" | "listDeferredReviewViews">,
+  store: UsageStore,
   now = new Date(),
   options: TokenUsageDashboardOptions = {},
 ): Promise<TokenUsageDashboard> {
@@ -401,10 +471,7 @@ export async function getTokenUsageDashboard(
     week: shanghaiPreviousPeriodStart("week", starts.week),
     month: shanghaiPreviousPeriodStart("month", starts.month),
   };
-  const topTaskLimit = Math.min(
-    MAX_TOP_TASK_LIMIT,
-    Math.max(1, Math.trunc(options.topTaskLimit ?? DEFAULT_TOP_TASK_LIMIT)),
-  );
+  const topTaskLimit = topTaskLimitFor(options);
   const seriesStart = new Date(starts.day.getTime() - (DAILY_SERIES_DAYS - 1) * DAY_MS);
   // The previous month starts before every other boundary, so it sets the read
   // range floor; the daily series may still start earlier in short months.
@@ -506,13 +573,7 @@ export async function getTokenUsageDashboard(
         topTaskLimit,
       }),
     },
-    daily: [...dailyBuckets].map(([date, bucket]) => ({
-      date,
-      total: bucket.total,
-      ...(bucket.costUsd !== undefined ? { estimatedCostUsd: bucket.costUsd } : {}),
-      unpricedTokens: bucket.unpricedTokens,
-      taskCount: bucket.taskIds.size,
-    })),
+    daily: [...dailyBuckets].map(usageDailyPoint),
     operations: computeOperations(tasks, starts, seriesStart, now),
   };
 }
@@ -520,24 +581,24 @@ export async function getTokenUsageDashboard(
 const FAILED_STATUSES = new Set(["FAILED", "FAILED_POLICY", "BLOCKED_AUTH", "BLOCKED_CREDENTIAL_SCOPE"]);
 const COMPLETED_STATUSES = new Set(["COMPLETED", "COMPLETED_WITH_POLICY_VIOLATION"]);
 
-function computeOperations(
+function computeOperations<Period extends string>(
   tasks: Task[],
-  starts: Record<"day" | "week" | "month", Date>,
+  starts: Record<Period, Date>,
   seriesStart: Date,
   now: Date,
-): TokenUsageOperations {
+  includeEmptyDays = true,
+): Omit<TokenUsageOperations, "periods"> & { periods: Record<Period, OperationsPeriodStats> } {
   const snapshot = { pending: 0, running: 0 };
-  const periodStats = {
-    day: emptyPeriodStats(),
-    week: emptyPeriodStats(),
-    month: emptyPeriodStats(),
-  };
-  const durations: Record<"day" | "week" | "month", number[]> = { day: [], week: [], month: [] };
+  const periods = Object.keys(starts) as Period[];
+  const periodStats = Object.fromEntries(periods.map((period) => [period, emptyPeriodStats()])) as Record<Period, OperationsPeriodStats>;
+  const durations = Object.fromEntries(periods.map((period) => [period, []])) as Record<Period, number[]>;
   const triggers = new Map<string, number>();
   const agents = new Map<string, number>();
   const statuses = new Map<string, number>();
   const dailyMap = new Map<string, OperationsDailyPoint>();
-  for (let time = seriesStart.getTime(); time <= now.getTime(); time += DAY_MS) {
+  const seriesStartMs = seriesStart.getTime();
+  const rangeEndMs = includeEmptyDays ? Infinity : now.getTime();
+  for (let time = seriesStartMs; includeEmptyDays && time <= now.getTime(); time += DAY_MS) {
     const date = dayKey(new Date(time));
     dailyMap.set(date, { date, completed: 0, failed: 0, other: 0, total: 0 });
   }
@@ -564,12 +625,17 @@ function computeOperations(
     const isCancelled = task.status === "CANCELLED";
     const isSuperseded = task.status === "SUPERSEDED";
     const isTerminal = isCompleted || isFailed || isCancelled || isSuperseded;
-    if (createdAtMs >= seriesStart.getTime()) {
+    if (createdAtMs >= seriesStartMs && createdAtMs <= rangeEndMs) {
       triggers.set(task.trigger, (triggers.get(task.trigger) ?? 0) + 1);
       agents.set(task.agent, (agents.get(task.agent) ?? 0) + 1);
       statuses.set(task.status, (statuses.get(task.status) ?? 0) + 1);
     }
-    const daily = dailyMap.get(dayKey(new Date(isTerminal ? outcomeAtMs : createdAtMs)));
+    const dailyAt = isTerminal ? outcomeAtMs : createdAtMs;
+    const date = dayKey(new Date(dailyAt));
+    if (!includeEmptyDays && dailyAt >= seriesStartMs && dailyAt <= rangeEndMs && !dailyMap.has(date)) {
+      dailyMap.set(date, { date, completed: 0, failed: 0, other: 0, total: 0 });
+    }
+    const daily = dailyMap.get(date);
     if (daily) {
       daily.total += 1;
       if (isCompleted) {
@@ -581,10 +647,10 @@ function computeOperations(
       }
     }
 
-    for (const period of ["day", "week", "month"] as const) {
+    for (const period of periods) {
       const stats = periodStats[period];
       const startMs = starts[period].getTime();
-      if (createdAtMs >= startMs) {
+      if (createdAtMs >= startMs && createdAtMs <= rangeEndMs) {
         // taskCount stays on createdAt: it answers "how many arrived", which
         // is a creation question.
         stats.taskCount += 1;
@@ -594,14 +660,14 @@ function computeOperations(
       }
       // Terminal outcomes are attributed by when they finished, so all four
       // kinds use the same clock and the tiles add up.
-      if ((isCancelled || isSuperseded) && outcomeAtMs >= startMs) {
+      if ((isCancelled || isSuperseded) && outcomeAtMs >= startMs && outcomeAtMs <= rangeEndMs) {
         if (isCancelled) {
           stats.cancelled += 1;
         } else {
           stats.superseded += 1;
         }
       }
-      if ((isCompleted || isFailed) && outcomeAtMs >= startMs) {
+      if ((isCompleted || isFailed) && outcomeAtMs >= startMs && outcomeAtMs <= rangeEndMs) {
         if (isCompleted) {
           stats.completed += 1;
         } else {
@@ -617,7 +683,7 @@ function computeOperations(
     }
   }
 
-  for (const period of ["day", "week", "month"] as const) {
+  for (const period of periods) {
     const stats = periodStats[period];
     const decided = stats.completed + stats.failed;
     if (decided > 0) {
@@ -635,7 +701,7 @@ function computeOperations(
     triggers: countRows(triggers),
     agents: countRows(agents),
     statuses: countRows(statuses),
-    daily: [...dailyMap.values()],
+    daily: [...dailyMap.values()].sort((left, right) => left.date.localeCompare(right.date)),
   };
 }
 

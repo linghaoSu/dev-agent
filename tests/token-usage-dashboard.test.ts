@@ -6,6 +6,8 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import {
   estimateCostUsd,
   getTokenUsageDashboard,
+  getTokenUsageRange,
+  parseShanghaiUsageRange,
   shanghaiPeriodStarts,
   shanghaiPreviousPeriodStart,
 } from "../apps/server/src/token-usage-dashboard.ts";
@@ -14,6 +16,39 @@ import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { REVIEW_VIEW_COMPARE_TOKEN_PHASE, tokenUsagePhaseLog } from "../packages/shared/src/index.ts";
 
 describe("token usage dashboard", () => {
+  it("includes both Shanghai date boundaries and keeps usage and task outcome clocks distinct", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime("2026-07-22T15:50:00.000Z");
+      const store = new InMemoryStore();
+      const task = await createTask(store, "group/alpha");
+      await addUsage(store, task.id, "2026-07-22T15:59:59.999Z", "before", 1);
+      await addUsage(store, task.id, "2026-07-22T16:00:00.000Z", "first", 10);
+      await addUsage(store, task.id, "2026-07-23T15:59:59.999Z", "last", 20);
+      await addUsage(store, task.id, "2026-07-23T16:00:00.000Z", "after", 2);
+      await store.updateTask(task.id, { status: "COMPLETED", completedAt: "2026-07-23T15:59:59.999Z" });
+
+      const report = await getTokenUsageRange(store, parseShanghaiUsageRange("2026-07-23", "2026-07-23")!);
+
+      expect(report.period.total.totalTokens).toBe(30);
+      expect(report.daily).toMatchObject([{ date: "2026-07-23", total: { totalTokens: 30 } }]);
+      expect(report.topTasks).toMatchObject([{ taskId: task.id, totalTokens: 30 }]);
+      expect(report.byTrigger).toMatchObject([{ key: task.trigger, totalTokens: 30 }]);
+      expect(report.operations.range).toMatchObject({ taskCount: 0, completed: 1, failed: 0, successRate: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["2026-02-29", "2026-03-02"],
+    ["2026-07-24", "2026-07-23"],
+    ["2026-07-23T00:00:00Z", "2026-07-24"],
+    ["2026-07-23", undefined],
+  ])("rejects an invalid Shanghai range from %s to %s", (from, to) => {
+    expect(parseShanghaiUsageRange(from, to)).toBeUndefined();
+  });
+
   it("switches day, week, and month at Shanghai midnight", () => {
     expect(shanghaiPeriodStarts(new Date("2026-07-22T15:59:59.000Z")).day.toISOString())
       .toBe("2026-07-21T16:00:00.000Z");
