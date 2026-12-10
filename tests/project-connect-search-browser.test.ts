@@ -58,8 +58,10 @@ window.fetch = async (input, options) => {
   if (url.pathname === endpoint + "/connect") {
     const ids = JSON.parse(options.body).projectIds;
     writes.push(ids);
+    if (writes.length === 2) return Response.json({ message: "gitlab unavailable" }, { status: 503 });
     return Response.json({ results: ids.map((id) => ({
       ...project(id), status: "ok", member: { action: "added" }, hook: { action: "created" },
+      audit: { recorded: writes.length !== 1 || id !== 31 },
     })) });
   }
   return nativeFetch(input, options);
@@ -89,6 +91,13 @@ try {
   await waitFor(() => checkbox(1) && find("tr", "已配置"), "Search or row states did not load");
   const configuredShown = [...document.querySelectorAll("tr")].some((row) =>
     row.textContent.includes("Alpha 2") && row.textContent.includes("已配置") && !row.hidden);
+  const highlighted = document.querySelector(".repo-path-t mark")?.textContent === "Alpha";
+  checkbox(1).click();
+  const clear = document.querySelector('button[aria-label="清空已选"]');
+  clear.focus();
+  if (document.activeElement !== clear) throw new Error("Clear selection was not focusable");
+  clear.click();
+  await waitFor(() => !checkbox(1).checked && document.activeElement === input, "Clearing selection did not restore search focus");
   checkbox(1).click();
   find("button", "加载更多").click();
   await waitFor(() => find("button", "重试搜索"), "Rate-limited search did not expose retry");
@@ -108,8 +117,21 @@ try {
   await waitFor(() => find("dialog", "sample/alpha-21"), "Selected projects did not reach confirmation");
   const noEarlyWrite = writes.length === 0 && find("dialog", "sample/alpha-1") && find("dialog button", "确认接入 3 个");
   find("dialog button", "确认接入 3 个").click();
-  await waitFor(() => writes.length === 1, "Confirmation did not write the chosen IDs");
-  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ noSearchOnOpen, focusedSearch, configuredShown, cooldown, appended, noEarlyWrite: Boolean(noEarlyWrite), reads, writes }) });
+  const retry = () => find("button", "仅重试失败项目");
+  await waitFor(() => retry() && document.activeElement === retry(), "Audit-only failure did not focus retry");
+  async function confirmRetry() {
+    retry().click();
+    await waitFor(() => find("dialog.repo-confirm button", "确认重试 1 个"), "Retry confirmation did not name the audit failure");
+    find("dialog.repo-confirm button", "确认重试 1 个").click();
+  }
+  await confirmRetry();
+  await waitFor(() => writes.length === 2 && find('[role="alert"]', "gitlab unavailable")
+    && document.activeElement === retry(), "Transport failure lost retry or its focus");
+  await confirmRetry();
+  await waitFor(() => writes.length === 3 && !retry() && document.activeElement === input, "Successful retry did not restore search focus");
+  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({
+    noSearchOnOpen, focusedSearch, highlighted, configuredShown, cooldown, appended, noEarlyWrite: Boolean(noEarlyWrite), reads, writes,
+  }) });
 } catch (error) {
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
@@ -151,8 +173,8 @@ it.skipIf(!chrome)("searches GitLab a page at a time and confirms project IDs se
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project connect browser receipt")), 22_000); }),
     ])).toEqual({
-      noSearchOnOpen: true, focusedSearch: true, configuredShown: true, cooldown: true, appended: true, noEarlyWrite: true,
-      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1]], writes: [[1, 21, 31]],
+      noSearchOnOpen: true, focusedSearch: true, highlighted: true, configuredShown: true, cooldown: true, appended: true, noEarlyWrite: true,
+      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1]], writes: [[1, 21, 31], [31], [31]],
     });
   } finally {
     clearTimeout(timer);
