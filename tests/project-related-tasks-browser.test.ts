@@ -161,7 +161,7 @@ try {
   await waitFor(() => location.pathname === "/tasks", "Object link did not open the task queue");
   const mergeRequest = location.search;
   history.back();
-  await waitFor(() => link("Empty project"), "Back navigation did not return to the project");
+  await waitFor(() => link("Empty project") && link("Respect queue scope"), "Back navigation did not reload the project objects");
   link("Respect queue scope").click();
   const parents = () => [...document.querySelectorAll(".task-row.queue-object-grid")];
   const filter = (name) => [...document.querySelectorAll('[aria-label="任务状态筛选"] button')].find((button) => button.textContent === name);
@@ -193,7 +193,7 @@ try {
   if (!visual.ok) throw new Error(await visual.text());
   await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests });
 } catch (error) {
-  await send({ error: String(error) });
+  await send({ error: error.stack ?? String(error) });
 }
 `;
 
@@ -233,7 +233,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No project browser fixture socket");
-  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
     ...(visualRoot ? ["--remote-debugging-port=0"] : []),
     `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/projects/123`], { stdio: "ignore" });
   const closed = once(child, "close");
