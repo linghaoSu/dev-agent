@@ -5,7 +5,11 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import Fastify, { type HTTPMethods } from "fastify";
 import { expect, it } from "vitest";
+import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { registerPreferenceRoutes } from "../apps/server/src/http/preferences.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 
 const require = createRequire(import.meta.url);
@@ -24,21 +28,10 @@ const readOnlySession = new URLSearchParams(location.search).get("fixture") === 
 const reads = [];
 const preferenceWrites = [];
 const effectiveReads = [];
-let projectDefault = null;
-let groupDefault = null;
-let projectAgents = { codex: { model: null, effort: "high" } };
 const repositoryRequests = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
-const source = { scopeKind: "system", scopeRef: null };
-const groupSource = { scopeKind: "group", scopeRef: "sample/frontend" };
-const projectSource = { scopeKind: "project", scopeRef: "123" };
 const since = "2026-10-25T00:00:00.000Z";
-const preference = {
-  defaultAgent: { value: "codex", source },
-  perAgent: { codex: { model: { value: "test-default", source } } },
-  chain: [source], layeredPreferenceEffective: true,
-};
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
@@ -79,41 +72,16 @@ window.fetch = (input, options) => {
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
     }));
   }
-  if (url.pathname === "/api/preferences/effective") {
-    const projectId = url.searchParams.get("projectId");
-    const groupPath = url.searchParams.get("groupPath");
-    effectiveReads.push([projectId, groupPath]);
-    const groupValue = groupDefault ? { value: groupDefault, source: groupSource } : preference.defaultAgent;
-    if (!projectId && groupPath === "sample/frontend") return Promise.resolve(Response.json({
-      ...preference,
-      defaultAgent: groupValue,
-      inherited: { defaultAgent: preference.defaultAgent, perAgent: preference.perAgent },
-    }));
-    const model = projectAgents.codex?.model;
-    return Promise.resolve(Response.json(projectId === "123" ? {
-      ...preference,
-      defaultAgent: projectDefault ? { value: projectDefault, source: projectSource } : groupValue,
-      perAgent: { codex: { model: model ? { value: model, source: projectSource } : preference.perAgent.codex.model } },
-      inherited: { defaultAgent: groupValue, perAgent: preference.perAgent },
-    } : preference));
-  }
-  const scope = /^\/api\/preferences\/(group|project)\/(.+)$/.exec(url.pathname);
-  if (scope) {
-    const scopeKind = scope[1];
-    const scopeRef = decodeURIComponent(scope[2]);
+  if (url.pathname.startsWith("/api/preferences/")) {
+    if (url.pathname === "/api/preferences/effective") {
+      effectiveReads.push([url.searchParams.get("projectId"), url.searchParams.get("groupPath")]);
+    }
     if (options?.method === "PATCH") {
-      const input = JSON.parse(options.body);
-      preferenceWrites.push([scopeRef, input]);
-      if (scopeKind === "project" && input.field === "defaultAgent") projectDefault = input.value;
-      if (scopeKind === "project" && input.agent === "codex") projectAgents.codex[input.field] = input.value;
-      if (scopeKind === "group" && input.field === "defaultAgent") groupDefault = input.value;
+      preferenceWrites.push([decodeURIComponent(url.pathname.split("/").at(-1)), JSON.parse(options.body)]);
     } else if (options?.method && options.method !== "GET") {
       return Promise.resolve(Response.json({ error: "Expected a field patch" }, { status: 405 }));
     }
-    return Promise.resolve(Response.json({
-      scopeKind, scopeRef, defaultAgent: scopeKind === "project" ? projectDefault : groupDefault,
-      perAgent: scopeKind === "project" ? projectAgents : null, updatedByUserId: null, updatedAt: null, layeredPreferenceEffective: true,
-    }));
+    return networkFetch(input, options);
   }
   if (url.pathname === "/api/auth-sources") return Promise.resolve(Response.json({ agents: [], readOnly: true }));
   if (url.pathname === "/api/runners") return Promise.resolve(Response.json({ runners: [], defaultAgent: "codex", readOnly: true }));
@@ -150,6 +118,13 @@ window.fetch = (input, options) => {
         return Promise.resolve(Response.json({
           scope: layer, ...target, mode: "inherit", systemMode: "enabled", deploymentEnabled: true,
           effective: decision, inherited: decision, operatorDisabled: false, lock: null, updatedAt: null, updatedByUserId: null,
+        }));
+      }
+      case "review-view/usage": {
+        const usage = { taskCount: 0, totalTokens: 0, uncachedTokens: 0 };
+        return Promise.resolve(Response.json({
+          windowDays: 30, since, until: "2026-11-24T00:00:00.000Z", view: usage, review: usage,
+          viewParts: { generate: usage, autoCompare: usage, manualCompare: usage }, ratio: { total: null, uncached: null },
         }));
       }
       case "review-view/ignore-rules":
@@ -293,7 +268,12 @@ try {
     await waitFor(() => fieldText().includes("Claude Code") && fieldText().includes("来源：本项目") &&
       fieldText().includes("恢复沿用后：Codex（来源：系统）") && !action("default-agent"), "Project override lost its saved value or restoration source");
     await capture("project-override");
-    projectAgents.codex.effort = "medium";
+    const parallelEdit = await networkFetch("/api/preferences/project/123", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", "x-fixture-actor": "parallel" },
+      body: JSON.stringify({ agent: "codex", field: "effort", value: "medium" }),
+    });
+    if (!parallelEdit.ok) throw new Error("The second maintainer could not save their effort");
     action("edit-codex-model").click();
     await waitFor(() => document.activeElement === action("model-codex"), "Model row did not open its own editor");
     const model = action("model-codex");
@@ -301,7 +281,8 @@ try {
     model.dispatchEvent(new Event("input", { bubbles: true }));
     action("save").click();
     await waitFor(() => fieldText("codex-model").includes("project-codex") && !action("model-codex"), "Project model did not save");
-    if (projectAgents.codex.effort !== "medium") throw new Error("Model save overwrote a parallel effort edit");
+    const savedPreference = await (await fetch("/api/preferences/project/123")).json();
+    if (savedPreference.perAgent?.codex?.effort !== "medium") throw new Error("Model save overwrote a parallel effort edit");
     action("inherit-defaultAgent").click();
     await waitFor(() => !action("inherit-defaultAgent") && fieldText().includes("来源：系统") &&
       fieldText("codex-model").includes("project-codex"), "Restoring Agent cleared a different setting");
@@ -346,8 +327,44 @@ it.skipIf(!chrome).each([
   const stylesheet = await readFile(path.resolve("apps/web/src/styles.css"), "utf8");
   const logo = await readFile(path.resolve("apps/web/public/logo.svg"));
   const logoDark = await readFile(path.resolve("apps/web/public/logo-dark.svg"));
+  const store = new InMemoryStore();
+  await store.upsertRunPreference({ scopeKind: "system" }, { defaultAgent: "codex", perAgent: { codex: { model: "test-default" } } });
+  await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { codex: { effort: "high" } } });
+  const preferences = Fastify();
+  preferences.addHook("preHandler", async (request) => {
+    const parallel = request.headers["x-fixture-actor"] === "parallel";
+    setOauthUser(request, {
+      id: parallel ? 99 : 42, username: parallel ? "second-maintainer" : "alice",
+      accessToken: "synthetic-token", accessTokenExpiresAt: "2030-01-01T00:00:00Z",
+      scopes: readOnly ? ["read_api"] : ["api", "write_repository"],
+    });
+  });
+  registerPreferenceRoutes(preferences, {
+    store,
+    config: { gitlabUrl: "https://gitlab.example.com", agentAuthManagerUsers: [], defaultAgent: "codex" },
+    userAuth: {
+      enabled: true,
+      projectAccessLevel: async (_user, id) => id === "123" || id === "456" ? 40 : 0,
+      groupAccessLevel: async (_user, group) => group === "sample/frontend" ? 40 : 0,
+    },
+    providerInput: () => ({ proxyBaseUrl: "https://example.com" }),
+    projectPath: async (_user, id) => id === "123" ? "sample/frontend/project-123" : "sample/backend/project-456",
+  });
+  await preferences.ready();
   const server = createServer(async (request, response) => {
-    if (request.url === "/fixture.js") {
+    if (request.url?.startsWith("/api/preferences/")) {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const result = await preferences.inject({
+        method: request.method as HTTPMethods, url: request.url,
+        headers: {
+          ...(request.headers["content-type"] ? { "content-type": request.headers["content-type"] } : {}),
+          ...(request.headers["x-fixture-actor"] ? { "x-fixture-actor": request.headers["x-fixture-actor"] } : {}),
+        },
+        ...(body ? { payload: body } : {}),
+      });
+      response.writeHead(result.statusCode, { "content-type": "application/json" }).end(result.body);
+    } else if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (request.url === "/console.css") {
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
@@ -419,6 +436,7 @@ it.skipIf(!chrome).each([
     await closed.catch(() => undefined);
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await preferences.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 45_000);
