@@ -542,7 +542,11 @@ export async function searchProjectConnectCandidates(
     return { ...candidateResult(settings, pattern, projects), ...(found.truncated ? { nextPage: page + 1 } : {}) };
   } catch (error) {
     if (error instanceof GitLabRequestError && error.statusCode === 429) {
-      throw new ProjectConnectError(429, "GitLab 搜索请求过多，请稍后重试", "gitlab_rate_limited");
+      const retryHeader = error.retryAfter ?? "";
+      const delay = /^\d+$/.test(retryHeader) ? Number(retryHeader) : Math.ceil((Date.parse(retryHeader) - Date.now()) / 1000);
+      const retryAfterSeconds = Number.isFinite(delay) && delay > 0 ? Math.min(delay, 2_147_483) : undefined;
+      throw new ProjectConnectError(429, "GitLab 搜索请求过多，请稍后重试", "gitlab_rate_limited",
+        retryAfterSeconds ? { retryAfterSeconds } : {});
     }
     if (error instanceof GitLabRequestError && error.statusCode >= 500) {
       throw new ProjectConnectError(503, "GitLab 搜索暂时不可用，请稍后重试", "gitlab_unavailable");

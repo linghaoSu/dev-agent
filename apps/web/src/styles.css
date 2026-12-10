@@ -5616,10 +5616,17 @@ a.actor-badge:hover .actor-name {
 }
 
 .project-catalog-actions { display: flex; align-items: center; gap: 8px; }
-.repo-picker { width: min(740px, calc(100vw - 24px)); }
+.repo-picker { width: min(620px, calc(100vw - 24px)); }
 .repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 16px; }
 .repo-picker .repo-card { padding: 0; border: 0; background: transparent; box-shadow: none; }
-.repo-picker .repo-table-wrap { max-height: min(44vh, 420px); overflow: auto; }
+.repo-picker .repo-table-wrap {
+  max-height: min(44vh, 420px);
+  margin-inline: 0;
+  overflow: auto;
+}
+.repo-picker .repo-row:has(input:checked) { background: var(--ac-bg); }
+.repo-picker .repo-foot { position: sticky; bottom: 0; background: var(--surface-2); }
+.repo-other-results { margin: 8px 0; padding-inline-start: 20px; color: var(--text-muted); font-size: 12px; }
 .repo-picker .repo-table { min-width: 0; }
 .repo-picker .repo-missing,
 .repo-picker .repo-bot { display: none; }

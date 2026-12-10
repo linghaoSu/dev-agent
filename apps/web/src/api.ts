@@ -1191,6 +1191,7 @@ export class ProjectConnectApiError extends ApiError {
     message: string,
     readonly code?: string,
     readonly limit?: number,
+    readonly retryAfterSeconds?: number,
   ) {
     super(status, message);
     this.name = "ProjectConnectApiError";
@@ -1198,7 +1199,7 @@ export class ProjectConnectApiError extends ApiError {
 }
 
 async function projectConnectError(response: Response, fallback: string): Promise<ProjectConnectApiError> {
-  let body: { error?: unknown; code?: unknown; limit?: unknown } = {};
+  let body: { error?: unknown; code?: unknown; limit?: unknown; retryAfterSeconds?: unknown } = {};
   try {
     body = await response.clone().json() as typeof body;
   } catch {
@@ -1209,6 +1210,7 @@ async function projectConnectError(response: Response, fallback: string): Promis
     typeof body.error === "string" && body.error ? body.error : fallback,
     typeof body.code === "string" ? body.code : undefined,
     typeof body.limit === "number" ? body.limit : undefined,
+    typeof body.retryAfterSeconds === "number" ? body.retryAfterSeconds : undefined,
   );
 }
 

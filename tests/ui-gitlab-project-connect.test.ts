@@ -256,7 +256,7 @@ describe("project connect source contract", () => {
     expect(sectionSource).toContain("fetchProjectConnectCandidates(candidates.pattern, candidates.nextPage)");
     expect(sectionSource).toContain("onClick={() => load(pattern)}");
     expect(sectionSource).toContain('if (event.key === "Enter")');
-    expect(sectionSource).toContain("if (!next || !previewGate.current.begin()) return;");
+    expect(sectionSource).toContain("if (!next || cooling || !previewGate.current.begin()) return;");
     expect(sectionSource).toContain("if (loading) { requestSeq.current += 1; setLoading(false); }");
     expect(sectionSource).toContain('list = await fetchProjectConnectCandidates("*");');
     expect(sectionSource).toContain("if (candidates && text.trim() !== candidates.pattern && !running) {");
@@ -293,12 +293,13 @@ describe("project connect source contract", () => {
     expect(sectionSource).toContain("const MAX_CONNECT_PROJECTS = 100;");
     expect(sectionSource).toContain("probedItems.filter((item) => item.status === \"unconfigured\" || item.status === \"partial\")");
     expect(sectionSource).toContain("const visibleItems = connectableItems;");
-    expect(sectionSource).toContain("const selectedItems = [...selected].flatMap((id) => {");
-    expect(sectionSource).toContain("const item = statuses.get(id);");
+    expect(sectionSource).toContain("const selectedItems = [...selected.values()];");
+    expect(sectionSource).toContain("statuses.get(id) ?? selected.get(id)");
     expect(sectionSource).toContain("setConfirm({ ids: selectedItems.map((item) => item.id), retry: false })");
     expect(sectionSource).toContain("disabled={selectedItems.length === 0 || overSelect || running || previewBusy}");
-    // A fresh search clears selection; moving between pages preserves it.
-    expect(sectionSource).toContain("setStatuses(new Map());\n        setProbing(new Set());\n        setSelected(new Set());");
+    // A fresh search drops stale probes while retaining explicitly selected IDs.
+    expect(sectionSource).toContain("setStatuses(new Map());\n        setProbing(new Set());");
+    expect(sectionSource).toContain("onClick={() => setSelected(new Map())}");
     // 仅重试失败项目 accumulates across pages; the server caps one request at
     // 100, so run() must chunk rather than let a 120-id retry 400.
     expect(sectionSource).toContain("for (let start = 0; start < ids.length; start += MAX_CONNECT_PROJECTS)");
