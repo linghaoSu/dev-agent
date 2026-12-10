@@ -1,4 +1,4 @@
-import { MoreHorizontal } from "lucide-react";
+import { KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { reportIssueUrl } from "../../task-diagnostics.ts";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
 import { InlineNotice } from "../ui/inline-notice.tsx";
@@ -254,7 +254,7 @@ export function credentialStatus(credential: CredentialView): { tone: "off" | "o
   // can still finish.
   if (credential.copilotPending) {
     return {
-      tone: credential.copilotPendingExpired ? "warn" : "unset",
+      tone: "warn",
       text: credential.copilotPendingExpired ? "授权已超时，请删除后重新连接" : "待完成 GitHub 授权",
     };
   }
@@ -470,8 +470,16 @@ export function withoutProbeDetail(map: Readonly<Record<string, string>>, id: st
   return next;
 }
 
-function formatTimestamp(iso: string): string {
-  return new Date(iso).toLocaleString("zh-CN");
+const credentialTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+function formatCredentialDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) return `今天 ${credentialTime.format(date)}`;
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return date.getFullYear() === today.getFullYear() ? `${month}-${day}` : `${date.getFullYear()}-${month}-${day}`;
 }
 
 export function MyCredentialsSection({
@@ -793,7 +801,7 @@ export function MyCredentialsSection({
             }}
             type="button"
           >
-            新建凭证
+            <Plus aria-hidden="true" size={14} />新建凭证
           </button>
         </div> : (
           <a className="text-button cred-reauthorize" href="/api/auth/gitlab/start?returnTo=/settings/credentials">提升授权</a>
@@ -985,9 +993,12 @@ export function CredentialRow({
       data-testid={`cred-row-${credential.id}`}
     >
       <div className="cred-main">
-        <strong className="cred-name">{credential.label}</strong>
-        <span className="cred-sub">
-          {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}{METHOD_LABEL[credential.method]}
+        <span aria-hidden="true" className="credential-type-icon"><KeyRound size={14} /></span>
+        <span className="credential-name-block">
+          <strong className="cred-name">{credential.label}</strong>
+          <span className="cred-sub">
+            {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}{METHOD_LABEL[credential.method]}
+          </span>
         </span>
       </div>
       <div className="credential-state" aria-label="状态">
@@ -996,7 +1007,10 @@ export function CredentialRow({
           {status.text}
         </span>
         <span className="cred-sub">
-          {credential.verifiedAt ? `验证于 ${formatTimestamp(credential.verifiedAt)}` : `创建于 ${formatTimestamp(credential.createdAt)}`}
+          {credential.verifiedAt ? "验证于" : "创建于"}{" "}
+          <time dateTime={credential.verifiedAt ?? credential.createdAt} title={new Date(credential.verifiedAt ?? credential.createdAt).toLocaleString("zh-CN")}>
+            {formatCredentialDate(credential.verifiedAt ?? credential.createdAt)}
+          </time>
         </span>
       </div>
       <div className="credential-binding" aria-label="绑定">

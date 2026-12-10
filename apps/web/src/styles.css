@@ -8634,6 +8634,7 @@ a.actor-badge:hover .actor-name {
 /* ---- #82 · 我的凭证 -------------------------------------------------------- */
 
 .settings-view:has(> .personal-credentials-page) { max-width: none; }
+.personal-credentials-page:focus { outline: none; }
 
 .personal-credentials-page .settings-card.credential-list { overflow: visible; padding: 0; }
 
@@ -8666,6 +8667,18 @@ a.actor-badge:hover .actor-name {
 
 .credential-list .cred-row + .cred-row { margin-top: 0; }
 .credential-list .cred-row:last-child { border-block-end: 0; }
+.credential-list .cred-main { grid-template-columns: 30px minmax(0, 1fr); align-items: center; gap: 10px; }
+.credential-type-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-3);
+  color: var(--text-muted);
+}
+.credential-name-block { display: grid; min-width: 0; gap: 2px; }
 .credential-list .cred-name { color: var(--text); overflow-wrap: anywhere; }
 .credential-state, .credential-binding { display: grid; justify-items: start; gap: 3px; min-width: 0; }
 .credential-state { grid-area: state; }
@@ -8689,6 +8702,7 @@ a.actor-badge:hover .actor-name {
 
 .credential-row-menu { position: relative; }
 .credential-row-menu > summary { display: grid; place-items: center; list-style: none; cursor: pointer; }
+.credential-row-menu > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .credential-row-menu-panel {
   position: absolute;

@@ -507,7 +507,7 @@ describe("section rendering", () => {
 describe("连接我的 Copilot", () => {
   it("reads pending ahead of disabledReason so a half-finished flow is not shown as dead", () => {
     expect(credentialStatus(row({ method: "copilot", agent: undefined, copilotPending: true, disabledReason: "copilot_pending" })))
-      .toEqual({ tone: "unset", text: "待完成 GitHub 授权" });
+      .toEqual({ tone: "warn", text: "待完成 GitHub 授权" });
     expect(credentialStatus(row({
       method: "copilot",
       agent: undefined,
