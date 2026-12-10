@@ -143,6 +143,8 @@ function requiresGitLabWriteScope(request: FastifyRequest, isReaderPost: Request
   const path = request.url.split("?")[0] ?? "";
   // Approving read-only watch needs only read scope; control approval needs write.
   if (request.method === "POST" && /^\/api\/cli\/pairings\/[^/]+\/approve$/.test(path)) return false;
+  // A personal star is local to the console and never writes to GitLab.
+  if (request.method === "PUT" && /^\/api\/project-stars\/[1-9]\d*$/.test(path)) return false;
   if (isReaderPost(request.method, path)) return false;
   return request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS" ||
     path === "/api/tasks/" ||

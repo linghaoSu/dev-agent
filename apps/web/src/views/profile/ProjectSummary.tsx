@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
 import { fetchEffectivePreference, type EffectivePreferenceView } from "../../api.ts";
+import { ProjectStarButton } from "../../components/ProjectStarButton.tsx";
 import { parentGroupPath, sourceLabel } from "../../components/RunPreferenceSection.tsx";
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
 import { ROLE_LABEL } from "./model.ts";
@@ -40,7 +41,7 @@ export function ProjectSummary({ profile, preferenceRevision }: { profile: Proje
     <header className="project-summary">
       <div>
         <div className="pp-crumb"><Link to="/projects">项目</Link> {groupPath ? <>› {groupPath}</> : null}</div>
-        <h1>{name}</h1>
+        <div className="project-tree-row"><h1>{name}</h1><ProjectStarButton projectId={projectId} name={name} /></div>
         {projectPath ? <div className="pp-note"><code>{projectPath}</code></div> : null}
       </div>
       <dl className="project-summary-details">

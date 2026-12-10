@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { IntegratedProjectRow, IntegratedProjectsView } from "@ci-agent/shared";
 import { fetchIntegratedProjects } from "../api.ts";
+import { ProjectStarButton } from "../components/ProjectStarButton.tsx";
 import { InlineNotice } from "../components/ui/inline-notice.tsx";
 import { OpenOtherProject } from "./profile/ProfileIntegrated.tsx";
 
@@ -40,11 +41,12 @@ function ProjectTree({ branch }: { branch: ProjectBranch }) {
         </li>
       ))}
       {branch.projects.map((project) => (
-        <li key={project.projectId}>
+        <li className="project-tree-row" key={project.projectId}>
           <Link to={`/profile/${project.projectId}`}>
             <strong>{project.path.split("/").at(-1)}</strong>
             <code>{project.path}</code>
           </Link>
+          <ProjectStarButton projectId={project.projectId} name={project.path} />
         </li>
       ))}
     </ul>

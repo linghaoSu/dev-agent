@@ -1958,6 +1958,7 @@ export interface TaskPage {
  */
 export interface ListTaskGroupPageInput {
   projectId?: number;
+  projectIds?: readonly number[];
   kind?: "mr" | "issue";
   /** Groups to return. The caller is responsible for bounding this. */
   limit: number;
@@ -2564,6 +2565,8 @@ export interface TaskQueueStore {
    */
   listTaskPage(input: ListTaskPageInput): Promise<TaskPage>;
   /** One page of the queue grouped by MR / issue, newest activity first. */
+  listProjectStars(gitlabUserId: number): Promise<number[]>;
+  setProjectStar(gitlabUserId: number, projectId: number, starred: boolean): Promise<void>;
   listTaskGroupPage(input: ListTaskGroupPageInput): Promise<TaskGroupPage>;
   /** Every task of one group, review-view tasks included, newest first. */
   listTaskGroupTasks(groupKey: string): Promise<Task[]>;
@@ -3297,13 +3300,28 @@ export class InMemoryStore implements TaskStore {
     };
   }
 
+  private readonly projectStars = new Map<number, Set<number>>();
+
+  async listProjectStars(gitlabUserId: number): Promise<number[]> {
+    return [...(this.projectStars.get(gitlabUserId) ?? [])];
+  }
+
+  async setProjectStar(gitlabUserId: number, projectId: number, starred: boolean): Promise<void> {
+    const projects = this.projectStars.get(gitlabUserId) ?? new Set<number>();
+    if (starred) projects.add(projectId);
+    else projects.delete(projectId);
+    this.projectStars.set(gitlabUserId, projects);
+  }
+
   async listTaskGroupPage(input: ListTaskGroupPageInput): Promise<TaskGroupPage> {
     const filter = input.filter ?? "all";
+    const projectIds = input.projectIds && new Set(input.projectIds);
     // Same total order inside a group as the Postgres store's latest-task
     // pick, so both name the same task as the group's newest.
     const everyTask = Array.from(this.tasks.values()).filter(task =>
       !task.privateReviewQuestion &&
       (input.projectId === undefined || task.project.id === input.projectId) &&
+      (projectIds === undefined || projectIds.has(task.project.id)) &&
       (!input.kind || taskGroupKey(task).startsWith(`${input.kind}:`)));
     const rows = everyTask
       .filter((task) => discoversTaskGroup(task, filter))

@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
 import { isTaskDetailStable } from "./components/shared.ts";
+import { ProjectStarsContext, useProjectStars } from "./components/ProjectStarButton.tsx";
 import { useTheme, usePolling } from "./hooks.ts";
 import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
 import { ApprovalsView } from "./views/ApprovalsView.tsx";
@@ -156,6 +157,7 @@ export function App() {
   );
   const [approvalNotificationScope, setApprovalNotificationScope] = useState<ApprovalNotificationScope>(readNotificationScope);
   const [auth, setAuth] = useState<AuthSession | null>();
+  const projectStars = useProjectStars(auth?.user.id);
   /** Notification callbacks are created before `auth` settles; read the latest via ref. */
   const authRef = useRef<AuthSession | null | undefined>(undefined);
   const [rerunningTaskId, setRerunningTaskId] = useState<string | null>(null);
@@ -183,6 +185,7 @@ export function App() {
   const projectId = projectParam && /^[1-9]\d*$/.test(projectParam) && Number(projectParam) <= 2_147_483_647
     ? Number(projectParam)
     : undefined;
+  const starredOnly = projectId === undefined && searchParams.get("scope") !== "all";
   const visibleDetail = projectId === undefined || detail?.task.project.id === projectId ? detail : null;
   const filter = readParam(searchParams, "filter", filterValues, "all");
   const approvalProjectFilter = searchParams.get("aproject") ?? "all";
@@ -269,18 +272,23 @@ export function App() {
     setDetail(null);
   }, []);
 
-  const clearSelection = useCallback(() => {
+  const changeProjectScope = useCallback((starred: boolean) => {
     selectedIdRef.current = null;
-    updateParams((params) => params.delete("task"), { replace: true });
+    updateParams((params) => {
+      params.delete("task");
+      if (starred) params.delete("scope");
+      else params.set("scope", "all");
+    });
   }, [updateParams]);
 
   const queue = useTaskGroupQueue({
     enabled: Boolean(auth),
     filter,
     projectId,
+    starred: starredOnly,
+    starRevision: projectStars.revision,
     selectedId,
     selectTask,
-    clearSelection,
     onUnauthorized: handleUnauthorized,
   });
   resetQueueRef.current = queue.reset;
@@ -690,6 +698,8 @@ export function App() {
         {visibleError ? <div className="notice error topbar-notice">{visibleError}</div> : null}
 
         <div className="view-scroll">
+          {projectStars.error && (activeView === "profile" || location.pathname === "/projects")
+            ? <div className="notice error" role="alert">{projectStars.error}</div> : null}
           <Routes>
             <Route path="/" element={<Navigate to={{ pathname: "/tasks", search: location.search }} replace />} />
             <Route
@@ -706,6 +716,8 @@ export function App() {
                   selectedId={selectedId}
                   onCancelTask={(task) => void cancelTask(task.id)}
                   onFilterChange={changeFilter}
+                  onProjectScopeChange={changeProjectScope}
+                  starredOnly={starredOnly}
                   onRerunTask={(task, agent) => void rerunSelectedTask(task, agent)}
                   onSelectTask={selectTask}
                   onSessionChange={() => refreshDetail(true)}
@@ -759,8 +771,8 @@ export function App() {
                 }
               />
             ) : null}
-            <Route path="/projects" element={<ProjectsView />} />
-            <Route path="/profile/*" element={<ProjectProfileView />} />
+            <Route path="/projects" element={<ProjectStarsContext.Provider value={projectStars}><ProjectsView /></ProjectStarsContext.Provider>} />
+            <Route path="/profile/*" element={<ProjectStarsContext.Provider value={projectStars}><ProjectProfileView /></ProjectStarsContext.Provider>} />
             <Route
               path="/settings"
               element={

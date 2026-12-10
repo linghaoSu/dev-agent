@@ -880,6 +880,7 @@ export interface PrismaTaskStoreClient {
   skillSnapshot: PrismaSkillSnapshotDelegate;
   gitLabContextSnapshot: PrismaGitLabContextSnapshotDelegate;
   gitLabUserCredential: PrismaGitLabUserCredentialDelegate;
+  projectStar: Pick<Prisma.ProjectStarDelegate, "findMany" | "createMany" | "deleteMany">;
   contextClearMarker: PrismaContextClearMarkerDelegate;
   issuePlanAction: PrismaIssuePlanActionDelegate;
   issuePlanArtifact: PrismaIssuePlanArtifactDelegate;
@@ -1404,12 +1405,24 @@ export class PrismaTaskStore implements TaskStore {
     };
   }
 
+  async listProjectStars(gitlabUserId: number): Promise<number[]> {
+    const rows = await this.prisma.projectStar.findMany({ where: { gitlabUserId }, select: { projectId: true } });
+    return rows.map(({ projectId }) => projectId);
+  }
+
+  async setProjectStar(gitlabUserId: number, projectId: number, starred: boolean): Promise<void> {
+    const key = { gitlabUserId, projectId };
+    if (starred) await this.prisma.projectStar.createMany({ data: key, skipDuplicates: true });
+    else await this.prisma.projectStar.deleteMany({ where: key });
+  }
+
   async listTaskGroupPage(input: ListTaskGroupPageInput): Promise<TaskGroupPage> {
     const filter = input.filter ?? "all";
     // Under "all" a view task is folded into its review; under a status filter
     // it keeps its group visible (`discoversTaskGroup` in @ci-agent/shared).
     const scope: Prisma.TaskWhereInput = {
       ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+      ...(input.projectIds === undefined ? {} : { AND: [{ projectId: { in: [...input.projectIds] } }] }),
       ...(input.kind ? { groupKey: { startsWith: `${input.kind}:` } } : {}),
     };
     const rowWhere: Prisma.TaskWhereInput = filter === "all"

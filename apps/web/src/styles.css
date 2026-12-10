@@ -12216,6 +12216,9 @@ a.pp-rid:hover { color: var(--accent-strong); }
 .project-tree a:hover, .project-tree a:focus-visible { background: var(--surface-muted); }
 .project-tree strong { font-size: 13px; font-weight: 600; }
 .project-tree code { font: 12px var(--mono); color: var(--text-muted); overflow-wrap: anywhere; }
+.project-tree-row { display: flex; align-items: center; gap: 8px; }
+.project-tree-row a { flex: 1; min-width: 0; }
+.project-star { flex: none; }
 
 .pp-empty { padding: 30px 20px; text-align: center; color: var(--text-muted); font-size: 12.5px; }
 .pp-edit-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }

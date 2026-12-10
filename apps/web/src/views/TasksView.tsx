@@ -12,6 +12,7 @@ export interface TasksViewProps {
   filter: Filter;
   logs: AgentLog[];
   projectId?: number;
+  starredOnly: boolean;
   selectedId: string | null;
   selectedTask: Task | null;
   rerunningTaskId: string | null;
@@ -19,6 +20,7 @@ export interface TasksViewProps {
   queue: TaskGroupQueue;
   onCancelTask: (task: Task) => void;
   onFilterChange: (filter: Filter) => void;
+  onProjectScopeChange: (starred: boolean) => void;
   onRerunTask: (task: Task, agent?: Task["agent"]) => void;
   onSelectTask: (taskId: string) => void;
   onSessionChange?: () => Promise<void>;
@@ -30,12 +32,14 @@ export function TasksView({
   filter,
   logs,
   projectId,
+  starredOnly,
   selectedId,
   selectedTask,
   rerunningTaskId,
   queue,
   onCancelTask,
   onFilterChange,
+  onProjectScopeChange,
   onRerunTask,
   onSelectTask,
   onSessionChange,
@@ -54,7 +58,7 @@ export function TasksView({
       {projectId !== undefined ? (
         <div className="notice">
           项目任务 · {queue.groups.find((group) => group.project.id === projectId)?.project.pathWithNamespace ?? projectId}
-          {" · "}<Link to="/tasks">查看全部项目任务</Link>
+          {" · "}<Link to="/tasks?scope=all">查看全部项目任务</Link>
         </div>
       ) : null}
       <section className="stats-row" aria-label="任务状态汇总">
@@ -67,6 +71,7 @@ export function TasksView({
       <div className="tasks-body">
         <TaskQueuePanel
           expanded={queue.expanded}
+          projectScope={projectId === undefined ? { starredOnly, change: onProjectScopeChange } : undefined}
           filter={filter}
           groups={queue.groups}
           hasMore={queue.hasMore}
