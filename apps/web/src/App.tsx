@@ -566,7 +566,7 @@ export function App() {
     );
   }
 
-  return (
+  const shell = (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
@@ -770,8 +770,8 @@ export function App() {
                 }
               />
             ) : null}
-            <Route path="/projects" element={<ProjectStarsContext.Provider value={projectStars}><ProjectsView /></ProjectStarsContext.Provider>} />
-            <Route path="/profile/*" element={<ProjectStarsContext.Provider value={projectStars}><ProjectProfileView /></ProjectStarsContext.Provider>} />
+            <Route path="/projects" element={<ProjectsView />} />
+            <Route path="/profile/*" element={<ProjectProfileView />} />
             <Route
               path="/settings"
               element={
@@ -813,4 +813,5 @@ export function App() {
       </section>
     </div>
   );
+  return <ProjectStarsContext.Provider value={projectStars}>{shell}</ProjectStarsContext.Provider>;
 }
