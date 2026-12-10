@@ -163,6 +163,10 @@ try {
       await waitFor(() => location.hash === "#preferences" && document.activeElement?.id === "preferences", "Preferences did not open and focus the target");
       check(returnLink().getAttribute("href").startsWith("/projects"), "Return link did not update after navigating projects");
     } else {
+      // The optional /skills entry redirects before the Tasks shell settles.
+      // Both that transition and the queue's URL normalization close navigation disclosures.
+      await waitFor(() => document.querySelector('.task-table[aria-busy="false"]'), "Manager redirect did not settle on Tasks");
+      account().focus();
       account().click();
       await waitFor(() => account().getAttribute("aria-expanded") === "true", "Manager account did not open");
       accountLink("/settings/credentials").click();
