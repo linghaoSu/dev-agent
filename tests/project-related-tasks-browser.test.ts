@@ -14,7 +14,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-async function captureQueue(profile: string, root: string, prefix = ""): Promise<void> {
+async function captureQueue(profile: string, root: string, prefix: "" | "attention-" | "loaded-" = ""): Promise<void> {
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{
     type: string; url: string; webSocketDebuggerUrl: string;
@@ -80,14 +80,14 @@ async function captureQueue(profile: string, root: string, prefix = ""): Promise
           throw new Error(`Narrow queue geometry did not fit the design: ${JSON.stringify(flow)}`);
         }
       }
-      if (prefix && (!observation?.drawerFlow?.sameScroll || !observation.drawerFlow.afterColumns
+      if (prefix === "attention-" && (!observation?.drawerFlow?.sameScroll || !observation.drawerFlow.afterColumns
           || observation.drawerFlow.categories.length !== 5 || observation.drawerFlow.activeScope !== "全部人")) {
         throw new Error(`Attention pane did not follow the approved layout: ${JSON.stringify(observation?.drawerFlow)}`);
       }
       frames.push({ name, observation });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
       await writeFile(path.join(directory, `${prefix}${name}.png`), Buffer.from(String(screenshot.data), "base64"));
-      if (prefix) {
+      if (prefix === "attention-") {
         const lower = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
           (() => {
             const section = document.querySelector(".queue-attention");
@@ -127,6 +127,7 @@ const requests = [];
 const attentionRequests = [];
 const pinRequests = [];
 let visualScenario = false;
+let designAttention = false;
 const networkFetch = window.fetch.bind(window);
 const projectData = { id: 123, pathWithNamespace: "sample/project" };
 const mr = { iid: 10, title: "fix(table): 修复空数据时的列宽抖动", sourceBranch: "fix", targetBranch: "main" };
@@ -190,6 +191,16 @@ const plan = {
   target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan" },
   canReview: true, needsYourReview: true,
 };
+const designProject = (project) => ({ id: project.id, path: project.pathWithNamespace });
+const designCli = { id: 204, pathWithNamespace: "ndx/frontend-engineering/vue-cli-plugins/cli-tools" };
+const designPlan = (id, type, task, target, minutesAgo) => ({
+  ...plan, id, type, task, target, project: task.project, createdAt: new Date(Date.now() - minutesAgo * 60000).toISOString(),
+  links: { planArchiveUrl: "/web/plans/" + id, plannotatorUrl: "/web/plans/" + id + "/review" },
+});
+const referenceApprovals = [
+  designPlan("issue-88-plan", "issue", galleryRunning, { kind: "issue", iid: 88, title: "实施计划" }, 180),
+  designPlan("mr-205-plan", "merge_request", galleryReview, { kind: "merge_request", iid: 205, title: "修复计划" }, 1440),
+];
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
@@ -198,12 +209,16 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/skills/v1/binding-attention") {
     const projectId = url.searchParams.get("projectId");
     pinRequests.push(projectId);
+    if (designAttention) return Promise.resolve(Response.json({
+      items: [{ skill: "fe-review:vue-strict", scope: { kind: "project", ref: "203" }, label: frontend.pathWithNamespace,
+        slot: "review", version: "1234567890abcdef", mine: true }], truncated: false,
+    }));
     return Promise.resolve(Response.json({ items: projectId === null ? [
       { skill: "frontend:vue-review", scope: { kind: "group", ref: "sample" }, label: "sample", slot: "review", version: "1234567890abcdef", mine: false },
     ] : [], truncated: false }));
   }
   if (url.pathname === "/api/skills/v1/sources") return Promise.resolve(Response.json({
-    sources: [
+    sources: designAttention ? [] : [
       { name: "own-skill-failure", scope: "personal", owner: "alice", status: "active", canManage: true, lastError: "sync failed" },
       { name: "shared-skill-failure", scope: "group", owner: "team", status: "active", canManage: true, lastError: "sync failed" },
       { name: "read-only-skill", scope: "group", owner: "team", status: "active", canManage: false, lastError: "sync failed" },
@@ -212,13 +227,20 @@ window.fetch = (input, options) => {
   }));
   if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: visualScenario ? [201, 202, 203] : [123] }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
-    approvals: [plan,
+    approvals: designAttention ? referenceApprovals : [plan,
       { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } },
       { ...plan, id: "reader-plan", canReview: false, needsYourReview: false, target: { ...plan.target, title: "Read-only plan" } }],
-    authorizationWaits: [{ taskId: "pending-own", project: projectData, title: "Own GitLab wait" }],
+    authorizationWaits: [designAttention ? { taskId: "gallery-blocked", project: gateway, title: "MR !214 评审" }
+      : { taskId: "pending-own", project: projectData, title: "Own GitLab wait" }],
   }));
   if (url.pathname === "/api/profile/attention") {
     attentionRequests.push(url.searchParams.get("projectId"));
+    if (designAttention) return Promise.resolve(Response.json({
+      candidates: ["金额一律用 Decimal", "表单校验复用 useRules", "接口错误统一提示"].map((title, i) =>
+        ({ project: designProject(admin), seq: i + 1, title, mine: true })),
+      drafts: [{ project: designProject(designCli), id: "acme-ui", mergeRequestIid: 198, packageName: "@acme/ui", mine: false }],
+      truncated: false,
+    }));
     return Promise.resolve(Response.json({
       candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true }],
       drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false }],
@@ -362,12 +384,27 @@ try {
   const skillActions = ownSkill && !link("read-only-skill") && !link("delisted-skill") &&
     link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure" &&
     link("frontend:vue-review").getAttribute("href") === "/settings/project?scope=group%3Asample&label=sample&slot=review#skill-binding";
-  await waitFor(() => document.querySelectorAll(".queue-attention h3").length === 5, "The five real attention categories did not load");
+  document.querySelector(".queue-attention-close").click();
+  await waitFor(() => !document.querySelector(".queue-attention"), "Functional attention scenario did not close");
+  designAttention = true;
+  document.querySelector('[aria-label="刷新"]').click();
+  document.querySelector(".queue-attention-toggle").click();
+  await waitFor(() => {
+    const count = document.querySelector(".queue-attention-toggle strong").textContent;
+    const counts = Array.from(document.querySelectorAll(".queue-attention h3 span"), (number) => number.textContent);
+    return count === "8" && counts.join("/") === "2/3/1/1/1" &&
+      link("Issue #88 实施计划")?.querySelector("time")?.textContent === "3 小时前" &&
+      link("MR !205 修复计划")?.querySelector("time")?.textContent === "昨天" &&
+      link("「金额一律用 Decimal」等 3 条")?.getAttribute("href") === "/profile/201/queue" &&
+      link("@acme/ui 的变更须知") && link("fe-review 有新版本") && link("MR !214 评审");
+  }, "The data from the design scenario did not load");
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
   document.querySelector(".queue-attention-close").click();
   await waitFor(() => !document.querySelector(".queue-attention") &&
     document.activeElement === document.querySelector(".queue-attention-toggle"), "Closing attention did not restore focus");
+  const loadedQueue = await fetch("/queue-capture/loaded");
+  if (!loadedQueue.ok) throw new Error(await loadedQueue.text());
   await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, attentionRequests, pinRequests, skillActions, emptyStatus, empty, requests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
@@ -392,9 +429,10 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
-    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/attention") {
+    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/attention" || request.url === "/queue-capture/loaded") {
       try {
-        if (visualRoot) await captureQueue(profile, visualRoot, request.url.endsWith("/attention") ? "attention-" : "");
+        if (visualRoot) await captureQueue(profile, visualRoot, request.url.endsWith("/attention") ? "attention-"
+          : request.url.endsWith("/loaded") ? "loaded-" : "");
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
@@ -433,8 +471,8 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       allAttention: true,
       authWait: true,
       skillActions: true,
-      attentionRequests: ["123", null],
-      pinRequests: ["123", null],
+      attentionRequests: ["123", null, null],
+      pinRequests: ["123", null, null],
       emptyStatus: true,
       empty: true,
       requests: expect.arrayContaining([["123", "issue", "5"], ["123", "mr", "5"], ["456", "issue", "5"], ["456", "mr", "5"]]),

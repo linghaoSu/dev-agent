@@ -8,7 +8,7 @@ import { packageState, settingsLink } from "../views/skills/model.ts";
 import { relativeTime } from "./shared.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
-import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
+import type { Filter } from "../task-status.ts";
 
 const FILTER_ORDER = ["all", "running", "blocked", "failed", "completed"] satisfies Filter[];
 
@@ -40,7 +40,17 @@ function AttentionAction({ children }: { children: ReactNode }) {
 }
 
 function AttentionEntry({ title, source }: { title: string; source: string }) {
-  return <span className="queue-attention-entry"><strong>{title}</strong><small>{source}</small></span>;
+  const pathParts = source.split("/");
+  const sourceLabel = pathParts.length > 2 && !source.includes(" · ") ? `…/${pathParts.slice(-2).join("/")}` : source;
+  return <span className="queue-attention-entry"><strong>{title}</strong><small title={source}>{sourceLabel}</small></span>;
+}
+
+function attentionTime(iso: string): string {
+  const relative = relativeTime(iso);
+  if (relative !== "1 天前") return relative;
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  return new Date(iso).toDateString() === yesterday.toDateString() ? "昨天" : relative;
 }
 
 export function TaskQueuePanel({
@@ -159,6 +169,12 @@ export function TaskQueuePanel({
   const plans = showAllAttention ? attention : attention.filter((item) => item.needsYourReview);
   const profile = profileAttention?.projectId === projectId ? profileAttention : undefined;
   const candidates = profile?.data?.candidates.filter((item) => showAllAttention || item.mine) ?? [];
+  const candidatesByProject = new Map<number, ProfileAttentionView["candidates"]>();
+  for (const candidate of candidates) {
+    const items = candidatesByProject.get(candidate.project.id) ?? [];
+    items.push(candidate);
+    candidatesByProject.set(candidate.project.id, items);
+  }
   const drafts = profile?.data?.drafts.filter((item) => showAllAttention || item.mine) ?? [];
   const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length + failedPackages.length + outdatedSlots.length;
   const completeCount = Boolean(profile?.data && !profile.data.truncated && (!skillAttentionOwner
@@ -181,24 +197,29 @@ export function TaskQueuePanel({
       <AttentionGroup title="计划审批" count={plans.length}>{plans.map((item) => (
         <li key={item.id}>
           <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
-            <AttentionEntry title={`${approvalPlanTypeLabel(item.type)} ${approvalTargetLabel(item)}${item.target.title ? ` · ${item.target.title}` : ""}`}
+            <AttentionEntry title={`${item.target.kind === "issue" ? "Issue #" : "MR !"}${item.target.iid}${item.target.title ? ` ${item.target.title}` : ""}`}
               source={item.project.pathWithNamespace} />
-            {item.createdAt ? <time dateTime={item.createdAt}>{relativeTime(item.createdAt)}</time> : null}
+            {item.createdAt ? <time dateTime={item.createdAt}>{attentionTime(item.createdAt)}</time> : null}
             <AttentionAction>{item.links.plannotatorUrl ? "去 Plannotator 审阅" : "查看实施计划"}</AttentionAction>
           </a>
         </li>
       ))}</AttentionGroup>
-      <AttentionGroup title="画像规则候选" count={candidates.length}>{candidates.map(({ project, seq, title }) => (
-        <li key={`${project.id}:${seq}`}>
-          <Link to={`/profile/${project.id}/rules/${seq}`}>
-            <AttentionEntry title={`P-${seq} · ${title}`} source={project.path} /><AttentionAction>去确认</AttentionAction>
-          </Link>
-        </li>
-      ))}</AttentionGroup>
+      <AttentionGroup title="画像规则候选" count={candidates.length}>{Array.from(candidatesByProject.values(), (items) => {
+        const { project, seq, title } = items[0]!;
+        const grouped = items.length > 1;
+        return (
+          <li key={project.id}>
+            <Link to={`/profile/${project.id}/${grouped ? "queue" : `rules/${seq}`}`}>
+              <AttentionEntry title={grouped ? `「${title}」等 ${items.length} 条` : `P-${seq} · ${title}`} source={project.path} />
+              <AttentionAction>去确认</AttentionAction>
+            </Link>
+          </li>
+        );
+      })}</AttentionGroup>
       <AttentionGroup title="变更须知草稿" count={drafts.length}>{drafts.map(({ project, id, mergeRequestIid, packageName }) => (
         <li key={id}>
           <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
-            <AttentionEntry title={`!${mergeRequestIid} · ${packageName}`} source={project.path} /><AttentionAction>去确认发布</AttentionAction>
+            <AttentionEntry title={`${packageName} 的变更须知`} source={`${project.path} · !${mergeRequestIid}`} /><AttentionAction>去确认发布</AttentionAction>
           </Link>
         </li>
       ))}</AttentionGroup>
@@ -213,7 +234,8 @@ export function TaskQueuePanel({
         {outdatedSlots.map((item) => (
           <li key={`${item.scope.kind}:${"ref" in item.scope ? item.scope.ref : ""}:${item.slot}:${item.skill}`}>
             <Link to={settingsLink(item.scope, { label: item.label, slot: item.slot })}>
-              <AttentionEntry title={item.skill} source={`${item.label} · 可升级至 ${item.version.slice(0, 12)}`} />
+              <AttentionEntry title={`${item.skill.split(":")[0]} 有新版本`}
+                source={`${item.skill} · ${item.label} · 可升级至 ${item.version.slice(0, 12)}`} />
               <AttentionAction>去升级</AttentionAction>
             </Link>
           </li>
