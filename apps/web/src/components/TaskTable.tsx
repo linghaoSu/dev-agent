@@ -232,7 +232,7 @@ function GroupBlock({
   const latest = group.latestTask;
   const lone = !isExpandableGroup(group);
   const label = taskGroupTargetLabel(group);
-  const holdsSelection = !lone && !expanded && (
+  const holdsSelection = !lone && (
     latest.id === activeRowId ||
     Boolean(rowsByKey.get(group.key)?.some((row) =>
       row.task.id === activeRowId || row.viewTasks?.some((child) => child.task.id === activeRowId)))
