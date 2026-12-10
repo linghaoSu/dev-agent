@@ -22,6 +22,7 @@ import { ProjectProfileView } from "./src/views/profile/ProjectProfileView.tsx";
 import { ProjectStarsContext, useProjectStars } from "./src/use-project-stars.ts";
 
 const reads = [];
+const defaultRangeProjects = new Set();
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
@@ -48,11 +49,14 @@ window.fetch = (input, options) => {
     const id = url.searchParams.get("projectId");
     const from = url.searchParams.get("from");
     if (from) {
-      reads.push(["usage-range", id, from, url.searchParams.get("to")]);
+      const custom = from === "2026-11-18";
+      if (custom) reads.push(["usage-range", id, from, url.searchParams.get("to")]);
+      else defaultRangeProjects.add(id);
+      const count = custom ? 19 : id === "123" ? 37 : 59;
       return Promise.resolve(Response.json({
-        period: { total: { totalTokens: 19 }, breakdowns: { model: [], agent: [], actor: [], project: [] } },
-        operations: { range: { taskCount: 2, completed: 1, failed: 1, successRate: 0.5 } },
-        byTrigger: [{ key: "ISSUE_PLAN", totalTokens: 19 }], daily: [], topTasks: [],
+        period: { total: { totalTokens: count }, breakdowns: { model: [], agent: [], actor: [], project: [] } },
+        operations: { range: { taskCount: 2, completed: 1, failed: 1, cancelled: 0, superseded: 0, successRate: 0.5 } },
+        byTrigger: [{ key: "ISSUE_PLAN", totalTokens: count }], daily: [], topTasks: [],
       }));
     }
     reads.push(["usage", id]);
@@ -102,7 +106,8 @@ try {
   }
   await new Promise((resolve) => requestAnimationFrame(resolve));
   document.querySelector('.token-custom-range button[type="submit"]').click();
-  await waitFor(() => document.querySelector('[aria-label="区间用量"]')?.textContent.includes("50.0%"), "Project range summary did not load");
+  await waitFor(() => document.querySelector('[aria-label="区间用量"]')?.textContent.includes("50.0%")
+    && document.querySelector('.token-custom-range + [role="status"]').textContent.includes("2026-11-18 至 2026-11-21"), "Project range summary did not load");
   const hasRange = document.querySelector('.token-custom-range + [role="status"]').textContent.includes("2026-11-18 至 2026-11-21");
   const first = summary();
   const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
@@ -132,7 +137,7 @@ try {
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, hasRange, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), reads,
+    tabs, scoped, catalog, defaultRangeProjects: [...defaultRangeProjects].sort(), hasRange, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -176,7 +181,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, hasRange: true, catalogSharedStar: true, starRemoved: true, source: true,
+      scoped: true, catalog: true, defaultRangeProjects: ["123", "456"], hasRange: true, catalogSharedStar: true, starRemoved: true, source: true,
       reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
     });
   } finally {
