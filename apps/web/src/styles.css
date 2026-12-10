@@ -7711,6 +7711,37 @@ a.actor-badge:hover .actor-name {
   min-height: min-content;
   flex: 1 1 auto;
   padding: 24px;
+  container-type: inline-size;
+}
+
+.terminal-entry {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: 11px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.terminal-entry-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  background: var(--surface-3);
+  border-radius: 5px;
+}
+
+.terminal-entry h3 { margin: 0; font-size: 15px; }
+.terminal-entry p { margin: 4px 0; color: var(--text-muted); font-size: 12px; }
+.terminal-entry small { color: var(--text-faint); font-size: 11px; }
+.terminal-entry > button { align-self: center; }
+
+@container (max-width: 460px) {
+  .terminal-entry { grid-template-columns: 28px minmax(0, 1fr); gap: 8px; padding: 10px; }
+  .terminal-entry-icon { width: 28px; height: 28px; }
+  .terminal-entry > button { grid-column: 2; justify-self: start; }
 }
 
 .terminal-session-bar {

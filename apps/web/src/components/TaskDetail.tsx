@@ -76,6 +76,7 @@ export function TaskDetail({
   onSelectTask?: (taskId: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
+  const [openedTerminalTaskId, setOpenedTerminalTaskId] = useState<string>();
   // The terminal unmounts on tab navigation; keep the last live confirmation
   // here so an idle detail poll does not discard the current Session's hint.
   const [confirmedResizeIdentity, setConfirmedResizeIdentity] = useState<string>();
@@ -355,7 +356,12 @@ export function TaskDetail({
 
             {activeTab === "terminal" ? (
               <TerminalTab detail={detail} selectedTask={selectedTask} onSessionChange={onSessionChange}
-                onSelectTask={onSelectTask}
+                connectAfterOpen={openedTerminalTaskId === selectedTask.id}
+                onDetach={() => setOpenedTerminalTaskId(undefined)}
+                onSelectTask={onSelectTask ? (id) => {
+                  setOpenedTerminalTaskId(id);
+                  onSelectTask(id);
+                } : undefined}
                 currentUsername={currentUsername} confirmedResizeIdentity={confirmedResizeIdentity}
                 onResizeConfirmed={rememberTerminalResize} />
             ) : null}

@@ -126,9 +126,9 @@ describe("MR Docker session entry points", () => {
         sessionTaskId = result.json().taskId;
         expect(result.json()).toEqual({ taskId: sessionTaskId, session: { id: expect.any(String), status: "OPEN", expiresAt: expect.any(String) } });
         expect(f.createMergeRequestNote).not.toHaveBeenCalled();
-        expect((await f.command("/session open")).json()).toMatchObject({ status: "session_opened", taskId: sessionTaskId, reused: true });
+        expect((await f.command("/session open --agent codex")).json()).toMatchObject({ status: "session_opened", taskId: sessionTaskId, reused: true });
       } else {
-        const result = (await f.command("/session open")).json();
+        const result = (await f.command("/session open --agent codex")).json();
         expect(result).toMatchObject({ status: "session_opened", waitingForAttach: true });
         sessionTaskId = result.taskId;
         expect((await f.open()).json()).toMatchObject({ taskId: sessionTaskId, session: { status: "OPEN" } });
@@ -136,7 +136,7 @@ describe("MR Docker session entry points", () => {
       }
       expect(sessionTaskId).not.toBe(f.source.id);
       expect(await f.store.getTask(sessionTaskId!)).toMatchObject({
-        trigger: "SESSION_OPEN", status: "COMPLETED", agent: "claude", workspacePath: f.lifecycle.workspacePath,
+        trigger: "SESSION_OPEN", status: "COMPLETED", agent: "codex", workspacePath: f.lifecycle.workspacePath,
         payload: { dockerSessionOpenHead: f.lifecycle.headSha },
       });
       expect((await f.store.listTasks()).filter(item => item.trigger === "SESSION_OPEN")).toHaveLength(1);

@@ -48,7 +48,7 @@ export async function openDockerSessionFromTask(
     throw new SessionActionError("merge_request_changed", 409, "Merge request closed or head changed; refresh the task");
   }
   const result = await openDockerMergeRequestSession(deps, {
-    project: task.project, mergeRequest, actor: actorIdentityFromOAuth(user, deps.config.gitlabUrl),
+    project: task.project, mergeRequest, requestedAgent: task.agent, actor: actorIdentityFromOAuth(user, deps.config.gitlabUrl),
     delivery: { kind: "console", headSha, generation: lifecycle.generation },
   });
   if (result.status !== "session_opened") {

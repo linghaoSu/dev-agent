@@ -109,10 +109,12 @@ const checkLayout = String.raw`
       mount()?.querySelector(".xterm-rows")?.textContent.includes("fixture prompt>"));
     await paint();
   }
-  async function showTab(name) {
+  const continueButton = () => [...panel().querySelectorAll("button")].find(button => button.textContent === "继续连接");
+  async function showTab(name, connect = true) {
     document.querySelector("#task-detail-tab-" + name).click();
     await waitFor(() => panel()?.id === "task-detail-panel-" + name);
     await paint();
+    if (name === "terminal" && connect) continueButton()?.click();
   }
   async function capture(name) {
     const { x, y, width, height } = fixture.querySelector(".detail-panel").getBoundingClientRect();
@@ -125,10 +127,11 @@ const checkLayout = String.raw`
     const task = { id: "docker-source", agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", headSha: "fixture-head",
       mergeRequest: { iid: 42, title: "Synthetic review", sourceBranch: "feature", targetBranch: "main" },
-      project: { id: 1, pathWithNamespace: "fixture/project" } };
+      project: { id: 1, pathWithNamespace: "fixture/project" }, payload: { runnerRoute: "docker" } };
     let selected, detailRefreshes = 0;
-    const render = (canOpenDockerSession) => root.render(<TaskDetail
-      detail={{ task, logs: [], skills: [], canOpenDockerSession }}
+    const session = { id: "fixture-docker-session", expiresAt: "2030-01-01T00:00:00Z" };
+    const render = (canOpenDockerSession, sessionState) => root.render(<TaskDetail
+      detail={{ task, logs: [], skills: [], canOpenDockerSession, session: sessionState }}
       logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
       onCancelTask={() => {}} onRerunTask={() => {}}
       onSelectTask={id => { selected = id; }}
@@ -138,18 +141,32 @@ const checkLayout = String.raw`
     await paint();
     await showTab("terminal");
     await waitFor(openButton, "show the authorized Docker action");
-    for (const [label, width] of [["desktop", 720], ["narrow", 390]]) {
-      fixture.querySelector(".detail-panel").style.width = width + "px";
-      await paint();
-      await capture(label + "-open-terminal");
-      render(false);
-      await paint();
-      if (openButton()) throw new Error("Docker open is visible without the authorization hint");
-      await capture(label + "-terminal-unavailable");
-      render(true);
-      await paint();
-    }
+    const captureWidths = async name => {
+      for (const [label, width] of [["desktop", 720], ["narrow", 390]]) {
+        fixture.querySelector(".detail-panel").style.width = width + "px";
+        await paint();
+        await capture(label + "-" + name);
+      }
+    };
+    await captureWidths("open-terminal");
+    render(false);
+    await paint();
+    if (openButton()) throw new Error("Docker open is visible without the authorization hint");
+    await captureWidths("terminal-unavailable");
+    render(true, { ...session, status: "CLOSED", gitlabUsername: "fixture" });
+    await waitFor(() => panel().textContent.includes("会话已关闭") && openButton(), "offer opening after a session ended");
+    await captureWidths("terminal-ended");
+    render(true, { ...session, status: "OPEN", gitlabUsername: "other-fixture" });
+    await waitFor(() => panel().textContent.includes("会话已由其他用户打开"), "identify an existing session owned by someone else");
+    if (openButton() || continueButton() || mount()) throw new Error("Another user's session permits a terminal action");
+    await captureWidths("terminal-other-owner");
+    render(true);
+    await waitFor(openButton, "restore the Docker opening action");
     openButton().click();
+    await waitFor(() => panel().textContent.includes("正在准备终端") && !openButton(), "show the pending launch without an active terminal");
+    await captureWidths("terminal-preparing");
+    const released = await fetch("/release-docker-open", { method: "POST" });
+    if (!released.ok) throw new Error("The Docker launch fixture could not be released");
     await waitFor(() => selected === "docker-session", "switch to the Docker session task returned by the API");
     fixture.querySelector(".detail-panel").style.removeProperty("width");
     await showTab("overview");
@@ -211,7 +228,17 @@ const checkLayout = String.raw`
     const dockerConsoleOpen = await exerciseConsoleOpen();
     renderTask("fixture");
     await paint();
-    await showTab("terminal");
+    await showTab("terminal", false);
+    await waitFor(continueButton, "show the existing session before attaching");
+    if (mount()) throw new Error("The terminal attached before the operator continued");
+    for (const [label, width] of [["desktop", 720], ["narrow", 390]]) {
+      fixture.querySelector(".detail-panel").style.width = width + "px";
+      await paint();
+      await capture(label + "-terminal-detached");
+    }
+    fixture.querySelector(".detail-panel").style.removeProperty("width");
+    await paint();
+    continueButton().click();
     await terminalReady();
     await capture("desktop-existing-terminal");
     fixture.querySelector(".detail-panel").style.width = "390px";
@@ -549,6 +576,8 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       </style>
       <main id="fixture"></main>
       <script type="module" src="/fixture.js"></script>`;
+    let releaseDockerOpen!: () => void;
+    const dockerOpenReleased = new Promise<void>(resolve => { releaseDockerOpen = resolve; });
     let report!: (value: unknown) => void;
     const result = new Promise(resolve => { report = resolve; });
     const nativeTurn = "11000000-0000-4000-8000-000000000001";
@@ -578,9 +607,13 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           }));
           break;
         case "/api/tasks/docker-source/session/open":
-          res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+          void dockerOpenReleased.then(() => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
             taskId: "docker-session", session: { id: "fixture-docker-session", status: "OPEN", expiresAt: "2030-01-01T00:00:00Z" },
-          }));
+          })));
+          break;
+        case "/release-docker-open":
+          releaseDockerOpen();
+          res.writeHead(204).end();
           break;
         case "/confirm-docker-turn": {
           if (!dockerConfirmation) { res.writeHead(409).end(); break; }
