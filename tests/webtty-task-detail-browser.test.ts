@@ -178,13 +178,34 @@ const checkLayout = String.raw`
   async function exerciseTaskDetails() {
     const project = { id: 1, path: "project", pathWithNamespace: "fixture/project" };
     const base = { agent: "codex", status: "COMPLETED", createdAt: "2026-12-03T00:00:00Z", project };
-    const render = (id, trigger, payload, available = false) => {
-      const task = { ...base, id, trigger, payload,
+    const view = { viewId: "fixture-view", viewTaskId: "generation", status: "READY", viewTaskStatus: "COMPLETED" };
+    const mergeRequest = { iid: 205, title: "fix(table): 修复空数据时的列宽抖动", sourceBranch: "fix/table", targetBranch: "main",
+      webUrl: "https://gitlab.example.test/ndx/frontend-engineering/vue-cli-plugins/fe-agent/-/merge_requests/205" };
+    const findings = [
+      { title: "空数组会让列首帧宽度变成 0", category: "功能", path: "src/table/useColumnWidth.ts", line: 42, body: "保留最小列宽，避免首帧抖动。" },
+      { title: "卸载时移除 resize 监听", category: "清理", path: "src/table/Table.vue", line: 118, body: "组件卸载时移除监听。" },
+      { title: "补充从空数据切换到有数据的用例", category: "测试", path: "src/table/__tests__/width.spec.ts", line: 8, body: "断言空数据更新后的列宽。" },
+    ];
+    const auditEvents = [
+      { id: "first", action: "assign_review", result: "reserved", detail: "收到合并请求", source: "gitlab", createdAt: "2026-12-03T06:02:00Z" },
+      { id: "second", action: "container_started", result: "ok", detail: "取得执行工作区", source: "system", createdAt: "2026-12-03T06:03:00Z" },
+      { id: "third", action: "phase_entered", result: "REPORTING", detail: "生成评审结果", source: "system", createdAt: "2026-12-03T06:05:00Z" },
+    ];
+    const render = (id, trigger, payload, available = false, reportStatus) => {
+      const task = { ...base, id, trigger, payload, mergeRequest,
+        project: { ...base.project, pathWithNamespace: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" },
         ...(available ? { authSource: { actual: "default", model: "fixture-model", label: "fixture-credential", source: "group" } } : {}),
+        ...(reportStatus ? { command: { kind: "review" }, reportStatus } : {}),
+        ...(reportStatus === "FAILED_FINAL" ? { lastReportError: "GitLab 暂时无法连接" } : {}),
         promptComposition: { promptHash: id, blocks: [{ id: "task-statement", hash: "fixture-hash" }] },
       };
-      root.render(<TaskDetail detail={{ task, logs: [], skills: [], promptBlocksAvailable: available ? [0] : [] }}
-        logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
+      const logs = reportStatus ? [{ id: "review-output", taskId: task.id, stream: "stdout", timestamp: base.createdAt,
+        message: JSON.stringify({ type: "item.completed", item: { type: "agent_message",
+          text: JSON.stringify({ changeSummary: "表格修复", comments: findings }) } }) }] : [];
+      root.render(<TaskDetail detail={{ task, logs, skills: [], auditEvents: reportStatus ? auditEvents : [],
+        promptBlocksAvailable: available ? [0] : [] }}
+        logs={logs} selectedRow={id === "review" ? { task, reviewView: view } : undefined}
+        selectedTask={task} loading={false} rerunInProgress={false}
         onCancelTask={() => {}} onRerunTask={() => {}} />);
       return paint();
     };
@@ -198,11 +219,59 @@ const checkLayout = String.raw`
       fixture.querySelector(".detail-panel").style.width = width + "px";
       await render("plain", "SLASH_REVIEW", {});
       const top = tabTop();
+      if (shortcut() || !facts().includes("未记录")) throw new Error("Unexpected review action or run facts");
+      await showTab("overview");
+      await render("review", "SLASH_REVIEW", {}, true, "REPORTED");
+      const report = () => panel().querySelector("[data-testid=review-report-status]");
+      const trace = () => panel().querySelector(".review-overview-activity button");
+      const reviewResult = panel().querySelector(".review-overview-findings");
+      const activity = panel().querySelector(".review-overview-activity .audit-timeline");
+      const runtime = panel().querySelector(".review-overview-runtime");
+      const resources = panel().querySelector(".review-overview-resources");
+      if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/fixture-view" ||
+          !facts().includes("fixture-model") || !facts().includes("fixture-credential") || !facts().includes("群组") ||
+          !report()?.textContent.includes("评审结果已写回 GitLab") ||
+          !reviewResult?.textContent.includes("已提取 3 条意见") || reviewResult.querySelectorAll("summary").length !== 3 ||
+          !activity?.firstElementChild.textContent.includes("生成评审结果") || runtime?.open ||
+          !resources?.querySelector('a[href="/profile/1/settings"]')) {
+        throw new Error("The reported review overview did not keep tabs, launch facts, findings and activity");
+      }
+      if (width >= 390) {
+        fixture.style.height = "844px";
+        await paint();
+        await capture(label + "-review-overview");
+        reviewResult.querySelector("summary").click();
+        if (!reviewResult.querySelector("details").open) throw new Error("The review finding did not open");
+        runtime.querySelector("summary").click();
+        if (!runtime.open || !runtime.textContent.includes("fixture-model")) throw new Error("The review runtime details did not open");
+        panel().scrollTop = panel().scrollHeight;
+        await paint();
+        const pane = viewport(panel());
+        const resourceBox = resources.getBoundingClientRect();
+        if (resourceBox.top < pane.top || resourceBox.bottom > pane.bottom) {
+          throw new Error("Review resources could not be reached with the overview scroll");
+        }
+        await capture(label + "-review-overview-resources");
+        trace().click();
+        await waitFor(() => panel().id === "task-detail-panel-transcript", "show the review run trace");
+        await showTab("overview");
+        await render("not-reported", "SLASH_REVIEW", {}, true, width === 390 ? "FAILED_FINAL" : "PENDING");
+        const expected = width === 390 ? "回报失败" : "待回报";
+        if (!report()?.textContent.includes(expected) || report().textContent.includes("已写回")) {
+          throw new Error("A review without completed delivery showed a written status");
+        }
+        const reportScreenshot = width === 390 ? "-review-report-failed" : "-review-report-pending";
+        await capture(label + reportScreenshot);
+        panel().scrollTop = panel().scrollHeight;
+        await paint();
+        await capture(label + reportScreenshot + "-resources");
+        fixture.style.height = "720px";
+        await paint();
+      }
       const tabRows = new Set([...fixture.querySelectorAll(".detail-tab")].map(tab => tab.getBoundingClientRect().top));
       if (tabRows.size !== 1) throw new Error("Narrow task details wrapped the tab rail");
       const titleWidth = fixture.querySelector(".detail-title h2").getBoundingClientRect().width;
       if (width <= 460 && titleWidth < width * 0.55) throw new Error("The toolbar squeezed the narrow task title");
-      if (shortcut() || !facts().includes("未记录")) throw new Error("Unexpected review action or run facts");
       await render("generation", "MR_REVIEW_VIEW", { reviewView: { viewId: "fixture-view" } }, true);
       if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/fixture-view" ||
           !facts().includes("fixture-model") || !facts().includes("fixture-credential") || !facts().includes("群组")) {

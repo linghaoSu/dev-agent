@@ -3185,6 +3185,151 @@ a.actor-badge:hover .actor-name {
   background: var(--surface-2);
 }
 
+.review-overview {
+  gap: 24px;
+}
+
+.review-overview-report.inline-notice {
+  margin: 0;
+  align-items: flex-start;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, currentColor 45%, var(--border));
+  border-radius: 9px;
+}
+
+.review-overview-report.inline-notice.success { background: var(--ok-soft); }
+.review-overview-report.inline-notice.error { background: var(--danger-bg); }
+.review-overview-report.inline-notice.warning { background: var(--warn-soft); }
+
+.review-overview-report > svg {
+  margin-top: 3px;
+  width: 18px;
+  height: 18px;
+}
+
+.review-overview-report .inline-notice-body {
+  display: grid;
+  gap: 4px;
+}
+
+.review-overview-report .inline-notice-body > span:empty {
+  display: none;
+}
+
+.review-overview-report strong,
+.review-overview h3,
+.review-overview-runtime > summary {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.review-overview h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 9px;
+}
+
+.review-overview-findings h3 small,
+.review-overview-activity .btn-link {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.review-overview-findings details,
+.review-overview-runtime {
+  border-top: 1px solid var(--border);
+}
+
+.review-overview-findings,
+.review-overview-runtime {
+  border-bottom: 1px solid var(--border);
+}
+
+.review-overview summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.review-overview summary::-webkit-details-marker {
+  display: none;
+}
+
+.review-overview summary > svg {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--text-faint);
+}
+
+.review-overview details[open] > summary > svg {
+  transform: rotate(180deg);
+}
+
+.review-overview-findings summary > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.review-overview-findings summary strong,
+.review-overview-findings summary code {
+  display: block;
+}
+
+.review-overview-findings summary code {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.review-finding-category {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  background: var(--surface-3);
+}
+
+.review-finding-body {
+  padding: 0 10px 10px;
+}
+
+.review-overview-activity,
+.review-overview-runtime .audit-section {
+  padding: 0;
+}
+
+.review-overview-activity li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+
+.review-overview-activity li:last-child {
+  padding-bottom: 6px;
+}
+
+.review-overview-activity time {
+  order: 1;
+  margin: 0;
+  flex: none;
+}
+
+.review-overview-runtime > div {
+  display: grid;
+  gap: 14px;
+  padding: 4px 0 14px;
+}
+
 /* Token usage */
 .token-usage {
   display: grid;

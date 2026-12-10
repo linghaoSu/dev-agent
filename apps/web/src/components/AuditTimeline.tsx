@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import type { AuditEvent } from "../api.ts";
 import { formatTime } from "./shared.ts";
 
@@ -155,20 +156,28 @@ function resultLabel(action: string, result: string): string {
   return RESULT_LABELS[result.toLowerCase()] ?? result;
 }
 
-export function AuditTimeline({ events, onSelectTask }: {
+export function AuditTimeline({ events, onOpenTrace, onSelectTask, recent = false }: {
   events: AuditEvent[];
+  onOpenTrace?: () => void;
+  recent?: boolean;
   /**
    * Renders a jump-to-task affordance per row. Omitted by the task detail view,
    * which is already showing that task.
    */
   onSelectTask?: (taskId: string) => void;
 }) {
+  const title = recent ? "最近活动" : "审计时间线";
+  const visibleEvents = recent ? events.slice(-3).reverse() : events;
   return (
-    <section className="audit-section" aria-label="审计时间线">
-      <p className="sec-title">审计时间线</p>
+    <section className={recent ? "audit-section review-overview-activity" : "audit-section"} aria-label={title}>
+      {recent ? (
+        <h3>{title}
+          {onOpenTrace ? <button className="btn btn-link" onClick={onOpenTrace} type="button">查看运行过程 <ChevronRight aria-hidden="true" size={14} /></button> : null}
+        </h3>
+      ) : <p className="sec-title">{title}</p>}
       {events.length ? (
         <ul className="audit-timeline">
-          {events.map((event) => (
+          {visibleEvents.map((event) => (
             <li className={auditTone(event)} key={event.id}>
               <time>{formatTime(event.createdAt)}</time>
               <span>{eventSentence(event)}</span>
