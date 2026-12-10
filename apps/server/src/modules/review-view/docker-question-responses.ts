@@ -1,8 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import type { DockerPrivateEvidenceIdentity } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import type { Task } from "@ci-agent/shared";
 
-import { buildReviewQuestionPrompt } from "../../review-question-prompt.ts";
+import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 import type { DockerQuestionScope, postgresDockerPrivateQuestionGrants } from "./question-task-postgres.ts";
 
@@ -29,11 +30,9 @@ export function createDockerQuestionResponsesGrants(deps: PrivateQuestionEvidenc
     if (!task?.privateReviewQuestion || task.runOwner !== scope.runOwner) return false;
     const evidence = await readAuthorizedPrivateQuestionEvidence(deps, {
       task, selection: scope.selection, gitlabUserId: scope.gitlabUserId, signal,
-      stillCurrent: async () => (
-        await deps.grants.load(scope, identity, fingerprint)
-      )?.question === binding.question,
+      stillCurrent: async () => isDeepStrictEqual(await deps.grants.load(scope, identity, fingerprint), binding),
     });
-    return evidence !== undefined && digest(buildReviewQuestionPrompt(binding.question, evidence)) === identity.inputSha256;
+    return evidence !== undefined && digest(buildPrivateReviewQuestionPrompt(binding, evidence)) === identity.inputSha256;
   }
 
   return {
