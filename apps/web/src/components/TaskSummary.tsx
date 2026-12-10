@@ -4,10 +4,13 @@ import type { ReviewPayloadComment } from "@ci-agent/shared";
 
 import { credentialSourceLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
 import { TaskFact } from "./BrowserArtifactsPanel.tsx";
+import { AuditTimeline } from "./AuditTimeline.tsx";
+import { Markdown } from "./ai-elements/markdown.tsx";
+import { InlineNotice } from "./ui/inline-notice.tsx";
 import { TokenUsagePanel } from "./TokenUsagePanel.tsx";
 import { formatReportStatus, formatTime, trimLine } from "./shared.ts";
 import { ReviewComment, reviewPayloadOf, transcriptTitle, transcriptTone } from "./transcript.tsx";
-import { CornerLeftUp, ExternalLink, GitBranch, Layers, ListChecks, ScrollText } from "lucide-react";
+import { ChevronDown, CornerLeftUp, ExternalLink, FolderGit2, GitBranch, Layers, ListChecks, ScrollText, SlidersHorizontal } from "lucide-react";
 import type { AgentLog, Task, TaskAuthSource, TaskDetail } from "../api.ts";
 import { reviewViewChildStatusText, type ReviewViewChildTask } from "../task-groups.ts";
 
@@ -202,19 +205,23 @@ function StageTrack({ phase }: { phase: NonNullable<Task["workerPhase"]> }) {
  * exactly that.
  */
 export function extractedReviewComments(logs: AgentLog[], isReviewTask: boolean): ReviewPayloadComment[] {
+  return lastReviewPayload(logs, isReviewTask)?.comments ?? [];
+}
+
+function lastReviewPayload(logs: AgentLog[], isReviewTask: boolean) {
   const items = parseAgentTranscript(logs);
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (item.kind !== "assistant") continue;
     const payload = isReviewTask ? parseReviewMessage(item.message)?.payload : reviewPayloadOf(item.message);
     if (payload) {
-      return payload.comments;
+      return payload;
     }
   }
-  return [];
 }
 
 export function TaskSummary({
+  auditEvents = [],
   isReviewTask = false,
   logs,
   observedModels,
@@ -224,7 +231,9 @@ export function TaskSummary({
   tokenUsage,
   viewTasks,
   onOpenTask,
+  onOpenTrace,
 }: {
+  auditEvents?: TaskDetail["auditEvents"];
   isReviewTask?: boolean;
   logs: AgentLog[];
   observedModels?: string[];
@@ -237,9 +246,11 @@ export function TaskSummary({
   viewTasks?: ReviewViewChildTask[];
   /** Switches the detail to a related task: the view task's run, or a view task's review. */
   onOpenTask?: (taskId: string, tab?: "transcript") => void;
+  onOpenTrace?: () => void;
 }) {
   const lastLog = logs.at(-1);
-  const extractedComments = extractedReviewComments(logs, isReviewTask);
+  const reviewPayload = lastReviewPayload(logs, isReviewTask);
+  const extractedComments = reviewPayload?.comments ?? [];
   // Raw stdout is mostly Codex JSON frames, which are unreadable here. Run it
   // through the same parser the transcript tab uses and show the last item's
   // semantic title instead; fall back to the raw line when nothing parses.
@@ -283,8 +294,8 @@ export function TaskSummary({
     { label: "创建时间", value: formatTime(task.createdAt) },
   ].filter(Boolean) as Array<{ label: string; value: string }>;
 
-  return (
-    <div className="task-summary">
+  const runtimeContext = (
+    <>
       {/* Design's ".stage-track": the worker's three phases, current one lit. */}
       {task.workerPhase ? <StageTrack phase={task.workerPhase} /> : null}
 
@@ -314,34 +325,46 @@ export function TaskSummary({
           </>
         ) : null}
       </div>
+    </>
+  );
 
-      <div className="task-link-row">
-        {targetUrl ? (
-          <a href={targetUrl} target="_blank" rel="noreferrer">
-            <ExternalLink size={13} />
-            GitLab 目标
-          </a>
-        ) : null}
-        {task.project.webUrl ? (
-          <a href={task.project.webUrl} target="_blank" rel="noreferrer">
-            <ExternalLink size={13} />
-            项目
-          </a>
-        ) : null}
-        {reviewView && onOpenTask && !reviewOwnerId ? (
-          <button className="link-button" onClick={() => onOpenTask(reviewView.viewTaskId, "transcript")} type="button">
-            <ScrollText size={13} />
-            视图任务运行过程
-          </button>
-        ) : null}
-        {reviewOwnerId && onOpenTask ? (
-          <button className="link-button" onClick={() => onOpenTask(reviewOwnerId)} type="button">
-            <CornerLeftUp size={13} />
-            所属 review 任务
-          </button>
-        ) : null}
-      </div>
+  const relatedLinks = (
+    <div className="task-link-row">
+      {targetUrl ? (
+        <a href={targetUrl} target="_blank" rel="noreferrer">
+          <ExternalLink size={13} />
+          GitLab 目标
+        </a>
+      ) : null}
+      {isReviewTask ? (
+        <>
+          <a href={`/profile/${task.project.id}`}><FolderGit2 size={13} />打开项目</a>
+          <a href={`/profile/${task.project.id}/settings`}><SlidersHorizontal size={13} />查看项目设置</a>
+        </>
+      ) : null}
+      {task.project.webUrl ? (
+        <a href={task.project.webUrl} target="_blank" rel="noreferrer">
+          <ExternalLink size={13} />
+          {isReviewTask ? "GitLab 项目" : "项目"}
+        </a>
+      ) : null}
+      {reviewView && onOpenTask && !reviewOwnerId ? (
+        <button className="link-button" onClick={() => onOpenTask(reviewView.viewTaskId, "transcript")} type="button">
+          <ScrollText size={13} />
+          视图任务运行过程
+        </button>
+      ) : null}
+      {reviewOwnerId && onOpenTask ? (
+        <button className="link-button" onClick={() => onOpenTask(reviewOwnerId)} type="button">
+          <CornerLeftUp size={13} />
+          所属 review 任务
+        </button>
+      ) : null}
+    </div>
+  );
 
+  const runtimeDetails = (
+    <>
       <div className="task-facts">
         {facts.map((fact) => (
           <TaskFact key={`${fact.label}-${fact.value}`} label={fact.label} value={fact.value} />
@@ -367,11 +390,70 @@ export function TaskSummary({
           <strong>{lastLog ? trimLine(lastLog.message) : "暂无输出"}</strong>
         )}
       </div>
-      {task.lastReportError && reportNoticeToneValue ? (
+      {!isReviewTask && task.lastReportError && reportNoticeToneValue ? (
         <div className={`notice ${reportNoticeToneValue}`}>{task.lastReportError}</div>
       ) : null}
-      {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}
+    </>
+  );
 
+  if (isReviewTask) {
+    const reportComplete = task.status === "COMPLETED" && task.reportStatus === "REPORTED";
+    const hasOpenReport = Boolean(task.reportStatus && task.reportStatus !== "REPORTED");
+    return (
+      <div className="task-summary review-overview">
+        {reportComplete || hasOpenReport ? (
+          <InlineNotice
+            className="review-overview-report"
+            testId="review-report-status"
+            title={reportComplete ? "评审结果已写回 GitLab" : formatReportStatus(task)}
+            tone={reportComplete ? "success" : reportNoticeToneValue ?? "info"}
+          >
+            {hasOpenReport ? task.lastReportError : undefined}
+          </InlineNotice>
+        ) : null}
+        {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}
+        <section className="review-overview-findings" aria-labelledby="review-overview-results" key={task.id}>
+          <h3 id="review-overview-results">评审结果
+            {reviewPayload ? <small>已提取 {extractedComments.length} 条意见</small> : null}
+          </h3>
+          {extractedComments.map((comment, index) => (
+            <details key={`${comment.path ?? ""}:${comment.line ?? ""}:${index}`}>
+              <summary>
+                {comment.category ? <small className="review-finding-category">{comment.category}</small> : null}
+                <span>
+                  <strong>{comment.title ?? trimLine(comment.body)}</strong>
+                  {comment.path ? <code>{comment.path}{comment.line === undefined ? "" : `:${comment.line}`}</code> : null}
+                </span>
+                <ChevronDown aria-hidden="true" size={15} />
+              </summary>
+              <Markdown className="review-finding-body">{comment.body}</Markdown>
+            </details>
+          ))}
+          {!reviewPayload ? <p className="empty-hint">暂无可查看的评审结果。</p> : null}
+        </section>
+        <AuditTimeline events={auditEvents} onOpenTrace={onOpenTrace} recent />
+        <details className="review-overview-runtime" key={task.id}>
+          <summary>运行详情 <ChevronDown aria-hidden="true" size={15} /></summary>
+          <div>
+            {runtimeContext}
+            {runtimeDetails}
+            {auditEvents.length > 3 ? <AuditTimeline events={auditEvents} /> : null}
+          </div>
+        </details>
+        <section className="review-overview-resources" aria-labelledby="review-overview-resources">
+          <h3 id="review-overview-resources">相关资源</h3>
+          {relatedLinks}
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="task-summary">
+      {runtimeContext}
+      {relatedLinks}
+      {runtimeDetails}
+      {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}
       {extractedComments.length > 0 ? (
         <section className="extracted-comments" aria-label="已提取评论">
           <p className="sec-title">已提取评论（预览）<em>{extractedComments.length} 条</em></p>

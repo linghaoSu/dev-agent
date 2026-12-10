@@ -319,9 +319,11 @@ export function TaskDetail({
             {activeTab === "overview" ? (
               <>
                 <TaskSummary
+                  auditEvents={selectedDetail?.auditEvents}
                   isReviewTask={isReviewTask}
                   logs={logs}
                   observedModels={observedModels}
+                  onOpenTrace={() => focusTab(tabs.findIndex(tab => tab.id === "transcript"))}
                   reviewView={reviewView}
                   onOpenTask={onSelectTask ? (taskId, tab) => {
                     onSelectTask(taskId);
@@ -338,7 +340,7 @@ export function TaskDetail({
                   filtered={detail?.task.id === selectedTask.id ? detail.profileFiltered : undefined}
                   key={selectedTask.id}
                 />
-                <AuditTimeline events={detail?.auditEvents ?? []} />
+                {!isReviewTask ? <AuditTimeline events={selectedDetail?.auditEvents ?? []} /> : null}
               </>
             ) : null}
 
