@@ -60,6 +60,10 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       } }] : [], total: 0 } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
+    case "/api/credential-targets": return { value: { targets: repositories.map((repo) => ({
+      kind: "project", ref: String(repo.id), label: repo.pathWithNamespace, accessLevel: 40, bindingCount: 0,
+    })), truncated: false } };
+    case "/api/credential-targets/bound": return { value: { targets: [], degraded: false } };
     case "/api/projects/43/profile":
     case "/api/projects/44/profile": {
       const id = Number(url.pathname.split("/")[3]);
@@ -76,6 +80,9 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
     case "/api/projects/43/profile/output-filter": return { value: {
       projectId: 43, role: "maintainer", readiness: "unavailable", enabled: false, threshold: 0.85,
       since: "2026-12-01", filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
+    } };
+    case "/api/projects/43/profile/backfill": return { value: {
+      projectId: 43, role: "maintainer", defaultBudget: 300_000, maxBudget: 5_000_000,
     } };
     case "/api/projects/43/profile/dependencies": return { value: {
       projectId: 43, role: "maintainer", published: [], upstream: [], downstream: [], hiddenDownstream: 0,
@@ -161,11 +168,13 @@ async function finish() {
       const shouldCollapse = previous && !forbidden;
       const count = forbidden ? "3/4" : "4/4";
       const toggle = () => find("button.project-readiness-toggle");
-      await waitFor(() => byText(".project-summary-details", count + " 已确认")
+      await waitFor(() => byText(".pp-backfill", "没有可回填的历史")
+        && byText(".project-summary-details", count + " 已确认")
         && byText(".project-review-readiness .pp-count", count)
         && (!previous || byText(".pp-mini", "已完成的历史评审"))
         && toggle()?.getAttribute("aria-expanded") === String(!shouldCollapse),
         "Overview did not show the correct progress or initial checklist visibility");
+      if (document.body.innerText.includes("Endpoint not used by catalog fixture")) throw new Error("Overview displayed a mock-only error");
       if (shouldCollapse) {
         toggle().click();
         await waitFor(() => toggle().getAttribute("aria-expanded") === "true"
@@ -294,6 +303,9 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
         expect(writes).toBe(name.includes("overview") ? 0 : 1);
         if (name.includes("overview") || name.includes("forbidden") || name.includes("ready")) expect(bindingReads).toBe(1);
         if (name.includes("transferred")) expect(bindingReads).toBe(0);
+        if (width === 390 && name.includes("overview")) {
+          await captureConsoleVisual(profile, origin, area, `${name}-header.png`, undefined, { width, height });
+        }
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
           width, height, scrollTo: name.includes("first-review") && !name.includes("repair") || width === 390 && name.includes("overview")
             ? ".project-review-readiness" : undefined,
