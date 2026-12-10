@@ -18,11 +18,10 @@ const MAX_RECORD = 1024 * 1024;
 const MAX_RESPONSE = MAX_RECORD + 64 * 1024;
 const MAX_JOURNAL = 64 * 1024 * 1024;
 const MAX_OPERATIONS = 512;
-// Keep the emergency launch fence in place until the complete AX lifecycle
-// can handle Codex child threads and their terminal receipts.
+// Retain the native app server's task-local agent support. Account plugins/apps
+// remain disabled because their processes are outside the task's ownership.
 const NATIVE_ARGS = [
-  "app-server", "--stdio", "--disable", "multi_agent", "--disable", "multi_agent_v2", "-c", "agents.enabled=false",
-  "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
+  "app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
 ];
 const MAX_CHILDREN = 64;
 const MAX_CHILD_RECORDS = 32;
