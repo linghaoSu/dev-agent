@@ -84,6 +84,24 @@ describe("token usage dashboard UI", () => {
     expect(long.reduce((sum, point) => sum + point.total.totalTokens, 0)).toBe(30);
   });
 
+  it("keeps unpriced usage separate from zero activity and retains partial bucket estimates", () => {
+    const makePoint = (date: string, tokens: number, unpricedTokens: number, estimatedCostUsd?: number) => ({
+      date, total: { inputTokens: tokens, outputTokens: 0, cachedInputTokens: 0, totalTokens: tokens },
+      taskCount: tokens ? 1 : 0, estimatedCostUsd, unpricedTokens,
+    });
+    const buckets = usageTrendBuckets([
+      makePoint("2026-12-01", 100, 100),
+      makePoint("2026-12-02", 0, 0, 0),
+      makePoint("2026-12-03", 200, 200),
+      makePoint("2026-12-04", 100, 0, 1.8),
+    ], { from: "2026-12-01", to: "2027-01-20" });
+    expect(buckets.slice(0, 3).map(({ estimatedCostUsd, unpricedTokens }) => ({ estimatedCostUsd, unpricedTokens }))).toEqual([
+      { estimatedCostUsd: undefined, unpricedTokens: 100 },
+      { estimatedCostUsd: 1.8, unpricedTokens: 200 },
+      { estimatedCostUsd: 0, unpricedTokens: 0 },
+    ]);
+  });
+
   it("formats token counts with compact units", () => {
     expect(formatTokenCount(950)).toBe("950");
     expect(formatTokenCount(1_500)).toBe("1.5k");
