@@ -10,12 +10,12 @@ For the bot to receive a project's events, two things must hold: the bot is a **
 ## One-click onboarding in the console
 
 1. Open the console, sign in with GitLab, and go to **Project settings → GitLab repository onboarding**.
-2. Enter the project to onboard and click "Match". Four forms are accepted:
+2. Type a project name, namespace or partial keyword. The console searches GitLab as you type and fetches more results when you choose **Next page**. You can also enter:
    - full path `group/project`
    - project URL `https://gitlab.example.com/group/project` (current instance only)
    - numeric project ID `1234`
-   - a pattern containing `*`, e.g. `example-group/*` — `*` matches any length (including `/`), case-insensitive. Only non-archived projects where you are Maintainer / Owner are listed, at most 100 per match.
-3. Each result row shows its current state: **configured**, **partially configured** (with what is missing: bot access / webhook / a specific event / SSL verification / hook disabled by GitLab), **unconfigured**, or **check failed** (retry individually). Tick the projects to onboard — "select all" skips configured and check-failed rows.
+   - a pattern containing `*`, e.g. `example-group/*` — `*` matches any length (including `/`), case-insensitive. Only non-archived projects where you are Maintainer / Owner are listed, and you can connect at most 100 at once.
+3. Each result row shows its current state: **configured**, **partially configured** (with what is missing: bot access / webhook / a specific event / SSL verification / hook disabled by GitLab), **unconfigured**, or **check failed** (retry individually). Tick the projects to onboard. Selection carries across pages, and "select all" applies to the current page. Search or status failures can be retried.
 4. Click "Connect selected repositories", check the names and count in the confirmation dialog, and confirm. For each project the bot will:
    - add the bot account as **Developer** (never downgrades higher access; a lower direct membership is raised to Developer);
    - create or repair the webhook whose URL is `<PUBLIC_BASE_URL>/gitlab/webhook`: events fixed to Merge request, Issue, Comments and Pipeline, SSL verification enabled when `PUBLIC_BASE_URL` is https, and the webhook secret rewritten. Other hooks on the project are not deleted and no duplicates are created.

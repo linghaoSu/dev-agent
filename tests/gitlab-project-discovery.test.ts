@@ -397,6 +397,43 @@ describe("GET /api/gitlab/projects/connect-candidates", () => {
     }
   });
 
+  it("searches only the requested GitLab page with the signed-in token and ranks exact names", async () => {
+    const gitlab = new FakeGitLab();
+    gitlab.projects.set(12, project(12, "fe/alpha"));
+    const list = vi.spyOn(gitlab, "listMemberProjects").mockResolvedValueOnce({
+      items: [project(10, "fe/alpha-test"), project(12, "fe/alpha"), project(13, "fe/alpha-old", { archived: true })],
+      truncated: true,
+    }).mockResolvedValueOnce({ items: [project(18, "fe/alpha-two")], truncated: false });
+    const factory = vi.fn(() => gitlab);
+    const { app, sessionCookie } = await signedInApp(factory);
+    const headers = { cookie: sessionCookie };
+    try {
+      const first = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=ALPHA&page=1", headers });
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toMatchObject({ nextPage: 2, projects: [{ id: 12 }, { id: 10 }] });
+      expect(list).toHaveBeenNthCalledWith(1, { minAccessLevel: 40, archived: false, page: 1, perPage: 20, search: "ALPHA" });
+      expect(factory).toHaveBeenCalledWith("plain-access-token");
+
+      const second = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=ALPHA&page=2", headers });
+      expect(second.json()).toMatchObject({ projects: [{ id: 18 }] });
+      expect(second.json()).not.toHaveProperty("nextPage");
+      expect(list).toHaveBeenNthCalledWith(2, { minAccessLevel: 40, archived: false, page: 2, perPage: 20, search: "ALPHA" });
+
+      const exact = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=12&page=1", headers });
+      expect(exact.json()).toMatchObject({ projects: [{ id: 12 }] });
+      expect(gitlab.calls).toContain("getProject:12");
+      expect(list).toHaveBeenCalledTimes(2);
+
+      list.mockRejectedValueOnce(new GitLabRequestError(429, "upstream error"));
+      const limited = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=ALPHA&page=3", headers });
+      expect(limited.statusCode).toBe(429);
+      expect(limited.json()).toMatchObject({ code: "gitlab_rate_limited" });
+      expect(limited.body).not.toContain("upstream error");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("requires a session and no longer serves the old preview route", async () => {
     const { app, sessionCookie } = await signedInApp(vi.fn());
     try {

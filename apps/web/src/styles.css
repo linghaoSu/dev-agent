@@ -5615,6 +5615,8 @@ a.actor-badge:hover .actor-name {
   text-decoration: none;
 }
 
+.repo-project-label { display: grid; min-width: 0; gap: 3px; }
+.repo-project-label small { color: var(--text-muted); overflow-wrap: anywhere; }
 .repo-link .repo-path-t {
   overflow: hidden;
   font-size: 12px;

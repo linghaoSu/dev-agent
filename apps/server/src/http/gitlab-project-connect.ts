@@ -31,6 +31,7 @@ export type ProjectConnectStatus = "configured" | "partial" | "unconfigured" | "
 
 export interface ProjectConnectPreviewItem {
   id: number;
+  name?: string;
   pathWithNamespace: string;
   webUrl: string;
   status: ProjectConnectStatus;
@@ -45,6 +46,7 @@ export interface ProjectConnectPreviewItem {
 
 export interface ProjectConnectCandidate {
   id: number;
+  name?: string;
   pathWithNamespace: string;
   webUrl: string;
 }
@@ -58,6 +60,7 @@ export interface ProjectConnectCandidates {
   projects: ProjectConnectCandidate[];
   /** True when the wildcard listing stopped at CANDIDATE_MAX_PAGES. */
   truncated: boolean;
+  nextPage?: number;
 }
 
 export type ProjectConnectStepAction = "skipped" | "added" | "updated" | "created" | "failed" | "not_run";
@@ -106,7 +109,7 @@ export class ProjectConnectError extends Error {
 }
 
 export interface ProjectConnectGitLab {
-  listMemberProjects(options: { minAccessLevel: number; archived?: boolean; maxPages?: number }): Promise<{ items: GitLabProject[]; truncated: boolean }>;
+  listMemberProjects(options: { minAccessLevel: number; archived?: boolean; maxPages?: number; page?: number; perPage?: number; search?: string }): Promise<{ items: GitLabProject[]; truncated: boolean }>;
   /** `signal` lets a caller with its own deadline cancel the request (GitLabClient supports it). */
   getProject(projectId: number | string, signal?: AbortSignal): Promise<GitLabProject>;
   getProjectMemberAll(projectId: number | string, userId: number): Promise<GitLabProjectMember | undefined>;
@@ -413,6 +416,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 function candidateOf(project: GitLabProject, settings: ProjectConnectSettings): ProjectConnectCandidate {
   return {
     id: project.id,
+    ...(project.name ? { name: project.name } : {}),
     pathWithNamespace: project.path_with_namespace,
     webUrl: project.web_url ?? `${settings.gitlabUrl.replace(/\/+$/, "")}/${project.path_with_namespace}`,
   };
@@ -466,8 +470,12 @@ export async function listProjectConnectCandidates(
     projects = [candidateOf(project, settings)];
   }
   projects.sort((a, b) => a.pathWithNamespace.localeCompare(b.pathWithNamespace));
+  return candidateResult(settings, pattern.raw, projects, truncated);
+}
+
+function candidateResult(settings: ProjectConnectSettings, pattern: string, projects: ProjectConnectCandidate[], truncated = false): ProjectConnectCandidates {
   return {
-    pattern: pattern.raw,
+    pattern,
     botUsername: settings.botUsername,
     webhookUrl: webhookTargetUrl(settings),
     sslVerification: webhookSslVerification(settings),
@@ -475,6 +483,72 @@ export async function listProjectConnectCandidates(
     projects,
     truncated,
   };
+}
+
+/** Read one GitLab page for the onboarding picker. Explicit URL and ID inputs are exact lookups. */
+export async function searchProjectConnectCandidates(
+  client: ProjectConnectGitLab,
+  settings: ProjectConnectSettings,
+  rawPattern: unknown,
+  rawPage: unknown,
+): Promise<ProjectConnectCandidates> {
+  const pattern = typeof rawPattern === "string" ? rawPattern.trim() : "";
+  const page = typeof rawPage === "string" && /^\d+$/.test(rawPage) ? Number(rawPage) : NaN;
+  if (!Number.isSafeInteger(page) || page < 1) {
+    throw new ProjectConnectError(400, "页码必须是正整数", "invalid_page");
+  }
+  if (!pattern || pattern.length > MAX_PATTERN_LENGTH) {
+    throw new ProjectConnectError(400, `请输入 1–${MAX_PATTERN_LENGTH} 个字符的项目关键词`, "invalid_pattern");
+  }
+
+  try {
+    const exact = /^\d+$|^[a-z]+:\/\//i.test(pattern);
+    const isPath = !pattern.includes("*") && /^[\w.][\w.\-]*(?:\/[\w.][\w.\-]*)+$/.test(pattern);
+    if (exact || (isPath && page === 1)) {
+      const parsed = parseProjectPattern(pattern, settings.gitlabUrl);
+      if (parsed.kind !== "wildcard") {
+        // Move straight to an exact hit; only a missing full-path input can be
+        // a partial namespace search. An ID or URL never expands.
+        try {
+          if (page > 1) return candidateResult(settings, pattern, []);
+          const project = await loadManageableProject(client, parsed.kind === "id" ? parsed.id : parsed.path);
+          return candidateResult(settings, pattern, [candidateOf(project, settings)]);
+        } catch (error) {
+          if (exact || !(error instanceof ProjectConnectError) || error.code !== "project_not_found") throw error;
+        }
+      }
+    }
+
+    const matches = pattern.includes("*") ? wildcardMatcher(pattern) : undefined;
+    // Every non-wildcard path part must occur in a glob hit, so the longest
+    // part can narrow GitLab's query without discarding matches.
+    const search = matches
+      ? pattern.split(/[*/]+/).sort((a, b) => b.length - a.length)[0]
+      : pattern;
+    const found = await client.listMemberProjects({
+      minAccessLevel: MAINTAINER_ACCESS, archived: false, page, perPage: MAX_STATUS_PROJECTS,
+      ...(search ? { search } : {}),
+    });
+    const text = pattern.toLowerCase();
+    const matchRank = (project: ProjectConnectCandidate) => {
+      const path = project.pathWithNamespace.toLowerCase();
+      return path === text ? 0 : project.name?.toLowerCase() === text || path.slice(path.lastIndexOf("/") + 1) === text ? 1 : 2;
+    };
+    const projects = found.items
+      .filter((project) => project.archived !== true && typeof project.path_with_namespace === "string")
+      .filter((project) => !matches || matches(project.path_with_namespace))
+      .map((project) => candidateOf(project, settings))
+      .sort((a, b) => matchRank(a) - matchRank(b) || a.pathWithNamespace.localeCompare(b.pathWithNamespace));
+    return { ...candidateResult(settings, pattern, projects), ...(found.truncated ? { nextPage: page + 1 } : {}) };
+  } catch (error) {
+    if (error instanceof GitLabRequestError && error.statusCode === 429) {
+      throw new ProjectConnectError(429, "GitLab 搜索请求过多，请稍后重试", "gitlab_rate_limited");
+    }
+    if (error instanceof GitLabRequestError && error.statusCode >= 500) {
+      throw new ProjectConnectError(503, "GitLab 搜索暂时不可用，请稍后重试", "gitlab_unavailable");
+    }
+    throw error;
+  }
 }
 
 /**

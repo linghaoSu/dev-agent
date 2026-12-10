@@ -256,6 +256,7 @@ export type GitLabGroupMember = GitLabProjectMember;
 
 export interface GitLabProject extends GitLabProjectPermissions {
   id: number;
+  name?: string;
   path_with_namespace: string;
   web_url?: string;
   archived?: boolean;
@@ -1610,7 +1611,8 @@ export class GitLabClient {
       throw new Error("GitLab paginated response was not an array");
     }
     const next = nextLinkUrl(response.headers.get("link"));
-    return { items: page, truncated: Boolean(next) };
+    const headerPage = Number(response.headers.get("x-next-page"));
+    return { items: page, truncated: Boolean(next) || (Number.isSafeInteger(headerPage) && headerPage > 0) };
   }
 
   /**

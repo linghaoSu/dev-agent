@@ -238,7 +238,7 @@ function applyOutcome(item: ProjectConnectPreviewItem, outcome: ProjectConnectRe
 
 /** A row the probe could not decide; keeps the candidate's path so the row stays readable. */
 function unknownItem(candidate: ProjectConnectCandidate, error: string): ProjectConnectPreviewItem {
-  return { id: candidate.id, pathWithNamespace: candidate.pathWithNamespace, webUrl: candidate.webUrl, status: "unknown", missing: [], botAccessLevel: 0, error };
+  return { ...candidate, status: "unknown", missing: [], botAccessLevel: 0, error };
 }
 
 /** Gate failures come back with empty path/url; fill them from the candidate list. */
@@ -246,6 +246,7 @@ function withCandidate(item: ProjectConnectPreviewItem, candidate: ProjectConnec
   if (!candidate) return item;
   return {
     ...item,
+    ...(candidate.name ? { name: candidate.name } : {}),
     pathWithNamespace: item.pathWithNamespace || candidate.pathWithNamespace,
     webUrl: item.webUrl || candidate.webUrl,
     error: item.error ?? (item.status === "unknown" ? UNKNOWN_CODE_LABELS[item.code ?? ""] ?? item.code : undefined),
@@ -430,6 +431,7 @@ export function ProjectConnectSection({
   const retryRef = useRef<HTMLButtonElement>(null);
   const connectRef = useRef<HTMLButtonElement>(null);
   const requestSeq = useRef(0);
+  const requestedPattern = useRef("");
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -487,9 +489,9 @@ export function ProjectConnectSection({
   const sslLabel = sslVerification ? "SSL 校验" : "不校验 SSL（http 部署）";
 
   const load = useCallback((raw: string) => {
-    // Empty = `*`; the UI never sends an empty pattern.
-    const next = raw.trim() || "*";
-    if (!previewGate.current.begin()) return;
+    const next = raw.trim();
+    if (!next || !previewGate.current.begin()) return;
+    requestedPattern.current = next;
     const seq = ++requestSeq.current;
     setInputError(null);
     setError(null);
@@ -497,18 +499,15 @@ export function ProjectConnectSection({
     setDisconnectResults(new Map());
     setRunSummary(null);
     setSubmitError(null);
-    setShowConnected(false);
+    setShowConnected(true);
     setLoading(true);
     setPreviewBusy(true);
-    void fetchProjectConnectCandidates(next)
+    void fetchProjectConnectCandidates(next, 1)
       .then((data) => {
         if (seq !== requestSeq.current) return;
-        const projects = [...data.projects].sort((a, b) => a.pathWithNamespace.localeCompare(b.pathWithNamespace));
-        setCandidates({ ...data, projects });
+        setCandidates(data);
         setPage(0);
-        // A fresh listing starts with an empty probe cache and an empty
-        // selection: a stale id from a previous pattern must not travel into
-        // the confirm dialog, and selection is filled in per page once probed.
+        // The old filter's selections must not carry into another search.
         setStatuses(new Map());
         setProbing(new Set());
         setSelected(new Set());
@@ -533,15 +532,42 @@ export function ProjectConnectSection({
       });
   }, []);
 
+  useEffect(() => {
+    const next = pattern.trim();
+    if (!next || next === requestedPattern.current || previewBusy || running || oauthMissing) return;
+    const timer = window.setTimeout(() => load(next), 300);
+    return () => window.clearTimeout(timer);
+  }, [pattern, previewBusy, running, oauthMissing, load]);
+
+  const loadMore = async () => {
+    if (candidates?.nextPage === undefined || !previewGate.current.begin()) return;
+    const seq = requestSeq.current;
+    setError(null);
+    setPreviewBusy(true);
+    try {
+      const data = await fetchProjectConnectCandidates(candidates.pattern, candidates.nextPage);
+      if (!mounted.current || seq !== requestSeq.current) return;
+      const previous = candidates.projects;
+      const seen = new Set(previous.map((candidate) => candidate.id));
+      const newProjects = data.projects.filter((candidate) => !seen.has(candidate.id));
+      setCandidates({ ...data, projects: [...previous, ...newProjects] });
+      if (newProjects.length) setPage(Math.floor(previous.length / PAGE_SIZE));
+    } catch (caught) {
+      if (!mounted.current || seq !== requestSeq.current) return;
+      setError(caught instanceof Error ? caught : new Error(String(caught)));
+    } finally {
+      previewGate.current.end();
+      if (mounted.current) setPreviewBusy(false);
+    }
+  };
+
   const allCandidates = candidates?.projects ?? [];
   const pageCount = Math.max(1, Math.ceil(allCandidates.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
   const pageCandidates = useMemo(() => allCandidates.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE), [allCandidates, safePage]);
 
   /**
-   * Probe the given candidates (≤ PAGE_SIZE) and merge into the cache. Rows
-   * that were never probed before default to selected when non-configured, so
-   * 全选 / 接入 mean "this page's probed, non-configured projects".
+   * Probe only the visible rows, retaining explicit selections on other pages.
    */
   const probe = useCallback(async (list: ProjectConnectCandidate[]) => {
     if (list.length === 0) return;
@@ -559,8 +585,7 @@ export function ProjectConnectSection({
       setSelected((current) => {
         const next = new Set(current);
         for (const item of items) {
-          if (item.status === "unconfigured" || item.status === "partial") next.add(item.id);
-          else next.delete(item.id);
+          if (item.status !== "unconfigured" && item.status !== "partial") next.delete(item.id);
         }
         return next;
       });
@@ -593,9 +618,12 @@ export function ProjectConnectSection({
   const probedItems = useMemo(() => items.filter((item): item is ProjectConnectPreviewItem => item !== null), [items]);
   const connectedItems = useMemo(() => probedItems.filter((item) => item.status === "configured"), [probedItems]);
   const connectableItems = useMemo(() => probedItems.filter((item) => item.status === "unconfigured" || item.status === "partial"), [probedItems]);
-  // 全选 / 接入 only ever act on this page's probed, connectable rows; configured and unknown rows are not selectable.
+  // Select all applies to the page. The confirmation includes explicit selections across fetched pages.
   const visibleItems = connectableItems;
-  const selectedItems = useMemo(() => connectableItems.filter((item) => selected.has(item.id)), [connectableItems, selected]);
+  const selectedItems = [...selected].flatMap((id) => {
+    const item = statuses.get(id);
+    return item?.status === "unconfigured" || item?.status === "partial" ? [item] : [];
+  });
   // "Needs another run" = the GitLab work failed OR the audit row was not
   // persisted. Re-running is idempotent on GitLab and re-attempts the audit,
   // so it is the recovery path for both.
@@ -870,7 +898,7 @@ export function ProjectConnectSection({
       <div aria-busy={loading || undefined} className="settings-card repo-card">
         <div className="repo-bar">
           <label className="repo-label" htmlFor="repo-pattern">
-            匹配模式<span className="sr-only">：项目路径、URL、ID 或含 * 的模式</span>
+            搜索项目<span className="sr-only">：项目名、命名空间、路径、URL、ID 或通配符</span>
           </label>
           <input
             aria-describedby={inputError ? "repo-err repo-hint" : "repo-hint"}
@@ -880,16 +908,15 @@ export function ProjectConnectSection({
             disabled={running}
             id="repo-pattern"
             onChange={(event) => {
-              setPattern(event.currentTarget.value);
+              const text = event.currentTarget.value;
+              setPattern(text);
               setInputError(null);
-              // Editing abandons the in-flight listing's RESULT (its rows would
-              // land under a pattern the operator no longer sees) but not the
-              // request: 匹配 stays disabled via previewBusy until it settles.
-              if (loading) { requestSeq.current += 1; setLoading(false); }
-              // A table from a previous pattern must not stay confirmable under
-              // the new text (whether or not a newer match is in flight); the
-              // operator re-matches to see what the current text selects.
-              if (candidates && (event.currentTarget.value.trim() || "*") !== candidates.pattern && !running) {
+              setError(null);
+              if (text.trim() !== requestedPattern.current) {
+                requestedPattern.current = "";
+                if (loading) { requestSeq.current += 1; setLoading(false); }
+              }
+              if (candidates && text.trim() !== candidates.pattern && !running) {
                 requestSeq.current += 1;
                 setCandidates(null);
                 setStatuses(new Map());
@@ -905,24 +932,24 @@ export function ProjectConnectSection({
                 if (!loading && !previewBusy && !running) load(pattern);
               }
             }}
-            placeholder="group/project、https://gitlab.example/group/project、1234 或 sample-infra/*"
+            placeholder="项目名、命名空间、完整路径、URL、ID 或 group/*"
             ref={inputRef}
             spellCheck={false}
             type="text"
             value={pattern}
           />
-          <button className="btn" disabled={loading || previewBusy || running} onClick={() => load(pattern)} ref={matchRef} type="button">
-            匹配
+          <button className="btn" disabled={!pattern.trim() || loading || previewBusy || running} onClick={() => load(pattern)} ref={matchRef} type="button">
+            搜索
           </button>
         </div>
         <p className="sc-hint repo-hint" id="repo-hint">
-          留空或输入 * 匹配你可配置的全部项目；* 匹配任意字符（含 /），不区分大小写；不含 * 时按 URL / 数字 ID / 完整路径精确解析。匹配后按每页 {PAGE_SIZE} 项列出，并只检测当前页的状态。
+          仅搜索你有权配置且未归档的项目。支持关键词、完整路径、项目 URL、数字 ID 和通配符 *。只检测当前页的状态。
         </p>
         {inputError ? <p className="sc-err repo-err" id="repo-err" role="alert">{inputError}</p> : null}
         <div aria-live="polite" className="repo-summary">
           {candidates && counts.total > 0 ? (
             <>
-              <span>匹配 <b>{counts.total}</b> 个项目</span>
+              <span>已加载 <b>{counts.total}</b> 个项目</span>
               <span>本页已配置 <b>{counts.configured}</b></span>
               <span>部分配置 <b>{counts.partial}</b></span>
               <span>未配置 <b>{counts.unconfigured}</b></span>
@@ -943,12 +970,6 @@ export function ProjectConnectSection({
           </div>
         ) : null}
 
-        {candidates?.truncated ? (
-          <div className="notice warning repo-notice" role="status">
-            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><path d="M12 9v4M12 17h.01" /></svg>
-            <span>已达列表上限 {CANDIDATE_LIMIT} 项，请缩小模式；未列出的项目不会被接入。</span>
-          </div>
-        ) : null}
         {otherError ? (
           <div className="notice error repo-notice" role="alert">
             <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="10" /><path d="m15 9-6 6M9 9l6 6" /></svg>
@@ -960,12 +981,16 @@ export function ProjectConnectSection({
                   : "获取项目失败："}
               {otherError.message}
             </span>
+            <button className="btn" disabled={previewBusy || running} onClick={() => candidates?.nextPage ? void loadMore() : load(pattern)} type="button">重试搜索</button>
           </div>
         ) : null}
         {candidates && !loading && counts.total === 0 ? (
           <div className="empty-state repo-empty">
             <div className="empty-title">没有匹配的项目</div>
-            <div className="empty-hint">换个模式，或确认你在目标项目中拥有 Maintainer / Owner 权限。</div>
+            <div className="empty-hint">{candidates.nextPage === undefined ? "换个关键词，或确认你在目标项目中拥有 Maintainer / Owner 权限。" : "当前已加载的页没有匹配项。"}</div>
+            {candidates.nextPage !== undefined ? (
+              <button className="btn" disabled={previewBusy || busy} onClick={() => void loadMore()} type="button">加载下一页</button>
+            ) : null}
           </div>
         ) : null}
 
@@ -1041,9 +1066,16 @@ export function ProjectConnectSection({
             <nav aria-label="分页" className="repo-pager">
               <button className="btn" disabled={safePage === 0 || busy} onClick={() => setPage(safePage - 1)} type="button">上一页</button>
               <span aria-live="polite" className="repo-pager-info">
-                第 {safePage + 1}/{pageCount} 页 · 共 {counts.total} 项{pageProbing ? " · 检测中…" : ""}
+                第 {safePage + 1} 页 · 已加载 {counts.total} 项{previewBusy ? " · 加载中…" : pageProbing ? " · 检测中…" : ""}
               </span>
-              <button className="btn" disabled={safePage >= pageCount - 1 || busy} onClick={() => setPage(safePage + 1)} type="button">下一页</button>
+              <button
+                className="btn"
+                disabled={busy || previewBusy || (safePage >= pageCount - 1 && candidates.nextPage === undefined)}
+                onClick={() => safePage < pageCount - 1 ? setPage(safePage + 1) : void loadMore()}
+                type="button"
+              >
+                下一页
+              </button>
             </nav>
 
             {runSummary ? (
@@ -1261,10 +1293,13 @@ export function ProjectConnectSection({
   );
 }
 
-function ProjectLink({ item }: { item: Pick<ProjectConnectPreviewItem, "pathWithNamespace" | "webUrl"> }) {
+function ProjectLink({ item }: { item: Pick<ProjectConnectPreviewItem, "pathWithNamespace" | "webUrl" | "name"> }) {
   return (
     <a className="repo-link" href={item.webUrl} rel="noopener noreferrer" target="_blank" title={`在 GitLab 中打开 ${item.pathWithNamespace}`}>
-      <span className="repo-path-t mono">{item.pathWithNamespace}</span>
+      <span className="repo-project-label">
+        <span className="repo-path-t">{item.name || item.pathWithNamespace}</span>
+        {item.name ? <small className="mono">{item.pathWithNamespace}</small> : null}
+      </span>
       <ExternalIcon />
       <span className="sr-only">（在 GitLab 中打开）</span>
     </a>

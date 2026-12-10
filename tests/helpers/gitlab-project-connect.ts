@@ -41,7 +41,7 @@ export class FakeGitLab implements ProjectConnectGitLab {
     if (error) throw error;
   }
 
-  async listMemberProjects(options: { minAccessLevel?: number; archived?: boolean; maxPages?: number; page?: number }) {
+  async listMemberProjects(options: { minAccessLevel?: number; archived?: boolean; maxPages?: number; page?: number; perPage?: number; search?: string }) {
     this.calls.push(`listMemberProjects:${options.minAccessLevel}:${options.archived}${options.maxPages !== undefined ? `:${options.maxPages}` : ""}`);
     const floor = options.minAccessLevel ?? 0;
     const items = [...this.projects.values()].filter((item) => {
