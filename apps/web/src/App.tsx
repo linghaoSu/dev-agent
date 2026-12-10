@@ -5,12 +5,13 @@ import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession
 import { isTaskDetailStable } from "./components/shared.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
 import { useTheme, usePolling } from "./hooks.ts";
-import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
+import { taskGroupKey } from "@ci-agent/shared";
+import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, taskMatchesFilter, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
 import { ApprovalsView } from "./views/ApprovalsView.tsx";
 import { ArtifactSourcesView } from "./views/ArtifactSourcesView.tsx";
 import { ProjectsView } from "./views/ProjectsView.tsx";
 import { ProjectProfileView } from "./views/profile/ProjectProfileView.tsx";
-import { PersonalSettingsPage } from "./views/settings/PersonalSettingsPage.tsx";
+import { PersonalCredentialsPage, PersonalSettingsPage } from "./views/settings/PersonalSettingsPage.tsx";
 import { SkillPackagesView } from "./views/skills/SkillPackagesView.tsx";
 import { ProjectSettingsPage } from "./views/settings/ProjectSettingsPage.tsx";
 import { SettingsLayout } from "./views/settings/SettingsLayout.tsx";
@@ -40,6 +41,7 @@ const navItems = [
 /** Children of the settings navigation disclosure. */
 const settingsNavItems = [
   { to: "/settings/personal", label: "个人设置", icon: UserRound },
+  { to: "/settings/credentials", label: "我的凭证", icon: KeyRound },
   { to: "/settings/project", label: "项目设置", icon: FolderOpen },
   { to: "/settings/system", label: "系统管理", icon: Server },
 ];
@@ -91,6 +93,7 @@ function viewFromPath(pathname: string): View {
 }
 
 const settingsSubTitles: Array<[string, string]> = [
+  ["/settings/credentials", "我的凭证"],
   ["/settings/project", "项目设置"],
   ["/settings/system", "系统管理"],
 ];
@@ -417,7 +420,6 @@ export function App() {
     window.localStorage.setItem(APPROVAL_NOTIFICATION_SCOPE_KEY, scope);
   }, []);
 
-  const changeFilter = useCallback((next: Filter) => setDefaultedParam("filter", next, "all"), [setDefaultedParam]);
   const changeApprovalProjectFilter = useCallback((project: string) => setDefaultedParam("aproject", project, "all"), [setDefaultedParam]);
   const changeApprovalTypeFilter = useCallback((type: ApprovalTypeFilter) => setDefaultedParam("atype", type, "all"), [setDefaultedParam]);
   const changeApprovalGroupBy = useCallback((groupBy: ApprovalGroupBy) => setDefaultedParam("agroup", groupBy, "project"), [setDefaultedParam]);
@@ -548,6 +550,19 @@ export function App() {
     ?? (queue.selectedRow?.row.task.id === selectedId ? queue.selectedRow.row.task : undefined)
     ?? tasksRef.current.find((task) => task.id === selectedId)
     ?? null;
+  const preferGroup = queue.preferGroup;
+  const changeFilter = useCallback((next: Filter) => {
+    if (next === filter) return;
+    if (selectedTask?.id === selectedId && !taskMatchesFilter(selectedTask, next)) {
+      preferGroup(next, taskGroupKey(selectedTask));
+      selectedIdRef.current = null;
+      updateParams((params) => {
+        params.delete("task");
+        if (next === "all") params.delete("filter");
+        else params.set("filter", next);
+      });
+    } else setDefaultedParam("filter", next, "all");
+  }, [filter, preferGroup, selectedId, selectedTask, setDefaultedParam, updateParams]);
   const activeCopy = activeView === "settings"
     ? { title: settingsTitle(location.pathname, Boolean(auth?.canManageAgentAuth)) }
     : viewCopy[activeView];
@@ -736,7 +751,7 @@ export function App() {
                   <Link className="nav-item" state={{ settingsReturn }} to="/settings/personal#preferences">
                     <Settings aria-hidden="true" size={15} />偏好
                   </Link>
-                  <Link className="nav-item" state={{ settingsReturn }} to="/settings/personal#credentials">
+                  <Link className="nav-item" state={{ settingsReturn }} to="/settings/credentials">
                     <KeyRound aria-hidden="true" size={15} />凭证
                   </Link>
                 </nav>
@@ -776,6 +791,7 @@ export function App() {
               path="/tasks"
               element={
                 <TasksView
+                  attention={approvals.filter((item) => item.needsYourReview && (projectId === undefined || item.project.id === projectId))}
                   detail={visibleDetail}
                   filter={filter}
                   logs={visibleDetail?.logs ?? []}
@@ -849,6 +865,7 @@ export function App() {
                   approvalNotificationsEnabled={approvalNotificationsEnabled}
                   approvalNotificationScope={approvalNotificationScope}
                   canManageAgentAuth={auth.canManageAgentAuth}
+                  canWriteCredentials={auth.canWrite}
                   skillRegistryEnabled={Boolean(auth.skillRegistryEnabled)}
                   gitlabUserId={auth.user?.id}
                   gitlabUsername={auth.user?.username}
@@ -870,6 +887,7 @@ export function App() {
                 element={<Navigate to={{ pathname: "/settings/personal", search: location.search }} replace />}
               />
               <Route path="personal" element={<PersonalSettingsPage />} />
+              <Route path="credentials" element={<PersonalCredentialsPage />} />
               <Route path="project" element={<ProjectSettingsPage canWrite={auth.canWrite} key={searchParams.get("scope")} />} />
               <Route path="system" element={<SystemSettingsPage />} />
               <Route

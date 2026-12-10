@@ -31,9 +31,11 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       const encodedSelection = JSON.stringify(selection);
       const [created] = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         INSERT INTO "ReviewViewQuestion"
-          (id, "requestId", "viewId", "gitlabUserId", "viewTaskId", generation, "baseSha", "startSha", "headSha", selection, question, "expiresAt")
+          (id, "requestId", "viewId", "gitlabUserId", "viewTaskId", generation, "baseSha", "startSha", "headSha", selection, question,
+            "projectPromptSnapshot", "expiresAt")
         SELECT ${id}, ${requestId}, v.id, ${scope.gitlabUserId}, v."viewTaskId", v.generation, v."baseSha", v."startSha", v."headSha",
-          ${encodedSelection}::jsonb, ${text}, ${expiresAt}
+          ${encodedSelection}::jsonb, ${text},
+          (SELECT setting."projectPrompt" FROM "ProjectSetting" setting WHERE setting."projectId" = v."projectId"), ${expiresAt}
         FROM "ReviewView" v WHERE v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
           AND v."mergeRequestIid" = ${selection.iid} AND v.generation = ${selection.generation}
           AND v."viewTaskId" = ${viewTaskId} AND v."baseSha" = ${position.baseSha} AND v."startSha" = ${position.startSha}

@@ -155,10 +155,10 @@ describe("credentialLabelError", () => {
 describe("credential row layout", () => {
   it("gives the verify notice and the probe detail separate grid rows", () => {
     const css = readFileSync(new URL("../apps/web/src/styles.css", import.meta.url), "utf8");
-    const rule = css.slice(css.indexOf(".cred-row {"), css.indexOf("}", css.indexOf(".cred-row {")));
     // 验证 writes rowNotice AND probeDetail together; two children in one named
     // area would stack and hide the notice under the <pre>.
-    expect(rule).toContain('"dot main acts" "dot note note" "dot detail detail"');
+    expect(css).toMatch(/\.credential-list \.cred-row \{\s*grid-template-areas: "main state binding acts" "note note note note" "detail detail detail detail"/);
+    expect(css).toMatch(/"main main" "state binding" "acts acts" "note note" "detail detail"/);
     expect(css).toMatch(/\.cred-row > \.cred-note \{\s*grid-area: note;/);
     expect(css).toMatch(/\.cred-row > \.cred-detail \{\s*grid-area: detail;/);
   });
@@ -170,8 +170,9 @@ describe("credential row layout", () => {
    */
   it("spaces note and detail with margins rather than a row-gap that empty rows would keep", () => {
     const css = readFileSync(new URL("../apps/web/src/styles.css", import.meta.url), "utf8");
-    const rule = css.slice(css.indexOf(".cred-row {"), css.indexOf("}", css.indexOf(".cred-row {")));
-    expect(rule).not.toMatch(/^\s*row-gap:/m);
+    const layouts = [...css.matchAll(/\.credential-list \.cred-row \{([^}]+)\}/g)];
+    expect(layouts.length).toBeGreaterThanOrEqual(2);
+    for (const [, layout] of layouts) expect(layout).not.toMatch(/^\s*row-gap:/m);
     expect(css).toMatch(/\.cred-row > \.cred-note \{\s*grid-area: note;\s*margin: 6px 0 0;/);
     expect(css).toMatch(/\.cred-row > \.cred-detail \{\s*grid-area: detail;\s*margin: 6px 0 0;/);
   });
@@ -506,7 +507,7 @@ describe("section rendering", () => {
 describe("连接我的 Copilot", () => {
   it("reads pending ahead of disabledReason so a half-finished flow is not shown as dead", () => {
     expect(credentialStatus(row({ method: "copilot", agent: undefined, copilotPending: true, disabledReason: "copilot_pending" })))
-      .toEqual({ tone: "unset", text: "待完成 GitHub 授权" });
+      .toEqual({ tone: "warn", text: "待完成 GitHub 授权" });
     expect(credentialStatus(row({
       method: "copilot",
       agent: undefined,
@@ -528,7 +529,7 @@ describe("连接我的 Copilot", () => {
         onVerify() {},
       }),
     );
-    expect(html).toContain('data-testid="cred-verify-p1" disabled');
+    expect(html).not.toContain('data-testid="cred-verify-p1"');
     expect(html).toContain('data-testid="cred-delete-p1"');
     expect(html).not.toContain('data-testid="cred-delete-p1" disabled');
   });
@@ -612,8 +613,8 @@ describe("settings wiring", () => {
 
   // 仓库接入 lives on the project sub-page since P1-11, so the mount point is
   // asserted against the personal page alone.
-  it("mounts the section inside 个人设置 on the personal settings page", () => {
-    expect(personalPageSource.indexOf("个人设置")).toBeLessThan(personalPageSource.indexOf("<MyCredentialsSection"));
+  it("mounts the section on its dedicated personal credentials page", () => {
+    expect(personalPageSource.indexOf("function PersonalCredentialsPage")).toBeLessThan(personalPageSource.indexOf("<MyCredentialsSection"));
     expect(personalPageSource).toContain("onUnauthorized={onUnauthorized}");
   });
 });
@@ -855,22 +856,14 @@ describe("verifyBlockReason and the rendered row", () => {
     expect(button).not.toContain("disabled");
   });
 
-  /**
-   * Rendered-but-disabled rather than hidden: otherwise the four reasons only
-   * ever exist in this test file, and the user sees "some cards have the
-   * button" with no way to learn why theirs does not.
-   */
-  it("renders 交互登录 disabled with the reason as its title when it cannot run", () => {
+  it("omits the interactive login action when the credential cannot use it", () => {
     for (const blocked of [
       row({ method: "apikey" }),
       row({ method: "copilot", agent: undefined }),
       row({ method: "oauth", disabledReason: "manual" }),
       row({ method: "oauth", readOnlyMigrated: true }),
     ]) {
-      const html = renderRow(blocked);
-      const button = html.slice(html.indexOf("cred-login-"), html.indexOf("cred-delete-"));
-      expect(button).toContain("disabled");
-      expect(button).toContain(`title="${interactiveLoginBlockReason(blocked)}"`);
+      expect(renderRow(blocked)).not.toContain(`data-testid="cred-login-${blocked.id}"`);
     }
   });
 
@@ -982,11 +975,10 @@ describe("verifyBlockReason and the rendered row", () => {
     expect(verifyButton).toContain("disabled");
   });
 
-  it("disables 验证 but keeps 删除 for a dead or migration-imported row", () => {
+  it("omits 验证 but keeps 删除 for a dead or migration-imported row", () => {
     for (const dead of [row({ disabledReason: "manual" }), row({ readOnlyMigrated: true })]) {
       const html = renderRow(dead);
-      const verifyButton = html.slice(html.indexOf("cred-verify-"), html.indexOf("cred-delete-"));
-      expect(verifyButton).toContain("disabled");
+      expect(html).not.toContain(`data-testid="cred-verify-${dead.id}"`);
       const deleteButton = html.slice(html.indexOf("cred-delete-"));
       expect(deleteButton).not.toContain("disabled");
     }

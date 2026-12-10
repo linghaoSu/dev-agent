@@ -189,6 +189,15 @@ try {
         await waitFor(() => document.body.textContent.includes("输出侧过滤"), "Project overview controls did not load");
         await capture("project-detail");
       }
+      const conventionPage = (page) => document.querySelector('nav[aria-label="项目约定"] a[href="/profile/123/' + page + '"]');
+      conventionPage("conventions").click();
+      const conventionOverview = () => document.querySelector('[aria-label="约定概览"]');
+      await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Convention overview did not load");
+      conventionOverview().querySelector('a[href="/profile/123/queue"]').click();
+      await waitFor(() => location.pathname === "/profile/123/queue" && document.querySelector(".pp-queue-tabs"), "Candidate navigation did not load");
+      if (conventionPage("queue").getAttribute("aria-current") !== "page") throw new Error("Candidate route not marked current");
+      history.back();
+      await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Back did not return to convention overview");
     }
     document.querySelector('a[href="/profile/456/usage"]').click();
     await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");

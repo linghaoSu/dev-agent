@@ -532,6 +532,7 @@ export interface BrowserArtifactOperation {
 
 export interface ApprovalItem {
   id: string;
+  needsYourReview?: boolean;
   type: "issue" | "merge_request";
   approvalStatus: "PENDING";
   planHash: string;

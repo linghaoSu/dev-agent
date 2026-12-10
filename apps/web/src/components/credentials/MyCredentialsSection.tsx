@@ -1,3 +1,4 @@
+import { KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { reportIssueUrl } from "../../task-diagnostics.ts";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
 import { InlineNotice } from "../ui/inline-notice.tsx";
@@ -164,7 +165,6 @@ const MIGRATED_LABEL_PATTERN = /^migrated-(codex|claude|opencode|copilot)$/;
 /** The deployment-level Copilot row; reserved server-side, so the match is exact. */
 const MIGRATED_COPILOT_LABEL = "migrated-copilot";
 
-const COPILOT_GROUP_LABEL = "GitHub Copilot（Claude + Codex 共用）";
 
 const LABEL_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -254,7 +254,7 @@ export function credentialStatus(credential: CredentialView): { tone: "off" | "o
   // can still finish.
   if (credential.copilotPending) {
     return {
-      tone: credential.copilotPendingExpired ? "warn" : "unset",
+      tone: "warn",
       text: credential.copilotPendingExpired ? "授权已超时，请删除后重新连接" : "待完成 GitHub 授权",
     };
   }
@@ -470,20 +470,24 @@ export function withoutProbeDetail(map: Readonly<Record<string, string>>, id: st
   return next;
 }
 
-function formatTimestamp(iso: string): string {
-  return new Date(iso).toLocaleString("zh-CN");
-}
+const credentialTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
-function groupLabel(agent: CredentialGroup): string {
-  if (agent === "copilot") return COPILOT_GROUP_LABEL;
-  if (agent === "custom") return "自定义 Provider";
-  return AGENT_LABEL[agent];
+function formatCredentialDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) return `今天 ${credentialTime.format(date)}`;
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return date.getFullYear() === today.getFullYear() ? `${month}-${day}` : `${date.getFullYear()}-${month}-${day}`;
 }
 
 export function MyCredentialsSection({
+  canWrite = true,
   gitlabUsername,
   onUnauthorized,
 }: {
+  canWrite?: boolean;
   gitlabUsername?: string;
   /**
    * Hands an expired session back to `App.handleUnauthorized`, which is what
@@ -519,6 +523,7 @@ export function MyCredentialsSection({
   // Read by the polling loop's own callback so closing the dialog stops it
   // without waiting for the interval to elapse.
   const copilotAbort = useRef(false);
+  useEffect(() => () => { copilotAbort.current = true; }, []);
 
   const reportUnauthorized = useCallback(
     (error: unknown) => {
@@ -786,7 +791,7 @@ export function MyCredentialsSection({
           创建 Runner 原生凭证、GitHub Copilot 或自定义 Provider。名称只在控制台显示，不写入 GitLab 备注。
           {gitlabUsername ? `当前身份 ${gitlabUsername}。` : ""}
         </p>
-        <div className="cred-actions">
+        {canWrite ? <div className="cred-actions">
           <button
             className="btn btn-primary"
             data-testid="cred-new"
@@ -796,11 +801,13 @@ export function MyCredentialsSection({
             }}
             type="button"
           >
-            新建凭证
+            <Plus aria-hidden="true" size={14} />新建凭证
           </button>
-        </div>
+        </div> : (
+          <a className="text-button cred-reauthorize" href="/api/auth/gitlab/start?returnTo=/settings/credentials">提升授权</a>
+        )}
       </div>
-      <div className="settings-card">
+      <div className="settings-card credential-list">
         {listState === "loading" ? <p className="cred-note" data-testid="cred-loading">加载中…</p> : null}
         {listState === "error" ? (
           <InlineNotice
@@ -808,7 +815,7 @@ export function MyCredentialsSection({
               // Retrying an expired session can only 401 again; the way out is
               // re-login, which App.handleUnauthorized performs on its own when
               // onUnauthorized is wired.
-              <a className="btn" data-testid="cred-relogin" href="/api/auth/gitlab/start?returnTo=/settings">
+              <a className="btn" data-testid="cred-relogin" href="/api/auth/gitlab/start?returnTo=/settings/credentials">
                 重新登录
               </a>
             ) : (
@@ -824,27 +831,26 @@ export function MyCredentialsSection({
           </InlineNotice>
         ) : null}
         {listState === "loaded" && credentials.length === 0 ? (
-          <p className="empty-hint" data-testid="cred-empty">{EMPTY_TEXT}，点「新建凭证」录入第一份。</p>
+          <p className="empty-hint" data-testid="cred-empty">{EMPTY_TEXT}{canWrite ? "，点「新建凭证」录入第一份。" : "。"}</p>
         ) : null}
-        {groupCredentials(credentials).map(({ agent, rows }) => (
-          <div className="cred-group" key={agent}>
-            <h4>{groupLabel(agent)}</h4>
-            {rows.map((row) => (
-              <CredentialRow
-                credential={row}
-                detail={probeDetail[row.id]}
-                key={row.id}
-                notice={rowNotice[row.id]}
-                onAudit={() => setAuditRow(row)}
-                onDelete={() => setPendingDelete(row)}
-                onDismissDetail={() => setProbeDetail((map) => withoutProbeDetail(map, row.id))}
-                loggingIn={loginStarting.has(row.id)}
-                onInteractiveLogin={() => void runInteractiveLogin(row)}
-                onVerify={() => void runVerify(row)}
-                verifying={verifying.has(row.id)}
-              />
-            ))}
-          </div>
+        {credentials.length > 0 ? <div className="credential-columns" aria-hidden="true">
+          <span>凭证</span><span>状态</span><span>绑定</span><span>操作</span>
+        </div> : null}
+        {groupCredentials(credentials).flatMap(({ rows }) => rows).map((row) => (
+          <CredentialRow
+            canWrite={canWrite}
+            credential={row}
+            detail={probeDetail[row.id]}
+            key={row.id}
+            notice={rowNotice[row.id]}
+            onAudit={() => setAuditRow(row)}
+            onDelete={() => setPendingDelete(row)}
+            onDismissDetail={() => setProbeDetail((map) => withoutProbeDetail(map, row.id))}
+            loggingIn={loginStarting.has(row.id)}
+            onInteractiveLogin={() => void runInteractiveLogin(row)}
+            onVerify={() => void runVerify(row)}
+            verifying={verifying.has(row.id)}
+          />
         ))}
       </div>
       {dialogOpen ? (
@@ -899,6 +905,7 @@ export function MyCredentialsSection({
  * disabled buttons, the 验证中… label — can be asserted without a DOM.
  */
 export function CredentialRow({
+  canWrite = true,
   credential,
   detail,
   loggingIn = false,
@@ -910,6 +917,7 @@ export function CredentialRow({
   onInteractiveLogin,
   onVerify,
 }: {
+  canWrite?: boolean;
   credential: CredentialView;
   detail?: string;
   loggingIn?: boolean;
@@ -924,31 +932,94 @@ export function CredentialRow({
   const status = credentialStatus(credential);
   const blockReason = verifyBlockReason(credential);
   const loginBlockReason = interactiveLoginBlockReason(credential);
+  let primaryAction: "verify" | "login" | "delete" | "audit" = "verify";
+  if (!canWrite || blockReason) primaryAction = "audit";
+  if (canWrite && credential.copilotPendingExpired) primaryAction = "delete";
+  if (canWrite && !verifying && !loginBlockReason && (loggingIn || credential.verifiedOk === false || credential.disabledReason)) {
+    primaryAction = "login";
+  }
+  const actions = {
+    verify: (
+      <button key="verify"
+        className="btn"
+        data-testid={`cred-verify-${credential.id}`}
+        disabled={verifying || blockReason !== undefined}
+        onClick={onVerify}
+        title={blockReason}
+        type="button"
+      >
+        {verifying ? "验证中…" : "验证"}
+      </button>
+    ),
+    login: (
+      <button key="login"
+        className="btn"
+        data-testid={`cred-login-${credential.id}`}
+        disabled={loggingIn || verifying || loginBlockReason !== undefined}
+        onClick={onInteractiveLogin}
+        title={loginBlockReason}
+        type="button"
+      >
+        {loggingIn ? "启动中…" : "交互登录"}
+      </button>
+    ),
+    audit: (
+      <button key="audit"
+        className="btn cred-history"
+        data-testid={`cred-audit-${credential.id}`}
+        onClick={onAudit}
+        type="button"
+      >
+        使用历史
+      </button>
+    ),
+    delete: (
+      <button key="delete"
+        className="btn btn-danger"
+        data-testid={`cred-delete-${credential.id}`}
+        // A verify in flight will reload the list on completion; deleting the
+        // row underneath it would land that reload on a gone credential.
+        disabled={verifying}
+        onClick={onDelete}
+        type="button"
+      >
+        删除
+      </button>
+    ),
+  };
   return (
     <div
       className={`cred-row${status.tone === "off" ? " off" : ""}`}
       data-testid={`cred-row-${credential.id}`}
     >
-      <span aria-hidden="true" className={`binding-dot ${status.tone === "unset" ? "" : status.tone}`} />
       <div className="cred-main">
-        <div className="cred-name">
-          <strong>{credential.label}</strong>
-          <span className={`cred-type cred-status ${status.tone}`}>{status.text}</span>
-          <span className={`binding-tag ${credential.bindingCount ? "bound" : "unbound"}`}>
-            {credential.bindingCount ? `已绑定 ${credential.bindingCount} 处` : "未绑定"}
+        <span aria-hidden="true" className="credential-type-icon"><KeyRound size={14} /></span>
+        <span className="credential-name-block">
+          <strong className="cred-name">{credential.label}</strong>
+          <span className="cred-sub">
+            {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}{METHOD_LABEL[credential.method]}
           </span>
-          {credential.method === "copilot" || credential.agent === undefined
-            ? <span className="cred-type cred-map-needed">需模型映射</span>
-            : null}
-        </div>
-        <div className="cred-sub">
-          <span className="cred-type">
-            {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}
-            {METHOD_LABEL[credential.method]}
-          </span>
-          <span>{credential.verifiedAt ? `验证于 ${formatTimestamp(credential.verifiedAt)}` : "尚未验证"}</span>
-          <span>创建于 {formatTimestamp(credential.createdAt)}</span>
-        </div>
+        </span>
+      </div>
+      <div className="credential-state" aria-label="状态">
+        <span className={`cred-status ${status.tone}`}>
+          <span aria-hidden="true" className={`binding-dot ${status.tone === "unset" ? "" : status.tone}`} />
+          {status.text}
+        </span>
+        <span className="cred-sub">
+          {credential.verifiedAt ? "验证于" : "创建于"}{" "}
+          <time dateTime={credential.verifiedAt ?? credential.createdAt} title={new Date(credential.verifiedAt ?? credential.createdAt).toLocaleString("zh-CN")}>
+            {formatCredentialDate(credential.verifiedAt ?? credential.createdAt)}
+          </time>
+        </span>
+      </div>
+      <div className="credential-binding" aria-label="绑定">
+        <span className={`binding-tag ${credential.bindingCount ? "bound" : "unbound"}`}>
+          {credential.bindingCount ? `已绑定 ${credential.bindingCount} 处` : "未绑定"}
+        </span>
+        {credential.method === "copilot" || credential.agent === undefined
+          ? <span className="cred-sub cred-map-needed">需模型映射</span>
+          : null}
       </div>
       {notice ? (
         <p
@@ -970,48 +1041,32 @@ export function CredentialRow({
         </div>
       ) : null}
       <div className="cred-acts">
-        <button
-          className="btn"
-          data-testid={`cred-verify-${credential.id}`}
-          disabled={verifying || blockReason !== undefined}
-          onClick={onVerify}
-          title={blockReason}
-          type="button"
+        {primaryAction === "verify" ? actions.audit : null}
+        {actions[primaryAction]}
+        {canWrite ? <details
+          className="credential-row-menu"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }}
+          onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest("button:not(:disabled)")) event.currentTarget.open = false;
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}
         >
-          {verifying ? "验证中…" : "验证"}
-        </button>
-        <button
-          className="btn"
-          data-testid={`cred-login-${credential.id}`}
-          // Rendered even when unusable: hiding it would leave the user with
-          // "some cards have this button" and no way to learn why theirs does
-          // not, which is how the 验证 button already behaves.
-          disabled={loggingIn || verifying || loginBlockReason !== undefined}
-          onClick={onInteractiveLogin}
-          title={loginBlockReason}
-          type="button"
-        >
-          {loggingIn ? "启动中…" : "交互登录"}
-        </button>
-        <button
-          className="btn"
-          data-testid={`cred-audit-${credential.id}`}
-          onClick={onAudit}
-          type="button"
-        >
-          使用历史
-        </button>
-        <button
-          className="btn btn-danger"
-          data-testid={`cred-delete-${credential.id}`}
-          // A verify in flight will reload the list on completion; deleting the
-          // row underneath it would land that reload on a gone credential.
-          disabled={verifying}
-          onClick={onDelete}
-          type="button"
-        >
-          删除
-        </button>
+          <summary aria-label={`${credential.label} 的更多操作`} className="icon-button">
+            <MoreHorizontal aria-hidden="true" size={15} />
+          </summary>
+          <div className="credential-row-menu-panel">
+            {Object.entries(actions).filter(([name]) =>
+              name !== primaryAction && !(name === "audit" && primaryAction === "verify") &&
+              !(name === "login" && loginBlockReason) && !(name === "verify" && blockReason),
+            ).map(([, action]) => action)}
+          </div>
+        </details> : null}
       </div>
     </div>
   );
