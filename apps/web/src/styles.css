@@ -5615,6 +5615,18 @@ a.actor-badge:hover .actor-name {
   text-decoration: none;
 }
 
+.project-catalog-actions { display: flex; align-items: center; gap: 8px; }
+.repo-picker { width: min(740px, calc(100vw - 24px)); }
+.repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 16px; }
+.repo-picker .repo-card { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.repo-picker .repo-table-wrap { max-height: min(44vh, 420px); overflow: auto; }
+.repo-picker .repo-table { min-width: 0; }
+.repo-picker .repo-missing,
+.repo-picker .repo-bot { display: none; }
+@media (max-width: 640px) {
+  .repo-picker .repo-table th,
+  .repo-picker .repo-table td { padding-inline: 5px; }
+}
 .repo-project-label { display: grid; min-width: 0; gap: 3px; }
 .repo-project-label small { color: var(--text-muted); overflow-wrap: anywhere; }
 .repo-link .repo-path-t {

@@ -374,7 +374,11 @@ export function formatScanAge(iso: string, now: number): string {
 export function ProjectConnectSection({
   onSummary,
   gitlabUserId,
+  picker = false,
+  onConnectingChange,
 }: {
+  picker?: boolean;
+  onConnectingChange?: (running: boolean) => void;
   /** "已配置 N/M" for the group heading; empty until 扫描已接入 has run. */
   onSummary?: (text: string) => void;
   /** Scopes the 已接入 scan cache to the signed-in user; no cache without it. */
@@ -710,6 +714,7 @@ export function ProjectConnectSection({
 
   const run = async (ids: number[]) => {
     setRunning(true);
+    onConnectingChange?.(true);
     setInFlight(new Set(ids));
     setSubmitError(null);
     setRunSummary(null);
@@ -769,6 +774,7 @@ export function ProjectConnectSection({
       window.setTimeout(() => (anyPending ? retryRef : matchRef).current?.focus({ preventScroll: true }), 0);
     } finally {
       setRunning(false);
+      onConnectingChange?.(false);
       setInFlight(new Set());
     }
   };
@@ -1124,6 +1130,7 @@ export function ProjectConnectSection({
         ) : null}
       </div>
 
+      {!picker && <>
       <details className="sc-fold repo-connected">
         <summary>
           已接入的仓库
@@ -1258,6 +1265,8 @@ export function ProjectConnectSection({
           </ul>
         </div>
       </details>
+
+      </>}
 
       {confirm ? (
         <ConnectConfirmDialog
@@ -1444,17 +1453,39 @@ function ProjectRow({
 }
 
 /** Shared <dialog> lifecycle: open as modal on mount, focus cancel, close on unmount. */
-function useModalDialog() {
+function useModalDialog(initialFocus?: string) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog || dialog.open) return;
     dialog.showModal();
-    cancelRef.current?.focus();
+    ((initialFocus ? dialog.querySelector<HTMLElement>(initialFocus) : null) ?? cancelRef.current)?.focus();
     return () => dialog.close();
-  }, []);
+  }, [initialFocus]);
   return { dialogRef, cancelRef };
+}
+
+export function ProjectConnectPicker({ onClose }: { onClose: () => void }) {
+  const { dialogRef, cancelRef } = useModalDialog("#repo-pattern");
+  const [connecting, setConnecting] = useState(false);
+  const close = () => { if (!connecting) onClose(); };
+  return (
+    <dialog
+      aria-labelledby="project-connect-picker-title"
+      className="skill-dialog repo-picker"
+      onCancel={(event) => { event.preventDefault(); close(); }}
+      ref={dialogRef}
+    >
+      <header className="skill-dialog-head">
+        <h2 id="project-connect-picker-title">接入项目</h2>
+        <button aria-label="关闭接入项目" className="skill-dialog-close" disabled={connecting} onClick={close} ref={cancelRef} type="button">×</button>
+      </header>
+      <div className="skill-dialog-body">
+        <ProjectConnectSection picker onConnectingChange={setConnecting} />
+      </div>
+    </dialog>
+  );
 }
 
 /**

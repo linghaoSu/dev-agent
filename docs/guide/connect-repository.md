@@ -9,7 +9,7 @@ For the bot to receive a project's events, two things must hold: the bot is a **
 
 ## One-click onboarding in the console
 
-1. Open the console, sign in with GitLab, and go to **Project settings → GitLab repository onboarding**.
+1. Open the console, sign in with GitLab, then open **Projects → Connect project**. The repository onboarding section in Project settings provides the same search.
 2. Type a project name, namespace or partial keyword. The console searches GitLab as you type and fetches more results when you choose **Next page**. You can also enter:
    - full path `group/project`
    - project URL `https://gitlab.example.com/group/project` (current instance only)

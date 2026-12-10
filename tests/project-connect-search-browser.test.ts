@@ -18,7 +18,7 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
-import { ProjectConnectSection } from "./src/components/ProjectConnectSection.tsx";
+import { ProjectsView } from "./src/views/ProjectsView.tsx";
 
 const reads = [];
 const writes = [];
@@ -35,6 +35,7 @@ const nativeFetch = window.fetch.bind(window);
 window.fetch = async (input, options) => {
   const url = new URL(input, location.origin);
   const endpoint = "/api/gitlab/projects";
+  if (url.pathname === "/api/profile/integrated") return Response.json({ all: false, scope: { integrated: 0, upstream: 0, mirrors: 0, lastScannedAt: null }, projects: [], upstream: [] });
   if (url.pathname === "/api/gitlab/connect-config") return Response.json(config);
   if (url.pathname === endpoint + "/connect-candidates") {
     const page = Number(url.searchParams.get("page"));
@@ -61,7 +62,7 @@ window.fetch = async (input, options) => {
   return nativeFetch(input, options);
 };
 createRoot(document.getElementById("fixture")).render(<BrowserRouter>
-  <ProjectConnectSection gitlabUserId={42} />
+  <ProjectsView />
 </BrowserRouter>);
 
 const find = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
@@ -74,9 +75,12 @@ async function waitFor(check, failure) {
 }
 const checkbox = (id) => document.querySelector('input[aria-label="选择 sample/alpha-' + id + '"]');
 try {
-  await waitFor(() => document.querySelector("#repo-pattern"), "Project search did not open");
+  await waitFor(() => find("button", "接入项目"), "Projects did not render the connect action");
+  find("button", "接入项目").click();
+  await waitFor(() => document.querySelector("dialog[open] #repo-pattern"), "Project search did not open");
   const noSearchOnOpen = reads.length === 0;
   const input = document.querySelector("#repo-pattern");
+  const focusedSearch = document.activeElement === input;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Alpha");
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await waitFor(() => checkbox(1) && find("tr", "已配置"), "Search or row states did not load");
@@ -93,7 +97,7 @@ try {
   const noEarlyWrite = writes.length === 0 && find("dialog", "sample/alpha-1") && find("dialog button", "确认接入 2 个");
   find("dialog button", "确认接入 2 个").click();
   await waitFor(() => writes.length === 1, "Confirmation did not write the chosen IDs");
-  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ noSearchOnOpen, configuredShown, noEarlyWrite: Boolean(noEarlyWrite), reads, writes }) });
+  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ noSearchOnOpen, focusedSearch, configuredShown, noEarlyWrite: Boolean(noEarlyWrite), reads, writes }) });
 } catch (error) {
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
@@ -126,7 +130,7 @@ it.skipIf(!chrome)("searches GitLab a page at a time and confirms project IDs se
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No project connect browser fixture socket");
   const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
-    `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/settings/project`], { stdio: "ignore" });
+    `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/projects`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -135,7 +139,7 @@ it.skipIf(!chrome)("searches GitLab a page at a time and confirms project IDs se
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project connect browser receipt")), 22_000); }),
     ])).toEqual({
-      noSearchOnOpen: true, configuredShown: true, noEarlyWrite: true,
+      noSearchOnOpen: true, focusedSearch: true, configuredShown: true, noEarlyWrite: true,
       reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2]], writes: [[1, 21]],
     });
   } finally {
