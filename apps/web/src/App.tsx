@@ -740,6 +740,7 @@ export function App() {
                   onSelectTask={selectTask}
                   onSessionChange={() => refreshDetail(true)}
                   currentUsername={auth.user.username}
+                  showSkillAttention={Boolean(auth.skillRegistryEnabled && auth.canWrite)}
                 />
               }
             />
