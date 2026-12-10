@@ -16,15 +16,31 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter, Link } from "react-router-dom";
 import { App } from "./src/App.tsx";
 
-const manager = location.pathname === "/skills";
+const credentialScope = new URL(location.href).searchParams.get("credential-proof");
+const manager = location.pathname === "/skills" || credentialScope === "operator";
+const developer = credentialScope === "project";
+const projectBindingsPath = "/api/projects/7/credential-bindings";
+const adminPath = "/api/admin/credentials";
+const requests = [];
+const syntheticMaterial = "fixture-material-must-not-render";
+const knownModel = "model-review-v2";
+const ownProvider = { id: "custom-provider", label: "Review Provider", ownerUsername: "alice",
+  ownerGitlabUserId: 42, method: "openai_responses", verifiedOk: true, bindingCount: 0 };
+const foreign = { id: "foreign", credentialId: "published-provider", label: "Team Codex", ownerUsername: "carol",
+  ownerGitlabUserId: 55, method: "apikey", runnerAgent: "codex", targetKind: "project", targetRef: "7",
+  boundByUserId: 55, boundAt: "2026-12-01T08:00:00Z", effective: true };
+const expired = { ...foreign, id: "old", label: "Expired Codex", method: "oauth",
+  disabledReason: "auth_expired", effective: false };
+let myBinding;
+
 const networkFetch = window.fetch.bind(window);
 const responses = {
   "/api/auth/gitlab/me": {
     user: { id: manager ? 43 : 42, username: manager ? "bob" : "alice", profileUrl: "https://gitlab.example.com/alice" },
-    canWrite: manager, canManageAgentAuth: manager, canManageArtifacts: manager, skillRegistryEnabled: !manager,
+    canWrite: manager || developer, canManageAgentAuth: manager, canManageArtifacts: manager, skillRegistryEnabled: !manager,
     docsUrl: "https://example.com/docs",
   },
   "/api/approvals": { approvals: [] },
@@ -42,14 +58,52 @@ const responses = {
       createdAt: "2026-12-01T08:00:00Z", copilotPending: true, copilotPendingExpired: true },
   ].map((row) => ({ ...row, ownerGitlabUserId: manager ? 43 : 42, storageDir: "fixture-material-must-not-render" })) },
   "/api/skills/v1/sources": { sources: [] },
+  "/api/system/credential-bindings": { bindings: [], canUnbindOthers: true },
+  "/api/credential-targets": { targets: [{ kind: "project", ref: "7", label: "sample/allowed", bindingCount: 2 }], truncated: false },
+  "/api/credential-targets/bound": { targets: [{ kind: "project", ref: "7", label: "sample/allowed", bindingCount: 2 }], degraded: false },
 };
 window.fetch = (input, options) => {
   const pathname = new URL(input, location.origin).pathname;
   if (!pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (credentialScope) {
+    const method = options?.method ?? "GET";
+    if (pathname === adminPath || pathname.startsWith(projectBindingsPath)) requests.push([method, pathname, options?.body]);
+    if (pathname === adminPath) return Promise.resolve(manager ? Response.json({ credentials: [
+      { id: "operator-expired", label: "operator-codex", ownerUsername: "carol", method: "oauth", agent: "codex",
+        updatedAt: "2026-12-01T08:00:00Z", disabledReason: "auth_expired", disabledReasonText: "登录已过期",
+        systemBound: true, storageDir: syntheticMaterial },
+    ] }) : Response.json({ error: "没有管理员权限" }, { status: 403 }));
+    if (pathname === "/api/credentials") return Promise.resolve(Response.json({ credentials: [ownProvider] }));
+    if (pathname === projectBindingsPath && method === "GET") return Promise.resolve(Response.json({
+      bindings: [...(myBinding ? [myBinding] : []), { ...foreign, effective: !myBinding?.effective }, expired], canUnbindOthers: false,
+    }));
+    if (pathname === projectBindingsPath && method === "POST") {
+      myBinding = { ...foreign, id: "own", credentialId: ownProvider.id, label: ownProvider.label,
+        ownerUsername: ownProvider.ownerUsername, ownerGitlabUserId: 42, method: ownProvider.method, boundByUserId: 42,
+        modelSlots: [{ key: "model", label: "主模型", required: true, defaultModel: "" }], effective: false };
+      return Promise.resolve(Response.json(myBinding, { status: 201 }));
+    }
+    if (pathname === projectBindingsPath + "/own/models") return Promise.resolve(Response.json({
+      models: [{ id: knownModel, name: "Review Model" }, { id: "model-general", name: "General Model" }],
+      fetchedAt: "2026-12-01T08:00:00Z",
+    }));
+    if (pathname === projectBindingsPath + "/own/model-mapping" && method === "PUT") {
+      const model = JSON.parse(options.body).models.model;
+      myBinding = { ...myBinding, effective: true, modelSlots: [{ ...myBinding.modelSlots[0], model }] };
+      return Promise.resolve(Response.json(myBinding));
+    }
+    if (pathname === projectBindingsPath + "/own" && method === "DELETE") {
+      myBinding = undefined;
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+  }
   if (pathname in responses) return Promise.resolve(Response.json(responses[pathname]));
   return Promise.resolve(Response.json({ error: "Unconfigured fixture endpoint" }, { status: 404 }));
 };
-createRoot(document.getElementById("root")).render(<BrowserRouter><App /></BrowserRouter>);
+createRoot(document.getElementById("root")).render(<BrowserRouter><App />
+  {developer ? <Link hidden data-testid="credential-scope-link"
+    to="/settings/project?scope=project%3A7&label=sample%2Fallowed#credential-bindings">选择项目</Link> : null}
+</BrowserRouter>);
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -73,7 +127,63 @@ const pathname = () => location.pathname;
 const returnLink = () => document.querySelector(".settings-return");
 const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
+async function checkCredentialScopes() {
+  const adminRow = () => document.querySelector('[data-testid="admin-cred-operator-expired"]');
+  const button = (root, text) => [...root.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
+  const codex = () => document.querySelector('[data-testid="runner-credential-codex"]');
+  const administer = () => document.querySelector(".admin-creds");
+  await waitFor(() => nav() && document.querySelector(".settings-view"), "System settings did not load");
+  if (manager) {
+    await waitFor(adminRow, "Operator credentials did not load");
+    check(adminRow().textContent.includes("登录已过期") && adminRow().textContent.includes("@carol") &&
+      !adminRow().textContent.includes(syntheticMaterial), "Operator row exposed material or omitted owner and expiry");
+    check(!button(adminRow(), "交互登录"), "Operator can take over another user's credential");
+    await capture("operator-credentials-desktop");
+    button(adminRow(), "删除").click();
+    await waitFor(() => document.querySelector('dialog[open]')?.textContent.includes("同时移除它的全部绑定"), "Operator removal skipped impact confirmation");
+    await capture("operator-confirm-narrow");
+    button(document.querySelector("dialog[open]"), "取消").click();
+    check(!requests.some(([method]) => method === "DELETE"), "Cancelling the operator confirmation removed the credential");
+    return;
+  }
+
+  check(!administer() && !requests.some(([, path]) => path === adminPath), "Developer can read operator credential metadata");
+  document.querySelector('[data-testid="credential-scope-link"]').click();
+  await waitFor(() => codex()?.value === "binding:foreign", "Project-scoped active credential did not load");
+  check(codex().querySelector('option[value="binding:old"]').disabled &&
+    !document.querySelector('[data-testid="unbind-foreign"]'), "Expired binding was selectable or Developer can unbind another user's binding");
+  await capture("scope-binding-desktop");
+
+  codex().value = "credential:custom-provider";
+  codex().dispatchEvent(new Event("change", { bubbles: true }));
+  const modal = () => document.querySelector(".route-mapping-dialog[open]");
+  await waitFor(() => modal()?.querySelector('datalist option[value="' + knownModel + '"]'), "Provider model catalog did not load");
+  check(button(modal(), "保存映射").disabled, "A required model could be saved blank");
+  await capture("scope-model-narrow");
+  const picker = modal().querySelector("input[list]");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(picker, knownModel);
+  picker.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitFor(() => !button(modal(), "保存映射").disabled, "Model choice did not enable save");
+  button(modal(), "保存映射").click();
+  await waitFor(() => !modal() && codex()?.value === "binding:own", "Saved model binding did not become active");
+  check(document.querySelector('[data-testid="runner-route-codex"]').textContent.includes(knownModel), "The bound model was not displayed");
+  document.querySelector('[data-testid="unbind-own"]').click();
+  await waitFor(() => button(document.querySelector(".auth-confirm[open]") ?? document, "确认解绑"), "Unbind skipped impact confirmation");
+  button(document.querySelector(".auth-confirm[open]"), "确认解绑").click();
+  await waitFor(() => codex()?.value === "binding:foreign", "Unbind did not restore the prior binding");
+  const writes = requests.filter(([method]) => method !== "GET").map(([method, path, body]) => [method, path, body && JSON.parse(body)]);
+  check(JSON.stringify(writes) === JSON.stringify([
+    ["POST", projectBindingsPath, { credentialId: ownProvider.id, runnerAgent: "codex" }],
+    ["PUT", projectBindingsPath + "/own/model-mapping", { models: { model: knownModel } }],
+    ["DELETE", projectBindingsPath + "/own", null],
+  ]), "Credential actions targeted the wrong scope, binding or model");
+}
+
 try {
+  if (credentialScope) {
+    await checkCredentialScopes();
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+  } else {
   await waitFor(() => nav() && pathname() === "/tasks", "Task navigation did not load or disabled direct link failed");
   check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
   check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
@@ -158,6 +268,7 @@ try {
     await waitFor(() => document.querySelector('[data-testid="cred-delete-dialog"]')?.open, "Expired credential skipped delete confirmation");
   }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+  }
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
@@ -166,6 +277,8 @@ try {
 it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/skills", true],
+  ["/settings/system?section=credentials&credential-proof=operator", true],
+  ["/settings/system?section=credentials&credential-proof=project", false],
 ] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
@@ -188,6 +301,7 @@ it.skipIf(!chrome).each([
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(url === "/logo.svg" ? lightLogo : darkLogo);
     } else if (url.startsWith("/capture/")) {
       const frame = url.slice("/capture/".length);
+      const scopeFrame = frame.startsWith("scope-") || frame.startsWith("operator-");
       const credentialFrame = frame.startsWith("credentials");
       const viewport = frame.startsWith("narrow") || frame.endsWith("narrow") ? {
         width: 390, height: 844, scrollTo: ".sidebar",
@@ -202,8 +316,12 @@ it.skipIf(!chrome).each([
             positions.every((top) => top === positions[0]);
         })()`,
       } : { width: 1440, height: 900 };
+      const scopeViewport = frame.endsWith("-narrow")
+        ? { width: 390, height: 844, check: "Boolean(document.querySelector('dialog[open]')) && document.documentElement.scrollWidth <= innerWidth" }
+        : { width: 1440, height: 900, scrollTo: frame.startsWith("operator-") ? ".admin-creds" : '[data-testid="runner-route-codex"]' };
       try {
-        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : "shell", frame + ".png", undefined, viewport);
+        await captureConsoleVisual(profile, origin, scopeFrame ? "credential-scopes" : credentialFrame ? "credentials" : "shell",
+          frame + ".png", undefined, scopeFrame ? scopeViewport : viewport);
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
