@@ -676,6 +676,8 @@ describe("GitLabClient project onboarding (issue #83)", () => {
     expect(first.searchParams.get("per_page")).toBe("100");
     expect(first.searchParams.get("search")).toBe("frontend-eng");
     expect(first.searchParams.get("search_namespaces")).toBe("true");
+    expect(first.searchParams.get("order_by")).toBe("similarity");
+    expect(first.searchParams.get("sort")).toBe("desc");
     expect(first.searchParams.has("min_access_level")).toBe(false);
   });
 

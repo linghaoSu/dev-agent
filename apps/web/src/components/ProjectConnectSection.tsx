@@ -566,7 +566,9 @@ export function ProjectConnectSection({
       const previous = candidates.projects;
       const seen = new Set(previous.map((candidate) => candidate.id));
       const newProjects = data.projects.filter((candidate) => !seen.has(candidate.id));
-      setCandidates({ ...data, projects: [...previous, ...newProjects] });
+      const projects = [...previous, ...newProjects];
+      if (picker) projects.sort((left, right) => (left.matchRank ?? 2) - (right.matchRank ?? 2));
+      setCandidates({ ...data, projects });
       if (!picker && newProjects.length) setPage(Math.floor(previous.length / PAGE_SIZE));
     } catch (caught) {
       if (!mounted.current || seq !== requestSeq.current) return;

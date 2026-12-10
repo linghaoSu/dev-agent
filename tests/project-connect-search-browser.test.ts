@@ -45,7 +45,8 @@ window.fetch = async (input, options) => {
       return Response.json({ error: "GitLab 搜索请求过多，请稍后重试", code: "gitlab_rate_limited", retryAfterSeconds: 1 }, { status: 429 });
     }
     const projects = pattern === "Gamma" ? [project(31)]
-      : page === 1 ? Array.from({ length: 20 }, (_, index) => project(index + 1)) : [project(21)];
+      : page === 1 ? Array.from({ length: 20 }, (_, index) => ({ ...project(index + 1), matchRank: 2 }))
+        : [{ ...project(21), name: "Alpha", matchRank: 1 }];
     return Response.json({ ...config, pattern, truncated: false, projects, ...(pattern === "Alpha" && page === 1 ? { nextPage: 2 } : {}) });
   }
   if (url.pathname === endpoint + "/connect-status") return Response.json({
@@ -96,7 +97,8 @@ try {
   await waitFor(() => !find("button", "重试搜索")?.disabled, "Retry remained blocked after GitLab's wait");
   find("button", "重试搜索").click();
   await waitFor(() => checkbox(21), "Retry did not load the next page");
-  const appended = checkbox(1).checked;
+  const appended = checkbox(1).checked
+    && document.querySelector('tr[data-status="unconfigured"] input') === checkbox(21);
   checkbox(21).click();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Gamma");
   input.dispatchEvent(new Event("input", { bubbles: true }));
