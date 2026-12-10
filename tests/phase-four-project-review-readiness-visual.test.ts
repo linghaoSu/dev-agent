@@ -1,0 +1,207 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+import { expect, it } from "vitest";
+
+import { DEFAULT_PROFILE_SETTINGS } from "../packages/shared/src/index.ts";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
+
+const chrome = process.env.WEBTTY_TEST_CHROMIUM;
+const visual = process.env.CONSOLE_VISUAL_ARTIFACTS;
+const webRoot = path.resolve("apps/web");
+
+const scenarios = [
+  { area: "readiness", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "readiness", name: "first-review-ready-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "readiness", name: "first-review-partial-narrow", route: "/projects", width: 390, height: 844 },
+  { area: "readiness", name: "first-review-repair-narrow", route: "/projects", width: 390, height: 844 },
+] as const;
+
+const actor = {
+  user: { id: 2, username: "alice", name: "Alice", scopes: ["api"], accessTokenExpiresAt: "2027-01-01T00:00:00Z" },
+  docsUrl: "", canWrite: true, canManageArtifacts: false, canManageAgentAuth: false, skillRegistryEnabled: true,
+};
+const repoConfig = {
+  oauthEnabled: true, gitlabUrl: "https://gitlab.example", publicBaseUrl: "https://console.example",
+  webhookUrl: "https://console.example/gitlab/webhook", botUsername: "fixture-bot",
+  sslVerification: true, requiredEvents: ["merge_requests_events", "issues_events", "note_events", "pipeline_events"],
+};
+const repositories = [
+  { id: 42, name: "fe-agent", pathWithNamespace: "sample/frontend/fe-agent" },
+  { id: 43, name: "fe-sdk", pathWithNamespace: "sample/frontend/fe-sdk" },
+  { id: 44, name: "fe-icons", pathWithNamespace: "sample/ui/fe-icons" },
+].map((repo) => ({ ...repo, webUrl: `https://gitlab.example/${repo.pathWithNamespace}` }));
+let submitted = false;
+let writes = 0;
+
+function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
+  switch (url.pathname) {
+    case "/api/auth/gitlab/me": return { value: actor };
+    case "/api/profile/integrated": return { value: {
+      all: false, scope: { integrated: 3, upstream: 0, mirrors: 0, lastScannedAt: null }, upstream: [],
+      projects: repositories.map((repo) => ({ projectId: repo.id, path: repo.pathWithNamespace })),
+    } };
+    case "/api/task-groups": return { value: { groups: [], total: 0 } };
+    case "/api/approvals": return { value: { plans: [], approvals: [] } };
+    case "/api/project-stars": return { value: { projectIds: [42] } };
+    case "/api/projects/43/profile":
+    case "/api/projects/44/profile": {
+      const id = Number(url.pathname.split("/")[3]);
+      const repo = repositories.find((item) => item.id === id)!;
+      return { value: {
+        projectId: id, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
+      } };
+    }
+    case "/api/preferences/effective": return { value: {
+      defaultAgent: { value: "codex", source: { scopeKind: "system" } }, perAgent: {}, chain: [], layeredPreferenceEffective: true,
+    } };
+    case "/api/gitlab/connect-config": return { value: repoConfig };
+    case "/api/gitlab/projects/connect-candidates": {
+      const pattern = url.searchParams.get("pattern");
+      return { value: { ...repoConfig, pattern, projects: pattern === "44" ? [repositories[2]] : repositories, truncated: false } };
+    }
+    case "/api/gitlab/projects/connect-status": {
+      const { projectIds } = JSON.parse(body) as { projectIds: number[] };
+      return { value: { projects: repositories.filter((repo) => projectIds.includes(repo.id)).map((repo) => {
+        const configured = repo.id === 42 || (submitted && repo.id === 43);
+        return { ...repo, status: configured ? "configured" : repo.id === 43 || submitted ? "partial" : "unconfigured",
+          botAccessLevel: configured || submitted ? 30 : 0, missing: configured ? [] : ["webhook"] };
+      }) } };
+    }
+    case "/api/gitlab/projects/connect":
+      submitted = true;
+      writes += 1;
+      return { value: { results: [
+        { ...repositories[1], status: "ok", member: { action: "added" }, hook: { action: "created" }, audit: { recorded: true } },
+        { ...repositories[2], status: "partial", member: { action: "added" }, hook: { action: "failed", error: "模拟 Webhook 创建失败" }, audit: { recorded: true } },
+      ] } };
+    default: return { status: 404, value: { message: "Endpoint not used by catalog fixture" } };
+  }
+}
+
+const browserScript = String.raw`
+const scenario = new URLSearchParams(location.search).get("visual");
+const find = (selector) => document.querySelector(selector);
+const byText = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
+async function waitFor(check, description) {
+  const deadline = performance.now() + 12000;
+  while (!check()) {
+    if (performance.now() >= deadline) throw new Error(description);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+}
+(async () => {
+  try {
+    await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
+    byText("button", "接入项目").click();
+    await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
+    const input = find("#repo-pattern");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "fe");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const choice = (path) => find('input[aria-label="选择 ' + path + '"]');
+    await waitFor(() => choice("sample/frontend/fe-sdk") && choice("sample/ui/fe-icons"), "Search did not show the projects");
+    choice("sample/frontend/fe-sdk").click();
+    choice("sample/ui/fe-icons").click();
+    byText("button", "接入所选项目").click();
+    await waitFor(() => byText("dialog button", "确认接入 2 个"), "Exact confirmation did not render");
+    byText("dialog button", "确认接入 2 个").click();
+    await waitFor(() => byText(".repo-other-results a", "检查缺失项"), "Partial result did not show a project link");
+    if (scenario.includes("ready")) {
+      byText(".repo-other-results a", "检查首评审").click();
+      await waitFor(() => location.pathname === "/profile/43/connection" && byText(".project-summary h1", "fe-sdk")
+        && find('.project-first-review a[href="https://gitlab.example/sample/frontend/fe-sdk/-/merge_requests"]'),
+        "Ready project did not show the first review path");
+    } else if (scenario.includes("partial") || scenario.includes("repair")) {
+      byText(".repo-other-results a", "检查缺失项").click();
+      await waitFor(() => location.pathname === "/profile/44/connection" && byText(".project-summary h1", "fe-icons")
+        && byText(".pp-card .chip", "Webhook"), "Partial project did not show its missing setup");
+      if (find(".project-first-review")) throw new Error("Partial connection displayed the ready action");
+      if (scenario.includes("repair")) {
+        byText("button", "检查并修复接入").click();
+        await waitFor(() => find("dialog[open] #repo-pattern")?.value === "44" && choice("sample/ui/fe-icons"),
+          "Repair did not preselect the exact project search");
+      }
+    }
+    await document.fonts.ready;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
+  } catch (error) {
+    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario, error: String(error) }) });
+  }
+})();
+`;
+
+it.skipIf(!chrome || !visual)("captures the project onboarding result and first-review readiness in CI with synthetic responses", async () => {
+  // Use the app's actual Vite entry, router, components and processed CSS.
+  const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
+  const vite = await createViteServer({
+    root: webRoot,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    appType: "custom",
+  });
+  const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
+    .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
+  let receive: ((value: unknown) => void) | undefined;
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (url.pathname.startsWith("/api/")) {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const fixture = fixtureApi(url, body);
+      response.writeHead(fixture.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(fixture.value));
+    } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      receive?.(JSON.parse(body));
+      response.writeHead(204).end();
+    } else if (url.pathname === "/visual-fixture.js") {
+      response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
+    } else if (url.pathname.startsWith("/profile/") || url.pathname === "/projects") {
+      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, html));
+    } else {
+      vite.middlewares(request, response);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No browser fixture socket");
+  const origin = `http://127.0.0.1:${address.port}`;
+  try {
+    for (const { name, route, area, width, height } of scenarios) {
+      submitted = false;
+      writes = 0;
+      const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-review-readiness-"));
+      const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
+      const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+        ...consoleVisualChromeArgs, `--window-size=${width},${height}`, `--user-data-dir=${profile}`,
+        `${origin}${route}?visual=${name}`], { stdio: "ignore" });
+      const closed = once(child, "close");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        expect(await Promise.race([
+          receipt,
+          closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
+        ])).toEqual({ scenario: name });
+        expect(writes).toBe(1);
+        await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
+          width, height, scrollTo: name.includes("partial") ? ".pp-card" : undefined,
+        });
+      } finally {
+        clearTimeout(timer);
+        child.kill();
+        await closed.catch(() => undefined);
+        await rm(profile, { force: true, recursive: true, maxRetries: 5 });
+      }
+    }
+  } finally {
+    await vite.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 150_000);
