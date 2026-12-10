@@ -20,6 +20,7 @@ const scenarios = [
   { area: "onboarding", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-loading-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-retry-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "onboarding", name: "connect-retry-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-search-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-empty-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-forbidden-narrow", route: "/projects", width: 390, height: 844 },
@@ -109,6 +110,7 @@ const rowsFit = `(async () => {
     dialog: rect(dialog),
     rows: picked.map((row) => ({
       ...rect(row), name: row.querySelector(".repo-path-t").textContent, path: row.querySelector(".repo-project-label small").textContent,
+      highlight: row.querySelector(".repo-path-t mark")?.textContent,
     })),
     button: { ...rect(primary), text: primary.textContent.trim() },
     selection: dialog.querySelector(".repo-selected").textContent.trim(),
@@ -116,7 +118,8 @@ const rowsFit = `(async () => {
   const response = await fetch("/visual-layout", { method: "POST", body: JSON.stringify(geometry) });
   return response.ok && picked.length === 3 && selected && primary && dialog.scrollWidth <= dialog.clientWidth + 1
     && rows.scrollWidth <= rows.clientWidth + 1 && getComputedStyle(primary).backgroundColor !== "rgba(0, 0, 0, 0)"
-    && geometry.selection.includes("已选 1 个项目") && geometry.rows.map((row) => row.path).join(",") === "sample/frontend,sample/frontend,sample/ui";
+    && geometry.selection.includes("已选 1 个项目") && geometry.rows.map((row) => row.path).join(",") === "sample/frontend,sample/frontend,sample/ui"
+    && geometry.rows.every((row) => row.highlight === "fe" && Math.abs(row.width - geometry.dialog.width) <= 4);
 })()`;
 
 const browserScript = String.raw`
@@ -243,7 +246,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill and onboarding pages in
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, ...(name.includes("limit") ? { check: retryFitsNarrow }
+          width, height, ...(width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
         if (name.includes("search")) {
