@@ -292,7 +292,11 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe('ALTER TABLE "Task" DROP COLUMN "privateReviewQuestion"');
     const { view } = await tasks.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: "review", status: "GENERATING" });
     const ready = (await tasks.updateReviewView(view.id, { status: "READY", viewTaskId: "producer", diff }))!;
-    for (const name of ["20261204055000_review_view_questions", "20261204130000_private_review_question_task"]) {
+    for (const name of [
+      "20261204055000_review_view_questions",
+      "20261204130000_private_review_question_task",
+      "20261210150000_private_question_project_prompt",
+    ]) {
       const migration = await readFile(new URL(`../apps/server/prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
       for (const statement of migration.split(";").map(sql => sql.trim()).filter(Boolean)) await db.$executeRawUnsafe(statement);
     }
