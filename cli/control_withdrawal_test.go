@@ -75,7 +75,7 @@ func TestReturnWithdrawsOnlyTheOriginalPendingTakeover(t *testing.T) {
 			}
 			lines <- controlLine{text: "/return"}
 			if !reconnect {
-				awaitControlNotice(t, ctx, f.notices, "checking whether the original takeover can be withdrawn")
+				awaitControlNotice(t, ctx, f.notices, "Control is pending; checking whether the original takeover can be withdrawn")
 				close(proceed)
 			}
 			awaitControlNotice(t, ctx, f.notices, "Takeover withdrawn. Human input was never sent.")
