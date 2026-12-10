@@ -100,7 +100,7 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
 
 describe("MR Docker session entry points", () => {
   async function dockerFixture() {
-    const f = await fixture({ runnerBackend: "docker", defaultAgent: "claude", gitlabWebhookSecret: "synthetic-webhook" },
+    const f = await fixture({ runnerBackend: "docker", defaultAgent: "claude", webhookSecret: "synthetic-webhook" },
       { adapter: false });
     const lifecycle = { projectId: 123, mergeRequestIid: 45, generation: 1, containerId: "fixture-container",
       workspacePath: "/tmp/synthetic/docker-mr", headSha: f.task.headSha!, status: "OPEN" as const };
