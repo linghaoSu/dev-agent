@@ -1,13 +1,14 @@
-import { Crosshair, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { ArrowRight, ChevronUp, Crosshair, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { ProfileAttentionView } from "@ci-agent/shared";
 import { fetchProfileAttention, fetchSkillBindingAttention, fetchSkillPackages, type ApprovalItem, type GitLabAuthorizationWait, type SkillBindingAttention, type SkillPackage } from "../api.ts";
 import { packageState, settingsLink } from "../views/skills/model.ts";
+import { relativeTime } from "./shared.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
-import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
+import type { Filter } from "../task-status.ts";
 
 const FILTER_ORDER = ["all", "running", "blocked", "failed", "completed"] satisfies Filter[];
 
@@ -22,6 +23,35 @@ const FILTER_LABELS: Record<Filter, string> = {
 export interface QueueProjectScope {
   starredOnly: boolean;
   change: (starred: boolean) => void;
+}
+
+function AttentionGroup({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+  if (!count) return null;
+  return (
+    <div className="queue-attention-group">
+      <h3>{title} <span>{count}</span></h3>
+      <ul>{children}</ul>
+    </div>
+  );
+}
+
+function AttentionAction({ children }: { children: ReactNode }) {
+  return <span className="queue-attention-action">{children}<ArrowRight aria-hidden="true" size={13} /></span>;
+}
+
+function AttentionEntry({ title, source }: { title: string; source: string }) {
+  const pathParts = source.split("/");
+  const sourceLabel = pathParts.length > 2 && !source.includes(" · ") ? `…/${pathParts.slice(-2).join("/")}` : source;
+  return <span className="queue-attention-entry"><strong>{title}</strong>{" "}<small title={source}>{sourceLabel}</small></span>;
+}
+
+function attentionTime(iso: string, showToday = false): string {
+  if (showToday && new Date(iso).toDateString() === new Date().toDateString()) return "今天";
+  const relative = relativeTime(iso);
+  if (relative !== "1 天前") return relative;
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  return new Date(iso).toDateString() === yesterday.toDateString() ? "昨天" : relative;
 }
 
 export function TaskQueuePanel({
@@ -79,6 +109,7 @@ export function TaskQueuePanel({
   const [attentionOpen, setAttentionOpen] = useState(false);
   const [showAllAttention, setShowAllAttention] = useState(false);
   const attentionId = useId();
+  const attentionToggle = useRef<HTMLButtonElement>(null);
   const [skillAttention, setSkillAttention] = useState<{
     actor: string; failed?: SkillPackage[]; error?: string;
   }>();
@@ -139,10 +170,99 @@ export function TaskQueuePanel({
   const plans = showAllAttention ? attention : attention.filter((item) => item.needsYourReview);
   const profile = profileAttention?.projectId === projectId ? profileAttention : undefined;
   const candidates = profile?.data?.candidates.filter((item) => showAllAttention || item.mine) ?? [];
+  const candidatesByProject = new Map<number, ProfileAttentionView["candidates"]>();
+  for (const candidate of candidates) {
+    const items = candidatesByProject.get(candidate.project.id) ?? [];
+    items.push(candidate);
+    candidatesByProject.set(candidate.project.id, items);
+  }
   const drafts = profile?.data?.drafts.filter((item) => showAllAttention || item.mine) ?? [];
   const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length + failedPackages.length + outdatedSlots.length;
   const completeCount = Boolean(profile?.data && !profile.data.truncated && (!skillAttentionOwner
     || (pins?.items && !pins.truncated && (projectId !== undefined || skills?.failed))));
+  const countLabel = completeCount ? attentionCount : attentionCount ? `${attentionCount}+` : "—";
+  const attentionPanel = attentionOpen ? (
+    <section aria-label="待我处理" className="queue-attention" id={attentionId}>
+      <button className="queue-attention-close" onClick={() => { setAttentionOpen(false); attentionToggle.current?.focus(); }} type="button">
+        <strong>待我处理</strong><span>{countLabel}</span><ChevronUp aria-hidden="true" size={13} />收起
+      </button>
+      <div className="queue-attention-header">
+        <p>打开事项以查看详情或处理。</p>
+        <div className="segmented" role="group" aria-label="待处理事项范围">
+          <button aria-pressed={!showAllAttention} className={!showAllAttention ? "selected" : ""}
+            onClick={() => setShowAllAttention(false)} type="button">与我有关</button>
+          <button aria-pressed={showAllAttention} className={showAllAttention ? "selected" : ""}
+            onClick={() => setShowAllAttention(true)} type="button">全部人</button>
+        </div>
+      </div>
+      <AttentionGroup title="计划审批" count={plans.length}>{plans.map((item) => (
+        <li key={item.id}>
+          <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
+            <AttentionEntry title={`${item.target.kind === "issue" ? "Issue #" : "MR !"}${item.target.iid}${item.target.title ? ` ${item.target.title}` : ""}`}
+              source={item.project.pathWithNamespace} />
+            {item.createdAt ? <time dateTime={item.createdAt}>{attentionTime(item.createdAt)}</time> : null}
+            <AttentionAction>{item.links.plannotatorUrl ? "去 Plannotator 审阅" : "查看实施计划"}</AttentionAction>
+          </a>
+        </li>
+      ))}</AttentionGroup>
+      <AttentionGroup title="画像规则候选" count={candidates.length}>{Array.from(candidatesByProject.values(), (items) => {
+        const { project, seq, title, updatedAt } = items[0]!;
+        const grouped = items.length > 1;
+        return (
+          <li key={project.id}>
+            <Link to={`/profile/${project.id}/${grouped ? "queue" : `rules/${seq}`}`}>
+              <AttentionEntry title={grouped ? `「${title}」等 ${items.length} 条` : `P-${seq} · ${title}`} source={project.path} />
+              <time dateTime={updatedAt} title="最近更新">{attentionTime(updatedAt, true)}</time>
+              <AttentionAction>去确认</AttentionAction>
+            </Link>
+          </li>
+        );
+      })}</AttentionGroup>
+      <AttentionGroup title="变更须知草稿" count={drafts.length}>{drafts.map(({ project, id, packageName, version, updatedAt }) => (
+        <li key={id}>
+          <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
+            <AttentionEntry title={`${packageName}${version ? ` ${version}` : ""} 的变更须知`} source={project.path} />
+            <time dateTime={updatedAt} title="最近更新">{attentionTime(updatedAt, true)}</time>
+            <AttentionAction>去确认发布</AttentionAction>
+          </Link>
+        </li>
+      ))}</AttentionGroup>
+      <AttentionGroup title="技能包需要处理" count={failedPackages.length + outdatedSlots.length}>
+        {failedPackages.map((item) => (
+          <li key={item.name}>
+            <Link to={`/skills/${encodeURIComponent(item.name)}`}>
+              <AttentionEntry title={item.name} source="同步失败" /><AttentionAction>查看同步</AttentionAction>
+            </Link>
+          </li>
+        ))}
+        {outdatedSlots.map((item) => (
+          <li key={`${item.scope.kind}:${"ref" in item.scope ? item.scope.ref : ""}:${item.slot}:${item.skill}`}>
+            <Link to={settingsLink(item.scope, { label: item.label, slot: item.slot })}>
+              <AttentionEntry title={`${item.skill.split(":")[0]} 有新版本`}
+                source={`${item.skill} · ${item.label} · 可升级至 ${item.version.slice(0, 12)}`} />
+              <AttentionAction>去升级</AttentionAction>
+            </Link>
+          </li>
+        ))}
+      </AttentionGroup>
+      <AttentionGroup title="等待 GitLab 授权" count={authorizationWaits.length}>{authorizationWaits.map((item) => {
+        const taskLink = `/tasks?task=${encodeURIComponent(item.taskId)}`;
+        return <li className="queue-attention-auth" key={item.taskId}>
+          <Link to={taskLink}><AttentionEntry title={item.title ?? "等待授权的任务"} source={item.project.pathWithNamespace} /></Link>
+          <a href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(taskLink)}`}><AttentionAction>重新授权</AttentionAction></a>
+        </li>;
+      })}</AttentionGroup>
+      {profile?.error ? <p role="status">{profile.error}</p> : null}
+      {profile?.data?.truncated ? <p>项目较多，仅显示本次检查到的项目。可从项目页面查看其待处理事项。</p> : null}
+      {!profile ? <p role="status">正在读取项目待处理事项…</p> : null}
+      {skills?.error ? <p role="status">{skills.error}</p> : null}
+      {pins?.error ? <p role="status">{pins.error}</p> : null}
+      {pins?.truncated ? <p>绑定范围较多，仅显示本次检查到的技能绑定。</p> : null}
+      {skillAttentionOwner && (!pins || (projectId === undefined && !skills))
+        ? <p role="status">正在读取技能包待处理事项…</p> : null}
+      {!attentionCount && completeCount ? <p>没有可以处理的事项。</p> : null}
+    </section>
+  ) : undefined;
   return (
     <div className="queue-panel">
       <div className="panel-head queue-panel-head">
@@ -151,9 +271,9 @@ export function TaskQueuePanel({
           <span className="cnt" title="已加载对象数与当前筛选的运行总数">
             {known ? groups.length : "—"} 个对象 · {totalCount ?? "—"} 次运行
           </span>
-          <button aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
+          <button aria-controls={attentionOpen ? attentionId : undefined} aria-expanded={attentionOpen} className="text-button queue-attention-toggle" ref={attentionToggle}
             onClick={() => setAttentionOpen((open) => !open)} type="button">
-            待我处理 <strong title={completeCount ? undefined : "还有事项待检查"}>{completeCount ? attentionCount : attentionCount ? `${attentionCount}+` : "—"}</strong>
+            待我处理 <strong title={completeCount ? undefined : "还有事项待检查"}>{countLabel}</strong>
           </button>
         </div>
         {projectScope ? <div className="segmented" role="group" aria-label="任务项目范围">
@@ -172,78 +292,6 @@ export function TaskQueuePanel({
         </div>
       </div>
 
-      <section aria-label="待我处理" className="queue-attention" hidden={!attentionOpen} id={attentionId}>
-        <div className="segmented" role="group" aria-label="待处理事项范围">
-          <button aria-pressed={!showAllAttention} className={!showAllAttention ? "selected" : ""}
-            onClick={() => setShowAllAttention(false)} type="button">与我有关</button>
-          <button aria-pressed={showAllAttention} className={showAllAttention ? "selected" : ""}
-            onClick={() => setShowAllAttention(true)} type="button">全部人</button>
-        </div>
-        {plans.length ? <>
-          <h3>计划审批</h3>
-          <ul>{plans.map((item) => (
-            <li key={item.id}>
-              <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
-                <strong>{approvalPlanTypeLabel(item.type)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
-                <span>{item.project.pathWithNamespace}</span>
-              </a>
-            </li>
-          ))}</ul>
-        </> : null}
-        {candidates.length ? <>
-          <h3>画像规则候选</h3>
-          <ul>{candidates.map(({ project, seq, title }) => (
-            <li key={`${project.id}:${seq}`}>
-              <Link to={`/profile/${project.id}/rules/${seq}`}><strong>P-{seq} · {title}</strong><span>{project.path}</span></Link>
-            </li>
-          ))}</ul>
-        </> : null}
-        {drafts.length ? <>
-          <h3>变更须知草稿</h3>
-          <ul>{drafts.map(({ project, id, mergeRequestIid, packageName }) => (
-            <li key={id}>
-              <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
-                <strong>!{mergeRequestIid} · {packageName}</strong><span>{project.path}</span>
-              </Link>
-            </li>
-          ))}</ul>
-        </> : null}
-        {failedPackages.length || outdatedSlots.length ? <>
-          <h3>技能包需要处理</h3>
-          <ul>{failedPackages.map((item) => (
-            <li key={item.name}>
-              <Link to={`/skills/${encodeURIComponent(item.name)}`}><strong>{item.name}</strong><span>同步失败</span></Link>
-            </li>
-          ))}{outdatedSlots.map((item) => (
-            <li key={`${item.label}:${item.slot}:${item.skill}`}>
-              <Link to={settingsLink(item.scope, { label: item.label, slot: item.slot })}>
-                <strong>{item.skill}</strong><span>{item.label} · 可升级至 {item.version.slice(0, 12)}</span>
-              </Link>
-            </li>
-          ))}</ul>
-        </> : null}
-        {authorizationWaits.length ? <>
-          <h3>等待 GitLab 授权</h3>
-          <ul>{authorizationWaits.map((item) => {
-            const taskLink = `/tasks?task=${encodeURIComponent(item.taskId)}`;
-            return <li className="queue-attention-auth" key={item.taskId}>
-              <Link to={taskLink}><strong>{item.title ?? "等待授权的任务"}</strong><span>{item.project.pathWithNamespace}</span></Link>
-              <a href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(taskLink)}`}>重新授权</a>
-            </li>;
-          })}</ul>
-        </> : null}
-        {profile?.error ? <p role="status">{profile.error}</p> : null}
-        {profile?.data?.truncated ? <p>项目较多，仅显示本次检查到的项目。可从项目页面查看其待处理事项。</p> : null}
-        {attentionOpen && !profile ? <p role="status">正在读取项目待处理事项…</p> : null}
-        {skills?.error ? <p role="status">{skills.error}</p> : null}
-        {pins?.error ? <p role="status">{pins.error}</p> : null}
-        {pins?.truncated ? <p>绑定范围较多，仅显示本次检查到的技能绑定。</p> : null}
-        {attentionOpen && skillAttentionOwner && (!pins || (projectId === undefined && !skills))
-          ? <p role="status">正在读取技能包待处理事项…</p> : null}
-        {!attentionCount && completeCount
-          ? <p>没有可以处理的事项。</p> : null}
-      </section>
-
       {locatedNotice ? (
         <div className="located-notice" role="status">
           <Crosshair aria-hidden="true" size={14} />
@@ -259,6 +307,7 @@ export function TaskQueuePanel({
         onShowAllProjects={projectScope?.starredOnly ? () => projectScope.change(false) : undefined}
         expanded={expanded}
         groups={groups}
+        preface={attentionPanel}
         hasMore={hasMore}
         loadingMore={loadingMore}
         loadMoreFailed={loadMoreFailed}

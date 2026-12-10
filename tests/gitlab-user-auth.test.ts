@@ -942,10 +942,10 @@ describe("GitLab OAuth user boundary", () => {
       const profileAttention = await readProfileAttention();
       expect(profileAttention.candidates).toHaveLength(2);
       expect(profileAttention.candidates).toEqual(expect.arrayContaining([
-        expect.objectContaining({ seq: myCandidate.seq, mine: true, project: { id: 123, path: "group/project-123" } }),
+        expect.objectContaining({ seq: myCandidate.seq, mine: true, updatedAt: myCandidate.updatedAt, project: { id: 123, path: "group/project-123" } }),
         expect.objectContaining({ seq: sharedCandidate.seq, mine: false }),
       ]));
-      expect(profileAttention.drafts).toEqual([expect.objectContaining({ id: ownDraft.id, mine: true })]);
+      expect(profileAttention.drafts).toEqual([expect.objectContaining({ id: ownDraft.id, mine: true, updatedAt: ownDraft.updatedAt, version: ownDraft.version })]);
       const beforeProjectAttention = fetcher.mock.calls.length;
       expect(await readProfileAttention("?projectId=789")).toEqual({ candidates: [], drafts: [], truncated: false });
       const requestedProjects = fetcher.mock.calls.slice(beforeProjectAttention)
