@@ -15,7 +15,7 @@
    - 项目 URL `https://gitlab.example.com/group/project`（仅当前实例）
    - 数字项目 ID `1234`
    - 含 `*` 的模式 `example-group/*`——`*` 匹配任意长度（含 `/`），不区分大小写。只列出你有 Maintainer / Owner 权限、未归档的项目，单次最多 100 个。
-3. 结果表里每一行会显示当前状态：**已配置**、**部分配置**（列出缺什么：机器人权限 / Webhook / 某个事件 / SSL 校验 / Hook 被 GitLab 禁用）、**未配置**，或 **检测失败**（可单独重试）。勾选要接入的项目。选择会跨页保留，「全选」仅针对本页可接入项。搜索和状态检测失败均可重试。
+3. 结果表里每一行会显示当前状态：**已配置**、**部分配置**（列出缺什么：机器人权限 / Webhook / 某个事件 / SSL 校验 / Hook 被 GitLab 禁用）、**未配置**，或 **检测失败**（可单独重试）。勾选要接入的项目。翻页或更换关键词都会保留已选项目，「全选」仅针对本页可接入项。搜索和状态检测失败均可重试。
 4. 点「接入所选仓库」，确认框里核对名称和数量后确认。机器人会对每个项目：
    - 把机器人账号加为 **Developer**（已有更高权限不降级，更低的直接成员关系提升到 Developer）；
    - 创建或修复 URL 为 `<PUBLIC_BASE_URL>/gitlab/webhook` 的 Webhook：事件固定为 Merge request、Issue、Comments、Pipeline，`PUBLIC_BASE_URL` 是 https 时开启 SSL 校验，并重新写入 webhook secret。不会删除项目上的其他 Hook，也不会重复创建。

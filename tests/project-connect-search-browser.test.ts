@@ -39,12 +39,14 @@ window.fetch = async (input, options) => {
   if (url.pathname === "/api/gitlab/connect-config") return Response.json(config);
   if (url.pathname === endpoint + "/connect-candidates") {
     const page = Number(url.searchParams.get("page"));
-    reads.push([url.searchParams.get("pattern"), page]);
+    const pattern = url.searchParams.get("pattern");
+    reads.push([pattern, page]);
     if (page === 2 && reads.filter(([, n]) => n === 2).length === 1) {
-      return Response.json({ error: "GitLab 搜索请求过多，请稍后重试", code: "gitlab_rate_limited" }, { status: 429 });
+      return Response.json({ error: "GitLab 搜索请求过多，请稍后重试", code: "gitlab_rate_limited", retryAfterSeconds: 1 }, { status: 429 });
     }
-    const projects = page === 1 ? Array.from({ length: 20 }, (_, index) => project(index + 1)) : [project(21)];
-    return Response.json({ ...config, pattern: "Alpha", truncated: false, projects, ...(page === 1 ? { nextPage: 2 } : {}) });
+    const projects = pattern === "Gamma" ? [project(31)]
+      : page === 1 ? Array.from({ length: 20 }, (_, index) => project(index + 1)) : [project(21)];
+    return Response.json({ ...config, pattern, truncated: false, projects, ...(pattern === "Alpha" && page === 1 ? { nextPage: 2 } : {}) });
   }
   if (url.pathname === endpoint + "/connect-status") return Response.json({
     projects: JSON.parse(options.body).projectIds.map((id) => ({
@@ -89,15 +91,22 @@ try {
   checkbox(1).click();
   find("button", "下一页").click();
   await waitFor(() => find("button", "重试搜索"), "Rate-limited search did not expose retry");
+  const cooldown = find("button", "重试搜索").disabled && reads.length === 2;
+  find("button", "重试搜索").click();
+  await waitFor(() => !find("button", "重试搜索")?.disabled, "Retry remained blocked after GitLab's wait");
   find("button", "重试搜索").click();
   await waitFor(() => checkbox(21), "Retry did not load the next page");
   checkbox(21).click();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Gamma");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitFor(() => checkbox(31), "New keyword did not show its own candidate");
+  checkbox(31).click();
   find("button", "接入所选仓库").click();
   await waitFor(() => find("dialog", "sample/alpha-21"), "Selected projects did not reach confirmation");
-  const noEarlyWrite = writes.length === 0 && find("dialog", "sample/alpha-1") && find("dialog button", "确认接入 2 个");
-  find("dialog button", "确认接入 2 个").click();
+  const noEarlyWrite = writes.length === 0 && find("dialog", "sample/alpha-1") && find("dialog button", "确认接入 3 个");
+  find("dialog button", "确认接入 3 个").click();
   await waitFor(() => writes.length === 1, "Confirmation did not write the chosen IDs");
-  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ noSearchOnOpen, focusedSearch, configuredShown, noEarlyWrite: Boolean(noEarlyWrite), reads, writes }) });
+  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ noSearchOnOpen, focusedSearch, configuredShown, cooldown, noEarlyWrite: Boolean(noEarlyWrite), reads, writes }) });
 } catch (error) {
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
@@ -139,8 +148,8 @@ it.skipIf(!chrome)("searches GitLab a page at a time and confirms project IDs se
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project connect browser receipt")), 22_000); }),
     ])).toEqual({
-      noSearchOnOpen: true, focusedSearch: true, configuredShown: true, noEarlyWrite: true,
-      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2]], writes: [[1, 21]],
+      noSearchOnOpen: true, focusedSearch: true, configuredShown: true, cooldown: true, noEarlyWrite: true,
+      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1]], writes: [[1, 21, 31]],
     });
   } finally {
     clearTimeout(timer);

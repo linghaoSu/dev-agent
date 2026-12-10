@@ -424,10 +424,10 @@ describe("GET /api/gitlab/projects/connect-candidates", () => {
       expect(gitlab.calls).toContain("getProject:12");
       expect(list).toHaveBeenCalledTimes(2);
 
-      list.mockRejectedValueOnce(new GitLabRequestError(429, "upstream error"));
+      list.mockRejectedValueOnce(new GitLabRequestError(429, "upstream error", "2"));
       const limited = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=ALPHA&page=3", headers });
       expect(limited.statusCode).toBe(429);
-      expect(limited.json()).toMatchObject({ code: "gitlab_rate_limited" });
+      expect(limited.json()).toMatchObject({ code: "gitlab_rate_limited", retryAfterSeconds: 2 });
       expect(limited.body).not.toContain("upstream error");
     } finally {
       await app.close();

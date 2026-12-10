@@ -1692,7 +1692,7 @@ export class GitLabClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new GitLabRequestError(response.status, text);
+      throw new GitLabRequestError(response.status, text, response.headers.get("retry-after") ?? undefined);
     }
 
     return response;
@@ -1709,7 +1709,7 @@ export class GitLabRequestError extends Error {
   readonly statusCode: number;
   readonly responseText: string;
 
-  constructor(statusCode: number, responseText: string) {
+  constructor(statusCode: number, responseText: string, readonly retryAfter?: string) {
     super(`GitLab request failed ${statusCode}: ${responseText}`);
     this.statusCode = statusCode;
     this.responseText = responseText;
