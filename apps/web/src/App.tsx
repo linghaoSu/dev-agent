@@ -5,7 +5,8 @@ import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession
 import { isTaskDetailStable } from "./components/shared.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
 import { useTheme, usePolling } from "./hooks.ts";
-import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
+import { taskGroupKey } from "@ci-agent/shared";
+import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, taskMatchesFilter, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
 import { ApprovalsView } from "./views/ApprovalsView.tsx";
 import { ArtifactSourcesView } from "./views/ArtifactSourcesView.tsx";
 import { ProjectsView } from "./views/ProjectsView.tsx";
@@ -419,7 +420,6 @@ export function App() {
     window.localStorage.setItem(APPROVAL_NOTIFICATION_SCOPE_KEY, scope);
   }, []);
 
-  const changeFilter = useCallback((next: Filter) => setDefaultedParam("filter", next, "all"), [setDefaultedParam]);
   const changeApprovalProjectFilter = useCallback((project: string) => setDefaultedParam("aproject", project, "all"), [setDefaultedParam]);
   const changeApprovalTypeFilter = useCallback((type: ApprovalTypeFilter) => setDefaultedParam("atype", type, "all"), [setDefaultedParam]);
   const changeApprovalGroupBy = useCallback((groupBy: ApprovalGroupBy) => setDefaultedParam("agroup", groupBy, "project"), [setDefaultedParam]);
@@ -550,6 +550,19 @@ export function App() {
     ?? (queue.selectedRow?.row.task.id === selectedId ? queue.selectedRow.row.task : undefined)
     ?? tasksRef.current.find((task) => task.id === selectedId)
     ?? null;
+  const preferGroup = queue.preferGroup;
+  const changeFilter = useCallback((next: Filter) => {
+    if (next === filter) return;
+    if (selectedTask?.id === selectedId && !taskMatchesFilter(selectedTask, next)) {
+      preferGroup(next, taskGroupKey(selectedTask));
+      selectedIdRef.current = null;
+      updateParams((params) => {
+        params.delete("task");
+        if (next === "all") params.delete("filter");
+        else params.set("filter", next);
+      });
+    } else setDefaultedParam("filter", next, "all");
+  }, [filter, preferGroup, selectedId, selectedTask, setDefaultedParam, updateParams]);
   const activeCopy = activeView === "settings"
     ? { title: settingsTitle(location.pathname, Boolean(auth?.canManageAgentAuth)) }
     : viewCopy[activeView];
@@ -795,6 +808,7 @@ export function App() {
               path="/tasks"
               element={
                 <TasksView
+                  attention={approvals.filter((item) => item.needsYourReview && (projectId === undefined || item.project.id === projectId))}
                   detail={visibleDetail}
                   filter={filter}
                   logs={visibleDetail?.logs ?? []}

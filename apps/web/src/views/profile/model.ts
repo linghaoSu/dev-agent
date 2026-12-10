@@ -177,6 +177,16 @@ export function statusCounts(rules: readonly ProfileRule[]): Record<ProfileRuleS
   return counts;
 }
 
+export function summarizeActiveProfileRules(rules: readonly ProfileRule[]) {
+  const active = rules.filter((rule) => rule.status === "active");
+  return {
+    active,
+    injected: active.reduce((sum, rule) => sum + rule.injectCount, 0),
+    cited: active.reduce((sum, rule) => sum + rule.citeCount, 0),
+    uncited: active.filter((rule) => rule.citeCount === 0).length,
+  };
+}
+
 /**
  * 「可能过期」 (§2.2.6, §2.2.9): the harvest computes it and stores
  * `staleSince`; it is shown, never acted on.

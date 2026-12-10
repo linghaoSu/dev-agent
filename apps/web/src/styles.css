@@ -501,7 +501,7 @@ pre {
 .view-scroll:has(> .tasks-view) {
   display: flex;
   flex-direction: column;
-  padding-bottom: 32px;
+  padding: 0;
   overflow: hidden;
 }
 
@@ -945,88 +945,22 @@ a:focus-visible {
   min-height: 0;
 }
 
-.stats-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 20px;
-  margin-bottom: 24px;
-  flex: 0 0 auto;
-}
-
-.status-tile {
-  padding: 20px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel-grad);
-  box-shadow: var(--shadow-sm);
-  transition: border-color 0.15s ease;
-}
-
-.status-tile:hover {
-  border-color: var(--border-strong);
-}
-
-.status-tile span {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--text-muted);
-  font-size: 12.5px;
-}
-
-/* Status dot: the tone class supplies the hue via --tile-dot. */
-.status-tile span::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--tile-dot, var(--text-faint));
-}
-
-.status-tile strong {
-  display: block;
-  margin-top: 8px;
-  color: var(--tile-value, var(--text));
-  font-size: 28px;
-  line-height: 1.3;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-}
-
-/* Running: the accent hue, matching `.status-chip.running`, so one status does
-   not read as two different colours across the tile row and the queue. */
-.status-tile.teal {
-  --tile-dot: var(--accent-strong);
-  --tile-value: var(--accent-strong);
-}
-
-.status-tile.amber {
-  --tile-dot: var(--warn-fg);
-  --tile-value: var(--warn-fg);
-}
-
-.status-tile.red {
-  --tile-dot: var(--danger-fg);
-  --tile-value: var(--danger-fg);
-}
-
-.status-tile.gray {
-  --tile-dot: var(--mut);
-}
-
 .tasks-body {
   display: grid;
-  /* The queue carries five columns against the detail pane's single stacked
-     column, so it takes the larger share — at 10fr/11fr the target cell was
-     too narrow to show a project path. */
-  grid-template-columns: minmax(520px, 13fr) minmax(430px, 10fr);
-  gap: 24px;
+  grid-template-columns: minmax(430px, 10fr) minmax(430px, 13fr);
   flex: 1 1 auto;
   min-height: 0;
   align-items: stretch;
 }
+.tasks-body > .queue-panel,
+.tasks-body > .detail-panel {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.tasks-body > .queue-panel { border-inline-end: 1px solid var(--border); }
+.task-mobile-return { display: none; }
 
 /* ============================================================
    Token dashboard
@@ -1834,6 +1768,16 @@ a.token-top-ref:hover {
   overflow: hidden;
 }
 
+.queue-panel-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+.queue-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; width: 100%; }
+.queue-heading .cnt { margin-inline-end: auto; }
+.queue-attention-toggle { margin-inline-start: auto; }
+.queue-attention { flex: 0 1 auto; max-height: 180px; overflow: auto; padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.queue-attention h3, .queue-attention p { margin: 0 0 4px; font-size: 13px; }
+.queue-attention ul { list-style: none; padding: 0; margin: 4px 0 0; }
+.queue-attention a { display: grid; gap: 3px; padding: 7px 0; color: var(--text); overflow-wrap: anywhere; }
+.queue-attention a span { color: var(--text-muted); font-size: 12px; }
+
 .task-table {
   display: flex;
   flex-direction: column;
@@ -1953,6 +1897,48 @@ a.token-top-ref:hover {
   background: var(--surface-2);
   color: var(--text-faint);
   font-size: 12px;
+}
+
+.queue-caption.queue-object-grid,
+.task-row.group-parent.queue-object-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 38px 82px;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 18px;
+}
+.task-row.group-parent.queue-object-grid { padding-block: 12px; }
+.queue-object-main, .task-row .queue-object-activity { display: flex; align-items: center; gap: 7px; }
+.task-row .queue-object-main .group-info { gap: 3px; }
+.task-row .queue-object-main .group-title { font-weight: 600; }
+.queue-object-meta, .queue-object-id, .queue-object-count, .queue-object-activity { color: var(--text-muted); font-size: 12px; }
+.queue-object-status { flex: none; color: var(--text-faint); }
+.queue-object-status.completed { color: var(--ok-fg); }
+.queue-object-status.running, .queue-object-status.report_active { color: var(--accent-strong); }
+.queue-object-status.blocked_auth, .queue-object-status.blocked_credential_scope,
+.queue-object-status.report_warning, .queue-object-status.completed_with_policy_violation { color: var(--warn-fg); }
+.queue-object-status.failed, .queue-object-status.failed_policy, .queue-object-status.report_failed { color: var(--danger-fg); }
+.task-row .queue-object-activity .group-chevron { flex: none; margin-top: 0; margin-inline-start: auto; }
+.task-row.group-parent.queue-object-grid.contains-current { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
+.task-table .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (max-width: 550px) {
+  .queue-caption.queue-object-grid,
+  .task-row.group-parent.queue-object-grid {
+    grid-template-columns: minmax(0, 1fr) 58px 32px 72px;
+    gap: 5px;
+    padding-inline: 10px;
+  }
+  .task-row .queue-object-main { justify-content: flex-start; }
+  .task-row.group-parent .queue-object-id { display: block; }
+}
+
+@media (max-width: 800px) {
+  .tasks-body:not(.mobile-detail-open) .detail-panel,
+  .tasks-body.mobile-detail-open .queue-panel { display: none; }
+  .tasks-body.mobile-detail-open .task-mobile-return { display: inline-flex; justify-self: start; }
+  .tasks-body .queue-panel { min-height: min(600px, 75vh); max-height: none; border-inline-end: 0; }
+  .task-mobile-return { margin: 8px 12px; }
 }
 
 .task-group {
@@ -2098,7 +2084,7 @@ a.token-top-ref:hover {
 
 .group-children {
   position: relative;
-  padding: 0 0 7px;
+  padding: 4px 0 7px;
   background: var(--surface-2);
 }
 
@@ -2116,24 +2102,23 @@ a.token-top-ref:hover {
 }
 
 .task-row.child-row {
-  grid-template-columns: minmax(0, 1fr) 112px 48px 62px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 12px;
-  min-height: 67px;
-  padding: 12px 17px 12px 43px;
+  padding: 8px 17px 8px 37px;
   border-bottom: 0;
 }
 
 .task-row.child-row.active {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent-border);
+  background: var(--surface-3);
+  box-shadow: none;
 }
 
 /* A review's view / comparison tasks, one level under the review row. */
 .task-row.child-row.nested-view-row {
-  grid-template-columns: 14px minmax(0, 1fr) 48px 62px;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
   gap: 8px;
-  min-height: 52px;
-  padding: 8px 17px 8px 61px;
+  padding: 7px 17px 7px 53px;
 }
 
 .task-row.nested-view-row .child-main::before {
@@ -2395,13 +2380,6 @@ a.token-top-ref:hover {
 .skeleton.tiny {
   width: 35%;
   height: 8px;
-}
-
-.status-tile strong .skeleton {
-  display: inline-block;
-  width: 2ch;
-  height: 22px;
-  vertical-align: middle;
 }
 
 .queue-empty {
@@ -4782,10 +4760,6 @@ a.actor-badge:hover .actor-name {
   display: grid;
   gap: 20px;
   min-width: 0;
-}
-
-.settings-stack .stats-row {
-  margin-bottom: 0;
 }
 
 .pref-row {
@@ -7342,7 +7316,6 @@ a.actor-badge:hover .actor-name {
 
   .view-scroll:has(> .tasks-view) {
     display: block;
-    padding-bottom: 48px;
     overflow-y: auto;
   }
 
@@ -7362,6 +7335,7 @@ a.actor-badge:hover .actor-name {
 @media (max-width: 900px) {
   .app-shell {
     grid-template-columns: 1fr;
+    grid-template-rows: max-content minmax(0, 1fr);
     height: auto;
     min-height: 100%;
     overflow: visible;
@@ -7430,11 +7404,11 @@ a.actor-badge:hover .actor-name {
     padding: 14px 20px;
   }
 
-  .view-scroll,
-  .view-scroll:has(> .tasks-view) {
+  .view-scroll {
     padding: 20px 20px 40px;
     overflow: visible;
   }
+  .view-scroll:has(> .tasks-view) { overflow: visible; }
 
   .token-dashboard,
   .token-period-grid,
@@ -7472,7 +7446,6 @@ a.actor-badge:hover .actor-name {
 }
 
 @media (max-width: 860px) {
-  .stats-row,
   .runner-grid,
   .gc-metrics,
   .task-facts {
@@ -7552,9 +7525,43 @@ a.actor-badge:hover .actor-name {
     flex-direction: column;
   }
 
-  .task-table {
-    gap: 10px;
-    padding: 12px;
+  .queue-panel-head { padding: 12px 14px; }
+  .task-table { padding: 0; }
+
+  .task-row.group-parent.queue-object-grid,
+  .task-row.child-row {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .task-row.group-parent.queue-object-grid { padding-block: 8px; }
+  .task-row.group-parent .queue-object-main { justify-content: flex-start; }
+  .task-row.group-parent .group-title { line-height: 1.3; }
+  .task-row.group-parent > .queue-object-activity { white-space: nowrap; gap: 3px; font-size: 11px; }
+  .group-children::before,
+  .task-row.child-row .child-main::before,
+  .task-row.child-row .nested-view-mark { display: none; }
+
+  .task-row.child-row {
+    display: grid;
+    gap: 6px;
+    width: calc(100% - 63px);
+    margin-inline: 35px 28px;
+    padding: 7px 6px;
+  }
+
+  .task-row.child-row.active { border-radius: 4px; }
+  .task-row.child-row > .child-main { align-items: flex-start; justify-content: flex-start; }
+  .task-row.child-row > .child-time { white-space: nowrap; }
+
+  .task-row.child-row.nested-view-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    width: calc(100% - 71px);
+    margin-inline-start: 43px;
+    padding-inline-start: 16px;
+    border-inline-start: 1px solid var(--border-strong);
   }
 
   .task-row {
@@ -7614,7 +7621,6 @@ a.actor-badge:hover .actor-name {
   .task-facts,
   .token-usage-grid,
   .subagent-state,
-  .stats-row,
   .runner-grid {
     grid-template-columns: 1fr;
   }
@@ -12379,9 +12385,75 @@ a.actor-badge:hover .actor-name {
 .pp-tab.active { color: var(--text); border-bottom-color: var(--accent); }
 .pp-count { font: 11px var(--mono); padding: 0 6px; border-radius: 9px; background: var(--surface-3); color: var(--text-muted); line-height: 18px; }
 .pp-count.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.pp-conventions-layout {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.pp-conventions-nav {
+  position: sticky;
+  top: 14px;
+  display: grid;
+  gap: 2px;
+}
+.pp-conventions-nav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.pp-conventions-nav a:hover { background: var(--surface-muted); color: var(--text); }
+.pp-conventions-nav a[aria-current="page"] {
+  background: var(--seg-active);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.pp-conventions-body { display: grid; gap: 14px; min-width: 0; }
+.pp-conventions-select { display: none; }
+.pp-conventions-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.pp-conventions-metrics > div {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.pp-conventions-metrics dt { color: var(--text-muted); font-size: 12px; }
+.pp-conventions-metrics dd { margin: 4px 0 0; font-size: 20px; font-weight: 600; }
+@media (max-width: 1279px) {
+  .pp-conventions-layout { grid-template-columns: minmax(0, 1fr); }
+  .pp-conventions-nav { display: none; }
+  .pp-conventions-select { display: block; justify-self: start; max-width: 100%; }
+}
+@media (max-width: 600px) {
+  .pp-conventions-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .pp-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .pp-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 18px 20px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-grad); box-shadow: var(--shadow-sm); }
 .pp-card.planned { background: var(--surface-2); border-style: dashed; }
+.profile-repository-conventions details { margin-top: 10px; }
+.profile-repository-conventions summary { width: fit-content; cursor: pointer; }
+.profile-repository-conventions pre {
+  max-height: 280px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .pp-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .pp-card-head h2 { display: flex; gap: 8px; align-items: center; font-size: 14px; font-weight: 600; color: var(--text); }
 .pp-num { font: 12px var(--mono); color: var(--text-faint); }

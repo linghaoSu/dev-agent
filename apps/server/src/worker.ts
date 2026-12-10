@@ -37,7 +37,7 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
-import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
+import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewMarkerOf, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
@@ -3288,7 +3288,7 @@ export class Worker {
       if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
       throw new Error("Private question evidence changed before dispatch");
     }
-    const prompt = buildReviewQuestionPrompt(binding.question, currentEvidence);
+    const prompt = buildPrivateReviewQuestionPrompt(binding, currentEvidence);
     const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
     if (keyRoute && questions.axResponses) {
       await runTaskAxPrivateApiKeyQuestion({

@@ -41,6 +41,7 @@ export interface TaskGroupQueue {
   loaded: boolean;
   error: string | null;
   clickGroup: (group: TaskGroup) => void;
+  preferGroup: (filter: Filter, key: string) => void;
   loadMore: () => Promise<void>;
   refresh: () => Promise<void>;
   reset: () => void;
@@ -94,6 +95,8 @@ export function useTaskGroupQueue({
   const nextCursorRef = useRef<string | null>(null);
   const loadingMoreRef = useRef(false);
   const queryKeyRef = useRef(queryKey);
+  const preferredGroup = useRef<{ filter: Filter; key: string } | undefined>(undefined);
+  const preferGroup = useCallback((filter: Filter, key: string) => { preferredGroup.current = { filter, key }; }, []);
   const selectedIdRef = useRef(selectedId);
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -134,14 +137,16 @@ export function useTaskGroupQueue({
     setHasMore(Boolean(page.nextCursor));
     setLoaded(true);
     setError(null);
-    const first = page.groups[0];
+    const preferred = preferredGroup.current;
+    const first = (preferred?.filter === filter ? page.groups.find((group) => group.key === preferred.key) : undefined) ?? page.groups[0];
+    if (preferred?.filter === filter) preferredGroup.current = undefined;
     // Same as clicking the first parent row: open it on its newest task.
     if (!selectedIdRef.current && first) {
-      setExpanded((current) => clickParentRow(first, current).expanded);
+      if (isExpandableGroup(first)) setExpanded((current) => new Set(current).add(first.key));
       selectTask(first.latestTask.id, { replace: true });
     }
     // A direct task link can remain open even when the queue filter has no matches.
-  }, [selectTask]);
+  }, [filter, selectTask]);
 
   const loadHead = useCallback(async () => ({ key: queryKey, page: await fetchTaskGroupPage({ filter, projectId, starred }) }), [filter, projectId, queryKey, starred]);
   usePolling({ enabled, intervalMs: 60_000, load: loadHead, onData: applyHead, onError: handleError });
@@ -215,7 +220,7 @@ export function useTaskGroupQueue({
   const clickGroup = useCallback((group: TaskGroup) => {
     const next = clickParentRow(group, expanded);
     setExpanded(next.expanded);
-    if (next.select) selectTask(next.select);
+    if (next.select && next.select !== selectedIdRef.current) selectTask(next.select);
   }, [expanded, selectTask]);
 
   // Bring the selection into view once per selection (and filter): expand the
@@ -310,6 +315,7 @@ export function useTaskGroupQueue({
     loaded: (currentPage && loaded) || Boolean(error),
     error,
     clickGroup,
+    preferGroup,
     loadMore,
     refresh,
     reset,
