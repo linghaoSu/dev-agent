@@ -14,6 +14,11 @@ const FILTER_LABELS: Record<Filter, string> = {
   completed: "完成",
 };
 
+export interface QueueProjectScope {
+  starredOnly: boolean;
+  change: (starred: boolean) => void;
+}
+
 export function TaskQueuePanel({
   expanded,
   filter,
@@ -43,7 +48,7 @@ export function TaskQueuePanel({
   loadingMore: boolean;
   loadMoreFailed: boolean;
   locatedNotice?: TaskGroup;
-  projectScope?: { starredOnly: boolean; change: (starred: boolean) => void };
+  projectScope?: QueueProjectScope;
   rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
   selectedId: string | null;
   selectedRowTaskId?: string;

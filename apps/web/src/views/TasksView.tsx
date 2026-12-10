@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 
 import { TaskDetail } from "../components/TaskDetail.tsx";
-import { TaskQueuePanel } from "../components/TaskQueuePanel.tsx";
+import { TaskQueuePanel, type QueueProjectScope } from "../components/TaskQueuePanel.tsx";
 import { StatusTile } from "../components/status.tsx";
 import type { AgentLog, Task, TaskDetail as TaskDetailData, TaskStatusCounts } from "../api.ts";
 import type { Filter } from "../task-status.ts";
@@ -12,7 +12,7 @@ export interface TasksViewProps {
   filter: Filter;
   logs: AgentLog[];
   projectId?: number;
-  starredOnly: boolean;
+  projectScope?: QueueProjectScope;
   selectedId: string | null;
   selectedTask: Task | null;
   rerunningTaskId: string | null;
@@ -20,7 +20,6 @@ export interface TasksViewProps {
   queue: TaskGroupQueue;
   onCancelTask: (task: Task) => void;
   onFilterChange: (filter: Filter) => void;
-  onProjectScopeChange: (starred: boolean) => void;
   onRerunTask: (task: Task, agent?: Task["agent"]) => void;
   onSelectTask: (taskId: string) => void;
   onSessionChange?: () => Promise<void>;
@@ -32,14 +31,13 @@ export function TasksView({
   filter,
   logs,
   projectId,
-  starredOnly,
+  projectScope,
   selectedId,
   selectedTask,
   rerunningTaskId,
   queue,
   onCancelTask,
   onFilterChange,
-  onProjectScopeChange,
   onRerunTask,
   onSelectTask,
   onSessionChange,
@@ -71,7 +69,7 @@ export function TasksView({
       <div className="tasks-body">
         <TaskQueuePanel
           expanded={queue.expanded}
-          projectScope={projectId === undefined ? { starredOnly, change: onProjectScopeChange } : undefined}
+          projectScope={projectScope}
           filter={filter}
           groups={queue.groups}
           hasMore={queue.hasMore}

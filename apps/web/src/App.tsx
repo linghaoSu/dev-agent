@@ -716,8 +716,7 @@ export function App() {
                   selectedId={selectedId}
                   onCancelTask={(task) => void cancelTask(task.id)}
                   onFilterChange={changeFilter}
-                  onProjectScopeChange={changeProjectScope}
-                  starredOnly={starredOnly}
+                  projectScope={projectId === undefined ? { starredOnly, change: changeProjectScope } : undefined}
                   onRerunTask={(task, agent) => void rerunSelectedTask(task, agent)}
                   onSelectTask={selectTask}
                   onSessionChange={() => refreshDetail(true)}
