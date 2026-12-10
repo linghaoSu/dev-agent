@@ -24,13 +24,14 @@ export function createAxTaskControlAvailability(guest: Pick<AxGuestClient, "getP
       || (task.approvalActor ?? task.triggerActor)?.gitlabUserId !== state.launch.userId) return false;
     // Only this already-rejected operation remains readable after the original
     // runtime stopped. It confers no live capability and reveals no proof data.
-    const rejected = purpose === "read" && operationId && state.launch.writeScope
+    const rejected = purpose === "read" && operationId
       ? state.operations.find(operation => operation.opId === operationId && operation.phase === "REJECTED" && operation.kind === "takeover") : undefined;
-    if (rejected) {
+    if (rejected?.rejection?.reason === "withdrawn_by_requester") return !!state.native;
+    if (rejected?.rejection?.reason === "original_auto_head_advanced" && state.launch.writeScope) {
       try {
         // Revalidate the full durable intent, never infer rejection from a
         // stopped process or turn end. UNKNOWN stop remains untouched.
-        reduceTaskControl(state, { kind: "reject_fenced_takeover", opId: rejected.opId, proof: rejected.rejection!.proof });
+        reduceTaskControl(state, { kind: "reject_fenced_takeover", opId: rejected.opId, proof: rejected.rejection.proof });
         if (task.status === "RUNNING") {
           if (checkpoint?.backend !== "ax" || !isDeepStrictEqual(checkpoint.execution.task, state.launch.route)) return false;
           if (record) {

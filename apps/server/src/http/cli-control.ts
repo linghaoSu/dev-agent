@@ -83,6 +83,7 @@ export function buildCliReturnText(task: Task, state: TaskControlState): string 
 const CONFLICT_CODES = new Set([
   "operation_payload_changed", "outcome_unknown", "control_operation_pending", "stale_epoch", "controller_changed",
   "automatic_control_required", "human_turn_still_active", "completion_already_claimed", "native_binding_required",
+  "takeover_withdrawal_unavailable",
   "running_task_required", "live_task_claim_required", "merge_request_freshness_required", "task_launch_binding_changed",
   "initial_execution_binding_changed", "task_binding_changed", "control_revision_changed", "control_not_registered", "durable_control_required",
 ]);
@@ -157,12 +158,13 @@ export function registerCliControlRoutes(app: FastifyInstance, dependencies: Cli
       const body = parseCliControlBody(request.body);
       const { task, state } = await readAuthorizedControl(dependencies, taskId, authorization, true);
       const existing = state.operations.find(operation => operation.opId === body.opId);
-      if (existing && (existing.connectionId !== body.connectionId || (body.kind === "return") !== (existing.kind === "return"))) {
+      const withdrawing = body.kind === "return" && existing?.kind === "takeover";
+      if (existing && (existing.connectionId !== body.connectionId || (!withdrawing && (body.kind === "return") !== (existing.kind === "return")))) {
         reject(409, "operation_payload_changed", "Task control operation changed");
       }
       // Preserve the original internal kind on retries, even after takeover
       // has advanced to HUMAN or an unknown dispatch outcome is retained.
-      const kind = body.kind === "return" ? "return" : existing?.kind ?? (state.mode === "AUTO" ? "takeover" : "input");
+      const kind = withdrawing ? "withdraw_takeover" : body.kind === "return" ? "return" : existing?.kind ?? (state.mode === "AUTO" ? "takeover" : "input");
       if (!existing && state.mode === "HUMAN" && (state.controller?.userId !== authorization.userId || state.controller.connectionId !== body.connectionId)) {
         reject(409, "controller_changed", "Task control connection changed");
       }
@@ -170,11 +172,11 @@ export function registerCliControlRoutes(app: FastifyInstance, dependencies: Cli
         taskId, runOwner: task.runOwner!, kind,
         request: { opId: body.opId, observedEpoch: body.observedEpoch, userId: authorization.userId,
           accessLevel: authorization.accessLevel, connectionId: body.connectionId,
-          text: body.kind === "return" ? buildCliReturnText(task, state) : body.text },
+          text: body.kind === "return" ? (withdrawing ? "" : buildCliReturnText(task, state)) : body.text },
       });
       const operation = next.operations.find(value => value.opId === body.opId);
       if (next.taskId !== taskId || !operation) reject(503, "control_unavailable", "Task control unavailable");
-      return { taskId, opId: body.opId, operation: { kind: operation.kind, phase: operation.phase },
+      return { taskId, opId: body.opId, operation: { kind: operation.kind, phase: operation.phase, ...withdrawalReason(operation) },
         control: { mode: next.mode, epoch: next.epoch, capabilities: await capabilities(dependencies, task, next) } };
     } catch (error) { return sendError(reply, error); }
   });
@@ -203,7 +205,11 @@ export function registerCliControlRoutes(app: FastifyInstance, dependencies: Cli
       const { state } = await readAuthorizedControl(dependencies, authorized.taskId, authorized.authorization, false, opId);
       const operation = state.operations.find(value => value.opId === opId);
       if (!operation) reject(404, "operation_not_found", "Task control operation not found");
-      return { taskId: state.taskId, opId, operation: { kind: operation.kind, phase: operation.phase, epoch: operation.epoch } };
+      return { taskId: state.taskId, opId, operation: { kind: operation.kind, phase: operation.phase, epoch: operation.epoch, ...withdrawalReason(operation) } };
     } catch (error) { return sendError(reply, error); }
   });
+}
+
+function withdrawalReason(operation: TaskControlState["operations"][number]) {
+  return operation.rejection?.reason === "withdrawn_by_requester" ? { reason: operation.rejection.reason } : {};
 }

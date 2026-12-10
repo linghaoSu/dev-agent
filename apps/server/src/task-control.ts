@@ -18,6 +18,7 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const CURSOR = /^(0|[1-9][0-9]{0,18})$/;
 export type TaskControlMode = "AUTO" | "REQUESTING" | "HUMAN" | "RETURNING" | "UNKNOWN";
 type OperationKind = "takeover" | "input" | "return";
+type ControlRequestKind = OperationKind | "withdraw_takeover";
 type OperationPhase = "QUEUED" | "DISPATCHING" | "ACKNOWLEDGED" | "UNKNOWN" | "REJECTED";
 
 /** Trusted executor snapshot, frozen before the original model input. It
@@ -114,7 +115,8 @@ export interface TaskControlOperation {
   interruptOutcome?: "native_ack" | "already_ended";
   startReceiptHash?: string;
   turnId?: string;
-  rejection?: { reason: "original_auto_head_advanced"; priorPhase: "QUEUED" | "ACKNOWLEDGED"; proof: TaskControlWriterHeadProof };
+  rejection?: { reason: "original_auto_head_advanced"; priorPhase: "QUEUED" | "ACKNOWLEDGED"; proof: TaskControlWriterHeadProof }
+    | { reason: "withdrawn_by_requester"; priorPhase: "QUEUED" | "ACKNOWLEDGED"; endReceiptHash: string };
 }
 
 /** Trusted Worker-only canonical result proof; no credentials or Git output. */
@@ -599,13 +601,18 @@ function assertState(state: TaskControlState): void {
     if ((operation.phase === "REJECTED") !== !!operation.rejection) fail("invalid_saved_rejection");
     if (operation.rejection) {
       const rejection = operation.rejection;
-      validateWriterHeadProof(state, rejection.proof);
-      if (rejection.reason !== "original_auto_head_advanced" || operation.kind !== "takeover"
+      if (rejection.reason === "withdrawn_by_requester") {
+        digest(rejection.endReceiptHash);
+        if (!unsentTakeover(operation, rejection.priorPhase)) fail("invalid_saved_rejection");
+      } else {
+        validateWriterHeadProof(state, rejection.proof);
+        if (rejection.reason !== "original_auto_head_advanced" || operation.kind !== "takeover"
         || (operation.dispatch === "interrupt" ? operation.expectedTurnId !== state.initial?.turnId : rejection.priorPhase !== "QUEUED" || !!operation.expectedTurnId)
         || operation.turnId || operation.startReceiptHash
         || operation.bridgeTurnStartBodyHash || !["QUEUED", "ACKNOWLEDGED"].includes(rejection.priorPhase)
         || (rejection.priorPhase === "QUEUED" ? !!operation.bridgeInterruptBodyHash || !!operation.interruptReceiptHash
           : !operation.bridgeInterruptBodyHash || !operation.interruptReceiptHash || !operation.interruptOutcome)) fail("invalid_saved_rejection");
+      }
     }
     seen.add(operation.opId);
   }
@@ -638,7 +645,7 @@ function assertState(state: TaskControlState): void {
     const failure = state.failure, turn = state.activeTurn, operation = state.operations.find(value => value.opId === failure.opId);
     if (state.completion || state.mode !== "AUTO" || current || !turn || turn.kind !== "AUTO" || !["interrupted", "failed"].includes(turn.status)
       || !turn.quiescence || failure.reason !== "writer_head_fenced_handoff" || operation?.phase !== "REJECTED"
-      || !operation.rejection || failure.turnId !== turn.id || failure.epoch !== turn.epoch || turn.id !== state.initial?.turnId
+      || operation.rejection?.reason !== "original_auto_head_advanced" || failure.turnId !== turn.id || failure.epoch !== turn.epoch || turn.id !== state.initial?.turnId
       || failure.endReceiptHash !== turn.endReceiptHash || failure.quiescenceHash !== taskControlHash(turn.quiescence)
       || failure.proofHash !== operation.rejection.proof.hash || failure.logCursor !== state.journal?.lastLogCursor
       || (state.usage ? failure.usageHash !== finalUsageHash(state, turn.id, turn.epoch) : failure.usageHash !== undefined)) fail("invalid_saved_handoff_failure");
@@ -715,10 +722,36 @@ export function controlledCompletionStopFence(state: TaskControlState): CodexBri
     nativeBirthHash: native.birthTime, ...(completion.terminalStopCursor !== undefined ? { terminalOnly: true } : {}) };
 }
 
+function unsentTakeover(operation: TaskControlOperation, phase: OperationPhase): phase is "QUEUED" | "ACKNOWLEDGED" {
+  return operation.kind === "takeover" && !operation.bridgeTurnStartBodyHash && !operation.startReceiptHash && !operation.turnId
+    && ((phase === "QUEUED" && !operation.bridgeInterruptBodyHash && !operation.interruptReceiptHash)
+      || (["QUEUED", "ACKNOWLEDGED"].includes(phase) && !!operation.bridgeInterruptBodyHash && !!operation.interruptReceiptHash
+        && operation.interruptOutcome === "already_ended"));
+}
+
+function withdrawTakeover(previous: TaskControlState, input: TaskControlRequest): TaskControlState {
+  const operation = previous.operations.find(value => value.opId === input.opId), turn = previous.activeTurn;
+  if (!operation || operation.userId !== input.userId || operation.connectionId !== input.connectionId
+    || !Number.isInteger(input.accessLevel) || input.accessLevel < 30) fail("controller_changed");
+  if (input.observedEpoch !== operation.epoch) fail("stale_epoch");
+  if (operation.rejection?.reason === "withdrawn_by_requester") return previous;
+  if (previous.launch.backend !== "ax" || previous.mode !== "REQUESTING" || previous.pendingOpId !== operation.opId || previous.controller?.connectionId !== input.connectionId
+    || turn?.kind !== "AUTO" || !turn.endReceiptHash || !["completed", "failed"].includes(turn.status)
+    || (operation.expectedTurnId && operation.expectedTurnId !== turn.id) || !unsentTakeover(operation, operation.phase)) fail("takeover_withdrawal_unavailable");
+  const state = structuredClone(previous), saved = pending(state, input.opId);
+  saved.phase = "REJECTED";
+  saved.rejection = { reason: "withdrawn_by_requester", priorPhase: operation.phase, endReceiptHash: turn.endReceiptHash };
+  state.mode = "AUTO";
+  delete state.pendingOpId;
+  delete state.controller;
+  return changed(state);
+}
+
 /** Pure transition: an identical op returns its saved state, even after its ACK.
  * Encryption happens only for a new operation and plaintext is never retained. */
-export function requestTaskControl(previous: TaskControlState, kind: OperationKind, input: TaskControlRequest, key: Buffer | undefined): TaskControlState {
+export function requestTaskControl(previous: TaskControlState, kind: ControlRequestKind, input: TaskControlRequest, key: Buffer | undefined): TaskControlState {
   assertState(previous);
+  if (kind === "withdraw_takeover") return withdrawTakeover(previous, input);
   if (!["takeover", "input", "return"].includes(kind)) fail("invalid_control_kind");
   const payloadHash = requestHash(kind, input);
   if (input.userId !== previous.launch.userId) fail("original_user_required");
@@ -894,12 +927,12 @@ export function reduceTaskControl(previous: TaskControlState, action: TaskContro
     assertNativeHash(state,action.nativeHash); digest(action.receiptHash); digest(action.turnEndReceiptHash);
     const operation = state.operations.find(value=>value.opId===action.opId), turn=state.activeTurn;
     if (!operation || operation.expectedTurnId!==action.turnId || operation.bridgeInterruptOpId!==action.bridgeOpId
-      || operation.bridgeInterruptBodyHash!==action.bridgeBodyHash || !turn || turn.id!==action.turnId || turn.status==="running"
-      || turn.endReceiptHash!==action.turnEndReceiptHash) fail("ended_interrupt_receipt_changed");
+      || operation.bridgeInterruptBodyHash!==action.bridgeBodyHash) fail("ended_interrupt_receipt_changed");
     if (operation.interruptReceiptHash) {
       if (operation.interruptReceiptHash!==action.receiptHash || operation.interruptOutcome!=="already_ended") fail("ended_interrupt_receipt_changed");
       return previous;
     }
+    if (!turn || turn.id!==action.turnId || turn.status==="running" || turn.endReceiptHash!==action.turnEndReceiptHash) fail("ended_interrupt_receipt_changed");
     if (state.pendingOpId!==action.opId || operation.dispatch!=="interrupt" || !["DISPATCHING","UNKNOWN"].includes(operation.phase)) fail("dispatch_not_claimed");
     operation.phase="ACKNOWLEDGED"; operation.interruptReceiptHash=action.receiptHash; operation.interruptOutcome="already_ended";
     state.mode=operation.kind==="return" ? "RETURNING" : "REQUESTING";
@@ -944,7 +977,7 @@ export function reduceTaskControl(previous: TaskControlState, action: TaskContro
     validateWriterHeadProof(state, action.proof);
     const existing = state.operations.find(operation => operation.opId === action.opId);
     if (existing?.phase === "REJECTED") {
-      if (!isDeepStrictEqual(existing.rejection?.proof, action.proof)) fail("writer_head_proof_changed");
+      if (existing.rejection?.reason !== "original_auto_head_advanced" || !isDeepStrictEqual(existing.rejection.proof, action.proof)) fail("writer_head_proof_changed");
       return previous;
     }
     const operation = pending(state, action.opId), turn = state.activeTurn;
@@ -1239,7 +1272,7 @@ export class PrismaTaskControlStore {
   }
 
   /** Watch callers use get(), never registerLaunch/request(). */
-  async request(input: TaskControlClaim & { kind: OperationKind; request: TaskControlRequest }): Promise<TaskControlState> {
+  async request(input: TaskControlClaim & { kind: ControlRequestKind; request: TaskControlRequest }): Promise<TaskControlState> {
     return this.mutate(input, state => requestTaskControl(state, input.kind, input.request, this.encryptionKey));
   }
 

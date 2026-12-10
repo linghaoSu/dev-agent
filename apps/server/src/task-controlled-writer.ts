@@ -102,6 +102,7 @@ export function controlledMrFailureReleaseGuard(task: Task, state: TaskControlSt
     || checkpoint.processId !== saved.record.processId || !isDeepStrictEqual(checkpoint.execution, saved.record.plan.execution)
     || !isDeepStrictEqual((checkpoint as typeof checkpoint & { controlledRuntime?: unknown }).controlledRuntime, saved.record)) fail();
   const operation = state.operations.find(value => value.opId === state.failure!.opId);
+  if (operation?.rejection?.reason !== "original_auto_head_advanced") fail();
   return { kind: "handoff-failure", controlStateHash: taskControlHash(state), generation: state.launch.writeScope.generation,
-    checkpointHash: taskControlHash(checkpoint), finalHeadSha: operation!.rejection!.proof.finalHeadSha };
+    checkpointHash: taskControlHash(checkpoint), finalHeadSha: operation.rejection.proof.finalHeadSha };
 }

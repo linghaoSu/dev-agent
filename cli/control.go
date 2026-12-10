@@ -46,10 +46,12 @@ type controlIntent struct {
 	ObservedEpoch int     `json:"observedEpoch"`
 	ConnectionID  string  `json:"connectionId"`
 	Text          *string `json:"text,omitempty"`
+	withdrawal    bool
 }
 
 type controlOperation struct {
 	taskID, opID, kind, phase string
+	reason                    string
 	epoch                     int
 }
 
@@ -152,6 +154,7 @@ func runControlInput(ctx context.Context, taskID string, lines <-chan controlLin
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var active <-chan error
+	var pendingReturn chan struct{}
 	session := controlInputSession{taskID: taskID, callbacks: callbacks, usedIDs: make(map[string]bool)}
 	defer func() { session.local.close() }()
 	join := func() {
@@ -215,6 +218,15 @@ func runControlInput(ctx context.Context, taskID string, lines <-chan controlLin
 				}
 			}
 			if active != nil {
+				if trimmed == "/return" {
+					select {
+					case pendingReturn <- struct{}{}:
+						callbacks.notice("Control is pending; checking whether the original takeover can be withdrawn.")
+					default:
+						callbacks.notice("A return request is already waiting for the current operation.")
+					}
+					continue
+				}
 				callbacks.notice("Control is pending; this line was not sent. Enter it again after confirmation.")
 				continue
 			}
@@ -222,8 +234,9 @@ func runControlInput(ctx context.Context, taskID string, lines <-chan controlLin
 				return errors.New("control input must be valid UTF-8 text of at most 8 KiB without control characters")
 			}
 			done := make(chan error, 1)
+			pendingReturn = make(chan struct{}, 1)
 			active = done
-			go func(text string) { done <- session.handle(workerCtx, text) }(line.text)
+			go func(text string, returns <-chan struct{}) { done <- session.handle(workerCtx, text, returns) }(line.text, pendingReturn)
 		}
 	}
 }
@@ -246,7 +259,7 @@ func (s *controlInputSession) freshID() (string, error) {
 	return value, nil
 }
 
-func (s *controlInputSession) handle(ctx context.Context, text string) error {
+func (s *controlInputSession) handle(ctx context.Context, text string, returns <-chan struct{}) error {
 	s.completionNotice = ""
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -314,7 +327,7 @@ func (s *controlInputSession) handle(ctx context.Context, text string) error {
 	}
 	if s.local != nil && s.local.state.Pending != nil {
 		s.callbacks.notice("A previous control acknowledgement is unresolved; observing its original operation. This line was not sent.")
-		return s.observeOperation(ctx, *s.local.state.Pending)
+		return s.observeOperation(ctx, *s.local.state.Pending, returns, returning)
 	}
 	state, err := s.callbacks.state(ctx, s.grant, s.connectionID)
 	if err != nil || !validControlState(state, s.taskID) {
@@ -329,6 +342,14 @@ func (s *controlInputSession) handle(ctx context.Context, text string) error {
 	}
 	if state.mode != "AUTO" && state.mode != "HUMAN" {
 		return errors.New("a previous control operation is unresolved; input was not sent")
+	}
+	if state.mode == "AUTO" && !returning {
+		select {
+		case <-returns:
+			s.callbacks.notice("Takeover canceled before the request was sent.")
+			return nil
+		default:
+		}
 	}
 	opID, err := s.freshID()
 	if err != nil {
@@ -369,7 +390,7 @@ func (s *controlInputSession) handle(ctx context.Context, text string) error {
 		}
 		s.callbacks.notice("Control acknowledgement is uncertain; observing the original operation without resending input.")
 	}
-	return s.observeOperation(ctx, pending)
+	return s.observeOperation(ctx, pending, returns, false)
 }
 
 // observeOperation polls the saved operation until its outcome is definite.
@@ -377,7 +398,7 @@ func (s *controlInputSession) handle(ctx context.Context, text string) error {
 // original task changes mode (a return can take about a minute), so they keep
 // polling. Only an expired or revoked authorization, a REJECTED operation or
 // an inconsistent receipt ends observation; the operation is never resent.
-func (s *controlInputSession) observeOperation(ctx context.Context, pending controlLocalPending) error {
+func (s *controlInputSession) observeOperation(ctx context.Context, pending controlLocalPending, returns <-chan struct{}, withdrawing bool) error {
 	target := "HUMAN"
 	waiting := "等待服务端确认接管…"
 	switch pending.Kind {
@@ -392,6 +413,11 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 		}
 		if !s.callbacks.now().Before(s.grant.expires) {
 			return errControlObservationUnauthorized
+		}
+		select {
+		case <-returns:
+			withdrawing = true
+		default:
 		}
 		operation, err := s.callbacks.observe(ctx, s.grant, pending.OpID)
 		if err != nil {
@@ -412,6 +438,9 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 				if pending.Kind == "takeover" {
 					s.completionNotice = "Takeover was rejected; this connection did not obtain human control. Input was not resent."
 				}
+				if operation.reason == "withdrawn_by_requester" {
+					s.completionNotice = "Takeover withdrawn. Human input was never sent."
+				}
 				return nil
 			}
 			if operation.phase == "ACKNOWLEDGED" {
@@ -423,6 +452,9 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 				} else if !validControlState(current, s.taskID) || current.epoch != pending.Epoch || !current.authorized && pending.Kind != "return" {
 					return errors.New("control connection changed; the operation was not resent")
 				} else if current.mode == target {
+					if withdrawing && pending.Kind == "takeover" {
+						s.callbacks.notice("Takeover already started. Enter /return again to return human control.")
+					}
 					// The exact return operation can be acknowledged before the
 					// original task completes. Completion disables further input,
 					// but AUTO at this epoch still proves that return succeeded.
@@ -439,6 +471,10 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 					return nil
 				}
 			}
+			if withdrawing {
+				withdrawing = false
+				s.withdrawPendingTakeover(ctx, pending, operation.phase)
+			}
 		}
 		if polls%10 == 0 {
 			s.callbacks.notice(waiting)
@@ -446,6 +482,17 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 		if err := s.callbacks.wait(ctx, time.Second); err != nil {
 			return errors.New("control observation stopped; the operation was not resent")
 		}
+	}
+}
+
+func (s *controlInputSession) withdrawPendingTakeover(ctx context.Context, pending controlLocalPending, phase string) {
+	if pending.Kind != "takeover" || (phase != "QUEUED" && phase != "ACKNOWLEDGED") {
+		s.callbacks.notice("The pending operation cannot be withdrawn. Still observing its original outcome.")
+		return
+	}
+	intent := controlIntent{Kind: "return", OpID: pending.OpID, ObservedEpoch: pending.Epoch, ConnectionID: s.connectionID, withdrawal: true}
+	if err := s.callbacks.post(ctx, s.grant, intent); err != nil {
+		s.callbacks.notice("Takeover withdrawal was not confirmed. Still observing the original operation.")
 	}
 }
 
@@ -625,9 +672,10 @@ type controlEnvelope struct {
 	TaskID    string `json:"taskId"`
 	OpID      string `json:"opId"`
 	Operation struct {
-		Kind  string `json:"kind"`
-		Phase string `json:"phase"`
-		Epoch *int   `json:"epoch"`
+		Kind   string `json:"kind"`
+		Phase  string `json:"phase"`
+		Reason string `json:"reason"`
+		Epoch  *int   `json:"epoch"`
 	} `json:"operation"`
 	Control struct {
 		Mode       string `json:"mode"`
@@ -654,7 +702,11 @@ func (h controlHTTP) post(ctx context.Context, grant controlGrant, intent contro
 	if err := h.request(ctx, http.MethodPost, "/api/tasks/"+h.taskID+"/control", grant.token, "", intent, &value); err != nil {
 		return err
 	}
-	if value.TaskID != h.taskID || value.OpID != intent.OpID || value.Control.Epoch == nil || !validControlEpoch(*value.Control.Epoch) || !validControlMode(value.Control.Mode) || !validControlPhase(value.Operation.Phase) || !(intent.Kind == "return" && value.Operation.Kind == "return" || intent.Kind == "input" && (value.Operation.Kind == "input" || value.Operation.Kind == "takeover")) {
+	validKind := intent.Kind == "return" && value.Operation.Kind == "return" || intent.Kind == "input" && (value.Operation.Kind == "input" || value.Operation.Kind == "takeover")
+	if intent.withdrawal {
+		validKind = value.Operation.Kind == "takeover" && value.Operation.Phase == "REJECTED" && value.Operation.Reason == "withdrawn_by_requester"
+	}
+	if value.TaskID != h.taskID || value.OpID != intent.OpID || value.Control.Epoch == nil || !validControlEpoch(*value.Control.Epoch) || !validControlMode(value.Control.Mode) || !validControlPhase(value.Operation.Phase) || !validKind {
 		return errors.New("invalid control intent acknowledgement")
 	}
 	return nil
@@ -668,5 +720,8 @@ func (h controlHTTP) observe(ctx context.Context, grant controlGrant, opID strin
 	if value.TaskID != h.taskID || value.OpID != opID || value.Operation.Epoch == nil || !validControlEpoch(*value.Operation.Epoch) || !validControlPhase(value.Operation.Phase) {
 		return controlOperation{}, errors.New("invalid control operation response")
 	}
-	return controlOperation{taskID: value.TaskID, opID: value.OpID, kind: value.Operation.Kind, phase: value.Operation.Phase, epoch: *value.Operation.Epoch}, nil
+	if value.Operation.Reason != "" && (value.Operation.Reason != "withdrawn_by_requester" || value.Operation.Phase != "REJECTED" || value.Operation.Kind != "takeover") {
+		return controlOperation{}, errors.New("invalid control operation reason")
+	}
+	return controlOperation{taskID: value.TaskID, opID: value.OpID, kind: value.Operation.Kind, phase: value.Operation.Phase, reason: value.Operation.Reason, epoch: *value.Operation.Epoch}, nil
 }

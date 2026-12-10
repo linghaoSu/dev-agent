@@ -87,6 +87,8 @@ Available when GitLab OAuth is enabled and the deployment sets `RUNNER_BACKEND=a
 
 On AX a Session runs in a remote sandbox and continues from the task's confirmed execution (a verified Codex history is resumed).
 
+If you request control of an active AX Codex task, the workspace stays with the task while its subagents or tools may still write to it. You can follow the task output while you wait. When no takeover is pending, AX can report the automatic turn's result after confirming that its original execution stopped, even if Codex could not confirm delivery of a subagent message.
+
 For Git over HTTPS in a signed-in AX session, fetch, pull, and push to the task repository or its recorded source fork use your current GitLab credential. Your session must still be open and you must still have Developer access or higher. Git reports an authorization failure if the credential cannot be renewed or your access is withdrawn.
 
 When a signed-in AX Codex terminal offers **选取轮次用于 MR /ask**, finish the turn you want to use and select it before starting another turn. Enter your question, confirm public use of that turn, then paste and send the copied command as a comment on the same MR. Keep the original terminal open while it uses the selected turn’s question and answer to prepare a public reply.

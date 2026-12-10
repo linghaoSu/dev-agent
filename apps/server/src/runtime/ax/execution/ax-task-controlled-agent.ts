@@ -385,7 +385,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
 
   async function verifyFailureRemote(state: TaskControlState): Promise<void> {
     const operation = state.operations.find(value => value.opId === state.failure?.opId), scope = state.launch.writeScope;
-    if (!state.failure || !scope || !operation?.rejection || !input.verifyWriterHeadChange) throw new Error("AX failed handoff requires its canonical writer proof");
+    if (!state.failure || !scope || operation?.rejection?.reason !== "original_auto_head_advanced" || !input.verifyWriterHeadChange) throw new Error("AX failed handoff requires its canonical writer proof");
     await input.verifyWriterHeadChange(state, { baseSha: scope.headSha, sourceProjectId: scope.sourceProjectId, sourceBranch: scope.sourceBranch,
       finalHeadSha: operation.rejection.proof.finalHeadSha, attributionHash: operation.rejection.proof.attributionHash });
   }
