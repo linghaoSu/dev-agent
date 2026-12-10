@@ -107,11 +107,11 @@ export function PersonalSettingsPage() {
 
 export function PersonalCredentialsPage() {
   const { canWriteCredentials, gitlabUsername, onUnauthorized } = useSettingsContext();
-  const section = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => section.current?.focus(), []);
+  const section = useRef<HTMLElement>(null);
+  useLayoutEffect(() => section.current?.focus({ preventScroll: true }), []);
   return (
-    <div className="personal-credentials-page" id="credentials" ref={section} tabIndex={-1}>
+    <section aria-label="我的凭证" className="personal-credentials-page" id="credentials" ref={section} tabIndex={-1}>
       <MyCredentialsSection canWrite={canWriteCredentials} gitlabUsername={gitlabUsername} onUnauthorized={onUnauthorized} />
-    </div>
+    </section>
   );
 }
