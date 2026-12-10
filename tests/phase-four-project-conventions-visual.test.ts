@@ -19,6 +19,7 @@ const scenarios = [
   { name: "repository-files-missing", width: 1440, height: 900 },
   { name: "repository-invalid-narrow", width: 390, height: 844 },
   { name: "repository-unavailable", width: 1440, height: 900 },
+  { name: "profile-candidate-actionable", width: 1440, height: 900 },
   { name: "profile-candidate-confirm", width: 1440, height: 900 },
   { name: "profile-candidate-reporter", width: 1440, height: 900 },
 ];
@@ -112,11 +113,16 @@ async function waitFor(check, description) {
       byText('nav[aria-label="项目约定"] a', "候选审批").click();
       await waitFor(() => byText(".pp-qcard", "来源：人工"), "Candidate source did not render");
       const confirm = byText(".pp-qcard button", "确认生效");
+      byText(".pp-qcard summary", "证据").click();
+      await waitFor(() => byText(".pp-evidence q", "这里可以复用统一的分页参数")
+        && find('.pp-evidence a[href$="/205#note_354"]'), "Original candidate evidence did not render");
       if (scenario.includes("reporter")) {
         if (confirm) throw new Error("Reporter can confirm a candidate");
-      } else {
+      } else if (!confirm) {
+        throw new Error("Maintainer could not confirm the candidate");
+      } else if (scenario.includes("confirm")) {
         confirm.click();
-        await waitFor(() => byText(".notice", "P-7 已生效"), "Candidate approval did not render");
+        await waitFor(() => byText('[role="status"]', "P-7 已生效"), "Candidate approval did not render");
       }
     }
     await document.fonts.ready;
