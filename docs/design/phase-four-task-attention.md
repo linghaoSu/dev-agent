@@ -1,6 +1,6 @@
 # Task queue attention sources
 
-The task queue groups actionable items independently of the queue's status filter. A project-scoped queue uses only that project's items. The **与我有关** scope shows items assigned to the current user. **全部人** adds other users' items that the viewer has permission to handle. Each count is calculated from the displayed entries.
+The task queue groups actionable items independently of the queue's status filter. A project-scoped queue uses only that project's items. The **与我有关** scope shows items assigned to the current user. **全部人** adds other users' items that the viewer has permission to handle. Each count is calculated from the available entries. If a source still needs checking or is incomplete, a plus marks a known minimum and a dash marks an unknown total.
 
 Plan approvals continue to use `/api/approvals` and its Reporter read boundary. Review actions require GitLab write scope and Developer access. The submitter or latest approval actor determines whether the item belongs to the viewer.
 

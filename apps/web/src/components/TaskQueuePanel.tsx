@@ -96,6 +96,7 @@ export function TaskQueuePanel({
   const candidates = profile?.data?.candidates.filter((item) => showAllAttention || item.mine) ?? [];
   const drafts = profile?.data?.drafts.filter((item) => showAllAttention || item.mine) ?? [];
   const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length;
+  const completeCount = Boolean(profile?.data && !profile.data.truncated);
   return (
     <div className="queue-panel">
       <div className="panel-head queue-panel-head">
@@ -105,7 +106,9 @@ export function TaskQueuePanel({
             {known ? groups.length : "—"} 个对象 · {totalCount ?? "—"} 次运行
           </span>
           <button aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
-            onClick={() => setAttentionOpen((open) => !open)} type="button">待我处理 <strong>{attentionCount}</strong></button>
+            onClick={() => setAttentionOpen((open) => !open)} type="button">
+            待我处理 <strong title={completeCount ? undefined : "还有事项待检查"}>{completeCount ? attentionCount : attentionCount ? `${attentionCount}+` : "—"}</strong>
+          </button>
         </div>
         {projectScope ? <div className="segmented" role="group" aria-label="任务项目范围">
           <button aria-pressed={projectScope.starredOnly} className={projectScope.starredOnly ? "selected" : ""}

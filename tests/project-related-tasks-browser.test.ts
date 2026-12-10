@@ -184,6 +184,7 @@ try {
   parents()[0].click();
   await waitFor(() => parents()[0].getAttribute("aria-expanded") === "true", "Whole-row click did not expand");
   if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
+  const unresolvedAttention = document.querySelector(".queue-attention-toggle strong").textContent === "2+";
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("Own plan") && link("Own rule"), "Personal plan and rule did not appear");
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan") && !link("Shared notice") &&
@@ -215,7 +216,7 @@ try {
   await waitFor(() => link("Own GitLab wait"), "No authorization wait in visual state");
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
-  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, emptyStatus, empty, requests });
+  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, unresolvedAttention, emptyStatus, empty, requests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -276,6 +277,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       ownAttention: true,
       allAttention: true,
       authWait: true,
+      unresolvedAttention: true,
       emptyStatus: true,
       empty: true,
       requests: expect.arrayContaining([["123", "issue", "5"], ["123", "mr", "5"], ["456", "issue", "5"], ["456", "mr", "5"]]),
