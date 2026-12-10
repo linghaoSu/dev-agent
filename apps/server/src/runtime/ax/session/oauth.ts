@@ -18,7 +18,7 @@ import type { TaskStore } from "../../../store.ts";
 import type { CredentialDelivery } from "../../../credential-delivery.ts";
 import type { CredentialInjection } from "../../../credential-injection.ts";
 import type { AuthenticatedGitLabUser, GitLabUserAuth } from "../../../http/gitlab-user-auth.ts";
-import type { AxLiveQuestionScope, InteractiveSessionLaunch, InteractiveSessionRuntime } from "../../../ports/interactive-session-runtime.ts";
+import type { AxLiveQuestionChannel, AxLiveQuestionScope, InteractiveSessionLaunch, InteractiveSessionRuntime } from "../../../ports/interactive-session-runtime.ts";
 import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "../../../actor-identity.ts";
 import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./workspace.ts";
 import { retireAxBorrowedSessionGuest } from "./borrowed-retirement.ts";
@@ -126,11 +126,11 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     if (!task || task.project.id !== scope.projectId || task.mergeRequest?.iid !== scope.mergeRequestIid ||
         task.generation !== scope.generation || task.headSha !== scope.headSha) return;
     try { await original.assertOwned(); } catch { return; }
-    return { runOwner: original.runOwner, async answer(question: string, options: { stillAuthorized(): Promise<boolean>; signal: AbortSignal }) {
+    return { runOwner: original.runOwner, async answer(question: string, options: Parameters<AxLiveQuestionChannel["answer"]>[1]) {
       const answer = await original.answer(scope.turnId, question, async () => {
         options.signal.throwIfAborted();
         if (!await options.stillAuthorized()) throw new Error("AX public question authorization changed");
-      }, options.signal);
+      }, options.signal, options.projectPrompt);
       if (!answer) throw new Error("AX original Session did not confirm the approved answer");
       return answer;
     } };
