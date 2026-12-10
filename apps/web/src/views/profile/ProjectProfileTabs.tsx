@@ -9,7 +9,7 @@ import { ProjectPromptSettingSection } from "../../components/ProjectPromptSetti
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
 import { parentGroupPath, RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 
-import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
+import { ProjectReviewReadiness, type ProjectReadinessProgress } from "./ProjectReviewReadiness.tsx";
 
 export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectProfileView; onSaved: () => void }) {
   if (profile.role === "reporter") return <p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>;
@@ -67,10 +67,11 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   );
 }
 
-export function ProjectConnectionTab({ projectId, summary = false, canCheckConnection = true, hasSuccessfulReview, onProgress }: {
+export function ProjectConnectionTab({ projectId, summary = false, canCheckConnection = true, hasSuccessfulReview, onProgress, expandedOverride }: {
   projectId: number; summary?: boolean; canCheckConnection?: boolean;
   hasSuccessfulReview?: boolean;
-  onProgress?: (confirmed: number | undefined) => void;
+  onProgress?: (progress: ProjectReadinessProgress) => void;
+  expandedOverride?: boolean;
 }) {
   const [status, setStatus] = useState<ProjectConnectPreviewItem | null>();
   const [revision, setRevision] = useState(0);
@@ -87,6 +88,7 @@ export function ProjectConnectionTab({ projectId, summary = false, canCheckConne
   }, [canCheckConnection, projectId, revision]);
 
   if (summary) return <ProjectReviewReadiness connection={status} key={revision} projectId={projectId}
+    {...(expandedOverride !== undefined ? { expandedOverride } : {})}
     {...(hasSuccessfulReview !== undefined ? { hasSuccessfulReview } : {})} {...(onProgress ? { onProgress } : {})} />;
   return (
     <>

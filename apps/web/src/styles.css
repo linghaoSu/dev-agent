@@ -12391,46 +12391,35 @@ a.actor-badge:hover .actor-name {
 .pp-project-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--text-muted); }
 .pp-project-line code { color: var(--text); font-family: var(--mono); }
 .pp-tag { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface-muted); font-size: 12px; }
-/* Project identity and effective defaults stay above the project tabs. */
 .project-summary {
+  display: grid;
   flex: 1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px 32px;
-  padding: 12px 0 8px;
-}
-
-.project-summary h1 {
-  margin: 8px 0 4px;
-  font-size: 21px;
-  font-weight: 650;
-  overflow-wrap: anywhere;
-}
-
-.project-summary-details {
-  display: flex;
-  flex-wrap: wrap;
   gap: 12px 24px;
-  margin: 0;
-  font-size: 13px;
 }
-
-.project-summary-details dt {
-  margin-bottom: 4px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.project-summary-details dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.project-summary-settings {
-  flex-basis: 100%;
+.project-summary .pp-crumb { grid-column: 1 / -1; display: flex; gap: 8px; min-width: 0; }
+.project-summary .pp-crumb span,
+.project-summary-identity code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-summary-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.project-summary-identity > svg { box-sizing: content-box; flex: none; padding: 8px; border-radius: 8px; background: var(--surface-2); }
+.project-summary-identity > div { min-width: 0; }
+.project-summary-identity code { display: block; }
+.project-summary h1 { margin: 0; font-size: 21px; font-weight: 650; overflow-wrap: anywhere; }
+.project-summary-details { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 18px; margin: 0; font-size: 13px; }
+.project-summary-details > div { min-width: 0; }
+.project-summary-details dt { margin-bottom: 3px; color: var(--text-muted); font-size: 11px; }
+.project-summary-details dd { margin: 0; overflow-wrap: anywhere; }
+.project-summary-details a { color: var(--accent-strong); }
+.project-summary-details .project-connected { color: var(--ok-fg); }
+.project-readiness-control { padding: 3px 6px; font-size: 11px; }
+.project-review-readiness[hidden] { display: none; }
+.project-run-summary .pp-note { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .project-summary { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+  .project-summary-details { column-gap: 12px; }
+  .pp-page > .pp-tabs .pp-tab { min-height: 36px; padding-inline: 9px; }
 }
 
 .pp-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); overflow-x: auto; }
