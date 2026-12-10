@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -17,7 +17,8 @@ import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/rev
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
-import { postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
+import { postgresAxPrivateQuestionGrants, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
+import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
@@ -386,11 +387,16 @@ describePrisma("private review view questions", () => {
     };
     const scope = { viewId: view.id, projectId: project.id, gitlabUserId: 31 };
     const requestId = randomUUID();
+    const originalPrompt = "Original guidance for the AX answer.";
+    const changedPrompt = "New guidance for future AX answers.";
+    await tasks.updateProjectSettings(project.id, { projectPrompt: originalPrompt }, 31);
     const expiresAt = new Date(Date.now() + 60_000);
     const create = () => privateTasks.create(scope, requestId, selection, "Owner-only question", expiresAt);
     const [first, retry] = await Promise.all([create(), create()]);
     expect(first).toBeDefined();
     expect(retry).toEqual(first);
+    await tasks.updateProjectSettings(project.id, { projectPrompt: changedPrompt }, 31);
+    expect(await create()).toEqual(first);
     const taskId = first!.taskId;
     expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true, payload: { runnerRoute: "ax" }, mergeRequest });
     expect(JSON.stringify(await tasks.getTask(taskId))).not.toContain("Owner-only question");
@@ -408,7 +414,11 @@ describePrisma("private review view questions", () => {
       taskId, owner, expiresAt, JSON.stringify(checkpoint));
     expect(await worker.load(taskId, "other-owner")).toBeUndefined();
     expect(await worker.readEvidence((await tasks.getTask(taskId))!, owner)).toBeUndefined();
-    expect(await worker.load(taskId, owner)).toMatchObject({ gitlabUserId: scope.gitlabUserId, question: "Owner-only question" });
+    const sealed = await worker.load(taskId, owner);
+    expect(sealed).toMatchObject({ gitlabUserId: scope.gitlabUserId, question: "Owner-only question", projectPromptSnapshot: originalPrompt });
+    expect(buildPrivateReviewQuestionPrompt(sealed!, "{}")).toContain(originalPrompt);
+    expect(buildPrivateReviewQuestionPrompt(sealed!, "{}")).not.toContain(changedPrompt);
+    expect(JSON.stringify(await questions.listForOwner(scope))).not.toContain(originalPrompt);
     expect(await worker.stage(taskId, owner, { ...attempt, requestHash: "2".repeat(64) }, "wrong")).toBe(false);
     expect(await worker.stage(taskId, owner, attempt, "Owner-only answer")).toBe(true);
     expect(await privateTasks.load(taskId, owner)).toMatchObject({ stagedExecution: attempt });
@@ -424,6 +434,7 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe(
       `UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3, "runnerExecutionJson" = $4::jsonb WHERE id = $1`,
       noAnswer.taskId, owner, expiresAt, JSON.stringify({ ...checkpoint, phase: "unconfirmed" }));
+    expect(await worker.load(noAnswer.taskId, owner)).toMatchObject({ projectPromptSnapshot: changedPrompt });
     expect(await privateTasks.fail(noAnswer.taskId, owner, { beforeDispatch: true })).toBe(false);
     expect(await privateTasks.fail(noAnswer.taskId, owner, { execution: attempt })).toBe(false);
     await db.$executeRawUnsafe(`UPDATE "Task" SET "runnerExecutionJson" = $2::jsonb WHERE id = $1`,
@@ -436,6 +447,23 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe('DELETE FROM "ReviewViewQuestion" WHERE id = $1', first!.questionId);
     expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true });
     expect(await privateTasks.load(taskId, owner)).toBeUndefined();
+    const keyed = (await privateTasks.createAxApiKey(scope, randomUUID(), selection, "Keyed AX question", expiresAt,
+      { project, mergeRequest }, { credentialId: "synthetic-credential", model: "synthetic-model" }))!;
+    await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3 WHERE id = $1`,
+      keyed.taskId, owner, expiresAt);
+    const grants = postgresAxPrivateQuestionGrants(db as Parameters<typeof postgresAxPrivateQuestionGrants>[0]);
+    const keyedInput = (await privateTasks.load(keyed.taskId, owner))!;
+    expect(keyedInput.projectPromptSnapshot).toBe(changedPrompt);
+    const promptSha256 = createHash("sha256").update(buildPrivateReviewQuestionPrompt(keyedInput, "{}")).digest("hex");
+    const fingerprint = "a".repeat(64);
+    expect(await grants.issue(keyed.taskId, keyed.questionId, { runOwner: owner, fingerprint, promptSha256, execution: attempt })).toBe(true);
+    await tasks.updateProjectSettings(project.id, { projectPrompt: "Later project instructions." }, 31);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runnerExecutionJson" = $2::jsonb WHERE id = $1`, keyed.taskId,
+      JSON.stringify({ ...checkpoint, phase: "starting" }));
+    const redemption = (await grants.load(keyed.taskId, fingerprint))!;
+    expect(createHash("sha256").update(buildPrivateReviewQuestionPrompt(redemption, "{}")).digest("hex")).toBe(promptSha256);
+    expect(await grants.consume(keyed.taskId, { ...redemption, projectPromptSnapshot: "Later project instructions." })).toBe(false);
+    expect(await grants.consume(keyed.taskId, redemption)).toBe(true);
     const exhausted = (await privateTasks.create(scope, randomUUID(), selection, "Retry budget exhausted", expiresAt))!;
     await db.$executeRawUnsafe(
       `UPDATE "Task" SET status = 'FAILED', "runnerExecutionJson" = $2::jsonb WHERE id = $1`,
@@ -489,6 +517,7 @@ describePrisma("private review view questions", () => {
     const db = await freshPrismaClient();
     const secondDb = await freshPrismaClient({ truncate: false });
     const store = new PrismaTaskStore(db);
+    const grants = postgresDockerPrivateQuestionGrants(db as Parameters<typeof postgresDockerPrivateQuestionGrants>[0]);
     const firstReplica = postgresDockerPrivateQuestionReceipts(db as Parameters<typeof postgresDockerPrivateQuestionReceipts>[0]);
     const secondReplica = postgresDockerPrivateQuestionReceipts(secondDb as Parameters<typeof postgresDockerPrivateQuestionReceipts>[0]);
     const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
@@ -509,12 +538,20 @@ describePrisma("private review view questions", () => {
     const expiresAt = new Date(Date.now() + 60_000);
     const question = "Private synthetic question";
     const answer = "Private synthetic answer";
-    const created = await privateTasks.create(viewer, randomUUID(), selection, question, expiresAt);
+    const originalPrompt = "Original guidance for the Docker answer.";
+    const changedPrompt = "New guidance for future Docker answers.";
+    await store.updateProjectSettings(project.id, { projectPrompt: originalPrompt }, 31);
+    const requestId = randomUUID();
+    const submit = () => privateTasks.create(viewer, requestId, selection, question, expiresAt);
+    const created = await submit();
+    await store.updateProjectSettings(project.id, { projectPrompt: changedPrompt }, 31);
+    expect(await submit()).toEqual(created);
     if (!created) throw new Error("Could not create the private question fixture");
     const runOwner = "owner";
     const scope = { ...created, runOwner, gitlabUserId: viewer.gitlabUserId, selection };
     const execution = { backend: "docker" as const, taskId: created.taskId, attemptId: "attempt-one",
-      inputSha256: "1".repeat(64), imageId: `sha256:${"2".repeat(64)}`, containerId: "3".repeat(64) };
+      inputSha256: createHash("sha256").update(buildPrivateReviewQuestionPrompt({ question, projectPromptSnapshot: originalPrompt }, "{}")).digest("hex"),
+      imageId: `sha256:${"2".repeat(64)}`, containerId: "3".repeat(64) };
     const receipt = { ...execution, exitCode: 0 as const, removed: true as const };
     await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3 WHERE id = $1`,
       created.taskId, runOwner, expiresAt);
@@ -522,6 +559,8 @@ describePrisma("private review view questions", () => {
     // Simulate an already-selected, persisted Docker route. The production
     // producer remains AX-only until the runtime and network are wired.
     await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = '{"runnerRoute":"docker"}'::jsonb WHERE id = $1`, created.taskId);
+    const frozen = await privateTasks.readClaimedDockerQuestion(scope);
+    expect(frozen).toEqual({ question, projectPromptSnapshot: originalPrompt });
     expect(await privateTasks.load(created.taskId, runOwner)).toBeUndefined();
     expect(await privateTasks.fail(created.taskId, runOwner, { beforeDispatch: true })).toBe(false);
     expect(await firstReplica.claim({ ...scope, gitlabUserId: 32 }, execution)).toBe(false);
@@ -529,6 +568,9 @@ describePrisma("private review view questions", () => {
     expect(await firstReplica.stage(scope, receipt, answer)).toBe(false);
     expect((await Promise.all([firstReplica.claim(scope, execution), secondReplica.claim(scope, execution)])).sort()).toEqual([false, true]);
     expect(await secondReplica.claim(scope, { ...execution, attemptId: "attempt-two" })).toBe(false);
+    const authorizedInput = await grants.load(scope, execution);
+    expect(authorizedInput).toEqual(frozen);
+    expect(createHash("sha256").update(buildPrivateReviewQuestionPrompt(authorizedInput!, "{}")).digest("hex")).toBe(execution.inputSha256);
     expect(await firstReplica.settle(scope, receipt)).toBe(false);
     expect(await firstReplica.stage(scope, { ...receipt, containerId: "4".repeat(64) }, answer)).toBe(false);
     expect(await firstReplica.stage(scope, { ...receipt, inputSha256: "5".repeat(64) }, answer)).toBe(false);
@@ -575,6 +617,21 @@ describePrisma("private review view questions", () => {
     expect(JSON.stringify(saved)).not.toContain(answer);
     expect(await questions.listForOwner(viewer)).toMatchObject([{ answer, status: "COMPLETED" }]);
     expect(await questions.listForOwner({ ...viewer, gitlabUserId: 32 })).toEqual([]);
+    expect(JSON.stringify(await questions.listForOwner(viewer))).not.toContain(originalPrompt);
+    const createDocker = (text: string) => privateTasks.createDocker(viewer, randomUUID(), selection, text, expiresAt, {
+      project, mergeRequest,
+    }, { credentialId: "fixture", model: "synthetic-model" });
+    const fresh = (await createDocker("Fresh synthetic question"))!;
+    await store.updateProjectSettings(project.id, { projectPrompt: null }, 31);
+    const cleared = (await createDocker("Another fresh synthetic question"))!;
+    await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $3, "runClaimUntil" = $4 WHERE id IN ($1, $2)`,
+      fresh.taskId, cleared.taskId, runOwner, expiresAt);
+    const latest = await privateTasks.readClaimedDockerQuestion({ ...scope, ...fresh });
+    expect(latest).toMatchObject({ projectPromptSnapshot: changedPrompt });
+    expect(buildPrivateReviewQuestionPrompt(latest!, "{}")).toContain(changedPrompt);
+    const afterClear = await privateTasks.readClaimedDockerQuestion({ ...scope, ...cleared });
+    expect(afterClear).toMatchObject({ projectPromptSnapshot: null });
+    expect(buildPrivateReviewQuestionPrompt(afterClear!, "{}")).toBe(buildReviewQuestionPrompt(afterClear!.question, "{}"));
   });
 
 });
