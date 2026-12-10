@@ -406,11 +406,10 @@ describe("project connect source contract", () => {
     expect(sectionSource).toContain("const visibleItems = connectableItems;");
   });
 
-  it("keeps prior failure state when a retry request itself fails, and focuses retry on audit-only failures", () => {
+  it("keeps prior failure state when a retry request itself fails", () => {
     // No pre-delete of results before the response: a transport failure must not erase the retry entry.
     expect(sectionSource).not.toContain("for (const id of ids) next.delete(id);");
     expect(sectionSource).toContain("Earlier results stay in place until a response arrives");
-    expect(sectionSource).toContain("(anyPending ? retryRef : matchRef).current?.focus");
     expect(sectionSource).toContain("const merged = new Map(results ?? []);");
     expect(sectionSource).toContain("running={inFlight.has(item.id)}");
     expect(sectionSource).toContain("setInFlight(new Set(ids));");

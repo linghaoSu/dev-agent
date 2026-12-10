@@ -17,9 +17,7 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
-import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
-import { ProjectProfileView } from "./src/views/profile/ProjectProfileView.tsx";
+import { BrowserRouter } from "react-router-dom";
 import { ProjectsView } from "./src/views/ProjectsView.tsx";
 
 const reads = [];
@@ -27,7 +25,7 @@ const writes = [];
 const config = {
   gitlabUrl: "https://gitlab.example", publicBaseUrl: "https://console.example",
   webhookUrl: "https://console.example/gitlab/webhook", sslVerification: true,
-  botUsername: "demo-bot", reviewTrigger: "reviewer", requiredEvents: ["merge_requests_events"], oauthEnabled: true,
+  botUsername: "demo-bot", requiredEvents: ["merge_requests_events"], oauthEnabled: true,
 };
 const project = (id) => ({
   id, name: "Alpha " + id, pathWithNamespace: "sample/alpha-" + id,
@@ -38,25 +36,6 @@ window.fetch = async (input, options) => {
   const url = new URL(input, location.origin);
   const endpoint = "/api/gitlab/projects";
   if (url.pathname === "/api/profile/integrated") return Response.json({ all: false, scope: { integrated: 0, upstream: 0, mirrors: 0, lastScannedAt: null }, projects: [], upstream: [] });
-  const profile = /\/api\/projects\/(\d+)\/profile$/.exec(url.pathname);
-  if (profile) return Response.json({
-    projectId: Number(profile[1]), projectPath: project(Number(profile[1])).pathWithNamespace,
-    settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
-  });
-  const effective = /\/api\/projects\/(\d+)\/settings\/effective$/.exec(url.pathname);
-  if (effective) return Response.json({
-    projectPath: project(Number(effective[1])).pathWithNamespace,
-    settings: [
-      { key: "runPreference.defaultAgent", value: "codex", source: { layer: "system" } },
-      { key: "credential.binding", value: effective[1] === "1"
-        ? { agent: "codex", status: "resolved", bindingId: "b1" }
-        : { agent: "codex", status: "none" }, source: { layer: "project" } },
-      { key: "reviewView.mode", value: false, source: { layer: "system" } },
-    ],
-  });
-  if (url.pathname === "/api/projects/1/credential-bindings") {
-    return Response.json({ bindings: [{ id: "b1", verifiedOk: true, label: "fixture-codex" }] });
-  }
   if (url.pathname === "/api/gitlab/connect-config") return Response.json(config);
   if (url.pathname === endpoint + "/connect-candidates") {
     const page = Number(url.searchParams.get("page"));
@@ -66,33 +45,29 @@ window.fetch = async (input, options) => {
       return Response.json({ error: "GitLab 搜索请求过多，请稍后重试", code: "gitlab_rate_limited", retryAfterSeconds: 1 }, { status: 429 });
     }
     const projects = pattern === "Gamma" ? [project(31)]
-      : pattern === "21" ? [project(21)]
       : page === 1 ? Array.from({ length: 20 }, (_, index) => ({ ...project(index + 1), matchRank: 2 }))
         : [{ ...project(21), name: "Alpha", matchRank: 1 }];
     return Response.json({ ...config, pattern, truncated: false, projects, ...(pattern === "Alpha" && page === 1 ? { nextPage: 2 } : {}) });
   }
   if (url.pathname === endpoint + "/connect-status") return Response.json({
-    projects: JSON.parse(options.body).projectIds.map((id) => {
-      const configured = id === 2 || writes.filter((batch) => batch.includes(id)).length >= (id === 21 ? 2 : 1);
-      const partial = id === 21 && writes.filter((batch) => batch.includes(id)).length === 1;
-      return { ...project(id), status: configured ? "configured" : partial ? "partial" : "unconfigured",
-        botAccessLevel: configured || partial ? 30 : 0, missing: configured ? [] : partial ? ["webhook"] : ["bot_access", "webhook"] };
-    }),
+    projects: JSON.parse(options.body).projectIds.map((id) => ({
+      ...project(id), status: id === 2 ? "configured" : "unconfigured",
+      botAccessLevel: id === 2 ? 30 : 0, missing: id === 2 ? [] : ["bot_access", "webhook"],
+    })),
   });
   if (url.pathname === endpoint + "/connect") {
     const ids = JSON.parse(options.body).projectIds;
     writes.push(ids);
+    if (writes.length === 2) return Response.json({ error: "gitlab unavailable" }, { status: 503 });
     return Response.json({ results: ids.map((id) => ({
-      ...project(id), status: id === 21 && writes.length === 1 ? "partial" : "ok",
-      member: { action: writes.length > 1 ? "skipped" : "added" },
-      hook: id === 21 && writes.length === 1 ? { action: "failed", error: "Webhook unavailable" } : { action: "created" },
+      ...project(id), status: "ok", member: { action: "added" }, hook: { action: "created" },
+      audit: { recorded: writes.length !== 1 || id !== 31 },
     })) });
   }
   return nativeFetch(input, options);
 };
 createRoot(document.getElementById("fixture")).render(<BrowserRouter>
-  <Link to="/profile/21/connection">Partial project</Link>
-  <Routes><Route path="/projects" element={<ProjectsView />} /><Route path="/profile/*" element={<ProjectProfileView />} /></Routes>
+  <ProjectsView />
 </BrowserRouter>);
 
 const find = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
@@ -116,6 +91,13 @@ try {
   await waitFor(() => checkbox(1) && find("tr", "已配置"), "Search or row states did not load");
   const configuredShown = [...document.querySelectorAll("tr")].some((row) =>
     row.textContent.includes("Alpha 2") && row.textContent.includes("已配置") && !row.hidden);
+  const highlighted = document.querySelector(".repo-path-t mark")?.textContent === "Alpha";
+  checkbox(1).click();
+  const clear = document.querySelector('button[aria-label="清空已选"]');
+  clear.focus();
+  if (document.activeElement !== clear) throw new Error("Clear selection was not focusable");
+  clear.click();
+  await waitFor(() => !checkbox(1).checked && document.activeElement === input, "Clearing selection did not restore search focus");
   checkbox(1).click();
   find("button", "加载更多").click();
   await waitFor(() => find("button", "重试搜索"), "Rate-limited search did not expose retry");
@@ -135,29 +117,20 @@ try {
   await waitFor(() => find("dialog", "sample/alpha-21"), "Selected projects did not reach confirmation");
   const noEarlyWrite = writes.length === 0 && find("dialog", "sample/alpha-1") && find("dialog button", "确认接入 3 个");
   find("dialog button", "确认接入 3 个").click();
-  await waitFor(() => writes.length === 1 && find(".repo-other-results a", "检查缺失项"), "Confirmation did not show the chosen IDs");
-  const partialLink = find(".repo-other-results a", "检查缺失项").getAttribute("href");
-  const successLink = document.querySelector('.repo-other-results a[href="/profile/1/connection"]');
-  successLink.click();
-  await waitFor(() => location.pathname === "/profile/1/connection"
-    && find(".project-review-readiness", "上次验证通过") && find(".project-first-review a", "前往 GitLab 合并请求"), "First review was not available");
-  const firstReview = find(".project-first-review a", "前往 GitLab 合并请求").href;
-  find("a", "Partial project").click();
-  await waitFor(() => location.pathname === "/profile/21/connection" && find("button", "检查并修复接入")
-    && find(".project-review-readiness a", "检查项目凭证"), "Partial project did not open");
-  const partialBlocked = !document.querySelector(".project-first-review") && Boolean(find(".chip", "Webhook"));
-  find("button", "检查并修复接入").click();
-  await waitFor(() => checkbox(21) && reads.some(([value]) => value === "21"), "Exact project retry did not load");
-  if (!checkbox(21).checked) checkbox(21).click();
-  find("button", "接入所选项目").click();
-  await waitFor(() => find("dialog button", "确认接入 1 个"), "Exact project retry did not reach confirmation");
-  const noEarlyRetry = writes.length === 1;
-  find("dialog button", "确认接入 1 个").click();
-  await waitFor(() => writes.length === 2 && document.querySelector('.repo-other-results a[href="/profile/21/connection"]')
-    && !find(".repo-other-results a", "检查缺失项"), "Retry did not connect just the incomplete project");
+  const retry = () => find("button", "仅重试失败项目");
+  await waitFor(() => retry() && document.activeElement === retry(), "Audit-only failure did not focus retry");
+  async function confirmRetry() {
+    retry().click();
+    await waitFor(() => find("dialog.repo-confirm button", "确认重试 1 个"), "Retry confirmation did not name the audit failure");
+    find("dialog.repo-confirm button", "确认重试 1 个").click();
+  }
+  await confirmRetry();
+  await waitFor(() => writes.length === 2 && find('[role="alert"]', "gitlab unavailable")
+    && document.activeElement === retry(), "Transport failure lost retry or its focus");
+  await confirmRetry();
+  await waitFor(() => writes.length === 3 && !retry() && document.activeElement === input, "Successful retry did not restore search focus");
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({
-    noSearchOnOpen, focusedSearch, configuredShown, cooldown, appended, noEarlyWrite: Boolean(noEarlyWrite),
-    firstReview, partialLink, partialBlocked, noEarlyRetry, reads, writes,
+    noSearchOnOpen, focusedSearch, highlighted, configuredShown, cooldown, appended, noEarlyWrite: Boolean(noEarlyWrite), reads, writes,
   }) });
 } catch (error) {
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -200,10 +173,8 @@ it.skipIf(!chrome)("searches GitLab a page at a time and confirms project IDs se
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project connect browser receipt")), 22_000); }),
     ])).toEqual({
-      noSearchOnOpen: true, focusedSearch: true, configuredShown: true, cooldown: true, appended: true, noEarlyWrite: true,
-      firstReview: "https://gitlab.example/sample/alpha-1/-/merge_requests",
-      partialLink: "/profile/21/connection", partialBlocked: true, noEarlyRetry: true,
-      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1], ["21", 1]], writes: [[1, 21, 31], [21]],
+      noSearchOnOpen: true, focusedSearch: true, highlighted: true, configuredShown: true, cooldown: true, appended: true, noEarlyWrite: true,
+      reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1]], writes: [[1, 21, 31], [31], [31]],
     });
   } finally {
     clearTimeout(timer);
