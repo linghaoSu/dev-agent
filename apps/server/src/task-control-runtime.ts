@@ -29,7 +29,7 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // This exception depends on these audited modules' guard-before-launch and
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
-  bridgeModuleHash: CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+  bridgeModuleHash: "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7",
   executeModuleHash: "661db36f54d384ecf0b76278e4d6c2274e1e94213668b560f0a4b08cc6e1d331",
   environmentModuleHash: "d49bd185343d7fba0f9ac13afc710398edc50af93b190066e3b5de3b799a717e",
 } as const;
@@ -42,8 +42,9 @@ function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
     "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
     "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
   ];
-  if (pins.bridgeModuleHash !== CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash &&
-      pins.bridgeModuleHash !== "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e") return false;
+  const auditedBridges = [CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+    "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e"];
+  if (!auditedBridges.includes(pins.bridgeModuleHash)) return false;
   if (pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash ||
       pins.environmentModuleHash === "dc59cd51d06d96de94960b1ab3474c59b16e952041d383e25babd8d9d638adb2") {
     return pins.executeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash;
@@ -800,7 +801,8 @@ export class ControlledTaskRuntimeFactory {
       status.native?.pid === savedNative.native.pid && validBirth(status.native.birth) && same(status.native.birth, savedNative.nativeBirth)) {
       // A fault on the original, already frozen runtime is distinct from an
       // unconfirmed bootstrap. Preserve the reason without authorizing replay.
-      if (status.code === "native_turn_binding_mismatch" || status.code === "unsupported_native_server_request") fail(status.code);
+      if (status.code === "native_turn_binding_mismatch" || status.code === "unsupported_native_server_request"
+        || status.code?.startsWith("native_child_")) fail(status.code);
       if (status.native.exit) fail("controlled_native_exited");
       fail("controlled_runtime_unknown");
     }
@@ -980,7 +982,7 @@ export class ControlledTaskRuntimeFactory {
       await this.transport.assertWriterHeadPins(this.plan);
       const client = this.client(), before = await client.status();
       if (before.runtime !== "LIVE" || before.activeTurnId || !before.turnObservation?.turnEnded || before.turnObservation.activeToolItems.length
-        || before.turnObservation.unknownNativeRequests || before.turnObservation.unsupportedChildThreads) fail("turn_not_ready_for_census");
+        || before.turnObservation.unknownNativeRequests || before.turnObservation.unsupportedChildThreads || before.turnObservation.activeChildThreads) fail("turn_not_ready_for_census");
       const first = await this.censusEvidence(snapshot);
       const receipt = await this.transport.writerHeadProbe(this.plan, { config, operation: { kind: "controlledMrPostflight", workspacePath: this.plan.launch.cwd, scope } });
       const second = await this.censusEvidence(snapshot), after = await client.status();
@@ -1033,8 +1035,14 @@ export class ControlledTaskRuntimeFactory {
         const summaries=observed.records.filter(record=>record.kind==="native-stderr-summary");
         if(nativeExits.length!==1 || acknowledgements.length!==1 || summaries.length>1
           || summaries.some(record=>!Number.isSafeInteger(record.bytes)||Number(record.bytes)<0||!digest(record.sha256))
-          || observed.records.some(record=>!["operation-intent","bridge-stopping","native-exit","operation-receipt","native-stderr-summary"].includes(record.kind)
-            || (record.kind==="operation-intent"&&record!==intent) || (record.kind==="operation-receipt"&&record.opId!==identity.opId))) return pending();
+          || observed.records.some(record => {
+            const harmlessChildTail = record.kind === "native-child-evidence" && (
+              record.method === "thread/closed" || record.method === "turn/completed" ||
+              (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(String(record.status)))
+            );
+            return (!harmlessChildTail && !["operation-intent","bridge-stopping","native-exit","operation-receipt","native-stderr-summary"].includes(record.kind))
+            || (record.kind==="operation-intent"&&record!==intent) || (record.kind==="operation-receipt"&&record.opId!==identity.opId);
+          })) return pending();
         const nativeExit=nativeExits[0],ack=acknowledgements[0];
         if(nativeExit.pid!==snapshot.record.frozen!.native.pid || !same(nativeExit.birth,snapshot.record.frozen!.nativeBirth) || nativeExit.code!==0 || nativeExit.signal!==null
           || ack.kind!=="operation-receipt" || ack.state!=="ACKNOWLEDGED" || ack.bodyHash!==identity.bodyHash || ack.threadId!==input.quietFence.threadId || ack.turnId!==input.quietFence.turnId
@@ -1064,7 +1072,7 @@ export class ControlledTaskRuntimeFactory {
       if (before.runtime !== "LIVE" || before.native?.exit || before.activeTurnId || before.native?.pid !== snapshot.record.frozen.native.pid || before.threadId !== snapshot.record.frozen.native.threadId
         || !same(before.native?.birth, snapshot.record.frozen.nativeBirth) || !before.journalOffset
         || !before.turnObservation?.turnEnded || before.turnObservation.activeToolItems.length || before.turnObservation.unknownNativeRequests
-        || before.turnObservation.unsupportedChildThreads) fail("turn_not_ready_for_census");
+        || before.turnObservation.unsupportedChildThreads || before.turnObservation.activeChildThreads) fail("turn_not_ready_for_census");
       const evidence = await this.censusEvidence(snapshot);
       const { censusReceiptHash: _receipt, bootstrapJournalOffset: _offset, ...frozenRoles } = snapshot.record.isolationRoles;
       if (!same(evidence.roles, frozenRoles)) fail("frozen_isolation_roles_changed");

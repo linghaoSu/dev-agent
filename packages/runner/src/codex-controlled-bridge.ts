@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 
 /** Digest of the bundled daemon that seals both subagent controls. */
 export const CONTROLLED_SINGLE_THREAD_BRIDGE_HASH = "d25d06beefa3fde4eb1738ee4b978039f88147b079875e1f938bca9cf5122e83";
+const SUBAGENT_DISABLED_BRIDGE_HASHES = [CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+  "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7"];
 
 /** Mirrors the fixed daemon argv selected by the execution's original image
  * pin. Existing executions must still verify their original process command. */
 export function codexControlledNativeCommand(executable: string, bridgeModuleHash: string): string[] {
-  const subagentFence = bridgeModuleHash === CONTROLLED_SINGLE_THREAD_BRIDGE_HASH
+  const subagentFence = SUBAGENT_DISABLED_BRIDGE_HASHES.includes(bridgeModuleHash)
     ? ["--disable", "multi_agent_v2", "-c", "agents.enabled=false"]
     : [];
   return [executable, "app-server", "--stdio", "--disable", "multi_agent", ...subagentFence,
@@ -88,7 +90,7 @@ export interface CodexBridgeStatus {
   operations?: CodexBridgeOperation[];
   /** Metadata from observed native item lifecycles; still requires the whole
    * isolated Linux process census before a tools-quiescent receipt exists. */
-  turnObservation?: { turnId: string; activeToolItems: string[]; unknownNativeRequests: number; unsupportedChildThreads: boolean;
+  turnObservation?: { turnId: string; activeToolItems: string[]; unknownNativeRequests: number; unsupportedChildThreads: boolean; activeChildThreads?: number;
     turnEnded: boolean; turnEndReceiptHash?: string };
   /** A native turn receipt cannot prove that tools stopped writing. */
   toolsQuiescent: false;
@@ -184,6 +186,8 @@ export class CodexControlledBridgeClient {
         || !Array.isArray(observed.activeToolItems) || observed.activeToolItems.length > 512 || observed.activeToolItems.some(value => typeof value !== "string" || value.length > 256)
         || !Number.isSafeInteger(observed.unknownNativeRequests) || Number(observed.unknownNativeRequests) < 0
         || typeof observed.unsupportedChildThreads !== "boolean" || typeof observed.turnEnded !== "boolean"
+        || (observed.activeChildThreads !== undefined && (!Number.isSafeInteger(observed.activeChildThreads)
+          || Number(observed.activeChildThreads) < 0 || Number(observed.activeChildThreads) > 64))
         || (observed.turnEndReceiptHash !== undefined && (typeof observed.turnEndReceiptHash !== "string" || !/^[a-f0-9]{64}$/.test(observed.turnEndReceiptHash)))
         || (observed.turnEnded && observed.turnEndReceiptHash === undefined))) throw new CodexBridgeError("invalid_response");
     } else if (response.kind !== "operation" || response.toolsQuiescent !== false || !operation(response.operation)

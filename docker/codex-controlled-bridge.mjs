@@ -18,17 +18,16 @@ const MAX_RECORD = 1024 * 1024;
 const MAX_RESPONSE = MAX_RECORD + 64 * 1024;
 const MAX_JOURNAL = 64 * 1024 * 1024;
 const MAX_OPERATIONS = 512;
-// Until child-process ownership is supported, a copied user config cannot
-// enable another agent thread outside this bridge's native turn authority.
-// Account plugins/apps are downloaded at startup and run their own MCP
-// servers (node ./mcp/launch.mjs) outside the task's process roles; a CI task
-// must not fetch or run account-level code or connectors.
-// The frozen process census supports one Codex thread. With recent models,
-// disabling legacy V1 alone still permits model-selected subagents.
+// Keep the emergency launch fence in place until the complete AX lifecycle
+// can handle Codex child threads and their terminal receipts.
 const NATIVE_ARGS = [
   "app-server", "--stdio", "--disable", "multi_agent", "--disable", "multi_agent_v2", "-c", "agents.enabled=false",
   "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
 ];
+const MAX_CHILDREN = 64;
+const MAX_CHILD_RECORDS = 32;
+const NON_WRITING_ITEMS = ["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan", "contextCompaction"];
+const nativeId = (value) => typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\x00-\x1f\x7f]/u.test(value);
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
@@ -39,7 +38,9 @@ const object = (value) => value !== null && typeof value === "object" && !Array.
 // the journal budget or retain its plaintext outside the encrypted intent.
 function journalMessage(message) {
   const item = (value) => {
-    if (!object(value) || value.type !== "userMessage") return value;
+    if (!object(value)) return value;
+    if (["collabAgentToolCall", "subAgentActivity"].includes(value.type)) return { type: value.type, id: value.id };
+    if (value.type !== "userMessage") return value;
     if (typeof value.id !== "string" || !Array.isArray(value.content)) fail("native_user_message_invalid");
     const content = canonical(value.content);
     return { type: value.type, id: value.id, contentSha256: hash(content), contentBytes: Buffer.byteLength(content) };
@@ -236,7 +237,9 @@ async function daemon(root) {
   let initialized = false, initializeIntent = false, threadIntent = false, pendingTurn = false, closing = false;
   let notifiedThreadId, notifiedTurnId;
   let deferredNotifications = [], deferredBytes = 0;
-  let observedTurnId, endedTurnReceiptHash, endedTurnStatus, shutdownPending, unknownNativeRequests = 0, unsupportedChildThreads = false;
+  let observedTurnId, endedTurnReceiptHash, endedTurnStatus, shutdownPending, sessionId, unknownNativeRequests = 0;
+  const children = new Map(), childReads = new Map();
+  let childReadCount = 0;
   const activeToolItems = new Map();
   const operations = new Map(), pending = new Map(), completedTurns = new Set(), interruptIntents = new Set();
   const append = (kind, data = {}) => {
@@ -284,14 +287,20 @@ async function daemon(root) {
   const markUnknown = (code) => {
     if (!fault) { fault = code; append("runtime-unknown", { code }); }
     for (const operation of pending.values()) operation.state = "UNKNOWN";
+    for (const { timer } of childReads.values()) clearTimeout(timer);
+    childReads.clear();
   };
   native.on("error", () => markUnknown("native_process_error"));
   native.stdin.on("error", () => markUnknown("native_input_unknown"));
-  native.on("exit", (code, signal) => {
-    nativeExit = { code, signal }; const receipt=append("native-exit", {...nativeExit,pid:native.pid,birth:nativeBirth});
-    if (pending.size) markUnknown("native_exit_with_pending_operation");
+  // Stop accepting commands at exit, but acknowledge a clean stop only after
+  // both pipes drain. A late notification may still reveal a writer.
+  native.on("exit", (code, signal) => { nativeExit = { code, signal }; });
+  native.on("close", (code, signal) => {
+    nativeExit ??= { code, signal };
+    const receipt=append("native-exit", {...nativeExit,pid:native.pid,birth:nativeBirth});
+    if (pending.size || childReads.size) markUnknown("native_exit_with_pending_operation");
     if(shutdownPending && shutdownPending.state==="DISPATCHING"){
-      shutdownPending.state=code===0 && signal===null && !fault && !activeToolItems.size && !unknownNativeRequests && !unsupportedChildThreads ? "ACKNOWLEDGED":"UNKNOWN";
+      shutdownPending.state=code===0 && signal===null && !fault && !activeToolItems.size && !unknownNativeRequests && !busyChildren() ? "ACKNOWLEDGED":"UNKNOWN";
       if(shutdownPending.state==="UNKNOWN") shutdownPending.code="native_exit_unconfirmed";
       append("operation-receipt",{...shutdownPending,threadId,turnId:observedTurnId,nativeExitHash:hash(canonical(receipt)),toolsQuiescent:false});
     }
@@ -304,12 +313,13 @@ async function daemon(root) {
   native.stderr.on("end", () => append("native-stderr-summary", { bytes: stderrBytes, sha256: stderrHash.digest("hex") }));
   const validThread = (thread) => object(thread) && typeof thread.id === "string" && thread.id.length > 0
     && thread.model === launch.binding.model && thread.modelProvider === launch.binding.modelProvider && thread.cwd === launch.binding.cwd
+    && (!sessionId || thread.sessionId === sessionId)
     && (!threadId || thread.id === threadId) && (!notifiedThreadId || thread.id === notifiedThreadId);
   const publishNotification = (message) => {
     append("controlled-notification", { message });
     if (message.method === "turn/completed") {
       const receipt = append("turn-ended", { threadId, turnId: message.params.turn.id, status: message.params.turn.status,
-        activeToolItems: [...activeToolItems.keys()].sort(), unknownNativeRequests, unsupportedChildThreads, toolsQuiescent: false });
+        activeToolItems: [...activeToolItems.keys()].sort(), unknownNativeRequests, activeChildThreads: busyChildren(), toolsQuiescent: false });
       endedTurnReceiptHash = hash(canonical(receipt));
       endedTurnStatus=message.params.turn.status;
     }
@@ -327,10 +337,9 @@ async function daemon(root) {
     if (!["item/started", "item/completed"].includes(message.method)) return;
     const item = params.item;
     if (params.turnId !== observedTurnId || !object(item) || typeof item.id !== "string" || item.id.length > 256 || typeof item.type !== "string") { unknownNativeRequests++; return; }
-    if (["collabAgentToolCall", "subAgentActivity"].includes(item.type)) unsupportedChildThreads = true;
     // Message/analysis lifecycles cannot write the workspace. Every other item
     // is conservatively a tool writer until its matching completion is seen.
-    if (["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan", "contextCompaction"].includes(item.type)) return;
+    if (NON_WRITING_ITEMS.includes(item.type)) return;
     if (message.method === "item/started") {
       if (activeToolItems.has(item.id) || activeToolItems.size >= 512) { unknownNativeRequests++; return; }
       activeToolItems.set(item.id, item.type);
@@ -339,9 +348,161 @@ async function daemon(root) {
       activeToolItems.delete(item.id);
     }
   };
+  const busyChildren = () => [...children.values()].filter(child => !child.verified || child.reading ||
+    child.awaitingTurn || child.unconfirmedDelivery || [...child.activities.values()].some(ended => !ended) || child.status === "active" || [...child.turns.values()].some(turn => !turn.ended) ||
+    [...child.items.values()].some(item => !item.ended)).length;
+  const rootTurn = () => notifiedTurnId ?? activeTurnId ?? observedTurnId;
+  const childFor = (id) => {
+    if (!threadId || !nativeId(sessionId) || !nativeId(id) || id === threadId || (!children.has(id) && children.size >= MAX_CHILDREN)) {
+      fail("native_child_binding_mismatch");
+    }
+    if (!children.has(id)) children.set(id, { id, verified: false, awaitingTurn: true, evidence: [], turns: new Map(), items: new Map(), activities: new Map(), statusVersion: 0 });
+    return children.get(id);
+  };
+  const readChild = (child, refresh = false) => {
+    if (fault || closing) return;
+    if (child.reading) { child.refresh ||= refresh; return; }
+    if (child.verified && !refresh) return;
+    if (++childReadCount > MAX_OPERATIONS) fail("native_child_read_limit");
+    const id = ++nextId;
+    const timer = setTimeout(() => markUnknown("native_child_read_unconfirmed"), 5000);
+    timer.unref();
+    child.reading = true;
+    childReads.set(id, { child, timer, statusVersion: child.statusVersion });
+    native.stdin.write(JSON.stringify({ id, method: "thread/read", params: { threadId: child.id, includeTurns: false } }) + "\n");
+  };
+  const childStatus = (status) => {
+    if (!["idle", "active", "notLoaded"].includes(status?.type)) fail("native_child_status_unknown");
+    return status.type;
+  };
+  const flushChildEvidence = (child) => {
+    if (!child.verified) return;
+    for (const event of child.evidence.splice(0)) append("native-child-evidence", { threadId: child.id, ...event });
+  };
+  const verifyChildChain = () => {
+    for (const child of children.values()) {
+      if (child.verified || !child.parent) continue;
+      let entry = child;
+      while (entry.parent !== threadId) {
+        const parent = children.get(entry.parent);
+        if (!parent?.parent) break;
+        if (parent.depth !== entry.depth - 1) fail("native_child_binding_mismatch");
+        entry = parent;
+      }
+      if (entry.parent !== threadId) continue;
+      if (entry.depth !== 1) fail("native_child_binding_mismatch");
+      child.verified = true;
+      append("native-child-bound", { threadId: child.id, parentThreadId: child.parent, rootThreadId: threadId });
+      flushChildEvidence(child);
+    }
+  };
+  const receiveChildRead = (message, read) => {
+    const { child, timer, statusVersion } = read;
+    clearTimeout(timer);
+    childReads.delete(message.id);
+    child.reading = false;
+    if (Object.hasOwn(message, "error")) fail("native_child_read_unconfirmed");
+    const thread = message.result?.thread;
+    const spawn = thread?.source?.subAgent?.thread_spawn;
+    if (thread?.id !== child.id || thread.sessionId !== sessionId || !nativeId(thread.parentThreadId) ||
+      thread.parentThreadId === child.id || spawn?.parent_thread_id !== thread.parentThreadId ||
+      !Number.isInteger(spawn?.depth) || spawn.depth < 1 || spawn.depth > MAX_CHILDREN ||
+      (child.parent && child.parent !== thread.parentThreadId) || (child.expectedParent && child.expectedParent !== thread.parentThreadId) ||
+      (child.depth && child.depth !== spawn.depth)) fail("native_child_binding_mismatch");
+    child.parent = thread.parentThreadId;
+    child.depth = spawn.depth;
+    const confirmedStatus = childStatus(thread.status);
+    if (child.statusVersion === statusVersion) child.status = confirmedStatus;
+    if (child.parent !== threadId) {
+      const parent = childFor(child.parent);
+      if (!parent.parent) readChild(parent);
+    }
+    verifyChildChain();
+    if (child.refresh) { child.refresh = false; readChild(child, true); }
+  };
+  const trackRelatedActivity = (parentId, params, method) => {
+    const item = params.item;
+    if (!nativeId(params.turnId) || !nativeId(item.id) || !["item/started", "item/completed"].includes(method)) fail("native_child_activity_invalid");
+    const spawn = item.type === "subAgentActivity" ? item.kind === "started" : item.tool === "spawnAgent";
+    const targets = item.type === "subAgentActivity" ? [item.agentThreadId] : item.receiverThreadIds;
+    if (!Array.isArray(targets) || targets.length > MAX_CHILDREN ||
+      (item.type === "collabAgentToolCall" && item.senderThreadId !== parentId)) fail("native_child_binding_mismatch");
+    const knownTurn = parentId === threadId ? params.turnId === rootTurn() || completedTurns.has(params.turnId) :
+      children.get(parentId)?.turns.has(params.turnId);
+    if (!knownTurn) fail("native_child_turn_mismatch");
+    for (const id of targets) {
+      const child = childFor(id);
+      // Codex 0.174 reports both queued mail and turn-triggering mail as
+      // interacted. Neither an idle read nor an unrelated child turn proves
+      // that this delivery can no longer create a writer.
+      if (item.type === "subAgentActivity" && item.kind === "interacted") child.unconfirmedDelivery = true;
+      if (spawn) {
+        if ((child.expectedParent && child.expectedParent !== parentId) || (child.parent && child.parent !== parentId)) fail("native_child_binding_mismatch");
+        child.expectedParent = parentId;
+      }
+      const key = JSON.stringify([parentId, params.turnId, item.id, item.kind ?? item.tool]);
+      const ended = child.activities.get(key);
+      if (ended === true) continue;
+      if (ended === undefined && child.activities.size >= MAX_OPERATIONS) fail("native_child_activity_limit");
+      child.activities.set(key, method === "item/completed");
+      if (method === "item/completed") readChild(child, !spawn);
+    }
+    append("native-child-activity", { parentThreadId: parentId, turnId: params.turnId, targets, itemType: item.type, method });
+  };
+  const receiveChild = (message, id) => {
+    const child = childFor(id);
+    const params = message.params, method = message.method;
+    if (!nativeId(method)) fail("native_child_event_invalid");
+    const event = { method };
+    const shutdownNotice = method === "thread/closed" || (method === "thread/status/changed" && ["idle", "notLoaded"].includes(params.status?.type)) ||
+      (method === "turn/completed" && child.turns.get(params.turn?.id)?.ended);
+    if (closing && (!child.verified || !shutdownNotice)) fail("native_child_after_quiet_fence");
+    if (method === "thread/status/changed" || method === "thread/closed") {
+      child.status = method === "thread/closed" ? "notLoaded" : childStatus(params.status);
+      child.statusVersion++;
+      event.status = child.status;
+    } else if (method === "turn/started" || method === "turn/completed") {
+      const turn = params.turn, ended = method === "turn/completed";
+      if (!nativeId(turn?.id) || !nativeId(turn.rootTurnId)) fail("native_child_turn_mismatch");
+      const previous = child.turns.get(turn.id);
+      if (previous && (previous.root !== turn.rootTurnId || (previous.ended && ended && turn.status !== previous.status))) fail("native_child_turn_mismatch");
+      if (!previous && (turn.rootTurnId !== rootTurn() || child.turns.size >= MAX_OPERATIONS ||
+        [...child.turns.values()].some(value => !value.ended))) fail("native_child_turn_mismatch");
+      if (ended ? !["completed", "interrupted", "failed"].includes(turn.status) : turn.status !== "inProgress") fail("native_child_turn_mismatch");
+      if (!previous?.ended) child.turns.set(turn.id, { root: turn.rootTurnId, ended, status: turn.status });
+      child.awaitingTurn = false;
+      event.turnId = turn.id; event.rootTurnId = turn.rootTurnId; event.status = turn.status;
+    } else if (method === "item/started" || method === "item/completed") {
+      const item = params.item, turn = child.turns.get(params.turnId);
+      if (!turn || !nativeId(item?.id) || !nativeId(item.type)) fail("native_child_item_mismatch");
+      if (["subAgentActivity", "collabAgentToolCall"].includes(item.type)) trackRelatedActivity(id, params, method);
+      else if (!NON_WRITING_ITEMS.includes(item.type)) {
+        const key = JSON.stringify([params.turnId, item.id]), prior = child.items.get(key);
+        if ((prior && prior.type !== item.type) || (!prior && (method === "item/completed" || turn.ended || child.items.size >= MAX_OPERATIONS))) fail("native_child_item_mismatch");
+        if (!prior?.ended) child.items.set(key, { type: item.type, ended: method === "item/completed" });
+      }
+      event.turnId = params.turnId; event.itemType = item.type;
+    }
+    if (child.evidence.length >= MAX_CHILD_RECORDS) fail("native_child_evidence_limit");
+    child.evidence.push(event);
+    flushChildEvidence(child);
+    if (!child.parent) readChild(child);
+  };
   const receive = (message) => {
     if (!object(message)) fail("native_protocol_error");
     if (typeof message.method === "string") {
+      const { params, method } = message;
+      const id = method === "thread/started" ? params?.thread?.id : params?.threadId;
+      if (threadId && typeof id === "string" && id !== threadId) {
+        if (Object.hasOwn(message, "id")) { markUnknown("unsupported_native_server_request"); return; }
+        receiveChild(message, id);
+        return;
+      }
+      if (params?.threadId === threadId && ["subAgentActivity", "collabAgentToolCall"].includes(params?.item?.type)
+        && ["item/started", "item/completed"].includes(method) && !Object.hasOwn(message, "id")) {
+        trackRelatedActivity(threadId, params, method);
+        return;
+      }
       const projectedMessage = journalMessage(message);
       append(Object.hasOwn(message, "id") ? "native-server-request" : "native-notification", { message: projectedMessage });
       // Approval requests need a future typed coordinator. Never approve them.
@@ -375,6 +536,8 @@ async function daemon(root) {
       }
       return;
     }
+    const childRead = childReads.get(message.id);
+    if (childRead) { receiveChildRead(message, childRead); return; }
     const operation = pending.get(message.id);
     if (!operation || (!Object.hasOwn(message, "result") && !Object.hasOwn(message, "error"))) fail("native_protocol_error");
     append("native-response", { opId: operation.opId, message: journalMessage(message) });
@@ -384,7 +547,7 @@ async function daemon(root) {
     else if (operation.kind === "thread-start") {
       const result = message.result;
       if (!validThread(result?.thread) || result.model !== launch.binding.model || result.modelProvider !== launch.binding.modelProvider || result.cwd !== launch.binding.cwd) code = "native_thread_binding_mismatch";
-      else threadId = result.thread.id;
+      else { threadId = result.thread.id; sessionId = result.thread.sessionId; }
     } else if (operation.kind === "thread-read" && !validThread(message.result?.thread)) code = "native_thread_binding_mismatch";
     else if (operation.kind === "turn-start") {
       const id = message.result?.turn?.id;
@@ -420,14 +583,14 @@ async function daemon(root) {
         receive(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line)));
       }
       if (tail.length > MAX_FRAME) fail("native_frame_limit");
-    } catch { markUnknown("native_protocol_or_frame_error"); native.stdout.pause(); }
+    } catch (error) { markUnknown(error?.code?.startsWith?.("native_child_") ? error.code : "native_protocol_or_frame_error"); native.stdout.pause(); }
   });
   native.stdout.on("end", () => { if (tail.length) markUnknown("native_partial_frame"); });
   const status = () => ({ kind: "status", runtime: fault || nativeExit || closing ? "UNKNOWN" : "LIVE", ...(fault ? { code: fault } : closing?{code:"bridge_stopping"}:{}),
     native: { pid: native.pid, birth: nativeBirth, ...(nativeExit ? { exit: nativeExit } : {}) }, threadId, activeTurnId,
     initialized, journalOffset: String(offset), operations: [...operations.values()].map(({ opId, kind, bodyHash, state, code }) => ({ opId, kind, bodyHash, state, ...(code ? { code } : {}) })),
     ...(observedTurnId ? { turnObservation: { turnId: observedTurnId, activeToolItems: [...activeToolItems.keys()].sort(), unknownNativeRequests,
-      unsupportedChildThreads, turnEnded: !!endedTurnReceiptHash && !activeTurnId && !pendingTurn,
+      unsupportedChildThreads: false, activeChildThreads: busyChildren(), turnEnded: !!endedTurnReceiptHash && !activeTurnId && !pendingTurn,
       ...(endedTurnReceiptHash ? { turnEndReceiptHash: endedTurnReceiptHash } : {}) } } : {}),
     toolsQuiescent: false, capabilities: { watch: true, takeover: false } });
   const dispatch = (command) => {
@@ -460,7 +623,7 @@ async function daemon(root) {
       return fence.journalCursor===String(offset) && fs.fstatSync(journal).size===offset && fence.turnId===observedTurnId
         && fence.turnEndReceiptHash===endedTurnReceiptHash && completedTurns.has(fence.turnId) && fence.threadId===threadId
         && fence.nativeBirthHash===hash(canonical(nativeBirth)) && actualBirthHash===fence.nativeBirthHash
-        && !activeTurnId && !pendingTurn && !pending.size && !activeToolItems.size && !unknownNativeRequests && !unsupportedChildThreads
+        && !activeTurnId && !pendingTurn && !pending.size && !activeToolItems.size && !unknownNativeRequests && !busyChildren()
         && !deferredNotifications.length && !tail.length && !native.stdout.readableLength;
     };
     if(command.kind==="shutdown"){
@@ -509,7 +672,7 @@ async function daemon(root) {
           } else {
             if (activeTurnId || pendingTurn) fail("turn_not_finished");
             if (observedTurnId || [...operations.values()].some(value => value.kind === "turn-start") || pending.size
-              || activeToolItems.size || unknownNativeRequests || unsupportedChildThreads || deferredNotifications.length || tail.length || native.stdout.readableLength
+              || activeToolItems.size || unknownNativeRequests || busyChildren() || deferredNotifications.length || tail.length || native.stdout.readableLength
               || fs.fstatSync(journal).size !== offset) return rejectQuietSend();
           }
           pendingTurn = true; notifiedTurnId = undefined; method = "turn/start"; params = { threadId, input: [{ type: "text", text: command.input, text_elements: [] }] };
