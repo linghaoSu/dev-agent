@@ -1,9 +1,8 @@
-import { AlertTriangle, CheckCircle2, ChevronRight, CornerDownRight, SearchX } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight, CircleAlert, CircleDashed, CircleX, Clock3, CornerDownRight, SearchX } from "lucide-react";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { ReviewViewStatus, Task } from "@ci-agent/shared";
 
-import { formatTimestamp, getTaskActor, relativeTime } from "./shared.ts";
-import { ActorBadge } from "./ActorBadge.tsx";
+import { formatTimestamp, relativeTime } from "./shared.ts";
 import { StatusChip } from "./status.tsx";
 import {
   isExpandableGroup,
@@ -19,6 +18,7 @@ import {
   type TaskGroupChildRow,
 } from "../task-groups.ts";
 import { reviewViewStatusLabel } from "../views/review/model.ts";
+import { operationalStatusClass, operationalStatusLabel } from "../task-status.ts";
 
 /**
  * How close to the bottom (in px) the list must be before the next page is
@@ -155,9 +155,8 @@ export function TaskTable({
         />
       ) : (
         <>
-          <div className="queue-caption">
-            <span>目标 / 最新任务</span>
-            <span>任务数 · 最近活动</span>
+          <div aria-hidden="true" className="queue-caption queue-object-grid">
+            <span>任务对象</span><span>标识</span><span>运行</span><span>最近活动</span>
           </div>
           {groups.map((group) => (
             <GroupBlock
@@ -281,34 +280,28 @@ function GroupBlock({
   return (
     <>
       {gap}
-      <section aria-label={`${label} ${group.title ?? ""}`.trim()} className="task-group">
+      <section aria-label={`${group.project.pathWithNamespace} ${label} ${group.title ?? ""}`.trim()} className="task-group">
         <button
           aria-controls={childrenId}
           aria-expanded={expanded}
-          className={`task-row group-parent${holdsSelection ? " contains-current" : ""}`}
+          className={`task-row group-parent queue-object-grid${holdsSelection ? " contains-current" : ""}`}
           onClick={() => onGroupClick(group)}
           type="button"
         >
-          <ChevronRight aria-hidden="true" className="group-chevron" size={14} />
-          <span className="group-info">
-            <span className="target-line">
-              <span className="target-number">{label}</span>
-              {group.kind === "scan" ? <strong className="group-title">{scanBatchTitle(group)}</strong> : group.title ? <strong className="group-title">{group.title}</strong> : null}
-            </span>
-            {group.kind === "scan" ? (
-              <span className="project-path">{scanBatchProgress(group)}</span>
-            ) : (
-              <span className="project-path">{group.project.pathWithNamespace}</span>
-            )}
-            <span className="group-meta">
-              <code className="cell-trigger">{latest.trigger}</code>
-              <StatusChip task={latest} />
-              {holdsSelection ? <span className="contains-selection">含当前任务</span> : null}
+          <span className="queue-object-main">
+            <QueueStatusIcon task={latest} />
+            <span className="group-info">
+              <strong className="group-title">{group.kind === "scan" ? scanBatchTitle(group) : group.title ?? label}</strong>
+              <span className="queue-object-meta" title={group.project.pathWithNamespace}>
+                {group.kind === "scan" ? scanBatchProgress(group) : group.project.pathWithNamespace.split("/").at(-1)}
+                {" · "}{operationalStatusLabel(latest)}
+              </span>
             </span>
           </span>
-          <span className="group-side">
-            <span className="task-count">{group.taskCount} 个任务</span>
-            <span className="activity-time" title={formatTimestamp(group.lastActivityAt)}>{relativeTime(group.lastActivityAt)}</span>
+          <span className="queue-object-id">{group.kind === "mr" ? "MR " : group.kind === "issue" ? "Issue " : ""}<code>{label}</code></span>
+          <span className="queue-object-count">{group.taskCount} 次</span>
+          <span className="queue-object-activity" title={formatTimestamp(group.lastActivityAt)}>
+            {relativeTime(group.lastActivityAt)}<ChevronRight aria-hidden="true" className="group-chevron" size={14} />
           </span>
         </button>
         <div className="group-children" hidden={!expanded} id={childrenId}>
@@ -330,44 +323,38 @@ function GroupBlock({
   );
 }
 
+function QueueStatusIcon({ task }: { task: Task }) {
+  const status = operationalStatusClass(task);
+  const Icon = queueStatusIcons[status] ?? CircleDashed;
+  return <Icon aria-hidden="true" className={`queue-object-status ${status}`} size={16} />;
+}
+
+const queueStatusIcons: Record<string, typeof CheckCircle2> = {
+  completed: CheckCircle2, completed_with_policy_violation: CircleAlert, running: Clock3, pending: Clock3,
+  blocked_auth: CircleAlert, blocked_credential_scope: CircleAlert, failed: CircleX,
+  failed_policy: CircleX, report_failed: CircleX, report_warning: CircleAlert, report_active: Clock3,
+};
+
 function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupChildRow; onSelect: (taskId: string) => void }) {
   const { task } = row;
-  const actor = getTaskActor(task);
   return (
     <button
       aria-current={active ? "true" : undefined}
       className={`task-row child-row${active ? " active" : ""}`}
       data-task-id={task.id}
       onClick={() => onSelect(task.id)}
+      title={`${task.trigger} · ${operationalStatusLabel(task)}`}
       type="button"
     >
       <span className="child-main">
         <span className="child-top">
+          <QueueStatusIcon task={task} />
           <code className="cell-trigger">{task.trigger}</code>
-          <StatusChip task={task} />
+          <span className="sr-only">{operationalStatusLabel(task)}</span>
         </span>
-        <span className="child-bottom">
-          {row.reviewView ? (
-            <span className="review-indicator">
-              <CheckCircle2 aria-hidden="true" size={13} />
-              审查视图 · {reviewViewStatusLabel(row.reviewView.status as ReviewViewStatus)}
-            </span>
-          ) : task.trigger === "PROFILE_DEPENDENCY_SCAN" ? (
-            <span className="project-path">{scanRowLabel(task)}</span>
-          ) : projectTaskRowLabel(task) ? (
-            <span className="project-path">{projectTaskRowLabel(task)}</span>
-          ) : (
-            <code>{task.headSha ? task.headSha.slice(0, 12) : task.id.slice(0, 8)}</code>
-          )}
-        </span>
-      </span>
-      <span className="child-actor">
-        <span className="child-column-label">负责人</span>
-        {actor ? <ActorBadge identity={actor.identity} roleLabel={actor.roleLabel} /> : <span className="actor-empty">-</span>}
-      </span>
-      <span className="child-agent">
-        <span className="child-column-label">Agent</span>
-        <span className="agent-name">{task.agent}</span>
+        {row.reviewView ? <small>审查视图 · {reviewViewStatusLabel(row.reviewView.status as ReviewViewStatus)}</small>
+          : task.trigger === "PROFILE_DEPENDENCY_SCAN" ? <small>{scanRowLabel(task)}</small>
+          : projectTaskRowLabel(task) ? <small>{projectTaskRowLabel(task)}</small> : null}
       </span>
       <span className="child-time" title={formatTimestamp(task.createdAt)}>{relativeTime(task.createdAt)}</span>
     </button>
@@ -389,30 +376,19 @@ function scanRowLabel(task: Task): string {
  */
 function NestedViewRow({ active, child, onSelect }: { active: boolean; child: ReviewViewChildTask; onSelect: (taskId: string) => void }) {
   const { task } = child;
+  const label = child.kind === "compare" ? "版本对比" : child.kind === "diff" ? "提交对比"
+    : child.kind === "hover" ? (child.viewId ? "类型信息" : "依赖预热") : "审查视图";
   return (
     <button
       aria-current={active ? "true" : undefined}
       className={`task-row child-row nested-view-row${active ? " active" : ""}`}
       data-task-id={task.id}
       onClick={() => onSelect(task.id)}
+      title={child.statusReason ?? `${label} · ${reviewViewChildStatusText(child)}`}
       type="button"
     >
       <CornerDownRight aria-hidden="true" className="nested-view-mark" size={13} />
-      <span className="child-main">
-        <span className="child-top">
-          <code className="cell-trigger">{task.trigger}</code>
-          <StatusChip task={task} />
-        </span>
-        <span className="child-bottom">
-          <span className="review-indicator" title={child.statusReason}>
-            {child.kind === "compare" ? "版本对比" : child.kind === "diff" ? "提交对比" : child.kind === "hover" ? (child.viewId ? "类型信息" : "依赖预热") : "审查视图"} · {reviewViewChildStatusText(child)}
-          </span>
-        </span>
-      </span>
-      <span className="child-agent">
-        <span className="child-column-label">Agent</span>
-        <span className="agent-name">{task.agent}</span>
-      </span>
+      <span className="child-main"><span className="child-top"><QueueStatusIcon task={task} />{label}<span className="sr-only">{reviewViewChildStatusText(child)}</span></span></span>
       <span className="child-time" title={formatTimestamp(task.createdAt)}>{relativeTime(task.createdAt)}</span>
     </button>
   );

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -12,19 +12,117 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
   build(options: Record<string, unknown>): Promise<{ outputFiles: Array<{ text: string }> }>;
 };
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
+const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
+
+async function captureQueue(profile: string, root: string): Promise<void> {
+  const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{
+    type: string; url: string; webSocketDebuggerUrl: string;
+  }>;
+  const target = targets.find((item) => item.type === "page" && new URL(item.url).pathname === "/tasks");
+  if (!target) throw new Error("Task queue Chrome page was not available for capture");
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  await once(socket, "open");
+  let requestId = 0;
+  const cdp = (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => new Promise((resolve, reject) => {
+    const id = ++requestId;
+    const onMessage = ({ data }: MessageEvent<string>) => {
+      const response = JSON.parse(data);
+      if (response.id !== id) return;
+      socket.removeEventListener("message", onMessage);
+      if (response.error) reject(new Error(response.error.message)); else resolve(response.result);
+    };
+    socket.addEventListener("message", onMessage);
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+
+  const directory = path.join(root, "queue");
+  await mkdir(directory, { recursive: true });
+  try {
+    const frames = [];
+    for (const [name, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      const dom = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+        document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const panel = document.querySelector('.queue-panel');
+          const bounds = panel.getBoundingClientRect();
+          resolve({ viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth,
+            queue: [bounds.x, bounds.y, bounds.width, bounds.height], scopes: [...panel.querySelectorAll('[aria-label="任务项目范围"] button')].map(e => [e.textContent, e.getAttribute('aria-pressed')]),
+            groups: [...panel.querySelectorAll('.queue-object-grid.group-parent')].map(e => [e.innerText, e.getAttribute('aria-expanded')]),
+            attention: panel.querySelector('.queue-attention-toggle').innerText });
+        }))))` });
+      frames.push({ name, observation: (dom.result as { value?: unknown }).value });
+      const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
+      await writeFile(path.join(directory, `${name}.png`), Buffer.from(String(screenshot.data), "base64"));
+    }
+    await writeFile(path.join(directory, "observations.json"), JSON.stringify(frames, null, 2));
+  } finally {
+    socket.close();
+  }
+}
 
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, Route, Routes, useParams } from "react-router-dom";
+import { BrowserRouter, Link, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { App } from "./src/App.tsx";
 import { ProjectRelatedTasks } from "./src/views/profile/ProjectRelatedTasks.tsx";
 
 const requests = [];
 const networkFetch = window.fetch.bind(window);
+const projectData = { id: 123, pathWithNamespace: "sample/project" };
+const mr = { iid: 10, title: "Respect queue scope", sourceBranch: "fix", targetBranch: "main" };
+const issue = { iid: 10, title: "Plan next release" };
+const run = (id, day, status, target) => ({
+  id, project: projectData, status, ...target, agent: "codex", trigger: "SLASH_REVIEW", payload: {},
+  createdAt: "2026-06-" + day + "T00:00:00.000Z", updatedAt: "2026-06-" + day + "T00:00:00.000Z",
+});
+const recent = run("mr-latest", "05", "COMPLETED", { mergeRequest: mr });
+const older = run("mr-older", "01", "FAILED", { mergeRequest: mr });
+const issueRun = run("issue-latest", "03", "FAILED", { issue });
+const nested = { ...run("review-view", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW" };
+const summaries = (filter) => {
+  const mrTask = filter === "failed" ? older : recent;
+  const all = [
+    { key: "mr:123:10", kind: "mr", iid: 10, title: mr.title, latestTask: mrTask, taskCount: filter ? 1 : 2 },
+    { key: "issue:123:10", kind: "issue", iid: 10, title: issue.title, latestTask: issueRun, taskCount: 1 },
+  ].map((group) => ({ ...group, project: projectData, lastActivityAt: group.latestTask.createdAt }));
+  if (filter === "failed") return all.reverse();
+  return filter ? [] : all;
+};
+const plan = {
+  id: "own-plan", type: "issue", approvalStatus: "PENDING", project: projectData, task: issueRun,
+  target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan" },
+  needsYourReview: true,
+};
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
+  if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
+    user: { id: 42, username: "alice" }, canWrite: true, docsUrl: "https://example.com/docs",
+  }));
+  if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: [123] }));
+  if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
+    approvals: [plan, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
+  }));
+  if (url.pathname === "/api/task-groups/locate") {
+    return Promise.resolve(Response.json({ groupKey: "mr:123:10", rowTaskId: recent.id, group: summaries(null)[0] }));
+  }
+  if (url.pathname.startsWith("/api/task-groups/")) {
+    const key = decodeURIComponent(url.pathname).split("/")[3];
+    const review = { task: recent, viewTasks: [{ task: nested, kind: "view", status: "READY" }] };
+    const tasks = key.startsWith("issue:") ? [{ task: issueRun }]
+      : url.searchParams.get("filter") === "failed" ? [{ task: older }] : [review, { task: older }];
+    return Promise.resolve(Response.json({ tasks }));
+  }
+  if (url.pathname.startsWith("/api/tasks/")) {
+    const task = [recent, older, issueRun, nested].find((item) => url.pathname.endsWith("/" + item.id));
+    if (task) return Promise.resolve(Response.json({ task, logs: [] }));
+  }
   if (url.pathname !== "/api/task-groups") return networkFetch(input, options);
   const project = url.searchParams.get("project");
   const kind = url.searchParams.get("kind");
+  if (!kind) return Promise.resolve(Response.json({
+    groups: summaries(url.searchParams.get("filter")), statusCounts: { all: 3, failed: 2, running: 0, blocked: 0, completed: 1 },
+  }));
   requests.push([project, kind, url.searchParams.get("limit")]);
   const groups = project === "123" && (kind === "issue" || kind === "mr") ? [{
     key: kind + ":123:10", iid: 10,
@@ -36,12 +134,13 @@ window.fetch = (input, options) => {
 
 function Project() {
   const { id } = useParams();
-  return <><Link to="/projects/456">Empty project</Link><ProjectRelatedTasks key={id} projectId={Number(id)} /></>;
+  return <><Link to="/projects/456">Empty project</Link><Link data-queue-capture to="/tasks?task=mr-latest">Capture queue</Link><ProjectRelatedTasks key={id} projectId={Number(id)} /></>;
 }
-createRoot(document.getElementById("fixture")).render(<BrowserRouter><Routes>
-  <Route path="/projects/:id" element={<Project />} />
-  <Route path="/tasks" element={<h1>Project task queue</h1>} />
-</Routes></BrowserRouter>);
+function Fixture() {
+  const location = useLocation();
+  return location.pathname === "/tasks" ? <App /> : <Routes><Route path="/projects/:id" element={<Project />} /></Routes>;
+}
+createRoot(document.getElementById("fixture")).render(<BrowserRouter><Fixture /></BrowserRouter>);
 
 const link = (name) => [...document.querySelectorAll("a")].find(item => item.textContent.includes(name));
 async function waitFor(check, description) {
@@ -57,16 +156,42 @@ function send(value) {
 
 try {
   await waitFor(() => link("Plan next release") && link("Respect queue scope"), "Object panels did not load");
-  const issue = new URL(link("Plan next release").href).search;
+  const issueLink = new URL(link("Plan next release").href).search;
   link("Respect queue scope").click();
   await waitFor(() => location.pathname === "/tasks", "Object link did not open the task queue");
   const mergeRequest = location.search;
   history.back();
   await waitFor(() => link("Empty project"), "Back navigation did not return to the project");
+  link("Respect queue scope").click();
+  const parents = () => [...document.querySelectorAll(".task-row.queue-object-grid")];
+  const filter = (name) => [...document.querySelectorAll('[aria-label="任务状态筛选"] button')].find((button) => button.textContent === name);
+  await waitFor(() => parents().length === 2 && document.querySelector('[data-task-id="review-view"]'), "Grouped queue or nested review was missing");
+  const initial = parents().map((row) => row.querySelector(".queue-object-id").textContent);
+  parents()[0].click();
+  await waitFor(() => parents()[0].getAttribute("aria-expanded") === "false", "Whole-row click did not collapse");
+  parents()[0].click();
+  await waitFor(() => parents()[0].getAttribute("aria-expanded") === "true", "Whole-row click did not expand");
+  document.querySelector(".queue-attention-toggle").click();
+  await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
+  const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
+  filter("失败").click();
+  await waitFor(() => location.search.includes("task=mr-older") && document.querySelector('[data-task-id="mr-older"]')?.getAttribute("aria-current") === "true", "Filter did not choose an older matching run of the same MR");
+  const failed = parents().map((row) => [row.querySelector(".queue-object-id").textContent, row.querySelector(".queue-object-count").textContent]);
+  filter("运行中").click();
+  await waitFor(() => document.body.textContent.includes("当前筛选无匹配任务"), "Empty filter did not render");
+  const emptyStatus = !new URL(location.href).searchParams.has("task");
+  history.go(-3);
+  await waitFor(() => link("Empty project"), "Back navigation did not return after task filters");
   link("Empty project").click();
   await waitFor(() => document.body.textContent.includes("这个项目还没有 Issue 任务。") &&
     document.body.textContent.includes("这个项目还没有合并请求任务。"), "Empty project did not render");
-  await send({ issue, mergeRequest, empty: !link("Plan next release") && !link("Respect queue scope"), requests });
+  const empty = !link("Plan next release") && !link("Respect queue scope");
+  document.querySelector('[data-queue-capture]').click();
+  await waitFor(() => document.querySelector('[aria-label="任务项目范围"] button[aria-pressed="true"]')?.textContent === "星标项目" &&
+    document.querySelector('[data-task-id="review-view"]'), "Starred queue or expanded review missing in visual state");
+  const visual = await fetch("/queue-capture");
+  if (!visual.ok) throw new Error(await visual.text());
+  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests });
 } catch (error) {
   await send({ error: String(error) });
 }
@@ -75,13 +200,25 @@ try {
 it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty project panels", async () => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
+    define: { "import.meta.env.DEV": "false" }, alias: { "@": path.resolve("apps/web/src") },
     stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") },
   });
   let report!: (result: unknown) => void;
   const receipt = new Promise<unknown>((resolve) => { report = resolve; });
+  const profile = await mkdtemp(path.join(os.tmpdir(), "project-queue-chromium-"));
+  const stylesheet = await readFile(path.resolve("apps/web/src/styles.css"), "utf8");
   const server = createServer(async (request, response) => {
     if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
+    } else if (request.url === "/console.css") {
+      response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
+    } else if (request.url === "/queue-capture") {
+      try {
+        if (visualRoot) await captureQueue(profile, visualRoot);
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
     } else if (request.url === "/receipt" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -89,15 +226,15 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(204).end();
     } else {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-        .end('<!doctype html><main id="fixture"></main><script type="module" src="/fixture.js"></script>');
+        .end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/console.css"><main id="fixture"></main><script type="module" src="/fixture.js"></script>');
     }
   });
-  const profile = await mkdtemp(path.join(os.tmpdir(), "project-queue-chromium-"));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No project browser fixture socket");
   const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+    ...(visualRoot ? ["--remote-debugging-port=0"] : []),
     `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/projects/123`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -110,6 +247,10 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
     expect(observed).toEqual({
       issue: "?project=123&task=issue-latest",
       mergeRequest: "?project=123&task=mr-latest",
+      initial: ["MR !10", "Issue #10"],
+      failed: [["Issue #10", "1 次"], ["MR !10", "1 次"]],
+      ownAttention: true,
+      emptyStatus: true,
       empty: true,
       requests: expect.arrayContaining([["123", "issue", "5"], ["123", "mr", "5"], ["456", "issue", "5"], ["456", "mr", "5"]]),
     });
