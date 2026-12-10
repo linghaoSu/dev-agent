@@ -8,7 +8,9 @@ import { parentGroupPath, sourceLabel } from "../../components/RunPreferenceSect
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
 import { ROLE_LABEL } from "./model.ts";
 
-export function ProjectSummary({ profile, preferenceRevision }: { profile: ProjectProfileView; preferenceRevision: number }) {
+export function ProjectSummary({ profile, preferenceRevision, reviewReadiness }: {
+  profile: ProjectProfileView; preferenceRevision: number; reviewReadiness?: number;
+}) {
   const { projectId, projectPath, role } = profile;
   const path = projectPath?.split("/");
   const name = path?.at(-1) ?? `项目 ${projectId}`;
@@ -45,6 +47,7 @@ export function ProjectSummary({ profile, preferenceRevision }: { profile: Proje
         {projectPath ? <div className="pp-note"><code>{projectPath}</code></div> : null}
       </div>
       <dl className="project-summary-details">
+        {reviewReadiness !== undefined && <div><dt>就绪</dt><dd>{reviewReadiness}/4 已确认</dd></div>}
         <div>
           <dt>我的权限</dt>
           <dd>{ROLE_LABEL[role]}</dd>
