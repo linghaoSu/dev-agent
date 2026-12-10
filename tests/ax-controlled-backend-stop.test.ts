@@ -9,7 +9,7 @@ import { assertAxControlledBackendStop, stopAxTerminalControlledBackend, type Ax
 import { controlledAxExecutionKey, nativeCredentialKey as axNativeCredentialKey } from "../apps/server/src/runtime/native-credential-key.ts";
 import { axMergeRequestWriterKey } from "../apps/server/src/runtime/ax/workspace/writer-keys.ts";
 import { claimTaskControlInitialTurn, PrismaTaskControlStore, reduceTaskControl, registerTaskControlInitialTurn, taskControlHash } from "../apps/server/src/task-control.ts";
-import { prepareControlledRuntime, CONTROLLED_BOOTSTRAP_FAILURE_PINS } from "../apps/server/src/task-control-runtime.ts";
+import { prepareControlledRuntime, CONTROLLED_BOOTSTRAP_FAILURE_PINS, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { taskFromRow } from "../apps/server/src/prisma-store.ts";
 import { credentialFingerprintForFiles } from "../apps/server/src/credential-storage.ts";
@@ -40,11 +40,11 @@ async function fixture(failedReview = false) {
     templateUid: identity.actorTemplateUid, currentTemplateUid: identity.actorTemplateUid }, manifest: {}, manifestHash: taskControlHash("synthetic-manifest") };
   const receiptHash = taskControlHash({ version: 1, taskId, ref, image, anchorCommand, creationNonce, ...receiptBody });
   const provider = failedReview ? "custom" : "default";
-  const prepared = prepareControlledRuntime({ backend: "ax", route: ref, binding: { taskId, userId: 7, credentialId, provider: "default",
-    model: "synthetic", modelProvider: "openai", cwd: `${WORKSPACE_ROOT}/repositories/bootstrap` }, executionRoot: WORKSPACE_ROOT,
+  const prepared = prepareControlledRuntime({ backend: "ax", route: ref, binding: { taskId, userId: 7, credentialId, provider,
+    model: "synthetic", modelProvider: failedReview ? "ci_agent_chatgpt_oauth" : "openai", cwd: `${WORKSPACE_ROOT}/repositories/bootstrap` }, executionRoot: WORKSPACE_ROOT,
     executionId: agentExecutionId(taskId), executable: "/native/codex", executableHash: taskControlHash("synthetic-native"), sandbox: "read-only",
     pins: { ...CONTROLLED_BOOTSTRAP_FAILURE_PINS, censusModuleHash: taskControlHash("synthetic-census") }, isolationPolicy: syntheticIsolationPolicy("ax", receiptHash) });
-  const record = { version: 1, plan: prepared.plan, phase: "running", initialize: { state: "PLANNED" }, threadStart: { state: "PLANNED" },
+  const record: ControlledRuntimeRecord = { version: 1, plan: prepared.plan, phase: "running", initialize: { state: "PLANNED" }, threadStart: { state: "PLANNED" },
     processId: "synthetic-original-owner", ownerPid: 2 };
   const row: any = { id: taskId, status: "RUNNING", agent: "codex", trigger: "SLASH_REVIEW", dedupeKey: taskId,
     projectId: 1, projectPath: "synthetic/project", mergeRequestIid: 57, issueIid: null, sourceBranch: "feature", targetBranch: "main", sourceProjectId: null,
