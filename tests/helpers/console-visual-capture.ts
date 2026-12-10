@@ -14,7 +14,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
   clip?: { x: number; y: number; width: number; height: number },
-  viewport?: { width: number; height: number; scrollTo?: string },
+  viewport?: { width: number; height: number; scrollTo?: string; check?: string },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -50,16 +50,20 @@ export async function captureConsoleVisual(
         });
       }, { once: true });
       browser.addEventListener("message", (event) => {
-        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string }; error?: { message?: string } };
+        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string; result?: { value?: boolean } }; error?: { message?: string } };
         if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
         if (message.id === 2) return send(3, "Runtime.evaluate", {
           expression: `
             ${viewport?.scrollTo ? `document.querySelector(${JSON.stringify(viewport.scrollTo)}).scrollIntoView({ block: "center" });` : ""}
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(${viewport?.check ?? "true"}))))
           `,
           awaitPromise: true,
+          returnByValue: true,
         });
-        if (message.id === 3) return capture();
+        if (message.id === 3) {
+          if (message.result?.result?.value !== true) return reject(new Error("Console viewport layout assertion failed"));
+          return capture();
+        }
         if (message.id !== 1) return;
         if (message.result?.data) resolve(message.result.data);
         else reject(new Error("Chrome returned no screenshot"));

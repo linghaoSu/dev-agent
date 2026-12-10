@@ -96,28 +96,28 @@ try {
     history.forward();
     await waitFor(() => location.pathname + location.search + location.hash === origin, "Browser Forward did not restore tasks");
 
+    await capture("narrow-dark");
     document.querySelector('button[aria-label="切换到浅色主题"]').click();
     await waitFor(() => document.documentElement.dataset.theme === "light", "Light theme did not apply");
     await capture("narrow-light");
-    if (innerWidth === 390) {
-      const links = [...nav().querySelectorAll(":scope > a")];
-      const [top] = links.map((link) => link.getBoundingClientRect().top);
-      check(links.length === 4 && links.every((link) => link.getBoundingClientRect().top === top), "Primary destinations wrapped on the narrow viewport");
-      check(nav().getBoundingClientRect().height <= 48, "Narrow navigation took more than a single row");
-      const more = nav().querySelector(".nav-more");
-      more.focus();
-      more.click();
-      const approvals = navLink("/approvals");
-      await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reveal approvals");
-      approvals.focus();
-      keyEscape(approvals);
-      await waitFor(() => more.getAttribute("aria-expanded") === "false" && document.activeElement === more, "Escape did not restore More trigger focus");
-      more.click();
-      await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reopen");
-      await capture("narrow-utilities");
-      approvals.click();
-      await waitFor(() => pathname() === "/approvals", "Approvals did not open from More");
-    }
+    check(innerWidth <= 900, "Native viewport did not use the compact shell");
+    const links = [...nav().querySelectorAll(":scope > a")];
+    const [top] = links.map((link) => link.getBoundingClientRect().top);
+    check(links.length === 4 && links.every((link) => link.getBoundingClientRect().top === top), "Primary destinations wrapped on the narrow viewport");
+    check(nav().getBoundingClientRect().height <= 48, "Narrow navigation took more than a single row");
+    const more = nav().querySelector(".nav-more");
+    more.focus();
+    more.click();
+    const approvals = navLink("/approvals");
+    await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reveal approvals");
+    approvals.focus();
+    keyEscape(approvals);
+    await waitFor(() => more.getAttribute("aria-expanded") === "false" && document.activeElement === more, "Escape did not restore More trigger focus");
+    more.click();
+    await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reopen");
+    await capture("narrow-utilities");
+    approvals.click();
+    await waitFor(() => pathname() === "/approvals", "Approvals did not open from More");
     navLink("/projects").click();
     await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page", "Projects did not open from primary navigation");
     account().click();
@@ -157,7 +157,16 @@ it.skipIf(!chrome).each([
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(url === "/logo.svg" ? lightLogo : darkLogo);
     } else if (url.startsWith("/capture/")) {
       const frame = url.slice("/capture/".length);
-      const viewport = frame.startsWith("narrow") ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+      const viewport = frame.startsWith("narrow") ? {
+        width: 390, height: 844, scrollTo: ".sidebar",
+        check: `(() => {
+          const links = [...document.querySelectorAll(".nav-list > a")];
+          const positions = links.map((link) => link.getBoundingClientRect().top);
+          const nav = document.querySelector(".nav-list").getBoundingClientRect();
+          return innerWidth === 390 && links.length === 4 && nav.y >= 0 && nav.height <= 48 &&
+            positions.every((top) => top === positions[0]);
+        })()`,
+      } : { width: 1440, height: 900 };
       try {
         await captureConsoleVisual(profile, origin, "shell", frame + ".png", undefined, viewport);
         response.writeHead(204).end();
@@ -180,7 +189,7 @@ it.skipIf(!chrome).each([
   if (!address || typeof address === "string") throw new Error("No shell fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(chrome!, [
-    "--headless", "--no-sandbox", "--disable-dev-shm-usage", ...consoleVisualChromeArgs,
+    "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=800,844", ...consoleVisualChromeArgs,
     `--user-data-dir=${profile}`, origin + entry,
   ], { stdio: "ignore" });
   const closed = once(child, "close");
