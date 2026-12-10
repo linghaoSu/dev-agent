@@ -2,18 +2,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestReturnWithdrawsOnlyTheOriginalPendingTakeover(t *testing.T) {
-	for _, reconnect := range []bool{false, true} {
-		name := "same connection"
-		if reconnect {
-			name = "reconnect with saved identity"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, scenario := range []struct {
+		name               string
+		reconnect, lostACK bool
+	}{
+		{name: "same connection"}, {name: "lost withdrawal acknowledgment", lostACK: true},
+		{name: "reconnect with saved identity", reconnect: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			reconnect := scenario.reconnect
 			f, callbacks := newControlFixture(t)
 			callbacks.store = controlStoreForTest(t, f)
 			var original controlIntent
@@ -38,6 +42,9 @@ func TestReturnWithdrawsOnlyTheOriginalPendingTakeover(t *testing.T) {
 					original = intent
 				} else {
 					withdrawn = true
+					if scenario.lostACK {
+						return errors.New("synthetic lost acknowledgment")
+					}
 				}
 				return nil
 			}

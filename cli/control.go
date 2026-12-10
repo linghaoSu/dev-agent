@@ -429,6 +429,9 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 				return errors.New("invalid control acknowledgement; the operation was not resent")
 			}
 			if operation.phase == "REJECTED" {
+				if operation.reason == "withdrawn_by_requester" {
+					return s.confirmTakeoverWithdrawal()
+				}
 				if s.local != nil {
 					if err := s.local.save(controlLocalState{Version: 1, ConnectionID: s.connectionID}); err != nil {
 						return err
@@ -437,9 +440,6 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 				s.completionNotice = "Control operation was rejected; it was not acknowledged and input was not resent."
 				if pending.Kind == "takeover" {
 					s.completionNotice = "Takeover was rejected; this connection did not obtain human control. Input was not resent."
-				}
-				if operation.reason == "withdrawn_by_requester" {
-					s.completionNotice = "Takeover withdrawn. Human input was never sent."
 				}
 				return nil
 			}
@@ -473,7 +473,9 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 			}
 			if withdrawing {
 				withdrawing = false
-				s.withdrawPendingTakeover(ctx, pending, operation.phase)
+				if s.withdrawPendingTakeover(ctx, pending, operation.phase) {
+					return s.confirmTakeoverWithdrawal()
+				}
 			}
 		}
 		if polls%10 == 0 {
@@ -485,15 +487,27 @@ func (s *controlInputSession) observeOperation(ctx context.Context, pending cont
 	}
 }
 
-func (s *controlInputSession) withdrawPendingTakeover(ctx context.Context, pending controlLocalPending, phase string) {
+func (s *controlInputSession) withdrawPendingTakeover(ctx context.Context, pending controlLocalPending, phase string) bool {
 	if pending.Kind != "takeover" || (phase != "QUEUED" && phase != "ACKNOWLEDGED") {
 		s.callbacks.notice("The pending operation cannot be withdrawn. Still observing its original outcome.")
-		return
+		return false
 	}
 	intent := controlIntent{Kind: "return", OpID: pending.OpID, ObservedEpoch: pending.Epoch, ConnectionID: s.connectionID, withdrawal: true}
 	if err := s.callbacks.post(ctx, s.grant, intent); err != nil {
 		s.callbacks.notice("Takeover withdrawal was not confirmed. Still observing the original operation.")
+		return false
 	}
+	return true
+}
+
+func (s *controlInputSession) confirmTakeoverWithdrawal() error {
+	if s.local != nil {
+		if err := s.local.save(controlLocalState{Version: 1, ConnectionID: s.connectionID}); err != nil {
+			return err
+		}
+	}
+	s.completionNotice = "Takeover withdrawn. Human input was never sent."
+	return nil
 }
 
 var errControlObservationUnauthorized = errors.New("控制授权已过期或失效，操作未重发；请重新运行 connect 查看结果")
@@ -704,7 +718,8 @@ func (h controlHTTP) post(ctx context.Context, grant controlGrant, intent contro
 	}
 	validKind := intent.Kind == "return" && value.Operation.Kind == "return" || intent.Kind == "input" && (value.Operation.Kind == "input" || value.Operation.Kind == "takeover")
 	if intent.withdrawal {
-		validKind = value.Operation.Kind == "takeover" && value.Operation.Phase == "REJECTED" && value.Operation.Reason == "withdrawn_by_requester"
+		validKind = value.Operation.Kind == "takeover" && value.Operation.Phase == "REJECTED" && value.Operation.Reason == "withdrawn_by_requester" &&
+			value.Control.Mode == "AUTO" && value.Control.Epoch != nil && *value.Control.Epoch == intent.ObservedEpoch
 	}
 	if value.TaskID != h.taskID || value.OpID != intent.OpID || value.Control.Epoch == nil || !validControlEpoch(*value.Control.Epoch) || !validControlMode(value.Control.Mode) || !validControlPhase(value.Operation.Phase) || !validKind {
 		return errors.New("invalid control intent acknowledgement")
