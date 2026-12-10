@@ -20,7 +20,7 @@ type Readiness = {
   config?: ProjectConnectConfig;
 };
 
-function settingSource(source: ProjectSettingSource) {
+export function settingSource(source: ProjectSettingSource) {
   if (source.layer === "group") return `群组 ${source.groupPath}`;
   return { deployment: "部署", operator: "系统", system: "系统", default: "默认", project: "本项目" }[source.layer];
 }
@@ -53,6 +53,9 @@ export interface ProjectReadinessProgress {
   confirmed: number;
   open: boolean;
   connected?: boolean;
+  credential: { label: string; status: string; source: string | undefined };
+  effective: ProjectEffectiveSettings | undefined;
+  pathMatches: boolean;
 }
 
 export function ProjectReviewReadiness({ projectId, connection, hasSuccessfulReview, onProgress, expandedOverride }: {
@@ -135,8 +138,11 @@ export function ProjectReviewReadiness({ projectId, connection, hasSuccessfulRev
   const open = expandedOverride ?? expanded ?? (!hasSuccessfulReview || !allConfirmed);
   const ToggleIcon = open ? ChevronDown : ChevronRight;
   useEffect(() => {
-    onProgress?.({ confirmed, open, ...(connectionUnknown ? {} : { connected: connectionReady }) });
-  }, [confirmed, connectionReady, connectionUnknown, onProgress, open]);
+    onProgress?.({ confirmed, open, effective, pathMatches,
+      credential: { label: activeBinding?.label ?? credentialText, status: credentialText,
+        source: credential && settingSource(credential.source) },
+      ...(connectionUnknown ? {} : { connected: connectionReady }) });
+  }, [activeBinding?.label, confirmed, connectionReady, connectionUnknown, credential, credentialText, effective, onProgress, open, pathMatches]);
 
   return (
     <section className="pp-card project-review-readiness" aria-label="首评审就绪" hidden={Boolean(onProgress) && !open}>

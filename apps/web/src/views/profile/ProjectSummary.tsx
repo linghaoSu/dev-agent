@@ -43,7 +43,9 @@ export function ProjectSummary({ profile, readiness, onToggleReadiness }: {
   );
 }
 
-export function ProjectRunSummary({ profile, preferenceRevision }: { profile: ProjectProfileView; preferenceRevision: number }) {
+export function ProjectRunSummary({ profile, preferenceRevision, readiness }: {
+  profile: ProjectProfileView; preferenceRevision: number; readiness?: ProjectReadinessProgress;
+}) {
   const { projectId, projectPath, role } = profile;
   const groupPath = parentGroupPath(projectPath);
   const [preferences, setPreferences] = useState<EffectivePreferenceView | null>();
@@ -68,11 +70,15 @@ export function ProjectRunSummary({ profile, preferenceRevision }: { profile: Pr
   const unavailable = !canReadPreferences ? "Developer 可查看" : preferences === undefined ? "正在读取…" : "暂时无法读取";
   return (
     <section className="pp-card project-run-summary">
-      <div className="pp-card-head"><h2>当前生效的 Agent</h2></div>
+      <div className="pp-card-head"><h2>当前生效的 Agent 与凭证</h2></div>
       <dl className="project-summary-details">
         <div><dt>默认 Agent</dt><dd>{agent?.value ? AGENT_LABEL[agent.value] : groupUnknown ? "来源待确认" : preferences ? "未配置" : unavailable}</dd>
           {agent?.value && <dd className="pp-note">{sourceLabel(agent.source)}</dd>}</div>
         {model?.value && <div><dt>模型</dt><dd>{model.value}</dd><dd className="pp-note">{sourceLabel(model.source)}</dd></div>}
+        <div><dt>凭证</dt><dd>{readiness?.credential.label ?? "暂无法确认"}</dd>
+          {readiness?.credential.source && <dd className="pp-note">来源 {readiness.credential.source}</dd>}
+          {readiness && readiness.credential.label !== readiness.credential.status && <dd className="pp-note">{readiness.credential.status}</dd>}
+        </div>
       </dl>
       {canReadPreferences && <div className="pp-note">
         {preferences?.layeredPreferenceEffective === false && "此部署的项目与群组偏好未应用。 "}

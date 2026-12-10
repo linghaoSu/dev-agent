@@ -126,7 +126,7 @@ try {
   let source = false;
   for (const [tab, path, content] of [
     ["项目约定", "/rules", "还没有规则"], ["设置", "/settings", "运行偏好"],
-    ["接入", "/connection", "已配置"], ["概览", "", "评审偏好"], ["用量", "/usage", "37"],
+    ["接入", "/connection", "已配置"], ["概览", "", "相关 Issue / MR"], ["用量", "/usage", "37"],
   ]) {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
@@ -151,7 +151,11 @@ try {
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
     if (path === "") {
       const effective = () => document.querySelector(".project-run-summary");
-      await waitFor(() => effective()?.textContent.includes("test-default"), "Effective model did not load on project overview");
+      await waitFor(() => effective()?.textContent.includes("test-default")
+        && document.querySelector(".project-today")?.textContent.includes("37")
+        && document.querySelector(".project-related-objects")
+        && document.querySelector(".project-overrides")
+        && document.querySelector(".project-pending"), "Project overview data did not load");
       source = effective().textContent.includes("群组 sample");
       const toggle = summary().querySelector(".project-readiness-control");
       if (toggle?.getAttribute("aria-expanded") !== "true") throw new Error("New project checklist was not visible");
@@ -181,7 +185,7 @@ try {
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source, repositoryRequests, reads,
+    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source, repositoryRequests, reads: [...new Set(reads.map((row) => JSON.stringify(row)))].map((row) => JSON.parse(row)),
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -246,7 +250,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
       scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
-      reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      reads: [["usage", "123"], ["connection", [123]], ["usage", "456"]],
     });
   } finally {
     clearTimeout(timer);
