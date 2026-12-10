@@ -14,6 +14,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
   clip?: { x: number; y: number; width: number; height: number },
+  viewport?: { width: number; height: number; scrollTo?: string },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -38,15 +39,30 @@ export async function captureConsoleVisual(
       timer = setTimeout(() => reject(new Error("Console screenshot capture timed out")), 5_000);
       browser.addEventListener("error", () => reject(new Error("Chrome debugger connection failed")), { once: true });
       browser.addEventListener("close", () => reject(new Error("Chrome debugger closed before capturing the screenshot")), { once: true });
-      browser.addEventListener("open", () => browser.send(JSON.stringify({
-        id: 1, method: "Page.captureScreenshot",
-        params: { format: "png", fromSurface: true, ...(clip ? { clip: { ...clip, scale: 1 } } : {}) },
-      })), { once: true });
+      const send = (id: number, method: string, params: object) => browser.send(JSON.stringify({ id, method, params }));
+      const capture = () => send(1, "Page.captureScreenshot", {
+        format: "png", fromSurface: true, ...(clip ? { clip: { ...clip, scale: 1 } } : {}),
+      });
+      browser.addEventListener("open", () => {
+        if (!viewport) return capture();
+        send(2, "Emulation.setDeviceMetricsOverride", {
+          width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false,
+        });
+      }, { once: true });
       browser.addEventListener("message", (event) => {
         const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string }; error?: { message?: string } };
+        if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
+        if (message.id === 2) return send(3, "Runtime.evaluate", {
+          expression: `
+            ${viewport?.scrollTo ? `document.querySelector(${JSON.stringify(viewport.scrollTo)}).scrollIntoView({ block: "center" });` : ""}
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          `,
+          awaitPromise: true,
+        });
+        if (message.id === 3) return capture();
         if (message.id !== 1) return;
         if (message.result?.data) resolve(message.result.data);
-        else reject(new Error(message.error?.message ?? "Chrome returned no screenshot"));
+        else reject(new Error("Chrome returned no screenshot"));
       });
     });
     const directory = join(root, area);
