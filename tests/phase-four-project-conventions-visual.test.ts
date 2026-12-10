@@ -30,10 +30,14 @@ const actor = {
 };
 const candidate = {
   scopeKind: "project", scopeRef: "42", id: "fixture-candidate", seq: 7, version: 1,
-  status: "candidate", origin: "manual", createdByUsername: "carol", confidence: 0.78,
+  status: "candidate", origin: "harvest_comment", createdByUsername: "carol", confidence: 0.78,
   title: "列表页分页参数用 page/pageSize", body: "使用统一的分页参数与返回空态。",
   category: "correctness", strength: "must", pathGlobs: ["src/views/**"], languages: [], triggers: ["review"], examples: {},
-  pinned: false, injectCount: 0, citeCount: 0, acceptCount: 0, rejectCount: 0, evidence: [],
+  pinned: false, injectCount: 0, citeCount: 0, acceptCount: 0, rejectCount: 0, evidence: [{
+    id: "fixture-comment", kind: "human_comment", mergeRequestIid: 205, authorUsername: "carol",
+    quote: "这里可以复用统一的分页参数。", observedAt: "2026-12-10T02:00:00Z",
+    url: "https://gitlab.example/sample/frontend/fe-agent/-/merge_requests/205#note_354",
+  }],
   createdAt: "2026-12-10T03:00:00Z", updatedAt: "2026-12-10T03:00:00Z",
 };
 
