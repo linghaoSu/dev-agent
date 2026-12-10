@@ -1163,7 +1163,7 @@ export function ProjectConnectSection({
               ref={connectRef}
               type="button"
             >
-              {running ? "接入中…" : "接入所选仓库"}
+              {running ? "接入中…" : picker ? "接入所选项目" : "接入所选仓库"}
             </button>
           </div>
         )}
