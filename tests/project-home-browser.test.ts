@@ -91,7 +91,14 @@ window.fetch = (input, options) => {
     }
     if (id) reads.push(["usage", id]);
     const total = { totalTokens: id === "123" ? 37 : 59, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
-    return Promise.resolve(Response.json({ periods: { day: { total }, week: { total }, month: { total } } }));
+    const period = { startAt: since, total, unpricedTokens: total.totalTokens, projects: [],
+      breakdowns: { model: [], agent: [], actor: [], project: [] } };
+    const counts = { taskCount: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0, active: 0, durationSamples: 0 };
+    return Promise.resolve(Response.json({
+      generatedAt: since, timeZone: "Asia/Shanghai", periods: { day: period, week: period, month: period }, daily: [],
+      operations: { snapshot: { pending: 0, running: 0 }, periods: { day: counts, week: counts, month: counts },
+        triggers: [], agents: [], statuses: [], daily: [] },
+    }));
   }
   if (url.pathname === "/api/gitlab/projects/connect-status") {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
@@ -193,6 +200,7 @@ try {
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
   const starRemoved = pressed(summary()) === "false";
   document.querySelector('a[href="/dashboard"]').click();
+  await waitFor(() => location.pathname === "/dashboard" && document.querySelector(".token-custom-range"), "Global usage did not load");
   await waitFor(() => document.querySelector(".token-project-usage-link"), "No global project link");
   await selectDates();
   await waitFor(() => document.querySelector(".token-project-usage-link")?.href.includes("from=2026-11-18"), "Project link did not retain the applied dates");
