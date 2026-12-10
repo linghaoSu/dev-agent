@@ -921,7 +921,14 @@ it.skipIf(!realExecutable).each([false, true])("pinned Codex runs an owned subag
     expect(projection).toContain("synthetic-visible-parent-result");
     expect(projection).not.toContain("synthetic-private-child-result");
     expect(JSON.stringify(journal.records.filter(row => row.kind === "native-child-evidence"))).not.toContain("synthetic-private-child-result");
-    expect(await f.client.shutdown("native-confirmed-stop", { ...fenceFrom(done), ...(followup ? { terminalOnly: true } : {}) }))
+    let final = done;
+    if (!followup) {
+      await f.client.startTurn("pinned-manual-turn", "synthetic manual continuation", fenceFrom(done));
+      final = await waitFor(() => f.client.status(), value => value.runtime === "UNKNOWN" ||
+        Boolean(value.turnObservation?.turnEnded && value.turnObservation.turnId !== done.turnObservation?.turnId), 10_000);
+      expect(final).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 0 } });
+    }
+    expect(await f.client.shutdown("native-confirmed-stop", { ...fenceFrom(final), ...(followup ? { terminalOnly: true } : {}) }))
       .toMatchObject({ state: "DISPATCHING" });
     const stopped = await waitFor(() => f.client.observe(), observed => observed.records
       .some(row => row.kind === "operation-receipt" && row.opId === "native-confirmed-stop"), 10_000);

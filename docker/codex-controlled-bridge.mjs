@@ -26,6 +26,8 @@ const NATIVE_ARGS = [
 const MAX_CHILDREN = 64;
 const MAX_CHILD_RECORDS = 32;
 const NON_WRITING_ITEMS = ["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan", "contextCompaction"];
+const passiveChildNotice = record => record.kind === "native-child-evidence" && (record.method === "thread/closed" ||
+  (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(record.status)) || (record.method === "turn/completed" && record.replay === true));
 const nativeId = (value) => typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\x00-\x1f\x7f]/u.test(value);
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
@@ -471,6 +473,7 @@ async function daemon(root) {
         [...child.turns.values()].some(value => !value.ended))) fail("native_child_turn_mismatch");
       if (ended ? !["completed", "interrupted", "failed"].includes(turn.status) : turn.status !== "inProgress") fail("native_child_turn_mismatch");
       if (!previous?.ended) child.turns.set(turn.id, { root: turn.rootTurnId, ended, status: turn.status });
+      if (previous?.ended && ended) event.replay = true;
       child.awaitingTurn = false;
       event.turnId = turn.id; event.rootTurnId = turn.rootTurnId; event.status = turn.status;
     } else if (method === "item/started" || method === "item/completed") {
@@ -623,7 +626,16 @@ async function daemon(root) {
     };
     const quietMatches=(fence, terminal = false)=>{
       let actualBirthHash;try{actualBirthHash=hash(canonical(birth(native.pid)));}catch{return false;}
-      return fence.journalCursor===String(offset) && fs.fstatSync(journal).size===offset && fence.turnId===observedTurnId
+      let matchingCursor = fence.journalCursor === String(offset);
+      if (!matchingCursor && terminal) {
+        // An ordered replay from the same journal may contain only terminal
+        // child notices. Every other change invalidates the result seal.
+        try {
+          const suffix = observe(root, { afterOffset: fence.journalCursor, limit: 100 }, bindingHash);
+          matchingCursor = !suffix.hasMore && suffix.records.every(passiveChildNotice);
+        } catch { return false; }
+      }
+      return matchingCursor && fs.fstatSync(journal).size===offset && fence.turnId===observedTurnId
         && fence.turnEndReceiptHash===endedTurnReceiptHash && completedTurns.has(fence.turnId) && fence.threadId===threadId
         && fence.nativeBirthHash===hash(canonical(nativeBirth)) && actualBirthHash===fence.nativeBirthHash
         && !activeTurnId && !pendingTurn && !pending.size && !activeToolItems.size && !unknownNativeRequests && !busyChildren(terminal)
