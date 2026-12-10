@@ -223,6 +223,11 @@ describe("connectProjects", () => {
       member: { action: "added" },
       hook: { action: "failed", error: "GitLab 请求被限流，请稍后重试" },
     });
+    gitlab.failures.delete("createProjectHook:2");
+    const writesBeforeRetry = gitlab.writeCalls().length;
+    const [recovered] = await connectProjects(gitlab, settings, [2]);
+    expect(recovered).toMatchObject({ id: 2, status: "ok", member: { action: "skipped" }, hook: { action: "created" } });
+    expect(gitlab.writeCalls().slice(writesBeforeRetry)).toEqual([expect.stringMatching(/^createProjectHook:2:/)]);
   });
 
   it("re-reads state once after a 409 race instead of retrying the write", async () => {

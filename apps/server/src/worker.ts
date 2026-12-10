@@ -37,7 +37,7 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
-import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
+import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewMarkerOf, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
@@ -3166,9 +3166,10 @@ export class Worker {
       if (!publicEvidence || !await stillAuthorized() || !await this.store.setTaskPayloadKeyIfStatus({
         id: task.id, status: "RUNNING", runOwner, key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: publicEvidence.fingerprint,
       })) throw new AxDeterministicRefusalError("AX /ask 的原始评审或任务授权已变更");
+      const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const claim = { db: ax.db, taskId: task.id, runOwner, scope, sessionRunOwner: channel.runOwner };
       if (!await checkpointAxLiveQuestion(claim)) throw new AxDeterministicRefusalError("AX /ask 已进入另一次恢复");
-      const answer = await channel.answer(request.question, { stillAuthorized, signal }).catch(() => {
+      const answer = await channel.answer(request.question, { stillAuthorized, signal, projectPrompt }).catch(() => {
         throw new AxDeterministicRefusalError("原 AX /ask 的答复未确认，请重新批准一次提问");
       });
       const text = this.persistRedactorFor([]).redact(answer).trim();
@@ -3287,7 +3288,7 @@ export class Worker {
       if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
       throw new Error("Private question evidence changed before dispatch");
     }
-    const prompt = buildReviewQuestionPrompt(binding.question, currentEvidence);
+    const prompt = buildPrivateReviewQuestionPrompt(binding, currentEvidence);
     const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
     if (keyRoute && questions.axResponses) {
       await runTaskAxPrivateApiKeyQuestion({

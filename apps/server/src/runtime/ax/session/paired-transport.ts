@@ -70,7 +70,7 @@ export async function startAxPairedTransport(input: {
       return { ...claim, credentialId: input.credentialId, assertOwned,
         latestCompletedTurn: () => signal.aborted ? undefined : [...recentTurns.keys()].at(-1),
         hasCompletedTurn: turnId => !signal.aborted && recentTurns.has(turnId),
-        async answer(turnId, question, assertAuthorization, workerSignal) {
+        async answer(turnId, question, assertAuthorization, workerSignal, projectPrompt) {
           const threadId = recentTurns.get(turnId);
           if (!threadId || signal.aborted) return;
           const authorized = async () => { await assertAuthorization(); await policy.assertOwner(); };
@@ -79,7 +79,7 @@ export async function startAxPairedTransport(input: {
           const askSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000), ...(workerSignal ? [workerSignal] : [])]);
           const peer = await startAxCodexGuestRelay({ ...options, signal: askSignal, timeoutMs: 30_000, role: "app-server" });
           try { return await answerAxApprovedTurn({ stream: peer.stream, signal: askSignal, threadId, turnId, question,
-            assertAuthorization: authorized, allowText }); }
+            assertAuthorization: authorized, allowText, projectPrompt }); }
           finally { await peer.close(); }
         },
       };
