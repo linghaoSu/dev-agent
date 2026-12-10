@@ -6,10 +6,14 @@ Plan approvals continue to use `/api/approvals` and its Reporter read boundary. 
 
 The same response can include **等待 GitLab 授权** entries from the signed-in actor's recorded task waits. It includes the task ID, project and title. A wait appears only after the Worker records a suspension and while the viewer still has project write access. Only that actor can reauthorize. A generic model credential failure has a separate cause and action in task details.
 
-The subsequent sources need the following queries and permissions.
+The project-profile module lists candidates and notice drafts when the drawer opens. It applies Maintainer project membership or the existing system manager allowlist before reading project data. A project-specific queue checks only that project. For a global queue, the OAuth user's Maintainer membership listing is bounded and the drawer marks partial results. It makes no per-candidate GitLab request.
+
+Personal scope uses the rule proposer and the draft's recorded editor. Shared candidates and drafts appear under **全部人**. The links open the candidate editor and the exact draft card.
+
+The sources and their action boundaries are:
 
 | Source | Query and action boundary |
 | --- | --- |
-| Profile candidates | Query candidates within authorized project scopes. Confirming or rejecting requires Maintainer access. Keep the existing stale-candidate query for maintenance. The stored proposer identifies who suggested a candidate. Use the scope action boundary for shared candidates where assignment is absent. |
-| Change notice drafts | Query current draft notices by authorized project IDs. Use the existing publish action's access check. The recorded editor can identify an owned draft, and other publishable drafts can appear in the broader scope. |
+| Profile candidates | Query candidates within authorized project scopes. Confirming or rejecting requires Maintainer access. The existing stale-candidate query remains dedicated to maintenance. |
+| Change notice drafts | Query current draft notices by authorized project IDs. Publishing uses the existing Maintainer or system manager access check. |
 | Skill package attention | Use the catalog's management and binding permissions. A sync failure can use current package status. An upgrade needs a pinned binding reference and a newer available revision. Neither version alone proves an upgrade is needed. |

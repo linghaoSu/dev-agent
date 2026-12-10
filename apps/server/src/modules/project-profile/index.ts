@@ -10,10 +10,12 @@
  */
 import type { AppConfig } from "../../config.ts";
 import type { GitLabReporter } from "../../reporter.ts";
+import { MAINTAINER_ACCESS } from "../../http/gitlab-project-connect.ts";
 import type { GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
 import type { CapabilityModule, ModulePorts } from "../../ports/capability-module.ts";
 import type { ModuleGitLabClient } from "../../ports/gitlab-access.ts";
 import type { TaskStore } from "../../store.ts";
+import { registerProfileAttentionRoute } from "./http/profile-attention.ts";
 import { registerProfileIntegratedRoutes } from "./http/profile-integrated.ts";
 import { cachedViewerProjects, registerProjectDependencyRoutes } from "./http/project-dependency.ts";
 import { registerProjectProfileRoutes } from "./http/project-profile.ts";
@@ -69,6 +71,8 @@ export function createProjectProfileModule(deps: ProjectProfileModuleDeps): Capa
         viewerAccess,
       });
       registerProfileIntegratedRoutes(fastify, { store, config, userAuth, viewerAccess });
+      registerProfileAttentionRoute(fastify, { store, config, userAuth },
+        (user) => ports.gitlab.asUser(user).listMemberProjects({ minAccessLevel: MAINTAINER_ACCESS, maxPages: 50 }));
     },
   };
 }

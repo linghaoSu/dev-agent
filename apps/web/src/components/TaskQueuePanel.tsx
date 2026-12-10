@@ -1,8 +1,9 @@
 import { Crosshair, X } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { ApprovalItem, GitLabAuthorizationWait } from "../api.ts";
+import type { ProfileAttentionView } from "@ci-agent/shared";
+import { fetchProfileAttention, type ApprovalItem, type GitLabAuthorizationWait } from "../api.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
 import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
@@ -33,6 +34,7 @@ export function TaskQueuePanel({
   loadMoreFailed,
   locatedNotice,
   projectScope,
+  projectId,
   rowsByKey,
   selectedId,
   selectedRowTaskId,
@@ -56,6 +58,7 @@ export function TaskQueuePanel({
   loadMoreFailed: boolean;
   locatedNotice?: TaskGroup;
   projectScope?: QueueProjectScope;
+  projectId?: number;
   rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
   selectedId: string | null;
   selectedRowTaskId?: string;
@@ -73,9 +76,26 @@ export function TaskQueuePanel({
   const [attentionOpen, setAttentionOpen] = useState(false);
   const [showAllAttention, setShowAllAttention] = useState(false);
   const attentionId = useId();
+  const [profileAttention, setProfileAttention] = useState<{
+    projectId: number | undefined; data?: ProfileAttentionView; error?: string;
+  }>();
+  useEffect(() => {
+    if (!attentionOpen) return;
+    let current = true;
+    void fetchProfileAttention(projectId).then(
+      (data) => { if (current) setProfileAttention({ projectId, data }); },
+      (error: unknown) => {
+        if (current) setProfileAttention({ projectId, error: error instanceof Error ? error.message : "无法读取项目待处理事项" });
+      },
+    );
+    return () => { current = false; };
+  }, [attentionOpen, projectId]);
   const known = state === "ready" || groups.length > 0;
   const plans = showAllAttention ? attention : attention.filter((item) => item.needsYourReview);
-  const attentionCount = plans.length + authorizationWaits.length;
+  const profile = profileAttention?.projectId === projectId ? profileAttention : undefined;
+  const candidates = profile?.data?.candidates.filter((item) => showAllAttention || item.mine) ?? [];
+  const drafts = profile?.data?.drafts.filter((item) => showAllAttention || item.mine) ?? [];
+  const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length;
   return (
     <div className="queue-panel">
       <div className="panel-head queue-panel-head">
@@ -121,6 +141,24 @@ export function TaskQueuePanel({
             </li>
           ))}</ul>
         </> : null}
+        {candidates.length ? <>
+          <h3>画像规则候选</h3>
+          <ul>{candidates.map(({ project, seq, title }) => (
+            <li key={`${project.id}:${seq}`}>
+              <Link to={`/profile/${project.id}/rules/${seq}`}><strong>P-{seq} · {title}</strong><span>{project.path}</span></Link>
+            </li>
+          ))}</ul>
+        </> : null}
+        {drafts.length ? <>
+          <h3>变更须知草稿</h3>
+          <ul>{drafts.map(({ project, id, mergeRequestIid, packageName }) => (
+            <li key={id}>
+              <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
+                <strong>!{mergeRequestIid} · {packageName}</strong><span>{project.path}</span>
+              </Link>
+            </li>
+          ))}</ul>
+        </> : null}
         {authorizationWaits.length ? <>
           <h3>等待 GitLab 授权</h3>
           <ul>{authorizationWaits.map((item) => {
@@ -131,7 +169,10 @@ export function TaskQueuePanel({
             </li>;
           })}</ul>
         </> : null}
-        {attentionCount ? null : <p>没有可以处理的事项。</p>}
+        {profile?.error ? <p role="status">{profile.error}</p> : null}
+        {profile?.data?.truncated ? <p>项目较多，仅显示本次检查到的项目。可从项目页面查看其待处理事项。</p> : null}
+        {attentionOpen && !profile ? <p role="status">正在读取项目待处理事项…</p> : null}
+        {!attentionCount && profile?.data && !profile.data.truncated ? <p>没有可以处理的事项。</p> : null}
       </section>
 
       {locatedNotice ? (

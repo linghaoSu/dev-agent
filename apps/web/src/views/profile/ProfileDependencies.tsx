@@ -4,7 +4,7 @@
  * and the change-notice page (drafts edited and published by Maintainers).
  */
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import type { ChangeNoticeItem, ChangeNoticeRecord, ProjectDependencyOverview } from "@ci-agent/shared";
 import {
@@ -398,6 +398,11 @@ function OwnNotices({ data, projectId, reload }: { data: ProfileNoticesView; pro
 }
 
 function NoticeCard({ notice, canEdit, projectId, onSaved, superseded = false }: { notice: ChangeNoticeRecord; canEdit: boolean; projectId: string; onSaved: () => void; superseded?: boolean }) {
+  const { hash } = useLocation();
+  const anchor = `notice-${notice.id}`;
+  useEffect(() => {
+    if (hash === `#notice-${encodeURIComponent(notice.id)}`) document.getElementById(anchor)?.focus();
+  }, [anchor, hash, notice.id]);
   const editable = canEdit && notice.status === "draft";
   const [summary, setSummary] = useState(notice.summary);
   const [version, setVersion] = useState(notice.version ?? "");
@@ -433,7 +438,7 @@ function NoticeCard({ notice, canEdit, projectId, onSaved, superseded = false }:
   };
   const setItem = (index: number, patch: Partial<ChangeNoticeItem>) => setItems((current) => current.map((item, i) => (i === index ? { ...item, ...patch } : item)));
   return (
-    <article className="settings-card pp-notice">
+    <article className="settings-card pp-notice" id={anchor} tabIndex={-1}>
       <div className="pp-notice-head">
         <span className={`pp-badge pp-notice-${notice.status}`}>{STATUS_LABEL[notice.status]}</span>
         {superseded ? <span className="pp-badge pp-notice-withdrawn">已被新修订替代</span> : null}

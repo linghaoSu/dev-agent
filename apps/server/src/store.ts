@@ -2087,6 +2087,7 @@ export interface ProjectProfileStore extends DependencyStore {
    * last touched before `staleBefore` (to expire) or whose `promotionDueAt` is
    * at or before `dueBy` (to promote). By scope, then seq.
    */
+  listProfileAttentionCandidates(projectIds?: readonly number[]): Promise<Pick<ProfileRule, "scopeRef" | "seq" | "title" | "createdByUsername">[]>;
   listProfileCandidatesForMaintenance(input: { staleBefore: string; dueBy: string; limit: number }): Promise<ProfileRule[]>;
   /**
    * The month rolled over (§2.2.9): every state whose `monthKey` is not
@@ -4447,6 +4448,14 @@ export class InMemoryStore implements TaskStore {
       written += 1;
     }
     return written;
+  }
+
+  async listProfileAttentionCandidates(projectIds?: readonly number[]) {
+    const keys = projectIds && new Set(projectIds.map((id) => String(id)));
+    return [...this.profileRules.values()].flat()
+      .filter((rule) => rule.scopeKind === "project" && rule.status === "candidate" && (!keys || keys.has(rule.scopeRef)))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
+      .map(({ scopeRef, seq, title, createdByUsername }) => ({ scopeRef, seq, title, ...(createdByUsername ? { createdByUsername } : {}) }));
   }
 
   async listProfileCandidatesForMaintenance(input: { staleBefore: string; dueBy: string; limit: number }): Promise<ProfileRule[]> {

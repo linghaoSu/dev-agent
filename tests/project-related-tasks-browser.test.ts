@@ -106,6 +106,11 @@ window.fetch = (input, options) => {
       { ...plan, id: "reader-plan", canReview: false, needsYourReview: false, target: { ...plan.target, title: "Read-only plan" } }],
     authorizationWaits: [{ taskId: "pending-own", project: projectData, title: "Own GitLab wait" }],
   }));
+  if (url.pathname === "/api/profile/attention") return Promise.resolve(Response.json({
+    candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true }],
+    drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false }],
+    truncated: false,
+  }));
   if (url.pathname === "/api/task-groups/locate") {
     return Promise.resolve(Response.json({ groupKey: "mr:123:10", rowTaskId: recent.id, group: summaries(null)[0] }));
   }
@@ -180,13 +185,15 @@ try {
   await waitFor(() => parents()[0].getAttribute("aria-expanded") === "true", "Whole-row click did not expand");
   if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
   document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
-  const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
+  await waitFor(() => link("Own plan") && link("Own rule"), "Personal plan and rule did not appear");
+  const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan") && !link("Shared notice") &&
+    link("Own rule").getAttribute("href") === "/profile/123/rules/7";
   const authWait = link("Own GitLab wait")?.getAttribute("href") === "/tasks?task=pending-own" &&
     link("重新授权")?.getAttribute("href") === "/api/auth/gitlab/start?returnTo=%2Ftasks%3Ftask%3Dpending-own";
   [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
-  await waitFor(() => link("Other plan"), "Broader attention scope did not reveal an actionable plan");
-  const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "3";
+  await waitFor(() => link("Other plan") && link("Shared notice"), "Broader attention scope did not reveal a shared draft");
+  const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "5" &&
+    link("Shared notice").getAttribute("href") === "/profile/123/notices#notice-draft-1";
   filter("失败").click();
   await waitFor(() => location.search.includes("task=mr-older") && document.querySelector('[data-task-id="mr-older"]')?.getAttribute("aria-current") === "true", "Filter did not choose an older matching run of the same MR");
   const failed = parents().map((row) => [row.querySelector(".queue-object-id").textContent, row.querySelector(".queue-object-count").textContent]);

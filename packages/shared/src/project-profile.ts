@@ -975,3 +975,10 @@ export interface ProfileBackfillEstimate {
   suggestedBudget: number;
   maxBudget: number;
 }
+
+
+export interface ProfileAttentionView {
+  candidates: Array<{ project: { id: number; path: string }; seq: number; title: string; mine: boolean }>;
+  drafts: Array<{ project: { id: number; path: string }; id: string; mergeRequestIid: number; packageName: string; mine: boolean }>;
+  truncated: boolean;
+}
