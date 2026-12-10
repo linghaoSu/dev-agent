@@ -13,6 +13,7 @@ type WebTerminalProps = {
   backend?: "docker" | "ax" | "sandbox";
   resizeOnConnect?: boolean;
   onResizeConfirmed?: () => void;
+  onConnectedChange?: (connected: boolean) => void;
 };
 
 export function WebTerminal(props: WebTerminalProps) {
@@ -34,7 +35,7 @@ const terminalStatusMessage: Record<TerminalStatus, string> = {
 
 const confirmTurnPublication = "允许 MR /ask 使用选中轮次的输入和回答，并将新回答发布到 MR？";
 
-function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed }: WebTerminalProps) {
+function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed, onConnectedChange }: WebTerminalProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -42,6 +43,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   const [token, setToken] = useState("");
   const [activeSocket, setActiveSocket] = useState<WebSocket | null>(null);
   const [status, setStatus] = useState<TerminalStatus>("idle");
+  useEffect(() => { onConnectedChange?.(status === "ready"); }, [onConnectedChange, status]);
   const [closeMessage, setCloseMessage] = useState("");
   const [offerFixedReconnect, setOfferFixedReconnect] = useState(false);
   const [resizeSupported, setResizeSupported] = useState(false);

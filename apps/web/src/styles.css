@@ -7778,10 +7778,15 @@ a.actor-badge:hover .actor-name {
 }
 
 .terminal-session-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
+  padding: 8px 0;
+  background: var(--surface);
 }
 
 .session-badge {

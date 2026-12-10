@@ -43,10 +43,13 @@ const checkLayout = String.raw`
       await paint();
     }
   }
-  function hit(button) {
-    button.scrollIntoView({ block: "nearest" });
+  function visibleButton(button) {
     const bounds = button.getBoundingClientRect();
     return document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)?.closest("button") === button;
+  }
+  function hit(button) {
+    button.scrollIntoView({ block: "nearest" });
+    return visibleButton(button);
   }
   function viewport(element) {
     const box = element.getBoundingClientRect();
@@ -258,6 +261,12 @@ const checkLayout = String.raw`
     await capture("desktop-existing-terminal");
     fixture.querySelector(".detail-panel").style.width = "390px";
     await paint();
+    const closeButton = () => [...panel().querySelectorAll(".terminal-session-bar button")]
+      .find(button => button.textContent.trim() === "关闭会话");
+    const disconnectButton = () => panel().querySelector('button[aria-label="断开连接"]');
+    await waitFor(() => panel().querySelector(".session-badge").textContent.includes("终端已连接") &&
+      visibleButton(closeButton()) && visibleButton(disconnectButton()) && measure().focused && measure().promptReachable,
+    "keep connected controls and the live prompt reachable in a 390px pane");
     await capture("narrow-existing-terminal");
     fixture.querySelector(".detail-panel").style.removeProperty("width");
     await waitFor(() => measure().promptReachable, "keep the live prompt visible across pane widths");

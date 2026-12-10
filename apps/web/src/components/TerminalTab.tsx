@@ -131,6 +131,10 @@ export function TerminalTab({
   const identity = JSON.stringify([selectedTask.id, session?.id, session?.status, currentUsername]);
   const sessionIdentity = JSON.stringify([selectedTask.id, session?.id, currentUsername]);
   const [connection, setConnection] = useState<{ identity: string; attached: boolean }>();
+  const [readySession, setReadySession] = useState<string>();
+  const reportConnectionStatus = useCallback((ready: boolean) => {
+    setReadySession(ready ? sessionIdentity : undefined);
+  }, [sessionIdentity]);
   const connected = state === "open" && !otherOwner &&
     (connection?.identity === sessionIdentity ? connection.attached : Boolean(connectAfterOpen));
   const [attachResponse, setAttachResponse] = useState<{ identity: string; details: SessionAttachDetails } | null>(null);
@@ -291,7 +295,7 @@ export function TerminalTab({
       ) : <div className="terminal-session-bar">
         <span className="session-badge open">
           <TerminalSquare size={13} />
-          会话已开启
+          {readySession === sessionIdentity ? "终端已连接" : "会话已开启"}
           {session?.gitlabUsername ? ` · @${session.gitlabUsername}` : ""}
         </span>
         {deadline ? <span className="session-expiry">{deadline}</span> : null}
@@ -305,9 +309,13 @@ export function TerminalTab({
           <RefreshCw size={13} />
           {generating ? "生成中" : attach ? "重新生成接入令牌" : "生成 CLI / iTerm 令牌"}
         </button>
-        <button className="icon-button" type="button" title="断开连接" aria-label="断开连接"
-          onClick={() => { setConnection({ identity: sessionIdentity, attached: false }); onDetach?.(); }}>
+        <button className="text-button" type="button" aria-label="断开连接" onClick={() => {
+          setReadySession(undefined);
+          setConnection({ identity: sessionIdentity, attached: false });
+          onDetach?.();
+        }}>
           <Unplug aria-hidden="true" size={14} />
+          断开连接
         </button>
       </div>}
 
@@ -350,7 +358,7 @@ export function TerminalTab({
       ) : null}
 
       {connected ? <TerminalPanel key={session?.id} frameless selectedTask={task ?? selectedTask} showTerminal oauth={oauth}
-        resizeOnConnect={freshDetail?.sessionTerminalResize || confirmedResizeIdentity === identity}
+        onConnectedChange={reportConnectionStatus} resizeOnConnect={freshDetail?.sessionTerminalResize || confirmedResizeIdentity === identity}
         onResizeConfirmed={() => {
           if (session?.id && !otherOwner && currentIdentity.current === identity) onResizeConfirmed?.(identity);
         }} /> : null}
