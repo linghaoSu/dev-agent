@@ -10,6 +10,10 @@ RUN --mount=type=bind,source=issue-fixture,target=/run/question-fixture \
     if [ -f /run/question-fixture/ax-workspace.mjs ]; then \
       install -m 0644 /run/question-fixture/ax-workspace.mjs /opt/ci-agent/ax-workspace.mjs; \
     fi && \
+    if [ -f /run/question-fixture/subagent-config.toml ]; then \
+      test ! -e /etc/codex/config.toml && \
+      install -D -m 0644 /run/question-fixture/subagent-config.toml /etc/codex/config.toml; \
+    fi && \
     if [ -f /run/question-fixture/codex-controlled-environment.mjs ]; then \
       install -m 0644 /run/question-fixture/codex-controlled-environment.mjs /opt/ci-agent/ && \
       node /opt/ci-agent/codex-controlled-image-pins.mjs --backend ax; \

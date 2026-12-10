@@ -35,7 +35,9 @@ import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-to
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { axBrowserPublisherRef, createBoundAxBrowserPreviewFrames } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, readAxPreparedWorkspace } from "../../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
-import { axIssueWorkspaceWriterKey, findAxWorkspaceWriterRow } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
+import { axIssueWorkspaceWriterKey, axWorkspaceWriterKey, findAxWorkspaceWriterRow } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
+import type { TaskControlledStopAttestation } from "../../apps/server/src/task-controlled-retention.ts";
+import type { ControlledRuntimeRecord } from "../../apps/server/src/task-control-types.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { dockerApprovedIssuePlanPath } from "../../apps/server/src/runtime/docker/task-runtime.ts";
@@ -67,6 +69,8 @@ const playwright = process.argv.includes("--playwright");
 const axCredentialExclusion = process.argv.includes("--ax-credential-exclusion");
 assert(!axCredentialExclusion || useAx);
 const controlledRebase = process.argv.includes("--controlled-rebase");
+const controlledSubagents = process.argv.includes("--controlled-subagents");
+assert(!controlledSubagents || (controlledRebase && process.env.FIXTURE_AX_CONTROLLED_SUBAGENTS === "1"));
 const dockerRebase = process.argv.includes("--docker-rebase");
 const staleDockerRebase = process.argv.includes("--stale-source");
 assert(!staleDockerRebase || dockerRebase);
@@ -1230,6 +1234,15 @@ async function verifyRebase() {
   step = "rebase-writeback";
   const budget = AbortSignal.timeout(240_000);
   let lastState: string | undefined;
+  const wireAddress = process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS;
+  if (controlledSubagents) assert(wireAddress && /^127[.]0[.]0[.]1:[0-9]+$/.test(wireAddress));
+  const wireOrigin = `http://${wireAddress}`;
+  const diagnostics = async () => {
+    const response = await fetch(`${wireOrigin}/diagnostics`, { signal: AbortSignal.timeout(3_000) });
+    assert(response.ok);
+    return response.json() as Promise<Record<string, number>>;
+  };
+  let held: { processId: string; executionId: string; requestHash: string; writerKey: string } | undefined;
   for (;;) {
     const task = await store.getTask(taskId);
     assert(task);
@@ -1246,6 +1259,30 @@ async function verifyRebase() {
     if (state !== lastState) {
       writeSync(1, `ax-rebase progress ${state}\n`);
       lastState = state;
+    }
+    if (controlledSubagents && !held && task.status === "RUNNING") {
+      const control = await ax.backend.worker.controlled?.store.get(taskId);
+      if (control?.activeTurn?.status === "completed" && (await diagnostics()).subagentFollowupRequests === 1) {
+        step = "rebase-subagent-holds-original-reservations";
+        const checkpoint = execution as (typeof execution & { controlledRuntime?: ControlledRuntimeRecord });
+        const original = checkpoint?.controlledRuntime, writerKey = axWorkspaceWriterKey(task);
+        assert(original?.processId && writerKey && original.phase === "running" && !original.shutdown && !control.completion);
+        const [credential, writer] = await Promise.all([
+          ax.backend.worker.db.axCredentialReservation.findUnique({ where: { key: credentialKey } }),
+          findAxWorkspaceWriterRow(ax.backend.worker.db, writerKey),
+        ]);
+        for (const reservation of [credential, writer]) {
+          assert.equal(reservation?.taskId, taskId);
+          assert.equal(reservation?.attemptId, original.plan.execution.executionId);
+        }
+        assert.equal(original.processId, control.native?.processId);
+        assert.equal(git.authorizedPushes, 0);
+        held = { processId: original.processId, executionId: original.plan.execution.executionId,
+          requestHash: original.plan.execution.requestHash, writerKey };
+        console.log("Controlled AX subagent follow-up held both reservations after AUTO ended");
+        const released = await fetch(`${wireOrigin}/release-subagent-followup`, { method: "POST", signal: AbortSignal.timeout(3_000) });
+        assert.equal(released.status, 204);
+      }
     }
     if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
       step = "rebase-completed-task";
@@ -1272,8 +1309,31 @@ async function verifyRebase() {
         step = "rebase-controlled-completion";
         const control = await ax.backend.worker.controlled?.store.get(task.id);
         assert(control?.completion && !control.launch.writeScope);
-        assert((task.payload as { runnerControlledStop?: unknown }).runnerControlledStop);
+        const stop = (task.payload as { runnerControlledStop?: TaskControlledStopAttestation }).runnerControlledStop;
+        assert(stop);
         console.log("Controlled AX rebase verified the normal stop before publication");
+        if (controlledSubagents) {
+          step = "rebase-subagent-terminal-proof-and-release";
+          assert(held && control.completion.terminalStopCursor && !control.activeTurn?.quiescence);
+          const shutdown = stop.record.shutdown;
+          assert(shutdown?.quietFence.terminalOnly && shutdown.state === "CONFIRMED" && shutdown.receipt);
+          assert.equal(stop.record.phase, "exited");
+          assert.equal(stop.record.processId, held.processId);
+          assert.equal(shutdown.receipt.owner.processId, held.processId);
+          assert.equal(shutdown.receipt.owner.executionId, held.executionId);
+          assert.equal(shutdown.receipt.owner.requestHash, held.requestHash);
+          assert.match(shutdown.receipt.nativeExitHash, /^[a-f0-9]{64}$/);
+          assert.match(shutdown.receipt.postCensusHash, /^[a-f0-9]{64}$/);
+          assert.equal(await findAxWorkspaceWriterRow(ax.backend.worker.db, held.writerKey), null);
+          assert.equal(await ax.backend.worker.db.axCredentialReservation.findUnique({ where: { key: credentialKey } }), null);
+          assert.equal(git.notes.filter(note => note.body.includes(taskId) && note.body.includes(task.reportableHeadSha!)).length, 1);
+          const wire = await diagnostics();
+          for (const field of ["rebaseToolCalls", "subagentSpawnCalls", "subagentInitialRequests", "subagentWaitCalls", "subagentFollowupCalls",
+            "subagentFollowupRequests", "subagentFollowupReleased", "subagentFollowupResults", "subagentParentResults"]) assert.equal(wire[field], 1, field);
+          const logs = await store.getLogs(taskId);
+          assert(!logs.some(log => log.message.includes("FIXTURE_PRIVATE_SUBAGENT_")));
+          console.log("Controlled AX subagent follow-up drained before the original execution stopped, released and reported once");
+        }
       }
       console.log("AX rebase verified the webhook, the actor-authorized Git push and the published source revision");
       return;
@@ -1676,7 +1736,8 @@ try {
     const wire = await fetch(`http://${wireAddress}/diagnostics`, { signal: AbortSignal.timeout(2_000) })
       .then(response => response.json()).catch(() => undefined) as Record<string, unknown> | undefined;
     if (wire) {
-      const fields = ["connect", "denied", "tls", "postResponses", "unauthorized", "rebaseToolCalls", "rebaseToolResults"];
+      const fields = ["connect", "denied", "tls", "postResponses", "unauthorized", "rebaseToolCalls", "rebaseToolResults",
+        "subagentSpawnCalls", "subagentInitialRequests", "subagentWaitCalls", "subagentFollowupCalls", "subagentFollowupRequests", "subagentFollowupResults", "subagentParentResults"];
       writeSync(1, `ax-rebase native-wire ${JSON.stringify(Object.fromEntries(
         fields.map(key => [key, Number.isSafeInteger(wire[key]) ? wire[key] : null]),
       ))}\n`);

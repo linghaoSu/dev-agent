@@ -39,10 +39,15 @@ export function stream(replyText = answer, responseModel = model) {
 
 const rebaseCallId = "call_fixture_rebase";
 const pairedGitCallId = "call_fixture_paired_git";
+const witnessPrompt = "FIXTURE_REBASE_SUBAGENT_INITIAL";
+const witnessFollowupPrompt = "FIXTURE_REBASE_SUBAGENT_FOLLOWUP";
 export function fixtureToolStream(command, callId, responseModel = model) {
-  const item = { id: "fc_fixture_tool", type: "function_call", name: "exec_command", call_id: callId,
-    arguments: JSON.stringify({ cmd: command }), status: "completed" };
-  const response = { id: "resp_fixture_tool", object: "response", status: "completed", model: responseModel, output: [item],
+  return toolStream("exec_command", callId, { cmd: command }, responseModel);
+}
+function toolStream(name, callId, args, responseModel = model, namespace) {
+  const item = { id: `fc_${callId}`, type: "function_call", name, call_id: callId,
+    ...(namespace ? { namespace } : {}), arguments: JSON.stringify(args), status: "completed" };
+  const response = { id: `resp_fixture_${callId}`, object: "response", status: "completed", model: responseModel, output: [item],
     usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
   return [
     { type: "response.created", response: { ...response, output: [] } },
@@ -119,16 +124,19 @@ function createSocksResponder(upstream, wire, connections, oauth) {
   });
 }
 
-export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase = false, oauth = false } = {}) {
+export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase = false, oauth = false, subagents = false } = {}) {
   let responseCount = 0;
   const scopedTurns = new Map();
   const bothControlledTurns = Promise.withResolvers();
+  const followupRelease = Promise.withResolvers();
   const wire = {
     connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
     deniedExpectedModel: 0, deniedKnownTelemetry: 0, deniedAlternateModel: 0, deniedOtherHostname: 0,
     tls: 0, tlsErrors: 0, tlsHttp1OrDefault: 0, requests: 0, postResponses: 0,
     postModelMatch: 0, postResponseCreateType: 0, webttyRequests: 0, unauthorized: 0,
     rebaseToolCalls: 0, rebaseToolResults: 0,
+    subagentSpawnCalls: 0, subagentInitialRequests: 0, subagentWaitCalls: 0, subagentFollowupCalls: 0,
+    subagentFollowupRequests: 0, subagentFollowupReleased: 0, subagentFollowupResults: 0, subagentParentResults: 0,
     selectedTurnRequests: 0, selectedTurnMatches: 0, selectedTurnParentContinuations: 0,
     selectedTurnTuiModelMatches: 0, selectedTurnTuiPromptRequests: 0,
     canonicalAskRequests: 0, canonicalAskApprovedOnly: 0, canonicalAskExecutionTools: 0,
@@ -242,11 +250,33 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
         wire.selectedTurnParentContinuations++;
       }
       if (rebase && Array.isArray(parsed?.input)) {
-        const returned = parsed.input.some(item => item?.type === "function_call_output" && item.call_id === rebaseCallId);
+        const returned = id => parsed.input.some(item => item?.type === "function_call_output" && item.call_id === id);
+        const witness = subagents && parsed.input.some(item => item?.type === "agent_message" && item.recipient === "/root/witness");
         const target = requestText.match(/Frozen target commit: ([a-f0-9]{40})/)?.[1];
-        if (returned) {
-          wire.rebaseToolResults++;
-          replyText = "rebase 候选已准备: 本地变基已执行。";
+        if (witness) {
+          if (requestText.includes(witnessFollowupPrompt)) {
+            wire.subagentFollowupRequests++;
+            await Promise.race([followupRelease.promise, delay(150_000, undefined, { ref: false })]);
+            if (!wire.subagentFollowupReleased) return reply.writeHead(503).end();
+            wire.subagentFollowupResults++;
+            replyText = "FIXTURE_PRIVATE_SUBAGENT_FOLLOWUP_RESULT";
+          } else {
+            wire.subagentInitialRequests++;
+            replyText = "FIXTURE_PRIVATE_SUBAGENT_INITIAL_RESULT";
+          }
+        } else if (returned(rebaseCallId)) {
+          const names = ["spawn_agent", "wait_agent", "followup_task"];
+          const ids = names.map(name => `call_fixture_${name}`);
+          const next = subagents ? ids.findIndex(id => !returned(id)) : -1;
+          const args = [{ task_name: "witness", fork_turns: "none", message: witnessPrompt }, {}, { target: "witness", message: witnessFollowupPrompt }];
+          if (next >= 0) {
+            wire[["subagentSpawnCalls", "subagentWaitCalls", "subagentFollowupCalls"][next]]++;
+            replyStream = toolStream(names[next], ids[next], args[next], responseModel, "collaboration");
+          } else {
+            if (subagents) wire.subagentParentResults++;
+            replyText = "rebase 候选已准备: 本地变基已执行。";
+          }
+          if (!subagents || next === 0) wire.rebaseToolResults++;
         } else if (target && requestText.includes("The Worker publishes the verified source branch")) {
           wire.rebaseToolCalls++;
           replyStream = fixtureToolStream(`git rebase ${target}`, rebaseCallId);
@@ -285,6 +315,12 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
   await once(upstream, "listening");
 
   const proxy = createHttpServer((request, reply) => {
+    if (subagents && request.method === "POST" && request.url === "/release-subagent-followup") {
+      if (wire.subagentFollowupRequests !== 1 || wire.subagentFollowupReleased) return reply.writeHead(409).end();
+      wire.subagentFollowupReleased++;
+      followupRelease.resolve();
+      return reply.writeHead(204).end();
+    }
     if (request.method === "GET" && request.url === "/diagnostics") {
       return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(wire));
     }
