@@ -116,14 +116,20 @@ async function selectDates(from, to) {
     await selectDates("2026-12-01", "2026-12-07");
     const link = () => find('.token-project-usage-link[href="/profile/42/usage?from=2026-12-01&to=2026-12-07"]');
     await waitFor(() => link()?.textContent.includes("fe-agent"), "Global project link did not preserve its ID and dates");
+    const summaryTotal = [...document.querySelectorAll(".token-range-kpis .token-kpi-card")]
+      .find((card) => card.querySelector("span")?.textContent === "Token")?.querySelector("strong")?.textContent;
+    if (summaryTotal !== "3,458,830" || !link().closest("li")?.querySelector(".token-row-amt")?.textContent.includes("3.46M")) {
+      throw new Error("The project breakdown did not show its share of the selected range");
+    }
     link().focus({ focusVisible: true });
     if (document.activeElement !== link() || link().tabIndex !== 0) throw new Error("Global project link cannot be focused");
     if (scenario.startsWith("linked-project")) {
       link().click();
       await waitFor(() => location.pathname === "/profile/42/usage"
         && find(".project-summary")?.textContent.includes("fe-agent")
-        && find(".token-range-filter [role=status]")?.textContent.includes("2026-12-01 至 2026-12-07"),
-        "Linked project did not show its title and selected dates");
+        && find(".token-range-filter [role=status]")?.textContent.includes("2026-12-01 至 2026-12-07")
+        && find(".token-range-kpis .token-kpi-card strong")?.textContent === summaryTotal,
+        "Linked project did not show its title, selected dates, and matching total");
     } else {
       link().scrollIntoView({ block: "center" });
     }
