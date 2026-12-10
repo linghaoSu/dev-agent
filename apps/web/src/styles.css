@@ -5632,6 +5632,14 @@ a.actor-badge:hover .actor-name {
 .repo-picker { width: min(620px, calc(100vw - 24px)); max-width: calc(100% - 20px); }
 .repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 16px; }
 .repo-picker .repo-card { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.repo-picker .repo-bar { position: relative; grid-template-columns: minmax(0, 1fr); }
+.repo-picker .repo-pattern { padding-inline-start: 30px; }
+.repo-picker .repo-search-icon {
+  position: absolute;
+  inset-inline-start: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
 .repo-picker .repo-table-wrap {
   max-height: min(44vh, 420px);
   margin-inline: 0;
