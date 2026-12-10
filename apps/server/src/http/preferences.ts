@@ -337,10 +337,10 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     user: AuthenticatedGitLabUser,
     target: PreferenceTarget,
   ): Promise<PreferenceView> => {
-    const replacement = parseBody(request.body);
+    const update = request.method === "PATCH" ? parseFieldPatch(request.body) : toPatch(parseBody(request.body));
     const routes = await scopedProviderRoutes(target, user);
-    const record = await upsert(store, target.scope, replacement, user.id);
-    await audit(deps, request, user, target, replacement);
+    const record = await store.upsertRunPreference(target.scope, update, user.id);
+    await audit(deps, request, user, target, record);
     return { ...toView(target, record, preferenceFlags()), ...routes };
   };
 
@@ -436,11 +436,17 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
         const routes = await scopedProviderRoutes(target, user);
         return { ...toView(target, await store.getRunPreference(target.scope), preferenceFlags()), ...routes };
       }));
-    fastify.put(prefix, async (request, reply) =>
-      guard(reply, async () => {
+    fastify.route({
+      method: ["PUT", "PATCH"],
+      url: prefix,
+      handler: async (request, reply) => guard(reply, async () => {
         const { user, target } = await resolveTarget(request, scopeKind);
+        if (request.method === "PATCH" && !hasWriteScope(user)) {
+          throw new PreferenceRouteError(403, "需要 GitLab 写权限才能修改运行偏好", "forbidden");
+        }
         return writeScoped(request, user, target);
-      }));
+      }),
+    });
   }
 
   fastify.get("/api/preferences/system", async (request, reply) =>
@@ -621,13 +627,22 @@ function toPatch(replacement: ReplacementPatch): RunPreferencePatch {
   return { defaultAgent: replacement.defaultAgent, perAgent };
 }
 
-async function upsert(
-  store: PreferenceRoutesDeps["store"],
-  scope: RunPreferenceScope,
-  replacement: ReplacementPatch,
-  updatedByUserId: number,
-): Promise<RunPreferenceRecord> {
-  return store.upsertRunPreference(scope, toPatch(replacement), updatedByUserId);
+function parseFieldPatch(raw: unknown): RunPreferencePatch {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new PreferenceRouteError(400, "请求体必须是对象", "invalid_request");
+  }
+  const { agent, field, value } = raw as Record<string, unknown>;
+  if (value === undefined || Object.keys(raw).some((key) => key !== "agent" && key !== "field" && key !== "value")) {
+    throw new PreferenceRouteError(400, "一次只能修改一个运行偏好字段，null 表示恢复沿用", "invalid_request");
+  }
+  if (field === "defaultAgent" && agent === undefined) {
+    return { defaultAgent: parseBody({ defaultAgent: value }).defaultAgent };
+  }
+  if (isAgentName(agent) && (field === "model" || field === "effort")) {
+    const choice = parseBody({ perAgent: { [agent]: { [field]: value } } }).perAgent[agent];
+    return { perAgent: { [agent]: { [field]: choice?.[field] ?? null } } };
+  }
+  throw new PreferenceRouteError(400, "未知的运行偏好字段", "invalid_request");
 }
 
 function toView(
@@ -655,14 +670,14 @@ async function audit(
   request: FastifyRequest,
   user: AuthenticatedGitLabUser | undefined,
   target: PreferenceTarget,
-  replacement: ReplacementPatch,
+  replacement: RunPreferencePatch,
 ): Promise<void> {
   // AuditEvent has no detail column, so the scope and the new values are packed
   // into `result`, same as the credential binding routes.
   const scope = target.scopeRef === null ? "system" : `${target.scope.scopeKind}:${target.scopeRef}`;
   const models = AGENT_NAMES
     .map((agent) => {
-      const choice = replacement.perAgent[agent];
+      const choice = replacement.perAgent?.[agent];
       return choice ? `${agent}=${choice.model ?? "-"}/${choice.effort ?? "-"}` : undefined;
     })
     .filter((entry): entry is string => entry !== undefined)

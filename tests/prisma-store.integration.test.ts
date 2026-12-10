@@ -787,6 +787,28 @@ describePrisma("PrismaTaskStore", () => {
     vi.restoreAllMocks();
   });
 
+  it("preserves simultaneous updates to different run preference fields across connections", async () => {
+    const first = new PrismaTaskStore(await freshPrismaClient());
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const scope = { scopeKind: "project", scopeRef: "7" } as const;
+    await Promise.all([
+      first.upsertRunPreference(scope, { defaultAgent: "claude" }),
+      second.upsertRunPreference(scope, { perAgent: { codex: { model: "gpt-5", effort: "high" } } }),
+    ]);
+    expect(await first.getRunPreference(scope)).toMatchObject({
+      defaultAgent: "claude", perAgent: { codex: { model: "gpt-5", effort: "high" } },
+    });
+
+    await Promise.all([
+      first.upsertRunPreference(scope, { perAgent: { codex: { model: null } } }),
+      second.upsertRunPreference(scope, { perAgent: { codex: { effort: "medium" } } }),
+    ]);
+    expect(await second.getRunPreference(scope)).toMatchObject({
+      defaultAgent: "claude", perAgent: { codex: { effort: "medium" } },
+    });
+    expect((await second.getRunPreference(scope))?.perAgent?.codex?.model).toBeUndefined();
+  });
+
   it("shares temporary hover diffs across connections, fences obsolete view runs, and reclaims expired rows", async () => {
     const writerDb = await freshPrismaClient();
     const readerDb = await freshPrismaClient();
