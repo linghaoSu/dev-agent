@@ -133,8 +133,41 @@ window.fetch = (input, options) => {
       { projectId: 456, path: "sample/backend/project-456" },
     ],
   }));
+  if (url.pathname === "/api/credentials") return Promise.resolve(Response.json({ credentials: [] }));
+  if (url.pathname === "/api/credential-targets/bound") return Promise.resolve(Response.json({ targets: [], degraded: false }));
+  const setting = /^\/api\/(projects\/123|groups\/sample%2Ffrontend)\/(.+)$/.exec(url.pathname);
+  if (setting) {
+    const layer = setting[1].startsWith("groups") ? "group" : "project";
+    const target = layer === "group" ? { groupPath: "sample/frontend" } : { projectId: 123 };
+    switch (setting[2]) {
+      case "credential-bindings":
+        return Promise.resolve(Response.json({ bindings: [], canUnbindOthers: true }));
+      case "prompt":
+        return Promise.resolve(Response.json({ prompt: "", canEdit: !readOnlySession }));
+      case "review-view":
+      case "review-auto-resolve": {
+        const decision = { enabled: true, source: { layer: "system", mode: "enabled" } };
+        return Promise.resolve(Response.json({
+          scope: layer, ...target, mode: "inherit", systemMode: "enabled", deploymentEnabled: true,
+          effective: decision, inherited: decision, operatorDisabled: false, lock: null, updatedAt: null, updatedByUserId: null,
+        }));
+      }
+      case "review-view/ignore-rules":
+        return Promise.resolve(Response.json({
+          scope: { layer, ...target }, rules: [], inherited: [], effective: [],
+          readOnly: readOnlySession, updatedAt: null, updatedByUserId: null,
+        }));
+    }
+  }
+  if (url.pathname === "/api/gitlab/connect-config") return Promise.resolve(Response.json({
+    gitlabUrl: "https://gitlab.example.com", publicBaseUrl: new URL(location.href).origin,
+    webhookUrl: new URL("/gitlab/webhook", location.href).href, sslVerification: true, botUsername: "ci-agent",
+    requiredEvents: ["merge_requests", "issues", "note"], oauthEnabled: true,
+  }));
   if (url.pathname === "/api/credential-targets") return Promise.resolve(Response.json({
-    targets: [{ kind: "project", ref: "123", label: "sample/frontend/project-123", accessLevel: 30, bindingCount: 0 }],
+    targets: url.searchParams.get("kind") === "group"
+      ? [{ kind: "group", ref: "sample/frontend", label: "sample/frontend", accessLevel: 40, bindingCount: 0 }]
+      : [{ kind: "project", ref: "123", label: "sample/frontend/project-123", accessLevel: 30, bindingCount: 0 }],
     truncated: false,
   }));
   if (url.pathname === "/api/task-groups") return Promise.resolve(Response.json({ groups: [] }));
@@ -242,10 +275,14 @@ try {
     scopeLink("group").click();
     await waitFor(() => fieldText().includes("Codex") && fieldText().includes("来源：系统") &&
       action("edit-defaultAgent")?.textContent === "覆盖" && !action("default-agent"), "Group did not start with a readable inherited value");
+    await waitFor(() => document.querySelector(".runner-route-list"), "Group credential routes did not finish loading");
+    await capture("group-settings-context");
     await capture("group-inheritance");
     scopeLink("project").click();
     await waitFor(() => location.search.includes("project") && fieldText().includes("来源：系统") &&
       action("edit-defaultAgent")?.textContent === "覆盖", "Project deep link did not display the inherited default");
+    await waitFor(() => document.querySelector(".runner-route-list"), "Project credential routes did not finish loading");
+    await capture("project-settings-context");
     await changeDefault("claude");
     await capture("project-editing");
     [...field().querySelectorAll("button")].find((button) => button.textContent === "取消").click();
@@ -316,13 +353,15 @@ it.skipIf(!chrome).each([
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
-    } else if (["/star-visual/project-detail", "/star-visual/project-list", "/star-visual/group-inheritance", "/star-visual/project-inheritance", "/star-visual/project-override", "/star-visual/project-readonly", "/star-visual/project-editing", "/star-visual/group-override"].includes(request.url ?? "")) {
+    } else if (["/star-visual/project-detail", "/star-visual/project-list", "/star-visual/group-inheritance", "/star-visual/project-inheritance", "/star-visual/project-override", "/star-visual/project-readonly", "/star-visual/project-editing", "/star-visual/group-override", "/star-visual/group-settings-context", "/star-visual/project-settings-context"].includes(request.url ?? "")) {
       const name = request.url!.split("/").at(-1);
-      const area = name?.endsWith("-inheritance") || name?.endsWith("-override") || name === "project-editing" || name === "project-readonly" ? "inheritance" : "stars";
+      const scopeContext = name?.endsWith("-settings-context");
+      const area = scopeContext || name?.endsWith("-inheritance") || name?.endsWith("-override") || name === "project-editing" || name === "project-readonly" ? "inheritance" : "stars";
       try {
-        const inheritedSelector = area === "inheritance" ? '[data-preference-field="defaultAgent"]' : undefined;
+        const inheritedSelector = area === "inheritance" && !scopeContext ? '[data-preference-field="defaultAgent"]' : undefined;
         await captureConsoleVisual(profile, origin, area, `${name}-desktop.png`, undefined, {
           width: 1440, height: 900, scrollTo: inheritedSelector,
+          ...(area === "inheritance" ? { check: "!document.body.innerText.includes('Fixture endpoint unavailable')" } : {}),
         });
         await captureConsoleVisual(profile, origin, area, `${name}-narrow.png`, undefined, {
           width: 390, height: 844,
@@ -361,7 +400,7 @@ it.skipIf(!chrome).each([
     expect(await Promise.race([
       receipt,
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 27_000); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 39_000); }),
     ])).toEqual(readOnly ? { readOnly: true, preferenceWrites: [] } : {
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
       scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
@@ -382,4 +421,4 @@ it.skipIf(!chrome).each([
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
-}, 30_000);
+}, 45_000);
