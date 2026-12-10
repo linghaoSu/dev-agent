@@ -21,6 +21,8 @@ const scenarios = [
   { area: "readiness", name: "first-review-repair-narrow", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-credentials-missing", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-credentials-unknown", route: "/projects", width: 1440, height: 900 },
+  { area: "readiness", name: "first-review-credentials-forbidden", route: "/projects", width: 390, height: 844 },
+  { area: "readiness", name: "first-review-credentials-transferred", route: "/projects", width: 1440, height: 900 },
 ] as const;
 
 const actor = {
@@ -40,6 +42,7 @@ const repositories = [
 let activeScenario = "";
 let submitted = false;
 let writes = 0;
+let bindingReads = 0;
 
 function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
   switch (url.pathname) {
@@ -68,19 +71,24 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       const id = Number(url.pathname.split("/")[3]);
       const repo = repositories.find((item) => item.id === id)!;
       const missing = id === 44 || activeScenario.includes("missing");
+      const transferred = activeScenario.includes("transferred");
       return { value: {
-        projectPath: repo.pathWithNamespace,
+        projectPath: transferred ? "sample/old/fe-sdk" : repo.pathWithNamespace,
+        projectPathSource: "task",
         settings: [
           { key: "runPreference.defaultAgent", value: "codex", source: { layer: "system" } },
           { key: "credential.binding", value: missing ? { agent: "codex", status: "none" }
             : { agent: "codex", status: "resolved", bindingId: "fixture-review-binding" },
-            source: missing ? { layer: "default" } : { layer: "group", groupPath: "sample/frontend" } },
+            source: missing ? { layer: "default" } : { layer: "group", groupPath: transferred ? "sample/old" : "sample/frontend" } },
           { key: "reviewView.mode", value: id === 43, source: { layer: "project" } },
           { key: "reviewView.timing", value: "on_open", source: { layer: "system" } },
         ],
       } };
     }
+    case "/api/groups/sample%2Fold/credential-bindings":
     case "/api/groups/sample%2Ffrontend/credential-bindings":
+      bindingReads += 1;
+      if (activeScenario.includes("forbidden")) return { status: 403, value: { error: "不能读取群组绑定" } };
       return { value: { bindings: [{ id: "fixture-review-binding", label: "fe-codex", verifiedOk: true }] } };
     case "/api/gitlab/connect-config": return { value: repoConfig };
     case "/api/gitlab/projects/connect-candidates": {
@@ -141,9 +149,17 @@ async function waitFor(check, description) {
         await waitFor(() => byText(".project-review-readiness", "未找到可用凭证")
           && find(".project-review-readiness a"), "Missing credential did not show a repair path");
         if (find(".project-first-review")) throw new Error("Missing credential was shown as ready");
-      } else if (scenario.includes("unknown")) {
-        await waitFor(() => byText(".project-review-readiness", "暂无法确认"), "Unknown effective settings were not shown");
-        if (find(".project-first-review")) throw new Error("Unknown credentials were shown as ready");
+      } else if (["unknown", "forbidden", "transferred"].some((state) => scenario.includes(state))) {
+        const expected = scenario.includes("forbidden") ? "已找到绑定，验证状态暂无法确认" : "暂无法确认";
+        await waitFor(() => byText(".project-review-readiness dl > div:nth-child(2)", expected)
+          && find('.project-readiness-gitlab a[href="https://gitlab.example/sample/frontend/fe-sdk/-/merge_requests"]'),
+          "Unconfirmed credentials did not retain the current GitLab MR link");
+        if (find(".project-first-review") || byText(".project-review-readiness a", "检查项目凭证")) {
+          throw new Error("Unconfirmed credentials were shown as verified or missing");
+        }
+        if (scenario.includes("transferred") && byText(".project-review-readiness", "sample/old")) {
+          throw new Error("The previous namespace was displayed after transfer");
+        }
       } else {
         await waitFor(() => byText(".project-review-readiness", "上次验证通过")
           && byText(".project-review-readiness", "开启 · 打开时生成")
@@ -212,6 +228,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
       activeScenario = name;
       submitted = false;
       writes = 0;
+      bindingReads = 0;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-review-readiness-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
@@ -226,6 +243,8 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
         expect(writes).toBe(1);
+        if (name.includes("forbidden") || name.includes("ready")) expect(bindingReads).toBe(1);
+        if (name.includes("transferred")) expect(bindingReads).toBe(0);
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
           width, height, scrollTo: name.includes("first-review") && !name.includes("repair") ? ".project-review-readiness" : undefined,
         });
