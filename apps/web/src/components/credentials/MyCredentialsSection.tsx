@@ -475,12 +475,6 @@ function formatTimestamp(iso: string): string {
   return new Date(iso).toLocaleString("zh-CN");
 }
 
-function groupLabel(agent: CredentialGroup): string {
-  if (agent === "copilot") return COPILOT_GROUP_LABEL;
-  if (agent === "custom") return "自定义 Provider";
-  return AGENT_LABEL[agent];
-}
-
 export function MyCredentialsSection({
   canWrite = true,
   gitlabUsername,
@@ -832,26 +826,24 @@ export function MyCredentialsSection({
         {listState === "loaded" && credentials.length === 0 ? (
           <p className="empty-hint" data-testid="cred-empty">{EMPTY_TEXT}{canWrite ? "，点「新建凭证」录入第一份。" : "。"}</p>
         ) : null}
-        {groupCredentials(credentials).map(({ agent, rows }) => (
-          <div className="cred-group" key={agent}>
-            <h4>{groupLabel(agent)}</h4>
-            {rows.map((row) => (
-              <CredentialRow
-                canWrite={canWrite}
-                credential={row}
-                detail={probeDetail[row.id]}
-                key={row.id}
-                notice={rowNotice[row.id]}
-                onAudit={() => setAuditRow(row)}
-                onDelete={() => setPendingDelete(row)}
-                onDismissDetail={() => setProbeDetail((map) => withoutProbeDetail(map, row.id))}
-                loggingIn={loginStarting.has(row.id)}
-                onInteractiveLogin={() => void runInteractiveLogin(row)}
-                onVerify={() => void runVerify(row)}
-                verifying={verifying.has(row.id)}
-              />
-            ))}
-          </div>
+        {credentials.length > 0 ? <div className="credential-columns" aria-hidden="true">
+          <span>凭证</span><span>状态</span><span>绑定</span><span>操作</span>
+        </div> : null}
+        {groupCredentials(credentials).flatMap(({ rows }) => rows).map((row) => (
+          <CredentialRow
+            canWrite={canWrite}
+            credential={row}
+            detail={probeDetail[row.id]}
+            key={row.id}
+            notice={rowNotice[row.id]}
+            onAudit={() => setAuditRow(row)}
+            onDelete={() => setPendingDelete(row)}
+            onDismissDetail={() => setProbeDetail((map) => withoutProbeDetail(map, row.id))}
+            loggingIn={loginStarting.has(row.id)}
+            onInteractiveLogin={() => void runInteractiveLogin(row)}
+            onVerify={() => void runVerify(row)}
+            verifying={verifying.has(row.id)}
+          />
         ))}
       </div>
       {dialogOpen ? (
@@ -956,9 +948,6 @@ export function CredentialRow({
       <button key="login"
         className="btn"
         data-testid={`cred-login-${credential.id}`}
-        // Rendered even when unusable: hiding it would leave the user with
-        // "some cards have this button" and no way to learn why theirs does
-        // not, which is how the 验证 button already behaves.
         disabled={loggingIn || verifying || loginBlockReason !== undefined}
         onClick={onInteractiveLogin}
         title={loginBlockReason}
@@ -969,7 +958,7 @@ export function CredentialRow({
     ),
     audit: (
       <button key="audit"
-        className="btn"
+        className="btn cred-history"
         data-testid={`cred-audit-${credential.id}`}
         onClick={onAudit}
         type="button"
@@ -996,26 +985,28 @@ export function CredentialRow({
       className={`cred-row${status.tone === "off" ? " off" : ""}`}
       data-testid={`cred-row-${credential.id}`}
     >
-      <span aria-hidden="true" className={`binding-dot ${status.tone === "unset" ? "" : status.tone}`} />
       <div className="cred-main">
-        <div className="cred-name">
-          <strong>{credential.label}</strong>
-          <span className={`cred-type cred-status ${status.tone}`}>{status.text}</span>
-          <span className={`binding-tag ${credential.bindingCount ? "bound" : "unbound"}`}>
-            {credential.bindingCount ? `已绑定 ${credential.bindingCount} 处` : "未绑定"}
-          </span>
-          {credential.method === "copilot" || credential.agent === undefined
-            ? <span className="cred-type cred-map-needed">需模型映射</span>
-            : null}
-        </div>
-        <div className="cred-sub">
-          <span className="cred-type">
-            {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}
-            {METHOD_LABEL[credential.method]}
-          </span>
-          <span>{credential.verifiedAt ? `验证于 ${formatTimestamp(credential.verifiedAt)}` : "尚未验证"}</span>
-          <span>创建于 {formatTimestamp(credential.createdAt)}</span>
-        </div>
+        <strong className="cred-name">{credential.label}</strong>
+        <span className="cred-sub">
+          {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}{METHOD_LABEL[credential.method]}
+        </span>
+      </div>
+      <div className="credential-state" aria-label="状态">
+        <span className={`cred-status ${status.tone}`}>
+          <span aria-hidden="true" className={`binding-dot ${status.tone === "unset" ? "" : status.tone}`} />
+          {status.text}
+        </span>
+        <span className="cred-sub">
+          {credential.verifiedAt ? `验证于 ${formatTimestamp(credential.verifiedAt)}` : `创建于 ${formatTimestamp(credential.createdAt)}`}
+        </span>
+      </div>
+      <div className="credential-binding" aria-label="绑定">
+        <span className={`binding-tag ${credential.bindingCount ? "bound" : "unbound"}`}>
+          {credential.bindingCount ? `已绑定 ${credential.bindingCount} 处` : "未绑定"}
+        </span>
+        {credential.method === "copilot" || credential.agent === undefined
+          ? <span className="cred-sub cred-map-needed">需模型映射</span>
+          : null}
       </div>
       {notice ? (
         <p
@@ -1037,6 +1028,7 @@ export function CredentialRow({
         </div>
       ) : null}
       <div className="cred-acts">
+        {primaryAction === "verify" ? actions.audit : null}
         {actions[primaryAction]}
         {canWrite ? <details
           className="credential-row-menu"
@@ -1056,7 +1048,10 @@ export function CredentialRow({
             <MoreHorizontal aria-hidden="true" size={15} />
           </summary>
           <div className="credential-row-menu-panel">
-            {Object.entries(actions).filter(([name]) => name !== primaryAction).map(([, action]) => action)}
+            {Object.entries(actions).filter(([name]) =>
+              name !== primaryAction && !(name === "audit" && primaryAction === "verify") &&
+              !(name === "login" && loginBlockReason) && !(name === "verify" && blockReason),
+            ).map(([, action]) => action)}
           </div>
         </details> : null}
       </div>

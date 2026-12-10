@@ -8635,18 +8635,56 @@ a.actor-badge:hover .actor-name {
 
 .settings-view:has(> .personal-credentials-page) { max-width: none; }
 
-.personal-credentials-page .credential-list { overflow: visible; }
+.personal-credentials-page .settings-card.credential-list { overflow: visible; padding: 0; }
 
-.personal-credentials-page .cred-row {
-  padding: 12px 8px;
+.credential-columns,
+.credential-list .cred-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(164px, auto);
+  align-items: center;
+  column-gap: 14px;
+  padding-inline: 16px;
+}
+
+.credential-columns {
+  padding-block: 9px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.credential-columns > :last-child { text-align: end; }
+
+.credential-list .cred-row {
+  grid-template-areas: "main state binding acts" "note note note note" "detail detail detail detail";
+  min-height: 70px;
+  padding-block: 10px;
   border: 0;
   border-block-end: 1px solid var(--border);
   border-radius: 0;
 }
 
-.personal-credentials-page .cred-row + .cred-row { margin-top: 0; }
-.personal-credentials-page .cred-row:last-child { border-block-end: 0; }
-.personal-credentials-page .cred-name strong { overflow-wrap: anywhere; }
+.credential-list .cred-row + .cred-row { margin-top: 0; }
+.credential-list .cred-row:last-child { border-block-end: 0; }
+.credential-list .cred-name { color: var(--text); overflow-wrap: anywhere; }
+.credential-state, .credential-binding { display: grid; justify-items: start; gap: 3px; min-width: 0; }
+.credential-state { grid-area: state; }
+.credential-binding { grid-area: binding; }
+.credential-state .cred-status { display: inline-flex; align-items: center; gap: 6px; }
+.credential-state .cred-status .binding-dot { flex: none; }
+.credential-list .cred-acts { justify-self: end; align-items: center; flex-wrap: nowrap; }
+.credential-list .cred-acts .btn { white-space: nowrap; }
+.credential-list .cred-acts > .cred-history { background: transparent; border-color: transparent; }
+
+@media (max-width: 720px) {
+  .credential-list .credential-columns { display: none; }
+  .credential-list .cred-row {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    grid-template-areas: "main main" "state binding" "acts acts" "note note" "detail detail";
+    row-gap: 5px;
+  }
+  .credential-list .cred-acts { justify-self: start; margin: 3px 0 0; }
+}
 
 .credential-row-menu { position: relative; }
 .credential-row-menu > summary { display: grid; place-items: center; list-style: none; cursor: pointer; }
@@ -8713,18 +8751,6 @@ a.actor-badge:hover .actor-name {
 .cred-map-needed {
   color: var(--warn-fg);
   font-weight: 600;
-}
-
-.cred-group + .cred-group {
-  margin-top: 14px;
-}
-
-.cred-group h4 {
-  margin: 0 0 8px;
-  color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
 }
 
 /* Same row anatomy as .binding-item: status dot · title + tags · meta · actions

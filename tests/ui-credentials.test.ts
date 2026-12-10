@@ -528,7 +528,7 @@ describe("连接我的 Copilot", () => {
         onVerify() {},
       }),
     );
-    expect(html).toContain('data-testid="cred-verify-p1" disabled');
+    expect(html).not.toContain('data-testid="cred-verify-p1"');
     expect(html).toContain('data-testid="cred-delete-p1"');
     expect(html).not.toContain('data-testid="cred-delete-p1" disabled');
   });
@@ -855,22 +855,14 @@ describe("verifyBlockReason and the rendered row", () => {
     expect(button).not.toContain("disabled");
   });
 
-  /**
-   * Rendered-but-disabled rather than hidden: otherwise the four reasons only
-   * ever exist in this test file, and the user sees "some cards have the
-   * button" with no way to learn why theirs does not.
-   */
-  it("renders 交互登录 disabled with the reason as its title when it cannot run", () => {
+  it("omits the interactive login action when the credential cannot use it", () => {
     for (const blocked of [
       row({ method: "apikey" }),
       row({ method: "copilot", agent: undefined }),
       row({ method: "oauth", disabledReason: "manual" }),
       row({ method: "oauth", readOnlyMigrated: true }),
     ]) {
-      const html = renderRow(blocked);
-      const button = html.slice(html.indexOf("cred-login-"), html.indexOf("cred-delete-"));
-      expect(button).toContain("disabled");
-      expect(button).toContain(`title="${interactiveLoginBlockReason(blocked)}"`);
+      expect(renderRow(blocked)).not.toContain(`data-testid="cred-login-${blocked.id}"`);
     }
   });
 
@@ -982,11 +974,10 @@ describe("verifyBlockReason and the rendered row", () => {
     expect(verifyButton).toContain("disabled");
   });
 
-  it("disables 验证 but keeps 删除 for a dead or migration-imported row", () => {
+  it("omits 验证 but keeps 删除 for a dead or migration-imported row", () => {
     for (const dead of [row({ disabledReason: "manual" }), row({ readOnlyMigrated: true })]) {
       const html = renderRow(dead);
-      const verifyButton = html.slice(html.indexOf("cred-verify-"), html.indexOf("cred-delete-"));
-      expect(verifyButton).toContain("disabled");
+      expect(html).not.toContain(`data-testid="cred-verify-${dead.id}"`);
       const deleteButton = html.slice(html.indexOf("cred-delete-"));
       expect(deleteButton).not.toContain("disabled");
     }

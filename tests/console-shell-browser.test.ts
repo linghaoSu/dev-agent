@@ -139,16 +139,18 @@ try {
     account().click();
     await waitFor(() => account().getAttribute("aria-expanded") === "true", "Manager account did not open");
     accountLink("/settings/credentials").click();
-    const primary = (id) => document.querySelector('[data-testid="cred-row-' + id + '"] .cred-acts > button');
+    const primary = (id) => document.querySelector('[data-testid="cred-row-' + id + '"] .cred-acts > button:last-of-type');
     await waitFor(() => pathname() === "/settings/credentials" && primary("expired"), "Writable credential page did not load");
     check(document.querySelector('[data-testid="cred-new"]'), "Create credential did not appear");
     check(primary("healthy").textContent.trim() === "验证" && primary("stopped").textContent.trim() === "交互登录" &&
       primary("expired").textContent.trim() === "删除", "Credential action did not follow its state");
+    check(document.querySelector('[data-testid="cred-row-healthy"] .cred-acts > [data-testid="cred-audit-healthy"]'),
+      "Healthy credential history is missing from the row");
     check(!document.body.textContent.includes("fixture-material-must-not-render"), "Credential material reached the page");
     await capture("credentials-desktop");
     const menu = document.querySelector('[data-testid="cred-row-healthy"] .credential-row-menu');
     menu.querySelector("summary").click();
-    await waitFor(() => menu.open && menu.querySelector('[data-testid="cred-audit-healthy"]').getBoundingClientRect().width > 0, "Credential history is missing from the row menu");
+    await waitFor(() => menu.open && menu.querySelector('[data-testid="cred-delete-healthy"]').getBoundingClientRect().width > 0, "Credential delete is missing from the row menu");
     await capture("credentials-narrow");
     keyEscape(menu.querySelector("summary"));
     await waitFor(() => !menu.open && document.activeElement === menu.querySelector("summary"), "Escape did not close the row menu");
