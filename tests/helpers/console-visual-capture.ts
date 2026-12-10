@@ -14,7 +14,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
   clip?: { x: number; y: number; width: number; height: number },
-  viewport?: { width: number; height: number; scrollTo?: string; check?: string },
+  viewport?: { width: number; height: number; scrollTo?: string; check?: string; fullPage?: boolean },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -40,8 +40,9 @@ export async function captureConsoleVisual(
       browser.addEventListener("error", () => reject(new Error("Chrome debugger connection failed")), { once: true });
       browser.addEventListener("close", () => reject(new Error("Chrome debugger closed before capturing the screenshot")), { once: true });
       const send = (id: number, method: string, params: object) => browser.send(JSON.stringify({ id, method, params }));
-      const capture = () => send(1, "Page.captureScreenshot", {
-        format: "png", fromSurface: true, ...(clip ? { clip: { ...clip, scale: 1 } } : {}),
+      const capture = (bounds = clip) => send(1, "Page.captureScreenshot", {
+        format: "png", fromSurface: true, captureBeyondViewport: viewport?.fullPage ?? false,
+        ...(bounds ? { clip: { ...bounds, scale: 1 } } : {}),
       });
       browser.addEventListener("open", () => {
         if (!viewport) return capture();
@@ -50,7 +51,7 @@ export async function captureConsoleVisual(
         });
       }, { once: true });
       browser.addEventListener("message", (event) => {
-        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string; result?: { value?: boolean } }; error?: { message?: string } };
+        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string; result?: { value?: boolean | string }; cssContentSize?: { x: number; y: number; width: number; height: number } }; error?: { message?: string } };
         if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
         if (message.id === 2) return send(3, "Runtime.evaluate", {
           expression: `
@@ -61,9 +62,11 @@ export async function captureConsoleVisual(
           returnByValue: true,
         });
         if (message.id === 3) {
-          if (message.result?.result?.value !== true) return reject(new Error("Console viewport layout assertion failed"));
-          return capture();
+          const outcome = message.result?.result?.value;
+          if (outcome !== true) return reject(new Error(`Console viewport layout assertion failed for ${screenshotName}: ${outcome}`));
+          return viewport?.fullPage ? send(4, "Page.getLayoutMetrics", {}) : capture();
         }
+        if (message.id === 4 && message.result?.cssContentSize) return capture(message.result.cssContentSize);
         if (message.id !== 1) return;
         if (message.result?.data) resolve(message.result.data);
         else reject(new Error("Chrome returned no screenshot"));
