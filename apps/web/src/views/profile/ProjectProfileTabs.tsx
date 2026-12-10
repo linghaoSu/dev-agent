@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
 import { fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
@@ -31,6 +31,10 @@ const periodLabels = { day: "今日", week: "本周", month: "本月" } as const
 const formatCount = new Intl.NumberFormat("zh-CN");
 
 export function ProjectUsageTab({ projectId }: { projectId: number }) {
+  const [search] = useSearchParams();
+  const from = search.get("from");
+  const to = search.get("to");
+  const dates = useMemo(() => from && to ? { from, to } : undefined, [from, to]);
   const [usage, setUsage] = useState<TokenUsageDashboard | null>();
   useEffect(() => {
     let live = true;
@@ -42,7 +46,7 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   }, [projectId]);
 
   return (
-    <TokenUsageRangeView key={projectId} projectId={projectId}>
+    <TokenUsageRangeView key={`${projectId}:${from ?? ""}:${to ?? ""}`} projectId={projectId} initialDates={dates}>
       <section className="pp-card">
         <div className="pp-card-head"><h2>项目 Token 用量</h2></div>
         {usage === undefined ? <p className="pp-note" role="status">正在读取用量…</p> : usage === null

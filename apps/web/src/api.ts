@@ -330,6 +330,7 @@ export type TokenUsageDimension = "project" | "model" | "agent" | "actor";
 
 export type TokenUsageBreakdownRow = AgentTokenUsageSummary["total"] & {
   key: string;
+  projectId?: number;
   estimatedCostUsd?: number;
   unpricedTokens: number;
 };
