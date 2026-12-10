@@ -116,7 +116,8 @@ export function ProjectReviewReadiness({ projectId, connection, hasSuccessfulRev
   const reviewUrl = connection?.status === "configured" && connection.webUrl
     ? `${connection.webUrl.replace(/\/+$/, "")}/-/merge_requests`
     : undefined;
-  const scope = encodeURIComponent(`project:${projectId}`);
+  const repairScope = new URLSearchParams({ scope: `project:${projectId}` });
+  if (pathMatches && effective?.projectPath) repairScope.set("label", effective.projectPath);
   const connectionReady = connection?.status === "configured";
   const connectionUnknown = !connection || connection.status === "unknown";
   const viewKnown = typeof viewEnabled === "boolean";
@@ -148,7 +149,7 @@ export function ProjectReviewReadiness({ projectId, connection, hasSuccessfulRev
             {selected?.status === "resolved" && credential && (
               <dd className="pp-note">{activeBinding?.label ? `${activeBinding.label} · ` : ""}来源 {settingSource(credential.source)}</dd>
             )}
-            {(credentialMissing || credentialInvalid) && <dd><Link to={`/settings/project?scope=${scope}`}>检查项目凭证</Link></dd>}
+            {(credentialMissing || credentialInvalid) && <dd><Link to={`/settings/project?${repairScope}`}>检查项目凭证</Link></dd>}
           </ReadinessRow>
           <ReadinessRow label="审查视图（可选）" status={viewKnown ? "confirmed" : "unknown"}>
             <dd>{viewEnabled === true ? (viewTiming === "on_open" ? "开启 · 打开时生成" : viewTiming === "immediate" ? "开启 · 立即生成" : "开启")
