@@ -243,6 +243,14 @@ const checkLayout = String.raw`
         if (!reviewResult.querySelector("details").open) throw new Error("The review finding did not open");
         runtime.querySelector("summary").click();
         if (!runtime.open || !runtime.textContent.includes("fixture-model")) throw new Error("The review runtime details did not open");
+        panel().scrollTop = panel().scrollHeight;
+        await paint();
+        const pane = viewport(panel());
+        const resourceBox = resources.getBoundingClientRect();
+        if (resourceBox.top < pane.top || resourceBox.bottom > pane.bottom) {
+          throw new Error("Review resources could not be reached with the overview scroll");
+        }
+        await capture(label + "-review-overview-resources");
         trace().click();
         await waitFor(() => panel().id === "task-detail-panel-transcript", "show the review run trace");
         await showTab("overview");
@@ -251,7 +259,11 @@ const checkLayout = String.raw`
         if (!report()?.textContent.includes(expected) || report().textContent.includes("已写回")) {
           throw new Error("A review without completed delivery showed a written status");
         }
-        await capture(label + (width === 390 ? "-review-report-failed" : "-review-report-pending"));
+        const reportScreenshot = width === 390 ? "-review-report-failed" : "-review-report-pending";
+        await capture(label + reportScreenshot);
+        panel().scrollTop = panel().scrollHeight;
+        await paint();
+        await capture(label + reportScreenshot + "-resources");
         fixture.style.height = "720px";
         await paint();
       }
