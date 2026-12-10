@@ -68,6 +68,7 @@ import { App } from "./src/App.tsx";
 import { ProjectRelatedTasks } from "./src/views/profile/ProjectRelatedTasks.tsx";
 
 const requests = [];
+const attentionRequests = [];
 const networkFetch = window.fetch.bind(window);
 const projectData = { id: 123, pathWithNamespace: "sample/project" };
 const mr = { iid: 10, title: "Respect queue scope", sourceBranch: "fix", targetBranch: "main" };
@@ -114,11 +115,14 @@ window.fetch = (input, options) => {
       { ...plan, id: "reader-plan", canReview: false, needsYourReview: false, target: { ...plan.target, title: "Read-only plan" } }],
     authorizationWaits: [{ taskId: "pending-own", project: projectData, title: "Own GitLab wait" }],
   }));
-  if (url.pathname === "/api/profile/attention") return Promise.resolve(Response.json({
-    candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true }],
-    drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false }],
-    truncated: false,
-  }));
+  if (url.pathname === "/api/profile/attention") {
+    attentionRequests.push(url.searchParams.get("projectId"));
+    return Promise.resolve(Response.json({
+      candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true }],
+      drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false }],
+      truncated: false,
+    }));
+  }
   if (url.pathname === "/api/task-groups/locate") {
     return Promise.resolve(Response.json({ groupKey: "mr:123:10", rowTaskId: recent.id, group: summaries(null)[0] }));
   }
@@ -192,6 +196,7 @@ try {
   parents()[0].click();
   await waitFor(() => parents()[0].getAttribute("aria-expanded") === "true", "Whole-row click did not expand");
   if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
+  await waitFor(() => document.querySelector(".queue-attention-toggle strong").textContent === "2+", "Closed drawer did not mark the incomplete total");
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("Own plan") && link("Own rule"), "Personal plan and rule did not appear");
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan") && !link("Shared notice") &&
@@ -228,7 +233,7 @@ try {
     link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure";
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
-  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, skillActions, emptyStatus, empty, requests });
+  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, attentionRequests, skillActions, emptyStatus, empty, requests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -290,6 +295,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       allAttention: true,
       authWait: true,
       skillActions: true,
+      attentionRequests: ["123", null],
       emptyStatus: true,
       empty: true,
       requests: expect.arrayContaining([["123", "issue", "5"], ["123", "mr", "5"], ["456", "issue", "5"], ["456", "mr", "5"]]),
