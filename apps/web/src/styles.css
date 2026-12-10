@@ -5617,7 +5617,10 @@ a.actor-badge:hover .actor-name {
 
 .project-catalog-actions { display: flex; align-items: center; gap: 8px; }
 .project-first-review { align-items: center; gap: 6px 12px; }
-.project-first-review p { margin: 0; color: var(--text-muted); }
+.project-readiness-items { display: grid; gap: 10px; margin: 0; }
+.project-readiness-items > div { display: grid; gap: 4px; padding-block: 8px; border-bottom: 1px solid var(--border); }
+.project-readiness-items dt { font-weight: 600; }
+.project-readiness-items dd { margin: 0; }
 .repo-picker { width: min(620px, calc(100vw - 24px)); }
 .repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 16px; }
 .repo-picker .repo-card { padding: 0; border: 0; background: transparent; box-shadow: none; }

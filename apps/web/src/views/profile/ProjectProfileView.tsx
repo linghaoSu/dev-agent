@@ -233,6 +233,7 @@ function OverviewPage({ context }: { context: ProfileContext }) {
     .slice(0, Math.max(0, 4 - events.length));
   return (
     <>
+      <ProjectConnectionTab canCheckConnection={profile.role === "maintainer"} projectId={profile.projectId} summary />
       <ProjectRelatedTasks key={profile.projectId} projectId={profile.projectId} />
       <div className="pp-cards">
         <section className="pp-card">

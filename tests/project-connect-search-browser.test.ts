@@ -27,7 +27,7 @@ const writes = [];
 const config = {
   gitlabUrl: "https://gitlab.example", publicBaseUrl: "https://console.example",
   webhookUrl: "https://console.example/gitlab/webhook", sslVerification: true,
-  botUsername: "demo-bot", requiredEvents: ["merge_requests_events"], oauthEnabled: true,
+  botUsername: "demo-bot", reviewTrigger: "reviewer", requiredEvents: ["merge_requests_events"], oauthEnabled: true,
 };
 const project = (id) => ({
   id, name: "Alpha " + id, pathWithNamespace: "sample/alpha-" + id,
@@ -43,6 +43,20 @@ window.fetch = async (input, options) => {
     projectId: Number(profile[1]), projectPath: project(Number(profile[1])).pathWithNamespace,
     settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
   });
+  const effective = /\/api\/projects\/(\d+)\/settings\/effective$/.exec(url.pathname);
+  if (effective) return Response.json({
+    projectPath: project(Number(effective[1])).pathWithNamespace,
+    settings: [
+      { key: "runPreference.defaultAgent", value: "codex", source: { layer: "system" } },
+      { key: "credential.binding", value: effective[1] === "1"
+        ? { agent: "codex", status: "resolved", bindingId: "b1" }
+        : { agent: "codex", status: "none" }, source: { layer: "project" } },
+      { key: "reviewView.mode", value: false, source: { layer: "system" } },
+    ],
+  });
+  if (url.pathname === "/api/projects/1/credential-bindings") {
+    return Response.json({ bindings: [{ id: "b1", verifiedOk: true, label: "fixture-codex" }] });
+  }
   if (url.pathname === "/api/gitlab/connect-config") return Response.json(config);
   if (url.pathname === endpoint + "/connect-candidates") {
     const page = Number(url.searchParams.get("page"));
@@ -124,10 +138,12 @@ try {
   const partialLink = find(".repo-other-results a", "检查缺失项").getAttribute("href");
   const successLink = document.querySelector('.repo-other-results a[href="/profile/1/connection"]');
   successLink.click();
-  await waitFor(() => location.pathname === "/profile/1/connection" && find(".project-first-review", "/review"), "First review was not available");
+  await waitFor(() => location.pathname === "/profile/1/connection"
+    && find(".project-review-readiness", "上次验证通过") && find(".project-first-review a", "前往 GitLab 合并请求"), "First review was not available");
   const firstReview = find(".project-first-review a", "前往 GitLab 合并请求").href;
   find("a", "Partial project").click();
-  await waitFor(() => location.pathname === "/profile/21/connection" && find("button", "检查并修复接入"), "Partial project did not open");
+  await waitFor(() => location.pathname === "/profile/21/connection" && find("button", "检查并修复接入")
+    && find(".project-review-readiness a", "检查项目凭证"), "Partial project did not open");
   const partialBlocked = !document.querySelector(".project-first-review") && Boolean(find(".chip", "Webhook"));
   find("button", "检查并修复接入").click();
   await waitFor(() => checkbox(21) && reads.some(([value]) => value === "21"), "Exact project retry did not load");
