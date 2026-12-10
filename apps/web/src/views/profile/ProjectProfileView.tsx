@@ -32,7 +32,7 @@ export function ProjectProfileView({ canWrite = true }: { canWrite?: boolean } =
       <Route index element={<Navigate to="integrated" replace />} />
       <Route path="integrated" element={<IntegratedListPage />} />
       <Route path="integrated/:projectId" element={<IntegratedDetailPage />} />
-      <Route path=":projectId/*" element={<ProjectProfileRoute />} />
+      <Route path=":projectId/*" element={<ProjectProfileRoute canWrite={canWrite} />} />
     </Routes>
   );
 }
@@ -56,14 +56,14 @@ export interface ProfileContext {
   now: Date;
 }
 
-function ProjectProfileRoute() {
+function ProjectProfileRoute({ canWrite }: { canWrite: boolean }) {
   const { projectId = "" } = useParams();
-  return <ProjectProfileShell key={projectId} projectId={projectId} />;
+  return <ProjectProfileShell canWrite={canWrite} key={projectId} projectId={projectId} />;
 }
 
 const conventionTabs = new Set(["rules", "queue", "stats", "harvest", "filter", "preview", "dependencies", "notices"]);
 
-function ProjectProfileShell({ projectId }: { projectId: string }) {
+function ProjectProfileShell({ canWrite, projectId }: { canWrite: boolean; projectId: string }) {
   const location = useLocation();
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionTabs.has(activeTab);
