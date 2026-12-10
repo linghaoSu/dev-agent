@@ -25,6 +25,7 @@ const NATIVE_ARGS = [
 ];
 const MAX_CHILDREN = 64;
 const MAX_CHILD_RECORDS = 32;
+const CHILD_READ_RETRY_DELAYS_MS = [250, 1000, 2500];
 const NON_WRITING_ITEMS = ["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan", "contextCompaction"];
 const passiveChildNotice = record => record.kind === "native-child-evidence" && (record.method === "thread/closed" ||
   (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(record.status)) || (record.method === "turn/completed" && record.replay === true));
@@ -292,6 +293,7 @@ async function daemon(root) {
     for (const operation of pending.values()) operation.state = "UNKNOWN";
     for (const { timer } of childReads.values()) clearTimeout(timer);
     childReads.clear();
+    for (const child of children.values()) clearTimeout(child.retryRead);
   };
   native.on("error", () => markUnknown("native_process_error"));
   native.stdin.on("error", () => markUnknown("native_input_unknown"));
@@ -301,7 +303,7 @@ async function daemon(root) {
   native.on("close", (code, signal) => {
     nativeExit ??= { code, signal };
     const receipt=append("native-exit", {...nativeExit,pid:native.pid,birth:nativeBirth});
-    if (pending.size || childReads.size) markUnknown("native_exit_with_pending_operation");
+    if (pending.size || childReads.size || [...children.values()].some(child => child.retryRead)) markUnknown("native_exit_with_pending_operation");
     if(shutdownPending && shutdownPending.state==="DISPATCHING"){
       shutdownPending.state=code===0 && signal===null && !fault && !activeToolItems.size && !unknownNativeRequests && !busyChildren(terminalStop) ? "ACKNOWLEDGED":"UNKNOWN";
       if(shutdownPending.state==="UNKNOWN") shutdownPending.code="native_exit_unconfirmed";
@@ -359,19 +361,24 @@ async function daemon(root) {
     if (!threadId || !nativeId(sessionId) || !nativeId(id) || id === threadId || (!children.has(id) && children.size >= MAX_CHILDREN)) {
       fail("native_child_binding_mismatch");
     }
-    if (!children.has(id)) children.set(id, { id, verified: false, awaitingTurn: true, evidence: [], turns: new Map(), items: new Map(), activities: new Map(), statusVersion: 0 });
+    if (!children.has(id)) children.set(id, { id, verified: false, awaitingTurn: true, evidence: [], turns: new Map(), items: new Map(), activities: new Map(), statusVersion: 0, readAttempts: 0 });
     return children.get(id);
   };
   const readChild = (child, refresh = false) => {
-    if (fault || closing) return;
-    if (child.reading) { child.refresh ||= refresh; return; }
+    if (fault || closing || nativeExit) return;
+    if (child.reading || child.retryRead) { child.refresh ||= refresh; return; }
     if (child.verified && !refresh) return;
     if (++childReadCount > MAX_OPERATIONS) fail("native_child_read_limit");
     const id = ++nextId;
-    const timer = setTimeout(() => markUnknown("native_child_read_unconfirmed"), 5000);
+    const purpose = child.parent ? "refresh" : "ownership";
+    const attempt = child.parent ? 1 : ++child.readAttempts;
+    const timer = setTimeout(() => {
+      append("native-child-read-diagnostic", { purpose, attempt, outcome: "timeout" });
+      markUnknown("native_child_read_unconfirmed");
+    }, 5000);
     timer.unref();
     child.reading = true;
-    childReads.set(id, { child, timer, statusVersion: child.statusVersion });
+    childReads.set(id, { child, timer, statusVersion: child.statusVersion, purpose, attempt });
     native.stdin.write(JSON.stringify({ id, method: "thread/read", params: { threadId: child.id, includeTurns: false } }) + "\n");
   };
   const childStatus = (status) => {
@@ -400,11 +407,28 @@ async function daemon(root) {
     }
   };
   const receiveChildRead = (message, read) => {
-    const { child, timer, statusVersion } = read;
+    const { child, timer, statusVersion, purpose, attempt } = read;
     clearTimeout(timer);
     childReads.delete(message.id);
     child.reading = false;
-    if (Object.hasOwn(message, "error")) fail("native_child_read_unconfirmed");
+    if (Object.hasOwn(message, "error")) {
+      const code = message.error?.code;
+      // Codex 0.174 thread/read reports this exact error when both its live
+      // and persisted views are missing. Only a fresh, unproven thread can retry.
+      const notVisible = code === -32600 && message.error.message === `thread not loaded: ${child.id}`;
+      append("native-child-read-diagnostic", { purpose, attempt, outcome: notVisible ? "not_visible" : "rpc_error",
+        ...([-32600, -32601, -32602, -32603, -32001].includes(code) ? { rpcCode: code } : {}) });
+      const delay = CHILD_READ_RETRY_DELAYS_MS[attempt - 1];
+      if (!notVisible || purpose !== "ownership" || !delay || nativeExit || closing) fail("native_child_read_unconfirmed");
+      child.retryRead = setTimeout(() => {
+        child.retryRead = undefined;
+        try { readChild(child); } catch (error) {
+          markUnknown(error?.code === "native_child_read_limit" ? error.code : "native_child_read_unconfirmed");
+        }
+      }, delay);
+      child.retryRead.unref();
+      return;
+    }
     const thread = message.result?.thread;
     const spawn = thread?.source?.subAgent?.thread_spawn;
     if (thread?.id !== child.id || thread.sessionId !== sessionId || !nativeId(thread.parentThreadId) ||
