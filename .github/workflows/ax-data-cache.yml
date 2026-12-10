@@ -498,6 +498,11 @@ jobs:
         with:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
+      - name: Verify child thread readiness and journal projection
+        if: matrix.scenario == 'controlled-rebase' && inputs.controlled-subagent-rebase
+        run: >-
+          pnpm exec vitest run tests/codex-controlled-bridge.test.ts tests/task-control-coordinator.test.ts
+          --testNamePattern 'retries a fresh ownership read|fails closed when a confirmed child|leaves a missing child ownership response|advances past a private child ownership retry'
       - name: Verify the host snapshot and Docker runtime lifecycle
         if: matrix.scenario == 'data' || matrix.scenario == 'controlled'
         run: |

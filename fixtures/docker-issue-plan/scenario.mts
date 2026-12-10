@@ -1258,6 +1258,14 @@ async function controlledRebaseDiagnostic(guest: AxGuestClient, record: Controll
       "native_process_error", "native_protocol_or_frame_error", "native_thread_binding_mismatch", "native_turn_binding_mismatch",
       "native_turn_identity_mismatch", "native_turn_not_requested", "pending_turn_projection_limit", "rejected_turn_with_notifications", "unsupported_native_server_request",
     ]);
+    const childReadDiagnostics = rows.filter(row => row.kind === "native-child-read-diagnostic").slice(-16)
+      .map(row => ({
+        sequence: row.sequence,
+        purpose: ["ownership", "refresh"].includes(row.purpose) ? row.purpose : "unclassified",
+        attempt: Number.isInteger(row.attempt) && row.attempt >= 1 && row.attempt <= 4 ? row.attempt : undefined,
+        outcome: ["timeout", "not_visible", "rpc_error"].includes(row.outcome) ? row.outcome : "unclassified",
+        rpcCode: [-32600, -32601, -32602, -32603, -32001].includes(row.rpcCode) ? row.rpcCode : undefined,
+      }));
     const labels = rows.filter(row => row.kind === "turn-ended" || row.kind === "runtime-unknown"
       || row.kind === "native-child-evidence" && watchedMethods.includes(row.method)
       || ["native-notification", "controlled-notification"].includes(row.kind) && row.message?.method === "turn/completed").slice(-16)
@@ -1284,7 +1292,8 @@ async function controlledRebaseDiagnostic(guest: AxGuestClient, record: Controll
     }
     return { ...progress, nextSequence: rows.at(-1)?.sequence ?? 0, nextOffset: String(completeBytes), projection,
       rootNativeTurnCompleted: rows.some(row => row.kind === "native-notification" && row.message?.method === "turn/completed"),
-      rootControlledTurnEnded: rows.some(row => row.kind === "turn-ended"), labels };
+      rootControlledTurnEnded: rows.some(row => row.kind === "turn-ended"),
+      childOwnershipReceipts: rows.filter(row => row.kind === "native-child-bound").length, childReadDiagnostics, labels };
   } catch { return { ...progress, journal: "read_or_parse_unavailable" }; }
 }
 
