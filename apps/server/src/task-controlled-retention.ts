@@ -202,7 +202,7 @@ export function assertTaskControlledStop(task: Task, row: TaskControlledRetentio
 export function createTaskControlledRetirementAttestation(task: Task, row: TaskControlledRetentionRow): TaskControlledRetirementAttestation {
   const stop = assertTaskControlledStop(task, row), checkpoint = task.runnerExecution;
   if (!task.runOwner?.startsWith("ax-retirement-") || checkpoint?.backend !== "ax"
-    || (checkpoint.phase !== "exited" && !("reason" in stop && stop.reason === "backend_stopped_before_initial_dispatch" && checkpoint.phase === "running"))
+    || (checkpoint.phase !== "exited" && !("identity" in stop && checkpoint.phase === "running"))
     || !isDeepStrictEqual(checkpoint.execution.task, stop.record.plan.launch.route)) fail();
   if (stop.record.bootstrapFailure && (!isDeepStrictEqual(checkpoint.execution, stop.record.plan.execution)
     || !isDeepStrictEqual((checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord }).controlledRuntime, stop.record)
