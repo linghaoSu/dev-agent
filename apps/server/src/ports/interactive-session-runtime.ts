@@ -23,6 +23,7 @@ export interface AxLiveQuestionChannel {
 }
 
 export interface InteractiveSessionLaunch {
+  projectInstructions?: string;
   env: Record<string, string>;
   actualProvider?: "default" | "copilot" | "custom";
   proxyTokenHash?: string;

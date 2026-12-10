@@ -227,6 +227,15 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     } else {
       startupSignal.throwIfAborted();
       const launch = await measure("credential_resolution", () => input.resolveLaunch());
+      const { projectInstructions } = launch;
+      const command = { ...launch.command };
+      if (projectInstructions && input.task.agent === "codex") {
+        command.commandConfig = { agent: "codex", overrides: [
+          ...(codexCommandOverrides(command) ?? []), `developer_instructions=${JSON.stringify(projectInstructions)}`,
+        ] };
+      } else if (projectInstructions && input.task.agent === "claude") {
+        command.extraArgs = [...(command.extraArgs ?? []), "--append-system-prompt", projectInstructions];
+      }
       const redactor = createSecretRedactor(Object.values(launch.env));
       const historyScope = { taskId: input.task.id, gitlabUserId: input.user.id,
         provider: launch.actualProvider ?? "default", credentialId: launch.injection?.credentialId };
@@ -393,7 +402,16 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         startupSignal.throwIfAborted();
         await ownedAxSessionRuntime(db, claim, true);
         if (metadata.agent === "codex") metadata.terminalHandoff = randomBytes(16).toString("hex");
-        const launchInputs = { env: { ...env, [META]: JSON.stringify(metadata) }, privateFiles: [...auth.privateFiles, ...history.files],
+        const privateFiles = [...auth.privateFiles, ...history.files];
+        if (projectInstructions && input.task.agent === "opencode") {
+          const filename = "project-instructions.md";
+          const opencode = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}");
+          env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+            ...opencode, instructions: [...(opencode.instructions ?? []), `${privateHome}/${filename}`],
+          });
+          privateFiles.push({ path: filename, content: projectInstructions });
+        }
+        const launchInputs = { env: { ...env, [META]: JSON.stringify(metadata) }, privateFiles,
           ...(auth.socksProxyUrl !== undefined ? { socksProxyUrl: auth.socksProxyUrl } : {}) };
         const upload = paired ? planAxRemoteCodexTerminal(workspace.taskRef, {
           executionId: agentId, workspace: workspace.workspacePath, executionRoot: "/workspace",
@@ -401,7 +419,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           terminalHandoff: metadata.terminalHandoff!, pairedSessionDeadline: pairedDeadline,
           ...(history.status === "resumed" ? { threadId: history.sessionId } : {}),
         }) : planAxInteractiveExecution(workspace.taskRef, {
-          ...launch.command, agent: input.task.agent, workspace: workspace.workspacePath, executionRoot: "/workspace",
+          ...command, agent: input.task.agent, workspace: workspace.workspacePath, executionRoot: "/workspace",
           ...(input.task.agent === "codex" ? { codexInteractiveFresh: history.status === "fresh",
             ...(history.status === "resumed" ? { codexResumeSessionId: history.sessionId } : {}) } : {}),
           ...(metadata.terminalHandoff ? { terminalHandoff: metadata.terminalHandoff } : {}),
@@ -432,7 +450,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
             workspace: workspace.workspacePath, threadId: metadata.history?.sessionId, credentialId, deadline, signal: startupSignal,
             reservation: reservations.credential!, upload: planAxCredentialCodexServer(companion.task, {
               ...launchInputs, executionId: credentialAttempt, executionRoot: "/workspace", workspace: workspace.workspacePath,
-              configOverrides: codexCommandOverrides(launch.command), pairedSessionDeadline: deadline,
+              configOverrides: codexCommandOverrides(command), pairedSessionDeadline: deadline,
             }),
           }));
           transports.push(pairedTransport.close);

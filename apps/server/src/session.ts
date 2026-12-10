@@ -4,6 +4,8 @@ import path from "node:path";
 
 import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
 import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
+import { SESSION_PROJECT_INSTRUCTIONS_ENV } from "@ci-agent/runner/src/launch-command.ts";
+import { formatProjectInstructions } from "./project-instructions.ts";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   parseArtifactWorkspaceCapabilities,
@@ -1195,7 +1197,7 @@ export class SessionManager {
       Object.assign(launchEnv, proxyTokenDelivery.env);
       let process: InteractiveProcessHandle;
       try {
-        process = await this.startDockerInteractive({
+        process = await this.startDockerInteractive(task.project.id, {
           taskId: task.id,
           agent: task.agent,
           projectPath: task.project.pathWithNamespace,
@@ -2147,7 +2149,7 @@ export class SessionManager {
       };
       for (const key of proxyTokenDelivery.dropEnvKeys) delete launchEnv[key];
       Object.assign(launchEnv, proxyTokenDelivery.env);
-      const process = await this.startDockerInteractive({
+      const process = await this.startDockerInteractive(task.project.id, {
         taskId: task.id,
         agent: task.agent,
         projectPath: task.project.pathWithNamespace,
@@ -2228,6 +2230,7 @@ export class SessionManager {
   }
 
   private async startDockerInteractive(
+    projectId: number,
     options: InteractiveSessionOptions & { workspaceContainerPath: string },
     injection: Pick<ProviderInjection, "codexConfigOverrides" | "extraArgs">,
     peerOwner?: { credentialId: string; gitlabUserId: number; serverDir?: string },
@@ -2238,7 +2241,12 @@ export class SessionManager {
       supportsYolo: true, executable: options.executables?.[options.agent],
       commandConfig: providerCommandConfig(injection), extraArgs: injection.extraArgs,
     });
-    const launch = { ...options, command };
+    const { projectPrompt } = await this.store.getProjectSettings(projectId);
+    const projectInstructions = formatProjectInstructions(projectPrompt);
+    const launch = { ...options, command, ...(projectInstructions ? { env: {
+      ...options.env,
+      [SESSION_PROJECT_INSTRUCTIONS_ENV]: options.agent === "codex" ? JSON.stringify(projectInstructions) : projectInstructions,
+    } } : {}) };
     const image = launch.containerName ? undefined : await this.inspectRunnerImage(launch.runnerImage);
     if (image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] !== "1") {
       if (launch.fenceDockerWorkspace) return this.runner.startInteractive({ ...launch, prepareOwnedDockerWorkspace: prepareWorkspace });
@@ -2297,6 +2305,8 @@ export class SessionManager {
     try {
       started = await this.axOAuthSessions.start({ task: launchTask, sessionId: session.id, user, signal,
         resolveLaunch: async () => {
+          const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
+          const projectInstructions = formatProjectInstructions(projectPrompt);
           const credential = await this.resolveSessionCredential(launchTask, true);
           const proxy = await this.issueSessionProxyToken(launchTask, credential, { retained: false,
             session: { id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt,
@@ -2322,6 +2332,7 @@ export class SessionManager {
           if (rolloutWarning) this.recordLog(task.id, "system", rolloutWarning);
           const method = credential.injection?.method;
           return { injection: credential.injection, actualProvider: provider.resolved.provider,
+            ...(projectInstructions ? { projectInstructions } : {}),
             ...(credential.oauthGateway === "codex-native-oauth" ? { codexNativeOAuthGateway: true as const } : {}),
             ...(routedThroughProxy(provider.resolved.provider) && proxy.issued
               ? { proxyTokenHash: proxy.issued.tokenHash, ...(proxy.issued.renewableOAuth ? { renewableOAuth: true } : {}) } : {}),

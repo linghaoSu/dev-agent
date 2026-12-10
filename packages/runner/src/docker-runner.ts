@@ -23,6 +23,7 @@ import {
   buildInteractiveTerminalScript,
   playwrightTaskOwnerArgs,
   runnerTaskPidFile,
+  SESSION_PROJECT_INSTRUCTIONS_ENV,
   sanitizeIdentifier,
   shellQuote,
   shellQuoteArgs,
@@ -615,11 +616,7 @@ export class DockerAgentRunner implements AgentRunner {
     if (options.fenceDockerWorkspace && (options.containerName || !options.reserveDisposableCredential)) {
       throw new Error("Docker workspace fencing requires an owned disposable terminal");
     }
-    const terminalCommand = options.nativeTerminal ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
-    const command = terminalCommand(
-      resolveInteractiveAgentCommand(options, workspace),
-      workspace, startupMarker,
-    );
+    const command = dockerSessionCommand(options, resolveInteractiveAgentCommand(options, workspace), workspace, startupMarker);
     // `secretEnv` reaches only new containers: the exec form
     // runs inside a container whose environment was fixed at creation.
     if (options.containerName && options.reserveDisposableCredential) {
@@ -976,13 +973,8 @@ export class DockerAgentRunner implements AgentRunner {
       throw new Error("Playwright requires a disposable Docker task, scoped egress and a task artifact mount");
     }
     if (browser?.preview && !isolatedBrowser) throw new Error("Playwright preview requires an independent publisher");
-    const terminalCommand = "nativeTerminal" in options && options.nativeTerminal
-      ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
-    const ownedPeer = mode === "interactive" && "ownedNativeCodexPeer" in options && options.ownedNativeCodexPeer;
     const wrappedCommand = mode === "interactive"
-      ? ownedPeer
-        ? buildDockerInteractiveRunnerCommand(command, workspace, startupMarker, true)
-        : terminalCommand(command, workspace, startupMarker)
+      ? dockerSessionCommand(options, command, workspace, startupMarker)
       : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
         checkAgentExecutable: true,
@@ -1459,11 +1451,23 @@ function removeInteractiveContainerOnce(taskId: string): Promise<void> {
   });
 }
 
-function buildDockerInteractiveRunnerCommand(command: string[], workspace?: string, marker?: string, ownedPeer = false): string[] {
+function dockerSessionCommand(
+  options: Pick<InteractiveSessionOptions, "agent" | "env" | "nativeTerminal" | "ownedNativeCodexPeer">,
+  command: string[], workspace: string, marker?: string,
+): string[] {
+  const instructions = options.env?.[SESSION_PROJECT_INSTRUCTIONS_ENV] ? options.agent : undefined;
+  return options.nativeTerminal
+    ? buildDockerInteractiveRunnerCommand(command, workspace, marker, options.ownedNativeCodexPeer, instructions)
+    : buildInteractiveRunnerCommand(command, workspace, marker, { reportChildExit: false, sessionInstructions: instructions });
+}
+
+function buildDockerInteractiveRunnerCommand(command: string[], workspace?: string, marker?: string, ownedPeer = false,
+  instructions?: AgentName): string[] {
   if (!marker) throw new Error("Docker terminal startup marker is required");
   const launch = ownedPeer ? ["/usr/local/bin/node", "/opt/ci-agent/docker-native-codex-supervisor.mjs",
     "/usr/local/bin/codex", ...command.slice(1)] : command;
-  const script = buildInteractiveTerminalScript(launch, workspace, marker);
+  const script = buildInteractiveTerminalScript(launch, workspace, marker, true,
+    instructions && ownedPeer ? "owned-codex" : instructions);
   const pty = ["/usr/bin/python3", "/opt/ci-agent/docker-session-pty.py",
     ...(ownedPeer ? ["--owned-codex-peer"] : []), "sh", "-lc", script];
   return ["sh", "-lc", [
