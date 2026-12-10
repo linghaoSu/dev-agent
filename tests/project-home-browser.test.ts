@@ -83,6 +83,9 @@ window.fetch = (input, options) => {
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
     }));
   }
+  if (url.pathname === "/api/projects/123/profile/backfill") return Promise.resolve(Response.json({
+    projectId: 123, role: "maintainer", defaultBudget: 300_000, maxBudget: 5_000_000,
+  }));
   if (url.pathname === "/api/projects/123/profile/dependencies") return Promise.resolve(Response.json({
     projectId: 123, role: "maintainer", published: [], upstream: [], downstream: [], hiddenDownstream: 0,
     scan: { integrated: true, noAccess: 0, lastScannedAt: null },
@@ -177,6 +180,7 @@ try {
       await waitFor(() => document.body.textContent.includes("输出侧过滤") &&
         document.querySelector('a[href="/tasks?project=123&task=mr-205"]') &&
         document.querySelector('a[href="/tasks?project=123&task=issue-42"]') &&
+        document.querySelector('[data-testid="profile-backfill"]')?.textContent.includes("没有可回填的历史") &&
         document.body.textContent.includes("首次扫描在每日巡扫时进行。") &&
         document.body.textContent.includes("这里会出现变更须知草稿"), "Overview did not load its project objects and summaries");
       await capture("project-detail");
