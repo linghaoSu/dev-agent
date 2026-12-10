@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { DockerPrivateEvidenceIdentity } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import type { Task } from "@ci-agent/shared";
 
-import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
+import { matchPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 import type { DockerQuestionScope, postgresDockerPrivateQuestionGrants } from "./question-task-postgres.ts";
 
@@ -32,7 +32,7 @@ export function createDockerQuestionResponsesGrants(deps: PrivateQuestionEvidenc
       task, selection: scope.selection, gitlabUserId: scope.gitlabUserId, signal,
       stillCurrent: async () => isDeepStrictEqual(await deps.grants.load(scope, identity, fingerprint), binding),
     });
-    return evidence !== undefined && digest(buildPrivateReviewQuestionPrompt(binding, evidence)) === identity.inputSha256;
+    return evidence !== undefined && Boolean(matchPrivateReviewQuestionPrompt(binding, evidence, task.outputLocale, identity.inputSha256));
   }
 
   return {

@@ -18,7 +18,7 @@ import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/a
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
 import { postgresAxPrivateQuestionGrants, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
-import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
+import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt, matchPrivateReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
@@ -508,6 +508,7 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe('DELETE FROM "ReviewViewQuestion" WHERE id = $1', first!.questionId);
     expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true });
     expect(await privateTasks.load(taskId, owner)).toBeUndefined();
+    await tasks.updateSystemSettings({ locale: "en" }, 31);
     const keyed = (await privateTasks.createAxApiKey(scope, randomUUID(), selection, "Keyed AX question", expiresAt,
       { project, mergeRequest }, { credentialId: "synthetic-credential", model: "synthetic-model" }))!;
     await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3 WHERE id = $1`,
@@ -515,14 +516,21 @@ describePrisma("private review view questions", () => {
     const grants = postgresAxPrivateQuestionGrants(db as Parameters<typeof postgresAxPrivateQuestionGrants>[0]);
     const keyedInput = (await privateTasks.load(keyed.taskId, owner))!;
     expect(keyedInput.projectPromptSnapshot).toBe(changedPrompt);
-    const promptSha256 = createHash("sha256").update(buildPrivateReviewQuestionPrompt(keyedInput, "{}")).digest("hex");
+    const keyedTask = (await tasks.getTask(keyed.taskId))!;
+    expect(keyedTask.outputLocale).toBe("en");
+    const keyedPrompt = buildPrivateReviewQuestionPrompt(keyedInput, "{}", keyedTask.outputLocale);
+    expect(keyedPrompt).toContain("Write the final answer and all human-facing JSON fields in English");
+    const promptSha256 = createHash("sha256").update(keyedPrompt).digest("hex");
     const fingerprint = "a".repeat(64);
     expect(await grants.issue(keyed.taskId, keyed.questionId, { runOwner: owner, fingerprint, promptSha256, execution: attempt })).toBe(true);
     await tasks.updateProjectSettings(project.id, { projectPrompt: "Later project instructions." }, 31);
+    await tasks.updateSystemSettings({ locale: "zh-CN" }, 31);
     await db.$executeRawUnsafe(`UPDATE "Task" SET "runnerExecutionJson" = $2::jsonb WHERE id = $1`, keyed.taskId,
       JSON.stringify({ ...checkpoint, phase: "starting" }));
     const redemption = (await grants.load(keyed.taskId, fingerprint))!;
-    expect(createHash("sha256").update(buildPrivateReviewQuestionPrompt(redemption, "{}")).digest("hex")).toBe(promptSha256);
+    expect(matchPrivateReviewQuestionPrompt(redemption, "{}", (await tasks.getTask(keyed.taskId))?.outputLocale,
+      redemption.grant.promptSha256)).toBe(keyedPrompt);
+    expect(matchPrivateReviewQuestionPrompt(redemption, "{}", "zh-CN", redemption.grant.promptSha256)).toBeUndefined();
     expect(await grants.consume(keyed.taskId, { ...redemption, projectPromptSnapshot: "Later project instructions." })).toBe(false);
     expect(await grants.consume(keyed.taskId, redemption)).toBe(true);
     const exhausted = (await privateTasks.create(scope, randomUUID(), selection, "Retry budget exhausted", expiresAt))!;
@@ -604,14 +612,20 @@ describePrisma("private review view questions", () => {
     await store.updateProjectSettings(project.id, { projectPrompt: originalPrompt }, 31);
     const requestId = randomUUID();
     const submit = () => privateTasks.create(viewer, requestId, selection, question, expiresAt);
+    await store.updateSystemSettings({ locale: "en" }, 31);
     const created = await submit();
+    await store.updateSystemSettings({ locale: "zh-CN" }, 31);
     await store.updateProjectSettings(project.id, { projectPrompt: changedPrompt }, 31);
     expect(await submit()).toEqual(created);
     if (!created) throw new Error("Could not create the private question fixture");
     const runOwner = "owner";
     const scope = { ...created, runOwner, gitlabUserId: viewer.gitlabUserId, selection };
+    const frozenLocale = (await store.getTask(created.taskId))?.outputLocale;
+    expect(frozenLocale).toBe("en");
+    const frozenPrompt = buildPrivateReviewQuestionPrompt({ question, projectPromptSnapshot: originalPrompt }, "{}", frozenLocale);
+    expect(frozenPrompt).toContain("Write the final answer and all human-facing JSON fields in English");
     const execution = { backend: "docker" as const, taskId: created.taskId, attemptId: "attempt-one",
-      inputSha256: createHash("sha256").update(buildPrivateReviewQuestionPrompt({ question, projectPromptSnapshot: originalPrompt }, "{}")).digest("hex"),
+      inputSha256: createHash("sha256").update(frozenPrompt).digest("hex"),
       imageId: `sha256:${"2".repeat(64)}`, containerId: "3".repeat(64) };
     const receipt = { ...execution, exitCode: 0 as const, removed: true as const };
     await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3 WHERE id = $1`,
@@ -631,7 +645,9 @@ describePrisma("private review view questions", () => {
     expect(await secondReplica.claim(scope, { ...execution, attemptId: "attempt-two" })).toBe(false);
     const authorizedInput = await grants.load(scope, execution);
     expect(authorizedInput).toEqual(frozen);
-    expect(createHash("sha256").update(buildPrivateReviewQuestionPrompt(authorizedInput!, "{}")).digest("hex")).toBe(execution.inputSha256);
+    expect(matchPrivateReviewQuestionPrompt(authorizedInput!, "{}", (await store.getTask(created.taskId))?.outputLocale,
+      execution.inputSha256)).toBe(frozenPrompt);
+    expect(matchPrivateReviewQuestionPrompt(authorizedInput!, "{changed evidence}", frozenLocale, execution.inputSha256)).toBeUndefined();
     expect(await firstReplica.settle(scope, receipt)).toBe(false);
     expect(await firstReplica.stage(scope, { ...receipt, containerId: "4".repeat(64) }, answer)).toBe(false);
     expect(await firstReplica.stage(scope, { ...receipt, inputSha256: "5".repeat(64) }, answer)).toBe(false);
@@ -692,7 +708,15 @@ describePrisma("private review view questions", () => {
     expect(buildPrivateReviewQuestionPrompt(latest!, "{}")).toContain(changedPrompt);
     const afterClear = await privateTasks.readClaimedDockerQuestion({ ...scope, ...cleared });
     expect(afterClear).toMatchObject({ projectPromptSnapshot: null });
-    expect(buildPrivateReviewQuestionPrompt(afterClear!, "{}")).toBe(buildReviewQuestionPrompt(afterClear!.question, "{}"));
+    const freshLocale = (await store.getTask(cleared.taskId))?.outputLocale;
+    expect(freshLocale).toBe("zh-CN");
+    const freshPrompt = buildPrivateReviewQuestionPrompt(afterClear!, "{}", freshLocale);
+    expect(freshPrompt).toContain("最终回答必须使用中文。");
+    expect(freshPrompt).not.toContain(changedPrompt);
+    const issuedBeforeLocale = buildReviewQuestionPrompt(afterClear!.question, "{}");
+    const legacyDigest = createHash("sha256").update(issuedBeforeLocale).digest("hex");
+    expect(matchPrivateReviewQuestionPrompt(afterClear!, "{}", freshLocale, legacyDigest)).toBe(issuedBeforeLocale);
+    expect(matchPrivateReviewQuestionPrompt(afterClear!, "{}", "en", legacyDigest)).toBeUndefined();
   });
 
 });

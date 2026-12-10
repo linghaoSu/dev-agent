@@ -1,5 +1,9 @@
+import { createHash } from "node:crypto";
+import { DEFAULT_SYSTEM_LOCALE, type SystemLocale } from "@ci-agent/shared";
+
 import type { PrivateReviewQuestionPromptInput } from "./ports/review-view-question.ts";
 import { prependProjectInstructions } from "./project-instructions.ts";
+import { finalOutputInstructions } from "./prompt-contract.ts";
 
 export const REVIEW_QUESTION_MAX_LENGTH = 4_000;
 export const PUBLIC_ANSWER_EVIDENCE_MAX_BYTES = 24 * 1024;
@@ -18,6 +22,28 @@ export function buildReviewQuestionPrompt(question: string, diff: string, publis
   ].join("\n\n");
 }
 
-export function buildPrivateReviewQuestionPrompt(input: PrivateReviewQuestionPromptInput, evidence: string): string {
-  return prependProjectInstructions(buildReviewQuestionPrompt(input.question, evidence), input.projectPromptSnapshot ?? undefined);
+function composePrivateReviewQuestionPrompt(
+  input: PrivateReviewQuestionPromptInput, evidence: string, locale?: SystemLocale,
+): string {
+  const base = buildReviewQuestionPrompt(input.question, evidence);
+  const answer = locale ? [base, finalOutputInstructions(locale)].join("\n\n") : base;
+  return prependProjectInstructions(answer, input.projectPromptSnapshot ?? undefined);
+}
+
+export function buildPrivateReviewQuestionPrompt(
+  input: PrivateReviewQuestionPromptInput, evidence: string, locale = DEFAULT_SYSTEM_LOCALE,
+): string {
+  return composePrivateReviewQuestionPrompt(input, evidence, locale);
+}
+
+export function matchPrivateReviewQuestionPrompt(
+  input: PrivateReviewQuestionPromptInput, evidence: string, locale: SystemLocale | undefined, expectedSha256: string,
+): string | undefined {
+  const matches = (prompt: string) => createHash("sha256").update(prompt).digest("hex") === expectedSha256;
+  const prompt = buildPrivateReviewQuestionPrompt(input, evidence, locale);
+  if (matches(prompt)) return prompt;
+  if (locale && locale !== DEFAULT_SYSTEM_LOCALE) return;
+  // Existing Chinese tasks may hold a grant issued before output locale was part of the sealed prompt.
+  const legacy = composePrivateReviewQuestionPrompt(input, evidence);
+  if (matches(legacy)) return legacy;
 }
