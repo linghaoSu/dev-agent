@@ -58,7 +58,7 @@ window.fetch = async (input, options) => {
   if (url.pathname === endpoint + "/connect") {
     const ids = JSON.parse(options.body).projectIds;
     writes.push(ids);
-    if (writes.length === 2) return Response.json({ message: "gitlab unavailable" }, { status: 503 });
+    if (writes.length === 2) return Response.json({ error: "gitlab unavailable" }, { status: 503 });
     return Response.json({ results: ids.map((id) => ({
       ...project(id), status: "ok", member: { action: "added" }, hook: { action: "created" },
       audit: { recorded: writes.length !== 1 || id !== 31 },
