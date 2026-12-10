@@ -508,7 +508,7 @@ Sketch 等设计稿的同步源，供视觉回归用。任务只会固定「已�
 
 - **我的凭证**：录入你自己的 agent 凭证——API Key、登录产物 JSON（例如 Codex 的 `auth.json`、Claude 的 `~/.claude/.credentials.json`）、交互式登录，或连接 GitHub Copilot。凭证只属于你，别人看不到密钥内容。
   - Claude 的 `claude setup-token` 只在终端输出令牌、不写文件，所以不能用「交互式登录」，请粘贴登录产物 JSON。
-  - 一条 Copilot 凭证的 agent 字段为空，codex 和 claude 都能用。
+  - 对等待 GitHub 授权的 Copilot 凭证，点击该行的「完成授权」可为它重新获取授权码，保留原名称、绑定和使用历史。已显示超时的凭证可删除后重新连接。授权后的 Copilot 凭证可供 Codex 和 Claude 使用。
 - **本地偏好**：主题与通知，只存在浏览器里。
 
 录了凭证不等于任务会用它——必须**绑定**到项目、group 或系统层（见下）。完整流程见 [接入凭证](credentials.md)。
