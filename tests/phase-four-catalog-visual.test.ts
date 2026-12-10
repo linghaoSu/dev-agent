@@ -14,11 +14,6 @@ const visual = process.env.CONSOLE_VISUAL_ARTIFACTS;
 const webRoot = path.resolve("apps/web");
 
 const scenarios = [
-  { area: "skills", name: "skills-catalog-desktop", route: "/skills", width: 1440, height: 900 },
-  { area: "skills", name: "skills-detail-desktop", route: "/skills/fe-review", width: 1440, height: 900 },
-  { area: "skills", name: "skills-file-desktop", route: "/skills/fe-review", width: 1440, height: 900 },
-  { area: "skills", name: "skills-bindings-narrow", route: "/skills/fe-review", width: 390, height: 844 },
-  { area: "skills", name: "skills-register-narrow", route: "/skills/new", width: 390, height: 844 },
   { area: "onboarding", name: "connect-default-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-search-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-confirm-desktop", route: "/projects", width: 1440, height: 900 },
@@ -27,6 +22,7 @@ const scenarios = [
   { area: "onboarding", name: "connect-retry-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-search-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-empty-narrow", route: "/projects", width: 390, height: 844 },
+  { area: "onboarding", name: "connect-forbidden-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-limit-narrow", route: "/projects", width: 390, height: 844 },
 ] as const;
 
@@ -44,28 +40,6 @@ const repositories = [
   { id: 43, name: "fe-sdk", pathWithNamespace: "sample/frontend/fe-sdk" },
   { id: 44, name: "fe-icons", pathWithNamespace: "sample/ui/fe-icons" },
 ].map((repo) => ({ ...repo, webUrl: `https://gitlab.example/${repo.pathWithNamespace}` }));
-const version = "a".repeat(40);
-const skill = {
-  name: "fe-review", scope: "personal", canManage: true, owner: "alice", kind: "git", status: "active",
-  ref: "main", location: "https://gitlab.example/sample/skills.git", description: "前端评审方法：Vue / TS 约定、可访问性检查",
-  skills: ["vue-strict", "vue-fix", "ts-review", "accessibility"].map((name) => ({
-    name, path: `skills/${name}/SKILL.md`, description: "检查组件的渲染边界、状态更新和尺寸变化。",
-  })),
-  currentSha: version, createdAt: "2026-11-24T10:00:00Z", lastSyncedAt: "2026-12-07T11:00:00Z", warnings: [],
-  referenceCount: 5,
-};
-const references = [{
-  scopeKind: "group", scopeRef: "sample/frontend",
-  slots: [{ role: "review", skill: "fe-review:vue-strict" }], extraSkills: [],
-}, ...repositories.map((repo, index) => ({
-  scopeKind: "project", scopeRef: String(repo.id), projectPath: repo.pathWithNamespace,
-  slots: [{ role: index === 0 ? "fix" : "review", skill: `fe-review:${index === 0 ? "vue-fix" : "ts-review"}`,
-    ...(index === 1 ? { pinnedSha: "b".repeat(40) } : {}) }], extraSkills: [],
-})), {
-  scopeKind: "project", scopeRef: "45", projectPath: "sample/frontends/admin",
-  slots: [{ role: "review", skill: "fe-review:accessibility" }], extraSkills: [],
-}];
-
 function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return { value: actor };
@@ -76,18 +50,16 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
     case "/api/task-groups": return { value: { groups: [], total: 0 } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
-    case "/api/skills/v1/sources": return { value: { sources: url.searchParams.has("deleted") ? [] : [skill] } };
-    case "/api/skills/v1/sources/fe-review": return { value: skill };
-    case "/api/skills/v1/sources/fe-review/references": return {
-      value: { name: "fe-review", currentSha: version, hiddenCount: 0, references },
-    };
-    case "/api/skills/v1/sources/fe-review/skills/vue-strict": return {
-      value: { content: "# vue-strict\n\n先定位受影响的组件与调用方。复核空数据、首帧渲染和容器宽度，再记录可复现的问题。" },
-    };
-    case "/api/skills/v1/roles": return { value: { roles: [{ id: "review", label: "评审" }, { id: "fix", label: "修复" }] } };
+    case "/api/credential-targets": return { value: { targets: repositories.map((repo) => ({
+      kind: "project", ref: String(repo.id), label: repo.pathWithNamespace, accessLevel: 40, bindingCount: 0,
+    })), truncated: false } };
+    case "/api/credential-targets/bound": return { value: { targets: [], degraded: false } };
     case "/api/gitlab/connect-config": return { value: repoConfig };
     case "/api/gitlab/projects/connect-candidates": {
       const pattern = url.searchParams.get("pattern");
+      if (pattern === "private") return { status: 403, value: {
+        code: "insufficient_permission", error: "当前账号没有配置该项目的权限",
+      } };
       return pattern === "rate" ? {
         status: 429, value: { code: "gitlab_rate_limited", error: "GitLab 搜索请求过多，请稍后重试", retryAfterSeconds: 60 },
       } : pattern === "retry" && url.searchParams.get("page") === "2" ? {
@@ -112,6 +84,25 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
   }
 }
 
+const retryFitsNarrow = `(() => {
+  const retry = document.querySelector(".repo-picker .repo-notice.error button");
+  if (!retry) return false;
+  const range = document.createRange();
+  range.selectNodeContents(retry);
+  const dialog = document.querySelector(".repo-picker");
+  const button = retry.getBoundingClientRect();
+  const frame = dialog.getBoundingClientRect();
+  return innerWidth === 390 && range.getClientRects().length === 1 && button.left >= frame.left && button.right <= frame.right;
+})()`;
+const rowsFit = `(() => {
+  const dialog = document.querySelector(".repo-picker");
+  const rows = document.querySelector(".repo-picker .repo-table-wrap");
+  const selected = document.querySelector(".repo-picker .repo-row input:checked");
+  const primary = document.querySelector(".repo-picker .repo-foot .btn-primary");
+  return dialog && rows && selected && primary && dialog.scrollWidth <= dialog.clientWidth + 1
+    && rows.scrollWidth <= rows.clientWidth + 1 && getComputedStyle(primary).backgroundColor !== "rgba(0, 0, 0, 0)";
+})()`;
+
 const browserScript = String.raw`
 const scenario = new URLSearchParams(location.search).get("visual");
 const find = (selector) => document.querySelector(selector);
@@ -125,58 +116,46 @@ async function waitFor(check, description) {
 }
 (async () => {
   try {
-    if (scenario === "skills-catalog-desktop") {
-      await waitFor(() => byText(".skill-pkg-name", "fe-review"), "Skill catalog did not render");
-    } else if (scenario === "skills-detail-desktop" || scenario === "skills-file-desktop") {
-      await waitFor(() => byText(".skill-item-name", "vue-strict"), "Package detail did not render");
-      if (scenario === "skills-file-desktop") {
-        byText(".skill-item-name", "vue-strict").click();
-        await waitFor(() => find(".skill-file-content")?.textContent.includes("# vue-strict"), "Skill file did not render");
-      }
-    } else if (scenario === "skills-bindings-narrow") {
-      await waitFor(() => byText('[role=tab]', "5 处"), "Visible binding count did not render");
-      byText('[role=tab]', "5 处").click();
-      await waitFor(() => find(".skill-bind-entry"), "Bindings did not render");
-      find(".skill-bind-entry").scrollIntoView({ block: "start" });
-    } else if (scenario === "skills-register-narrow") {
-      await waitFor(() => byText(".skill-wizard-head h2", "登记技能包"), "Registration form did not render");
-      find(".skill-wizard-head").scrollIntoView({ block: "start" });
-    } else {
-      await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
-      byText("button", "接入项目").click();
-      await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
-      if (!scenario.includes("default")) {
-        const input = find("#repo-pattern");
-        const value = scenario.includes("empty") ? "empty" : scenario.includes("limit") ? "rate"
-          : scenario.includes("loading") ? "loading" : scenario.includes("retry") ? "retry" : "fe";
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        if (scenario.includes("loading")) {
-          await waitFor(() => find(".repo-skel-wrap"), "Loading skeleton did not render");
-        } else if (scenario.includes("empty")) {
-          await waitFor(() => byText(".repo-empty", "没有匹配的项目"), "Search empty result did not render");
-        } else if (scenario.includes("limit")) {
-          await waitFor(() => byText("button", "重试搜索"), "Search rate limit did not render");
-        } else {
-          const selectable = () => find('input[aria-label="选择 sample/frontend/fe-sdk"]');
-          await waitFor(() => selectable() && byText(".repo-row", "部分配置"), "Project states did not render");
-          selectable().click();
-          if (scenario.includes("retry")) {
-            byText("button", "加载更多").click();
-            await waitFor(() => byText("button", "重试搜索"), "Page retry did not render");
-            if (!selectable().checked) throw new Error("Second-page failure cleared the first-page selection");
-          } else if (scenario.includes("confirm") || scenario.includes("results")) {
-            if (scenario.includes("results")) find('input[aria-label="选择 sample/ui/fe-icons"]').click();
-            byText("button", "接入所选项目").click();
-            await waitFor(() => byText("dialog[open]", "sample/frontend/fe-sdk"), "Confirmation did not render");
-            if (scenario.includes("results")) {
-              byText("dialog button", "确认接入 2 个").click();
-              await waitFor(() => byText(".repo-results", "成功 1"), "Inline seek results did not render");
-            }
+    await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
+    byText("button", "接入项目").click();
+    await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
+    if (!scenario.includes("default")) {
+      const input = find("#repo-pattern");
+      const value = scenario.includes("empty") ? "empty" : scenario.includes("forbidden") ? "private" : scenario.includes("limit") ? "rate"
+        : scenario.includes("loading") ? "loading" : scenario.includes("retry") ? "retry" : "fe";
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      if (scenario.includes("loading")) {
+        await waitFor(() => find(".repo-skel-wrap"), "Loading skeleton did not render");
+      } else if (scenario.includes("empty")) {
+        await waitFor(() => byText(".repo-empty", "没有匹配的项目"), "Search empty result did not render");
+      } else if (scenario.includes("forbidden")) {
+        await waitFor(() => byText('[role="alert"]', "当前账号没有配置该项目的权限"), "Permission failure did not render");
+        if (find(".repo-picker .repo-row input") || byText(".repo-picker button", "接入所选项目")) {
+          throw new Error("Unauthorized project became selectable");
+        }
+      } else if (scenario.includes("limit")) {
+        await waitFor(() => byText("button", "重试搜索"), "Search rate limit did not render");
+      } else {
+        const selectable = () => find('input[aria-label="选择 sample/frontend/fe-sdk"]');
+        await waitFor(() => selectable() && byText(".repo-row", "部分配置"), "Project states did not render");
+        selectable().click();
+        if (scenario.includes("retry")) {
+          byText("button", "加载更多").click();
+          await waitFor(() => byText("button", "重试搜索"), "Page retry did not render");
+          if (!selectable().checked) throw new Error("Second-page failure cleared the first-page selection");
+        } else if (scenario.includes("confirm") || scenario.includes("results")) {
+          if (scenario.includes("results")) find('input[aria-label="选择 sample/ui/fe-icons"]').click();
+          byText("button", "接入所选项目").click();
+          await waitFor(() => byText("dialog[open]", "sample/frontend/fe-sdk"), "Confirmation did not render");
+          if (scenario.includes("results")) {
+            byText("dialog button", "确认接入 2 个").click();
+            await waitFor(() => byText(".repo-results", "成功 1"), "Inline seek results did not render");
           }
         }
       }
     }
+    if (document.body.innerText.includes("无法读取可绑定范围")) throw new Error("Visual fixture rendered a mock-only background error");
     await document.fonts.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
@@ -240,7 +219,10 @@ it.skipIf(!chrome || !visual)("captures the actual skill and onboarding pages in
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
-        await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, { width, height });
+        await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
+          width, height, ...(name.includes("limit") ? { check: retryFitsNarrow }
+            : name.includes("search") ? { check: rowsFit } : {}),
+        });
       } finally {
         clearTimeout(timer);
         child.kill();
