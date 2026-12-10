@@ -96,7 +96,7 @@ async function waitFor(check, description) {
 }
 
 try {
-  await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
+  await waitFor(() => summary()?.textContent.includes("test-default") && document.querySelector('[aria-label="区间用量"]')?.textContent.includes("37"), "Direct project usage did not load");
   const dateInputs = [...document.querySelectorAll('.token-custom-range input[type="date"]')];
   const setDate = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
   for (const [input, date] of dateInputs.map((input, index) => [input, ["2026-11-18", "2026-11-21"][index]])) {
@@ -124,7 +124,8 @@ try {
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
-  await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
+  await waitFor(() => summary()?.textContent.includes("sample/backend/project-456")
+    && document.querySelector('[aria-label="区间用量"]')?.textContent.includes("59"), "Second project usage did not load");
   const scoped = !summary().textContent.includes("sample/frontend/project-123");
   summary().querySelector('a[href="/projects"]').click();
   const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
