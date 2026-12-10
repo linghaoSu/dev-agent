@@ -2277,6 +2277,10 @@ export interface PreferenceBody {
   perAgent: Partial<Record<AgentName, PreferenceChoice | null>>;
 }
 
+export type ScopedPreferencePatch =
+  | { field: "defaultAgent"; value: AgentName | null }
+  | { agent: AgentName; field: "model" | "effort"; value: string | null };
+
 /** One agent's row in the form, before it is turned into the wire shape. */
 export interface PreferenceDraftChoice {
   model: string;
@@ -2313,6 +2317,20 @@ export async function savePreference(scope: PreferenceScope, body: PreferenceBod
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await codedError(response, "保存运行偏好失败");
+  return response.json() as Promise<PreferenceView>;
+}
+
+export async function saveScopedPreference(
+  scope: Exclude<PreferenceScope, { kind: "system" }>,
+  patch: ScopedPreferencePatch,
+): Promise<PreferenceView> {
+  const response = await fetch(preferencePath(scope), {
+    method: "PATCH",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
   });
   if (!response.ok) throw await codedError(response, "保存运行偏好失败");
   return response.json() as Promise<PreferenceView>;

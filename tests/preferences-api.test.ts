@@ -172,6 +172,35 @@ describe("preference API — scoped round trips", () => {
     expect(cleared.json().perAgent.codex).toEqual({ model: "gpt-5", effort: null });
   });
 
+  it.each(["/api/preferences/project/7", "/api/preferences/group/fe%2Fteam"])(
+    "changes or restores one field on %s",
+    async (url) => {
+      const { app } = await preferenceApp({ projectAccess: () => 40, groupAccess: () => 40 });
+      const patch = (payload: Record<string, unknown>) => app.inject({ method: "PATCH", url, payload });
+      const writes = await Promise.all([
+        patch({ field: "defaultAgent", value: "claude" }),
+        patch({ agent: "codex", field: "model", value: "gpt-5" }),
+        patch({ agent: "codex", field: "effort", value: "high" }),
+      ]);
+      expect(writes.map(({ statusCode }) => statusCode)).toEqual([200, 200, 200]);
+      expect((await patch({ agent: "codex", field: "model", extra: true, value: "ignored" })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url })).json())
+        .toMatchObject({ defaultAgent: "claude", perAgent: { codex: { model: "gpt-5", effort: "high" } } });
+      expect((await patch({ agent: "codex", field: "model", value: null })).json())
+        .toMatchObject({ defaultAgent: "claude", perAgent: { codex: { model: null, effort: "high" } } });
+    },
+  );
+
+  it.each([
+    { projectAccess: () => 20 },
+    { projectAccess: () => 40, user: { scopes: ["read_api"] } },
+  ])("rejects a field update without project and OAuth write permissions", async (options) => {
+    const { app } = await preferenceApp(options);
+    expect((await app.inject({
+      method: "PATCH", url: "/api/preferences/project/7", payload: { field: "defaultAgent", value: "claude" },
+    })).statusCode).toBe(403);
+  });
+
   it("does not expose the removed user preference API", async () => {
     const store = new InMemoryStore();
     const { app } = await preferenceApp({ store });

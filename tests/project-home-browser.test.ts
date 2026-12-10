@@ -101,15 +101,14 @@ window.fetch = (input, options) => {
   if (scope) {
     const scopeKind = scope[1];
     const scopeRef = decodeURIComponent(scope[2]);
-    if (options?.method === "PUT") {
+    if (options?.method === "PATCH") {
       const input = JSON.parse(options.body);
-      preferenceWrites.push([scopeRef, input.defaultAgent, input.perAgent?.codex]);
-      if (scopeKind === "project") {
-        projectDefault = input.defaultAgent;
-        projectAgents = input.perAgent;
-      } else {
-        groupDefault = input.defaultAgent;
-      }
+      preferenceWrites.push([scopeRef, input]);
+      if (scopeKind === "project" && input.field === "defaultAgent") projectDefault = input.value;
+      if (scopeKind === "project" && input.agent === "codex") projectAgents.codex[input.field] = input.value;
+      if (scopeKind === "group" && input.field === "defaultAgent") groupDefault = input.value;
+    } else if (options?.method && options.method !== "GET") {
+      return Promise.resolve(Response.json({ error: "Expected a field patch" }, { status: 405 }));
     }
     return Promise.resolve(Response.json({
       scopeKind, scopeRef, defaultAgent: scopeKind === "project" ? projectDefault : groupDefault,
@@ -248,6 +247,7 @@ try {
     await waitFor(() => fieldText().includes("Claude Code") && fieldText().includes("来源：本项目") &&
       fieldText().includes("恢复沿用后：Codex（来源：系统）") && !action("default-agent"), "Project override lost its saved value or restoration source");
     await capture("project-override");
+    projectAgents.codex.effort = "medium";
     action("edit-codex-model").click();
     await waitFor(() => document.activeElement === action("model-codex"), "Model row did not open its own editor");
     const model = action("model-codex");
@@ -255,6 +255,7 @@ try {
     model.dispatchEvent(new Event("input", { bubbles: true }));
     action("save").click();
     await waitFor(() => fieldText("codex-model").includes("project-codex") && !action("model-codex"), "Project model did not save");
+    if (projectAgents.codex.effort !== "medium") throw new Error("Model save overwrote a parallel effort edit");
     action("inherit-defaultAgent").click();
     await waitFor(() => !action("inherit-defaultAgent") && fieldText().includes("来源：系统") &&
       fieldText("codex-model").includes("project-codex"), "Restoring Agent cleared a different setting");
@@ -357,11 +358,11 @@ it.skipIf(!chrome).each([
       scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
       preferenceWrites: [
-        ["123", "claude", { model: null, effort: "high" }],
-        ["123", "claude", { model: "project-codex", effort: "high" }],
-        ["123", null, { model: "project-codex", effort: "high" }],
-        ["sample/frontend", "claude", null],
-        ["sample/frontend", null, null],
+        ["123", { field: "defaultAgent", value: "claude" }],
+        ["123", { agent: "codex", field: "model", value: "project-codex" }],
+        ["123", { field: "defaultAgent", value: null }],
+        ["sample/frontend", { field: "defaultAgent", value: "claude" }],
+        ["sample/frontend", { field: "defaultAgent", value: null }],
       ], canonicalProjectReads: true,
     });
   } finally {

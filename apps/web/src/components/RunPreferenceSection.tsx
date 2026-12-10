@@ -11,6 +11,7 @@ import {
   preferenceDraftFromView,
   preferenceErrorMessage,
   savePreference,
+  saveScopedPreference,
   type AgentName,
   type EffectivePreferenceView,
   type OpencodeCatalogModel,
@@ -18,6 +19,7 @@ import {
   type PreferenceScope,
   type PreferenceSource,
   type PreferenceView,
+  type ScopedPreferencePatch,
 } from "../api.ts";
 import { CodedApiError } from "../api.ts";
 
@@ -181,6 +183,7 @@ interface ScopedPreferenceEditor {
   field: string | null;
   edit: (field: string) => void;
   cancel: () => void;
+  save: (patch: ScopedPreferencePatch) => void;
 }
 
 function ScopedPreferenceField({ field, title, scopeKind, editor, enabled, saved, source, inherited, fallback, onSave, onRestore, children }: {
@@ -419,11 +422,14 @@ export function RunPreferenceSection({
   const oauthMissing = loadError !== null && view === null && scope.kind !== "system"
     && loadError === preferenceErrorMessage(new CodedApiError(503, "", "oauth_required"));
   const locked = Boolean(readOnly) || oauthMissing || refusal !== null;
-  const save = (nextDraft: PreferenceDraft = draft) => {
-    if (locked || saving || loadState !== "ready") return;
+  const save = (patch?: ScopedPreferencePatch) => {
+    if (locked || saving || loadState !== "ready" || (!patch && scope.kind !== "system")) return;
     setSaving(true);
     setFeedback(null);
-    void savePreference(scope, preferenceBodyFromDraft(nextDraft, scope.kind))
+    const request = patch && scope.kind !== "system"
+      ? saveScopedPreference(scope, patch)
+      : savePreference(scope, preferenceBodyFromDraft(draft, scope.kind));
+    void request
       .then((next) => {
         setView(next);
         setDraft(preferenceDraftFromView(next));
@@ -476,6 +482,7 @@ export function RunPreferenceSection({
       scopeLabel={scopeLabel}
       {...(scope.kind !== "system" ? { scopedEditor: {
         field: editing,
+        save,
         edit: (field: string) => { setFeedback(null); setEditing(field); },
         cancel: () => { if (view) setDraft(preferenceDraftFromView(view)); setEditing(null); setFeedback(null); },
       } } : {})}
@@ -532,7 +539,7 @@ export function RunPreferenceForm({
   onClear: () => void;
   onDraft: (next: PreferenceDraft) => void;
   onRetry?: () => void;
-  onSave: (next?: PreferenceDraft) => void;
+  onSave: () => void;
   opencodeCatalog?: readonly Pick<OpencodeCatalogModel, "id" | "variants">[];
   scopeKind: PreferenceScope["kind"];
   scopeLabel: string;
@@ -614,7 +621,8 @@ export function RunPreferenceForm({
           <ScopedPreferenceField field="defaultAgent" title="默认 Agent" enabled={!defaultAgentDisabled}
             saved={view?.defaultAgent ? labelForAgent(view.defaultAgent) : ""} scopeKind={scopeKind} editor={scopedEditor}
             source={defaultAgentSource} inherited={effective?.inherited?.defaultAgent} fallback="待确认"
-            onSave={() => onSave()} onRestore={() => onSave({ ...draft, defaultAgent: "" })}>
+            onSave={() => scopedEditor.save({ field: "defaultAgent", value: draft.defaultAgent || null })}
+            onRestore={() => scopedEditor.save({ field: "defaultAgent", value: null })}>
             {defaultAgentControl}
           </ScopedPreferenceField>
         ) : <label className="pref-row run-pref-row">
@@ -650,9 +658,6 @@ export function RunPreferenceForm({
             {...(scopedEditor ? { scoped: {
               editor: scopedEditor,
               effectiveKnown: Boolean(inherited),
-              onSave: () => onSave(),
-              onRestore: (field: "model" | "effort") => onSave({ ...draft, perAgent: { ...draft.perAgent,
-                [agent]: { ...(draft.perAgent[agent] ?? { model: "", effort: "" }), [field]: "" } } }),
             } } : {})}
             {...(view?.effectiveSource?.perAgent[agent] ? { valueSource: view.effectiveSource.perAgent[agent]! } : {})}
             {...(agent === "opencode" && opencodeCatalog ? { modelSuggestions: opencodeCatalog } : {})}
@@ -760,7 +765,7 @@ function AgentPreferenceRow({
   saved: { model: string; effort: string };
   scopeKind: PreferenceScope["kind"];
   scopeRef?: string | null;
-  scoped?: { editor: ScopedPreferenceEditor; effectiveKnown: boolean; onSave: () => void; onRestore: (field: "model" | "effort") => void };
+  scoped?: { editor: ScopedPreferenceEditor; effectiveKnown: boolean };
   valueSource?: "row" | "legacyFile" | "unset";
 }) {
   const effortLabel = AGENT_EFFORT_LABEL[agent];
@@ -874,14 +879,16 @@ function AgentPreferenceRow({
         source={providerRouted ? { kind: "inherit", layer: "凭证模型映射", dirty: false } : modelSource} inherited={restore?.model}
         fallback={providerRouted ? "由凭证路由决定" : scoped.effectiveKnown ? "CLI 默认" : "待确认"}
         scopeKind={scopeKind} editor={scoped.editor} enabled={!disabled && !providerRouted}
-        onSave={scoped.onSave} onRestore={() => scoped.onRestore("model")}>
+        onSave={() => scoped.editor.save({ agent, field: "model", value: draft.model.trim() || null })}
+        onRestore={() => scoped.editor.save({ agent, field: "model", value: null })}>
         {modelControl}
       </ScopedPreferenceField>
       <ScopedPreferenceField title={`${labelForAgent(agent)} ${effortLabel}`} field={`${agent}-effort`}
         saved={saved.effort} source={effortSource} inherited={restore?.effort}
         fallback={options?.length === 0 ? NO_EFFORT_TIERS_TEXT : scoped.effectiveKnown ? "使用模型默认值" : "待确认"}
         scopeKind={scopeKind} editor={scoped.editor} enabled={!disabled && options?.length !== 0}
-        onSave={scoped.onSave} onRestore={() => scoped.onRestore("effort")}>
+        onSave={() => scoped.editor.save({ agent, field: "effort", value: draft.effort || null })}
+        onRestore={() => scoped.editor.save({ agent, field: "effort", value: null })}>
         {effortControl}
       </ScopedPreferenceField>
     </>;
