@@ -46,13 +46,33 @@ async function captureQueue(profile: string, root: string): Promise<void> {
         document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
           const panel = document.querySelector('.queue-panel');
           const bounds = panel.getBoundingClientRect();
+          const nav = document.querySelector('.nav-list').getBoundingClientRect();
+          const topbar = document.querySelector('.topbar').getBoundingClientRect();
+          const run = panel.querySelector('[data-task-id="gallery-review"]');
+          const view = panel.querySelector('[data-task-id="gallery-view"]');
+          const activeRun = run.getBoundingClientRect();
+          const flow = { topbarGap: Math.round(topbar.top - nav.bottom),
+            runIconX: Math.round(run.querySelector('.queue-object-status').getBoundingClientRect().x),
+            viewIconX: Math.round(view.querySelector('.queue-object-status').getBoundingClientRect().x),
+            selectedRun: [Math.round(activeRun.x), Math.round(activeRun.width)],
+            selected: run.getAttribute('aria-current') };
           resolve({ viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth,
             queue: [bounds.x, bounds.y, bounds.width, bounds.height], scopes: [...panel.querySelectorAll('[aria-label="任务项目范围"] button')].map(e => [e.textContent, e.getAttribute('aria-pressed')]),
             groups: [...panel.querySelectorAll('.queue-object-grid.group-parent')].map(e => [e.innerText, e.getAttribute('aria-expanded'), e.classList.contains('contains-current')]),
             nested: [...panel.querySelectorAll('.nested-view-row')].map(e => [e.innerText, Math.round(e.getBoundingClientRect().y)]),
-            attention: panel.querySelector('.queue-attention-toggle').innerText });
+            attention: panel.querySelector('.queue-attention-toggle').innerText, flow });
         }))))` });
-      frames.push({ name, observation: (dom.result as { value?: unknown }).value });
+      const observation = (dom.result as { value?: {
+        flow: { topbarGap: number; runIconX: number; viewIconX: number; selectedRun: [number, number]; selected: string | null };
+      } }).value;
+      if (name === "narrow") {
+        const flow = observation?.flow;
+        if (!flow || flow.topbarGap > 8 || flow.runIconX < 37 || flow.runIconX > 50 || flow.viewIconX < 55 ||
+            flow.viewIconX > 70 || flow.selectedRun[0] < 30 || flow.selectedRun[1] >= 350 || flow.selected !== "true") {
+          throw new Error(`Narrow queue geometry did not fit the design: ${JSON.stringify(flow)}`);
+        }
+      }
+      frames.push({ name, observation });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
       await writeFile(path.join(directory, `${name}.png`), Buffer.from(String(screenshot.data), "base64"));
     }
@@ -85,21 +105,46 @@ const older = run("mr-older", "01", "FAILED", { mergeRequest: mr });
 const issueRun = run("issue-latest", "03", "FAILED", { issue });
 const nested = { ...run("review-view", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW" };
 const comparison = { ...run("review-comparison", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW_COMPARE" };
-const galleryRunning = run("gallery-running", "08", "RUNNING", { issue: { iid: 88, title: "表单校验规则抽成可复用组合" } });
-const galleryBlocked = run("gallery-blocked", "07", "BLOCKED_AUTH", { mergeRequest: { iid: 214, title: "feat(gateway): 支持按租户限流" } });
+// Starred queue scenario from the locked Open Design reference (796f7849).
+const referenceTask = (id, ageMinutes, status, trigger, agent, project, kind, iid, title) => {
+  const date = new Date(Date.now() - ageMinutes * 60000).toISOString();
+  const target = kind === "mr" ? { mergeRequest: { iid, title, sourceBranch: "fix/table-column-width", targetBranch: "main" } } : { issue: { iid, title } };
+  return { id, project, status, trigger, agent, ...target, payload: {}, createdAt: date, updatedAt: date };
+};
+const admin = { id: 201, pathWithNamespace: "ndx/frontend-engineering/apps/admin-console" };
+const gateway = { id: 202, pathWithNamespace: "infra/platform/gateway" };
+const frontend = { id: 203, pathWithNamespace: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" };
+const runningTitle = "表单校验规则抽成可复用组合";
+const blockedTitle = "feat(gateway): 支持按租户限流";
+const galleryRunning = referenceTask("gallery-running", 0, "RUNNING", "ISSUE_PLAN", "claude", admin, "issue", 88, runningTitle);
+const galleryBlocked = referenceTask("gallery-blocked", 10, "BLOCKED_AUTH", "MR_UPDATED_REVIEW", "codex", gateway, "mr", 214, blockedTitle);
+const galleryEarlier = referenceTask("gallery-earlier", 1440, "COMPLETED", "MR_ASSIGNED_REVIEW", "codex", gateway, "mr", 214, blockedTitle);
+const galleryReview = referenceTask("gallery-review", 32, "COMPLETED", "MR_ASSIGNED_REVIEW", "codex", frontend, "mr", 205, mr.title);
+const galleryReviewOld = referenceTask("gallery-review-old", 60, "FAILED", "MR_UPDATED_REVIEW", "codex", frontend, "mr", 205, mr.title);
+const galleryIssue = referenceTask("gallery-issue", 120, "COMPLETED", "ISSUE_PLAN", "codex", frontend, "issue", 42, issue.title);
+const galleryIssueOld = referenceTask("gallery-issue-old", 1440, "CANCELLED", "ISSUE_PLAN", "codex", frontend, "issue", 42, issue.title);
+const galleryView = { ...nested, ...galleryReview, id: "gallery-view", trigger: "MR_REVIEW_VIEW" };
+const galleryCompare = { ...comparison, ...galleryReview, id: "gallery-compare", trigger: "MR_REVIEW_VIEW_COMPARE" };
+const gallery = [
+  [galleryRunning],
+  [galleryBlocked, galleryEarlier],
+  [galleryReview, galleryReviewOld],
+  [galleryIssue, galleryIssueOld],
+];
+const galleryGroups = gallery.map((runs) => {
+  const task = runs[0];
+  const kind = task.mergeRequest ? "mr" : "issue";
+  const object = task.mergeRequest ?? task.issue;
+  return { key: kind + ":" + task.project.id + ":" + object.iid, kind, iid: object.iid,
+    title: object.title, project: task.project, latestTask: task, taskCount: runs.length, lastActivityAt: task.createdAt };
+});
 const summaries = (filter) => {
+  if (visualScenario) return galleryGroups;
   const mrTask = filter === "failed" ? older : recent;
   const all = [
     { key: "mr:123:10", kind: "mr", iid: 10, title: mr.title, latestTask: mrTask, taskCount: filter ? 1 : 2 },
     { key: "issue:123:10", kind: "issue", iid: 10, title: issue.title, latestTask: issueRun, taskCount: 1 },
   ].map((group) => ({ ...group, project: projectData, lastActivityAt: group.latestTask.createdAt }));
-  if (visualScenario) {
-    const runningGroup = { key: "issue:123:88", kind: "issue", iid: 88, title: galleryRunning.issue.title,
-      latestTask: galleryRunning, taskCount: 1, project: projectData, lastActivityAt: galleryRunning.createdAt };
-    const blockedGroup = { key: "mr:123:214", kind: "mr", iid: 214, title: galleryBlocked.mergeRequest.title,
-      latestTask: galleryBlocked, taskCount: 2, project: projectData, lastActivityAt: galleryBlocked.createdAt };
-    return [runningGroup, blockedGroup, ...all];
-  }
   if (filter === "failed") return all.reverse();
   return filter ? [] : all;
 };
@@ -113,26 +158,36 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
     user: { id: 42, username: "alice" }, canWrite: true, skillRegistryEnabled: true, docsUrl: "https://example.com/docs",
   }));
-  if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: [123] }));
+  if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: visualScenario ? [201, 202, 203] : [123] }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
     approvals: [plan, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
   }));
   if (url.pathname === "/api/task-groups/locate") {
-    return Promise.resolve(Response.json({ groupKey: "mr:123:10", rowTaskId: recent.id, group: summaries(null).find((group) => group.key === "mr:123:10") }));
+    const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
+    return Promise.resolve(Response.json({ groupKey, rowTaskId: visualScenario ? galleryReview.id : recent.id,
+      group: summaries(null).find((group) => group.key === groupKey) }));
   }
   if (url.pathname.startsWith("/api/task-groups/")) {
     const key = decodeURIComponent(url.pathname).split("/")[3];
+    if (visualScenario) {
+      const runs = gallery[galleryGroups.findIndex((group) => group.key === key)] ?? [];
+      return Promise.resolve(Response.json({ tasks: runs.map((task) => ({
+        task, ...(task === galleryReview ? { viewTasks: [
+          { task: galleryView, kind: "view", status: "READY" },
+          { task: galleryCompare, kind: "compare", status: "READY" },
+        ] } : {}),
+      })) }));
+    }
     const review = { task: recent, viewTasks: [
       { task: nested, kind: "view", status: "READY" },
       { task: comparison, kind: "compare", status: "READY" },
     ] };
-    const tasks = key === "issue:123:88" ? [{ task: galleryRunning }]
-      : key.startsWith("issue:") ? [{ task: issueRun }]
+    const tasks = key.startsWith("issue:") ? [{ task: issueRun }]
       : url.searchParams.get("filter") === "failed" ? [{ task: older }] : [review, { task: older }];
     return Promise.resolve(Response.json({ tasks }));
   }
   if (url.pathname.startsWith("/api/tasks/")) {
-    const task = [recent, older, issueRun, nested, comparison, galleryRunning, galleryBlocked].find((item) => url.pathname.endsWith("/" + item.id));
+    const task = [recent, older, issueRun, nested, comparison, ...gallery.flat(), galleryView, galleryCompare].find((item) => url.pathname.endsWith("/" + item.id));
     if (task) return Promise.resolve(Response.json({ task, logs: [] }));
   }
   if (url.pathname !== "/api/task-groups") return networkFetch(input, options);
@@ -140,7 +195,7 @@ window.fetch = (input, options) => {
   const kind = url.searchParams.get("kind");
   if (!kind) return Promise.resolve(Response.json({
     groups: summaries(url.searchParams.get("filter")), statusCounts: visualScenario
-      ? { all: 6, failed: 2, running: 1, blocked: 2, completed: 1 }
+      ? { all: 7, failed: 1, running: 1, blocked: 1, completed: 3 }
       : { all: 3, failed: 2, running: 0, blocked: 0, completed: 1 },
   }));
   requests.push([project, kind, url.searchParams.get("limit")]);
@@ -214,13 +269,16 @@ try {
   visualScenario = true;
   document.querySelector('[data-queue-capture]').click();
   await waitFor(() => parents().length === 4, "Visual queue mix did not load");
-  const galleryReview = parents().find((row) => row.textContent.includes(mr.title));
-  if (galleryReview.getAttribute("aria-expanded") !== "true") galleryReview.click();
-  await waitFor(() => galleryReview.classList.contains("contains-current"), "The expanded selected object did not keep its highlight");
-  const galleryTop = parents().find((row) => row.textContent.includes(galleryRunning.issue.title));
-  if (galleryTop.getAttribute("aria-expanded") === "true") galleryTop.click();
+  const referenceObjects = ["Issue #88", "MR !214", "MR !205", "Issue #42"];
+  if (!parents().every((row, index) => row.querySelector(".queue-object-id").textContent === referenceObjects[index])) {
+    throw new Error("Queue did not match the design fixture’s object order and identifiers");
+  }
+  const reviewObject = parents()[2];
+  if (reviewObject.getAttribute("aria-expanded") !== "true") reviewObject.click();
+  await waitFor(() => reviewObject.classList.contains("contains-current"), "The expanded selected object did not keep its highlight");
+  if (parents()[0].getAttribute("aria-expanded") === "true") parents()[0].click();
   await waitFor(() => document.querySelector('[aria-label="任务项目范围"] button[aria-pressed="true"]')?.textContent === "星标项目" &&
-    document.querySelector('[data-task-id="review-view"]') && document.querySelector('[data-task-id="review-comparison"]'),
+    document.querySelector('[data-task-id="gallery-view"]') && document.querySelector('[data-task-id="gallery-compare"]'),
     "Starred queue, selected review or its nested comparison missing in visual state");
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());

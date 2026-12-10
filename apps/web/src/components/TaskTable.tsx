@@ -376,7 +376,7 @@ function scanRowLabel(task: Task): string {
  */
 function NestedViewRow({ active, child, onSelect }: { active: boolean; child: ReviewViewChildTask; onSelect: (taskId: string) => void }) {
   const { task } = child;
-  const label = child.kind === "compare" ? "版本对比" : child.kind === "diff" ? "提交对比"
+  const label = child.kind === "compare" ? "视图对比" : child.kind === "diff" ? "提交对比"
     : child.kind === "hover" ? (child.viewId ? "类型信息" : "依赖预热") : "审查视图";
   return (
     <button
