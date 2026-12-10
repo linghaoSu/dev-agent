@@ -1,3 +1,6 @@
+import type { PrivateReviewQuestionPromptInput } from "./ports/review-view-question.ts";
+import { prependProjectInstructions } from "./project-instructions.ts";
+
 export const REVIEW_QUESTION_MAX_LENGTH = 4_000;
 export const PUBLIC_ANSWER_EVIDENCE_MAX_BYTES = 24 * 1024;
 
@@ -13,4 +16,8 @@ export function buildReviewQuestionPrompt(question: string, diff: string, publis
     ...(publishedReview ? ["Published review notes: " + publishedReview.trim()] : []),
     ...(previousAnswer ? ["Previous published answer: " + previousAnswer] : []),
   ].join("\n\n");
+}
+
+export function buildPrivateReviewQuestionPrompt(input: PrivateReviewQuestionPromptInput, evidence: string): string {
+  return prependProjectInstructions(buildReviewQuestionPrompt(input.question, evidence), input.projectPromptSnapshot ?? undefined);
 }

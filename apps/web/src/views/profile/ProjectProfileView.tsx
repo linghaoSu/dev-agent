@@ -8,11 +8,12 @@ import type { ProfileHarvestView, ProfileOutputFilterView, ProfileRule, ProfileS
 import { DEFAULT_PROFILE_SETTINGS, PROFILE_SETTINGS_LIMITS } from "@ci-agent/shared";
 import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectProfile, saveProfileSettings } from "../../api.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
-import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, relativeDay, ruleId, statusCounts } from "./model.ts";
+import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, relativeDay, ruleId, statusCounts, summarizeActiveProfileRules } from "./model.ts";
 import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileHarvest.tsx";
 import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
 import { ProjectSummary } from "./ProjectSummary.tsx";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
+import { conventionPages, ProfileConventionsLayout, ProfileConventionsOverview } from "./ProfileConventions.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
 import { RuleEditorPage, RuleListPage } from "./ProfileRulesPages.tsx";
 import { OutcomeStatsPage } from "./ProfileStatsPage.tsx";
@@ -61,12 +62,10 @@ function ProjectProfileRoute({ canWrite }: { canWrite: boolean }) {
   return <ProjectProfileShell canWrite={canWrite} key={projectId} projectId={projectId} />;
 }
 
-const conventionTabs = new Set(["rules", "queue", "stats", "harvest", "filter", "preview", "dependencies", "notices"]);
-
 function ProjectProfileShell({ canWrite, projectId }: { canWrite: boolean; projectId: string }) {
   const location = useLocation();
   const activeTab = location.pathname.split("/")[3] ?? "";
-  const inConventions = conventionTabs.has(activeTab);
+  const inConventions = conventionPages.some(([page]) => page === activeTab);
   const [preferenceRevision, setPreferenceRevision] = useState(0);
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -158,13 +157,32 @@ function ProjectProfileShell({ canWrite, projectId }: { canWrite: boolean; proje
     reloadOutputFilter,
     now: new Date(),
   };
-  const counts = statusCounts(profile.rules);
-  const queue = queueCounts(profile.rules);
-  const waiting = queue.pending + queue.due;
-  const tab = (to: string, label: ReactNode, end = false, current = false) => (
-    <NavLink className={({ isActive }) => (isActive || current ? "pp-tab active" : "pp-tab")} end={end} to={`/profile/${projectId}${to}`}>
+  const tab = (to: string, label: ReactNode, end = false) => (
+    <NavLink className={({ isActive }) => (isActive ? "pp-tab active" : "pp-tab")} end={end} to={`/profile/${projectId}${to}`}>
       {label}
     </NavLink>
+  );
+  const routes = (
+    <Routes>
+      <Route index element={<OverviewPage context={context} />} />
+      <Route path="settings" element={<>
+        <ProjectRunnerSettings profile={profile} readOnly={!canWrite} onSaved={() => setPreferenceRevision((value) => value + 1)} />
+        <SettingsCard context={context} />
+      </>} />
+      <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
+      <Route path="connection" element={<ProjectConnectionTab projectId={profile.projectId} />} />
+      <Route path="conventions" element={<ProfileConventionsOverview context={context} />} />
+      <Route path="rules" element={<RuleListPage context={context} />} />
+      <Route path="rules/new" element={<RuleEditorPage context={context} />} />
+      <Route path="rules/:seq" element={<RuleEditorPage context={context} />} />
+      <Route path="queue" element={<CandidateQueuePage context={context} />} />
+      <Route path="stats" element={<OutcomeStatsPage context={context} />} />
+      <Route path="harvest" element={<HarvestSettingsPage context={context} />} />
+      <Route path="filter" element={<OutputFilterPage context={context} />} />
+      <Route path="preview" element={<PromptPreviewPage context={context} />} />
+      <Route path="dependencies" element={<DependenciesPage context={context} />} />
+      <Route path="notices" element={<NoticesPage context={context} />} />
+    </Routes>
   );
 
   return (
@@ -179,42 +197,15 @@ function ProjectProfileShell({ canWrite, projectId }: { canWrite: boolean; proje
       {error ? <InlineNotice tone="error" title="刷新失败">{error}</InlineNotice> : null}
       <nav aria-label="项目主页" className="pp-tabs">
         {tab("", "概览", true)}
-        {tab("/rules", "项目约定", false, inConventions)}
+        <Link aria-current={inConventions ? "page" : undefined} className={inConventions ? "pp-tab active" : "pp-tab"}
+          to={`/profile/${projectId}/rules`}>项目约定</Link>
         {tab("/settings", "设置")}
         {tab("/usage", "用量")}
         {tab("/connection", "接入")}
       </nav>
-      {inConventions ? (
-        <nav aria-label="项目约定" className="pp-tabs">
-          {tab("/rules", <>评审偏好 <span className="pp-count">{counts.active}</span></>)}
-          {tab("/queue", <>候选审批 <span className={waiting > 0 ? "pp-count warn" : "pp-count"}>{waiting}</span></>)}
-          {tab("/stats", "误报率")}
-          {tab("/harvest", "收集设置")}
-          {tab("/filter", "输出侧过滤")}
-          {tab("/preview", "Prompt 预览")}
-          {tab("/dependencies", "依赖关系")}
-          {tab("/notices", "变更须知")}
-        </nav>
-      ) : null}
-      <Routes>
-        <Route index element={<OverviewPage context={context} />} />
-        <Route path="settings" element={<>
-          <ProjectRunnerSettings profile={profile} readOnly={!canWrite} onSaved={() => setPreferenceRevision((value) => value + 1)} />
-          <SettingsCard context={context} />
-        </>} />
-        <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
-        <Route path="connection" element={<ProjectConnectionTab projectId={profile.projectId} />} />
-        <Route path="rules" element={<RuleListPage context={context} />} />
-        <Route path="rules/new" element={<RuleEditorPage context={context} />} />
-        <Route path="rules/:seq" element={<RuleEditorPage context={context} />} />
-        <Route path="queue" element={<CandidateQueuePage context={context} />} />
-        <Route path="stats" element={<OutcomeStatsPage context={context} />} />
-        <Route path="harvest" element={<HarvestSettingsPage context={context} />} />
-        <Route path="filter" element={<OutputFilterPage context={context} />} />
-        <Route path="preview" element={<PromptPreviewPage context={context} />} />
-        <Route path="dependencies" element={<DependenciesPage context={context} />} />
-        <Route path="notices" element={<NoticesPage context={context} />} />
-      </Routes>
+      {inConventions
+        ? <ProfileConventionsLayout activePage={activeTab} context={context}>{routes}</ProfileConventionsLayout>
+        : routes}
     </div>
   );
 }
@@ -223,9 +214,7 @@ function OverviewPage({ context }: { context: ProfileContext }) {
   const { profile, projectId, now } = context;
   const counts = statusCounts(profile.rules);
   const queue = queueCounts(profile.rules);
-  const active = profile.rules.filter((rule) => rule.status === "active");
-  const injected = active.reduce((sum, rule) => sum + rule.injectCount, 0);
-  const cited = active.reduce((sum, rule) => sum + rule.citeCount, 0);
+  const { active, injected, cited, uncited } = summarizeActiveProfileRules(profile.rules);
   const events = profileEvents(profile.rules).slice(0, 2);
   const recent = active
     .filter((rule) => rule.lastCitedAt && !events.some((event) => event.seq === rule.seq))
@@ -248,7 +237,7 @@ function OverviewPage({ context }: { context: ProfileContext }) {
           <div className="pp-stats pp-stats-sub">
             <span>累计注入 <b>{injected}</b></span>
             <span>命中（违反）<b>{cited}</b></span>
-            <span>从未命中 <b>{active.filter((rule) => rule.citeCount === 0).length}</b></span>
+            <span>从未命中 <b>{uncited}</b></span>
           </div>
           {events.length + recent.length > 0 ? (
             <div className="pp-mini">
