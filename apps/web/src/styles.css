@@ -5636,12 +5636,11 @@ a.actor-badge:hover .actor-name {
 .repo-picker .repo-table thead,
 .repo-picker .repo-missing,
 .repo-picker .repo-bot,
-.repo-picker .repo-disconnect-btn { display: none; }
+.repo-picker .repo-actions { display: none; }
 .repo-picker .repo-table td { padding: 8px; vertical-align: middle; }
 .repo-picker .repo-table td.repo-check { width: 36px; padding-left: 8px; }
 .repo-picker .repo-table td.repo-status { width: 82px; }
-.repo-picker .repo-table td.repo-actions { width: 0; padding: 0; }
-.repo-picker .repo-table td.repo-actions:has(.repo-conn-retry:not(.repo-disconnect-btn)) { width: 48px; }
+.repo-picker .repo-status .repo-conn-retry { display: block; margin-top: 4px; }
 .repo-picker .repo-link { max-width: 100%; white-space: normal; }
 .repo-picker .repo-link > svg { display: none; }
 .repo-picker .repo-picker-more { margin-top: 8px; }
