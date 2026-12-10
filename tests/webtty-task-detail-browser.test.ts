@@ -26,12 +26,12 @@ const checkLayout = String.raw`
   const panel = () => document.querySelector(".detail-body");
   const mount = () => document.querySelector(".terminal-body");
   let detailRefreshes = 0;
-  function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined) {
+  function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined, owner = "fixture") {
     const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
       ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
     const detail = { task, auditEvents: [], logs: [], skills: [],
-      ...(sessionId ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
+      ...(sessionId ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: owner } } : {}) };
     root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
       onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; }} currentUsername="fixture" />);
   }
@@ -191,10 +191,14 @@ const checkLayout = String.raw`
     const block = () => panel().querySelector(".prompt-block.openable");
     const body = () => panel().querySelector(".prompt-block-content");
     const result = [];
-    for (const width of [440, 320]) {
+    for (const [label, width] of [["desktop", 720], ["narrow", 390], ["compact", 320]]) {
       fixture.querySelector(".detail-panel").style.width = width + "px";
       await render("plain", "SLASH_REVIEW", {});
       const top = tabTop();
+      const tabRows = new Set([...fixture.querySelectorAll(".detail-tab")].map(tab => tab.getBoundingClientRect().top));
+      if (tabRows.size !== 1) throw new Error("Narrow task details wrapped the tab rail");
+      const titleWidth = fixture.querySelector(".detail-title h2").getBoundingClientRect().width;
+      if (width <= 460 && titleWidth < width * 0.55) throw new Error("The toolbar squeezed the narrow task title");
       if (shortcut() || !facts().includes("未记录")) throw new Error("Unexpected review action or run facts");
       await render("generation", "MR_REVIEW_VIEW", { reviewView: { viewId: "fixture-view" } }, true);
       if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/fixture-view" ||
@@ -208,7 +212,7 @@ const checkLayout = String.raw`
       if (spacing < 10 || tabTop() !== top || block().getAttribute("aria-expanded") !== "true") {
         throw new Error("An expanded prompt block displaced the tabs or lacked separation");
       }
-      await capture(width === 440 ? "desktop-review-provenance" : "narrow-review-provenance");
+      await capture(label + "-review-provenance");
       await render("compare", "MR_REVIEW_VIEW_COMPARE", { reviewViewCompare: { fromViewId: "older", toViewId: "newer" } });
       if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/newer/compare?from=older" ||
           body() || !panel().textContent.includes("正文未保留或已过期")) {
@@ -226,9 +230,18 @@ const checkLayout = String.raw`
     await waitFor(() => panel()?.id === "task-detail-panel-overview");
     const taskDetails = await exerciseTaskDetails();
     const dockerConsoleOpen = await exerciseConsoleOpen();
-    renderTask("fixture");
+    renderTask("fixture", true, "other-session-fixture", "other-fixture");
     await paint();
     await showTab("terminal", false);
+    await waitFor(() => panel().textContent.includes("会话已由其他用户打开"), "show AX session ownership");
+    if (panel().querySelector(".terminal-entry button") || mount()) throw new Error("Another user's AX session exposes an action");
+    for (const [label, width] of [["desktop", 720], ["narrow", 390]]) {
+      fixture.querySelector(".detail-panel").style.width = width + "px";
+      await paint();
+      await capture(label + "-terminal-ax-other-owner");
+    }
+    renderTask("fixture");
+    await paint();
     await waitFor(continueButton, "show the existing session before attaching");
     if (mount()) throw new Error("The terminal attached before the operator continued");
     for (const [label, width] of [["desktop", 720], ["narrow", 390]]) {
@@ -739,7 +752,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       ]);
       console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
-        taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
+        taskDetails: [720, 390, 320].map(width => ({ width, spacing: 10 })),
         dockerConsoleOpen: { taskId: "docker-session", detailRefreshes: 0 },
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
         axDetailRefreshes: 1, dockerDetailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,

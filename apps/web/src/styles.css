@@ -2611,6 +2611,7 @@ a.actor-badge:hover .actor-name {
    Task detail (tabbed)
    ============================================================ */
 .detail-panel {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2792,6 +2793,38 @@ a.actor-badge:hover .actor-name {
   height: 6px;
   border-radius: var(--radius-pill);
   background: var(--accent);
+}
+
+@container (max-width: 460px) {
+  .detail-head { padding-inline: 12px; }
+
+  .detail-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    row-gap: 6px;
+  }
+
+  .detail-title { display: contents; }
+  .detail-toolbar .task-target { grid-area: 1 / 1; max-width: 100%; }
+  .detail-actions { grid-area: 1 / 2 / 2 / 4; justify-self: end; }
+  .detail-title h2 { grid-area: 2 / 1 / 3 / 3; font-size: 16px; }
+  .detail-title .status-chip { grid-area: 2 / 3; justify-self: end; }
+  .detail-actions .rerun-agent-select { width: 74px; min-width: 74px; }
+  .detail-actions button > span,
+  .detail-review-action > span { display: none; }
+
+  .detail-run-facts { grid-template-columns: max-content minmax(0, 1fr); }
+  .detail-run-facts > :last-child { grid-column: 1 / -1; }
+
+  .detail-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-inline: 12px;
+    scrollbar-width: none;
+  }
+
+  .detail-tabs .detail-tab { flex: 0 0 auto; gap: 4px; padding: 9px 5px; font-size: 12px; }
+  .detail-tabs .detail-tab:not([id$="-terminal"]) > svg:first-child { display: none; }
 }
 
 /* Parse-loss alerts must stay legible without colour perception, so the tab
@@ -7483,10 +7516,6 @@ a.actor-badge:hover .actor-name {
     width: 100%;
   }
 
-  .detail-head { padding-inline: 12px; }
-  .detail-actions .rerun-agent-select { width: 74px; min-width: 74px; }
-  .detail-actions button > span,
-  .detail-review-action > span { display: none; }
   .prompt-block-content { margin-inline: 12px; }
   .prompt-block.openable { gap: 6px; padding-inline: 8px; }
 
@@ -7737,6 +7766,10 @@ a.actor-badge:hover .actor-name {
 .terminal-entry p { margin: 4px 0; color: var(--text-muted); font-size: 12px; }
 .terminal-entry small { color: var(--text-faint); font-size: 11px; }
 .terminal-entry > button { align-self: center; }
+
+@container (max-width: 400px) {
+  .terminal-tab { padding: 18px 13px; }
+}
 
 @container (max-width: 460px) {
   .terminal-entry { grid-template-columns: 28px minmax(0, 1fr); gap: 8px; padding: 10px; }
