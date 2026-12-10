@@ -81,7 +81,8 @@ const childStatus = type => childEvent("thread/status/changed",{status:{type}});
 const childItem = {id:"child-writer",type:"commandExecution",command:"synthetic-child-secret"};
 const childResponse = (request) => {
   childReadCount++;
-  if ((scenario.childRefusal === "early-visibility" && childReadCount === 1) ||
+  if (scenario.childRefusal === "always-unpublished" ||
+      (scenario.childRefusal === "early-visibility" && childReadCount === 1) ||
       (scenario.childRefusal === "refresh-not-visible" && childReadCount === 2)) {
     send({id:request.id,error:{code:-32600,message:"thread not loaded: "+request.params.threadId}});
     return;
@@ -109,7 +110,8 @@ input.on('line', line => {
   if (value.method === 'thread/read') {
     if (value.params.threadId === grandchildId) { childResponse(value); return; }
     if (value.params.threadId === childId) {
-      if (scenario.deferChildRead && !deferredChild && !rootReads) deferredChild = value;
+      const deferRetry = scenario.childRefusal === "early-visibility" && childReadCount === 1;
+      if ((scenario.deferChildRead || deferRetry) && !deferredChild && !rootReads) deferredChild = value;
       else childResponse(value);
       return;
     }
@@ -665,16 +667,20 @@ describe("private Codex controlled bridge", () => {
     await f.client.startTurn("parent-turn", "synthetic input");
     const pending = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
     expect(pending).toMatchObject({ runtime: "LIVE", turnObservation: { activeChildThreads: 1 } });
-    expect(await f.client.startTurn("held-while-unproven", "synthetic", fenceFrom(pending)))
+    await waitFor(() => f.counts().filter(row => row.method === "thread/read"), reads => reads.length === 2);
+    const unproven = await f.client.observe();
+    expect(unproven.records).toContainEqual(
+      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, outcome: "not_visible", rpcCode: -32600 }));
+    expect(unproven.records.some(row => row.kind === "native-child-bound")).toBe(false);
+    expect(await f.client.startTurn("held-while-unproven", "synthetic", fenceFrom(await f.client.status())))
       .toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    await f.client.readThread("release-child-ownership");
     const bound = await waitFor(() => f.client.observe(), result => result.records.some(row => row.kind === "native-child-bound"));
-    expect(bound.records).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, outcome: "not_visible", rpcCode: -32600 }),
-      expect.objectContaining({ kind: "native-child-bound", threadId: "synthetic-child", parentThreadId: "synthetic-thread" }),
-    ]));
+    expect(bound.records).toContainEqual(
+      expect.objectContaining({ kind: "native-child-bound", threadId: "synthetic-child", parentThreadId: "synthetic-thread" }));
     expect(bound.records.filter(row => row.kind === "turn-ended")).toHaveLength(1);
-    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(2);
-    for (const id of ["synchronize", "release-child-turn", "release-child-writer"]) {
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(3);
+    for (const id of ["release-child-turn", "release-child-writer"]) {
       await f.client.readThread(id);
       await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === id && op.state === "ACKNOWLEDGED") === true);
     }
@@ -682,6 +688,20 @@ describe("private Codex controlled bridge", () => {
     await f.client.startTurn("admitted-after-drain", "synthetic", fenceFrom(drained));
     await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === "admitted-after-drain" && op.state === "ACKNOWLEDGED") === true);
     expect(f.counts().filter(row => row.method === "turn/start")).toHaveLength(2);
+  });
+
+  it("fails closed after exhausting the fresh ownership retries", async () => {
+    const f = fixture({ ownedChild: true, childRefusal: "always-unpublished", noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN", 8_000))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    const observed = await f.client.observe();
+    expect(observed.records.filter(row => row.kind === "native-child-read-diagnostic").map(row => row.attempt))
+      .toEqual([1, 2, 3, 4]);
+    expect(observed.records.some(row => row.kind === "native-child-bound")).toBe(false);
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(4);
+    await expect(f.client.startTurn("held-after-retry-budget", "synthetic")).rejects.toThrow("runtime_unknown");
   });
 
   it("fails closed when a confirmed child's refresh reports it is not loaded", async () => {
