@@ -220,7 +220,7 @@ export function useTaskGroupQueue({
   const clickGroup = useCallback((group: TaskGroup) => {
     const next = clickParentRow(group, expanded);
     setExpanded(next.expanded);
-    if (next.select) selectTask(next.select);
+    if (next.select && next.select !== selectedIdRef.current) selectTask(next.select);
   }, [expanded, selectTask]);
 
   // Bring the selection into view once per selection (and filter): expand the
