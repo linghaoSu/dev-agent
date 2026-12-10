@@ -4746,6 +4746,60 @@ a.actor-badge:hover .actor-name {
   line-height: 1.6;
 }
 
+.project-prompt-setting {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+}
+
+.project-prompt-heading,
+.project-prompt-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.project-prompt-heading h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.project-prompt-setting > p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.project-prompt-value {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.project-prompt-editor {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.project-prompt-editor textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}
+
+.project-prompt-actions > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .settings-card {
   min-width: 0;
   border: 1px solid var(--border);
