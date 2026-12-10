@@ -176,6 +176,19 @@ export class SkillStore {
     }
   }
 
+  /** Reads only a skill file named in this immutable published version's manifest. */
+  async readVersionSkillFile(packageName: string, sha: string, skillName: string): Promise<string | undefined> {
+    const manifest = await this.readVersionManifest(packageName, sha);
+    const entry = manifest?.skills.find((skill) => skill.name === skillName);
+    if (!entry) return undefined;
+    try {
+      return await readFile(path.join(this.versionPath(packageName, sha), entry.path), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
   /**
    * Deletes every published version of a package (purge, D10). The name must
    * be a plain package name, so the target is exactly one direct child of the

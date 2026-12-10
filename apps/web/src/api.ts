@@ -2672,6 +2672,14 @@ export async function fetchSkillPackage(name: string): Promise<SkillPackage> {
   return skillRequest(`/api/skills/v1/sources/${encodeURIComponent(name)}`, {}, "技能包加载失败");
 }
 
+export async function fetchSkillPackageFile(name: string, skill: string, version: string, signal: AbortSignal): Promise<{ content: string }> {
+  return skillRequest(
+    `/api/skills/v1/sources/${encodeURIComponent(name)}/skills/${encodeURIComponent(skill)}?version=${encodeURIComponent(version)}`,
+    { signal },
+    "技能正文加载失败",
+  );
+}
+
 /** Where a package is bound; scopes the caller cannot read are only counted. */
 export async function fetchSkillPackageReferences(name: string): Promise<SkillPackageReferences> {
   const data = await skillRequest<SkillPackageReferences>(

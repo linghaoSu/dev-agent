@@ -50,7 +50,7 @@ export interface SkillRoutesDeps {
    * Reads the manifest of a pinned version when locking a binding's
    * dependencies; the binding preview also checks a version is published.
    */
-  skillStore?: Pick<SkillStore, "readVersionManifest"> & Partial<Pick<SkillStore, "versionPath" | "hasVersion">>;
+  skillStore?: Pick<SkillStore, "readVersionManifest"> & Partial<Pick<SkillStore, "versionPath" | "hasVersion" | "readVersionSkillFile">>;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
   /**
    * The project's `path_with_namespace`, read with the signed-in user's own
@@ -339,6 +339,30 @@ export function registerSkillRoutes(fastify: FastifyInstance, deps: SkillRoutesD
   fastify.get("/api/skills/v1/sources/:name", handle(async (request) => {
     const actor = actorFor(request, { write: false });
     return await publicSource(await registry.get((request.params as { name: string }).name), actor);
+  }));
+
+  // The catalog exposes metadata to signed-in users. A Git or directory
+  // snapshot can have been fetched with an owner or bot credential.
+  fastify.get("/api/skills/v1/sources/:name/skills/:skill", handle(async (request, reply) => {
+    const actor = actorFor(request, { write: false });
+    const { name, skill } = request.params as { name: string; skill: string };
+    const { version } = request.query as { version?: string };
+    const source = await registry.get(name);
+    if (source.kind !== "npm" && !await registry.canManage(actor, source)) {
+      throw new SkillRegistryError(403, "只有技能包管理者可以查看已同步的正文", "forbidden");
+    }
+    if (!source.currentSha || !source.manifest?.skills.some((entry) => entry.name === skill)) {
+      throw new SkillRegistryError(404, "当前版本没有这个技能", "not_found");
+    }
+    if (version !== source.currentSha) {
+      throw new SkillRegistryError(409, "技能包版本已更新，请刷新包详情", "skill_version_changed");
+    }
+    const content = await deps.skillStore?.readVersionSkillFile?.(source.name, source.currentSha, skill);
+    if (content === undefined) {
+      throw new SkillRegistryError(404, "技能正文快照不可用，请同步技能包", "not_found");
+    }
+    reply.header("cache-control", "private, no-store");
+    return { content };
   }));
 
   /**
