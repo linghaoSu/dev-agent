@@ -777,6 +777,8 @@ describe("private Codex controlled bridge", () => {
 });
 
 const realExecutable = process.env.CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE;
+const bundledNativeArgs = codexControlledNativeCommand(realExecutable ?? "/codex", sha(fs.readFileSync(helper)));
+const bundledSubagentsEnabled = !bundledNativeArgs.includes("agents.enabled=false");
 it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read uses empty private HOME and zero model requests", async () => {
   const f = fixture({}, realExecutable);
   let modelRequests = 0;
@@ -804,12 +806,13 @@ it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read use
   } finally { await f.stop(); await new Promise<void>((resolve) => upstream.close(() => resolve())); }
 });
 
-it.skipIf(!realExecutable).each([false, true])("pinned Codex runs an owned subagent (follow-up: %s)", async (followup) => {
+it.skipIf(!realExecutable).each(bundledSubagentsEnabled ? [false, true] : [false])("pinned Codex honors the bridge subagent policy (follow-up: %s)", async (followup) => {
   const f = fixture({}, realExecutable);
   const parentPrompt = "parent work for pinned native test";
   const childPrompt = "owned child work for pinned native test";
   const followupPrompt = "owned child follow-up for pinned native test";
   const responses = new Set<string>();
+  let toolsAdvertised = false;
   let permitChild: () => void = () => undefined;
   const childRelease = new Promise<void>(resolve => { permitChild = resolve; });
   let permitFollowup: () => void = () => undefined;
@@ -819,7 +822,8 @@ it.skipIf(!realExecutable).each([false, true])("pinned Codex runs an owned subag
       if (request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
       let body = "";
       for await (const chunk of request) body += chunk;
-      const { input } = JSON.parse(body);
+      const { input, tools } = JSON.parse(body);
+      toolsAdvertised ||= (JSON.stringify(tools) ?? "").includes('"name":"spawn_agent"');
       const child = Array.isArray(input) && input.some(item => item.type === "agent_message" && item.recipient === "/root/worker");
       const send = (answer: string, id: string) => response.writeHead(200, { "content-type": "text/event-stream" })
         .end(responseStream(answer, f.launch.binding.model, id));
@@ -833,7 +837,10 @@ it.skipIf(!realExecutable).each([false, true])("pinned Codex runs an owned subag
           { type: "response.completed", response: completed },
         ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
       };
-      if (child) {
+      if (!bundledSubagentsEnabled) {
+        responses.add(child ? "unexpected-child" : "parent");
+        send("synthetic-visible-parent-result", "parent-only");
+      } else if (child) {
         const second = body.includes(followupPrompt);
         responses.add(second ? "child-followup" : "child");
         await (second ? followupRelease : childRelease);
@@ -881,6 +888,15 @@ it.skipIf(!realExecutable).each([false, true])("pinned Codex runs an owned subag
     await f.client.startThread("thread-start");
     const started = await waitFor(() => f.client.status(), (status) => !!status.threadId, 10_000);
     await f.client.startTurn("start-original", parentPrompt);
+    if (!bundledSubagentsEnabled) {
+      const ended = await waitFor(() => f.client.status(), value => value.turnObservation?.turnEnded === true, 15_000);
+      expect(ended).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 0 } });
+      expect(toolsAdvertised).toBe(false);
+      expect(responses).toEqual(new Set(["parent"]));
+      const records = (await f.client.observe()).records;
+      expect(records).toContainEqual(expect.objectContaining({ kind: "native-started", argvHash: sha(canonical(bundledNativeArgs)) }));
+      return;
+    }
     const waiting = await waitFor(() => f.client.status(), (value) => value.runtime === "UNKNOWN" ||
       Boolean(value.turnObservation?.activeChildThreads && responses.has("child")), 15_000);
     expect(waiting).toMatchObject({ runtime: "LIVE", turnObservation: { activeChildThreads: 1 } });
