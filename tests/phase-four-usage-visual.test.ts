@@ -38,6 +38,16 @@ const checkNarrowFilter = `(() => {
     && filter.scrollWidth <= filter.clientWidth + 1;
 })()`;
 
+const checkNarrowTrend = `(() => {
+  const scroller = document.querySelector(".token-trend-data .tbl-scroll");
+  const cost = scroller?.querySelector("tbody tr td:last-child");
+  if (!scroller || !cost) return false;
+  scroller.scrollLeft = scroller.scrollWidth;
+  const cell = cost.getBoundingClientRect();
+  const frame = scroller.getBoundingClientRect();
+  return cell.left >= frame.left - 1 && cell.right <= frame.right + 1 && ${checkNarrowFilter};
+})()`;
+
 const actor = {
   user: { id: 2, username: "alice", name: "Alice", scopes: ["api"], accessTokenExpiresAt: "2027-01-01T00:00:00Z" },
   docsUrl: "", canWrite: true, canManageArtifacts: false, canManageAgentAuth: false, skillRegistryEnabled: true,
@@ -265,7 +275,9 @@ it.skipIf(!chrome || !visual)("captures the actual usage pages in CI with synthe
         await captureConsoleVisual(profile, origin, "usage", `${name}.png`, undefined, { width, height });
         if (name.includes("unpriced") || name.includes("partial")) {
           await captureConsoleVisual(profile, origin, "usage", `${name}-pricing-summary.png`, undefined, { width, height, scrollTo: ".token-range-kpis" });
-          await captureConsoleVisual(profile, origin, "usage", `${name}-pricing-trend.png`, undefined, { width, height, scrollTo: ".token-trend-data" });
+          await captureConsoleVisual(profile, origin, "usage", `${name}-pricing-trend.png`, undefined, {
+            width, height, scrollTo: ".token-trend-data", ...(width === 390 ? { check: checkNarrowTrend } : {}),
+          });
         }
         if (width === 390) {
           await captureConsoleVisual(profile, origin, "usage", `${name}-full-page.png`, undefined, {
