@@ -3155,6 +3155,7 @@ export type ProjectSettingSource =
 
 export interface ProjectEffectiveSettings {
   projectPath: string | null;
+  projectPathSource?: "task" | "gitlab" | null;
   settings: Array<{ key: string; value: unknown; source: ProjectSettingSource }>;
 }
 
