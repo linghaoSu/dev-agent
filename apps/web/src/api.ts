@@ -3308,7 +3308,7 @@ export const restoreProfileFilteredFinding = (projectId: string | number, taskId
 
 // ---- Project profile phase 3: dependencies, change notices (project-profile-design §2.5.11; views/profile/ProfileDependencies.tsx) ----
 
-import type { ChangeNoticeItem, ChangeNoticeRecord, IntegratedProjectDetail, IntegratedProjectsView, ProjectDependencyOverview } from "@ci-agent/shared";
+import type { ChangeNoticeItem, ChangeNoticeRecord, IntegratedProjectDetail, IntegratedProjectsView, ProfileAttentionView, ProjectDependencyOverview } from "@ci-agent/shared";
 
 export const fetchProfileDependencies = (projectId: string | number) =>
   profileJson<ProjectDependencyOverview>(`${profileBase(projectId)}/dependencies`, "无法读取依赖关系");
@@ -3335,6 +3335,9 @@ export interface ProfileNoticesView {
   generatable: Array<{ mergeRequestIid: number; computedAt: string; changes: number }>;
   canEdit: boolean;
 }
+
+export const fetchProfileAttention = (projectId?: number) =>
+  profileJson<ProfileAttentionView>(`/api/profile/attention${projectId === undefined ? "" : `?projectId=${projectId}`}`, "无法读取项目待处理事项");
 
 export const fetchProfileNotices = (projectId: string | number) =>
   profileJson<ProfileNoticesView>(`${profileBase(projectId)}/notices`, "无法读取变更须知");

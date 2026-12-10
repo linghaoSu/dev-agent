@@ -70,6 +70,7 @@ export function TasksView({
           authorizationWaits={authorizationWaits}
           expanded={queue.expanded}
           projectScope={projectScope}
+          projectId={projectId}
           filter={filter}
           groups={queue.groups}
           hasMore={queue.hasMore}

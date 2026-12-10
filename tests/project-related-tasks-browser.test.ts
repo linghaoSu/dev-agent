@@ -89,6 +89,7 @@ import { App } from "./src/App.tsx";
 import { ProjectRelatedTasks } from "./src/views/profile/ProjectRelatedTasks.tsx";
 
 const requests = [];
+const attentionRequests = [];
 let visualScenario = false;
 const networkFetch = window.fetch.bind(window);
 const projectData = { id: 123, pathWithNamespace: "sample/project" };
@@ -165,6 +166,14 @@ window.fetch = (input, options) => {
       { ...plan, id: "reader-plan", canReview: false, needsYourReview: false, target: { ...plan.target, title: "Read-only plan" } }],
     authorizationWaits: [{ taskId: "pending-own", project: projectData, title: "Own GitLab wait" }],
   }));
+  if (url.pathname === "/api/profile/attention") {
+    attentionRequests.push(url.searchParams.get("projectId"));
+    return Promise.resolve(Response.json({
+      candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true }],
+      drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false }],
+      truncated: false,
+    }));
+  }
   if (url.pathname === "/api/task-groups/locate") {
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
     return Promise.resolve(Response.json({ groupKey, rowTaskId: visualScenario ? galleryReview.id : recent.id,
@@ -254,14 +263,17 @@ try {
   parents()[0].click();
   await waitFor(() => parents()[0].getAttribute("aria-expanded") === "true", "Whole-row click did not expand");
   if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
+  await waitFor(() => document.querySelector(".queue-attention-toggle strong").textContent === "2+", "Closed drawer did not mark the incomplete total");
   document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
-  const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
+  await waitFor(() => link("Own plan") && link("Own rule"), "Personal plan and rule did not appear");
+  const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan") && !link("Shared notice") &&
+    link("Own rule").getAttribute("href") === "/profile/123/rules/7";
   const authWait = link("Own GitLab wait")?.getAttribute("href") === "/tasks?task=pending-own" &&
     link("重新授权")?.getAttribute("href") === "/api/auth/gitlab/start?returnTo=%2Ftasks%3Ftask%3Dpending-own";
   [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
-  await waitFor(() => link("Other plan"), "Broader attention scope did not reveal an actionable plan");
-  const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "3";
+  await waitFor(() => link("Other plan") && link("Shared notice"), "Broader attention scope did not reveal a shared draft");
+  const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "5" &&
+    link("Shared notice").getAttribute("href") === "/profile/123/notices#notice-draft-1";
   filter("失败").click();
   await waitFor(() => location.search.includes("task=mr-older") && document.querySelector('[data-task-id="mr-older"]')?.getAttribute("aria-current") === "true", "Filter did not choose an older matching run of the same MR");
   const failed = parents().map((row) => [row.querySelector(".queue-object-id").textContent, row.querySelector(".queue-object-count").textContent]);
@@ -294,7 +306,7 @@ try {
   await waitFor(() => link("Own GitLab wait"), "No authorization wait in visual state");
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
-  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, emptyStatus, empty, requests });
+  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, attentionRequests, emptyStatus, empty, requests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -358,6 +370,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       ownAttention: true,
       allAttention: true,
       authWait: true,
+      attentionRequests: ["123", null],
       emptyStatus: true,
       empty: true,
       requests: expect.arrayContaining([["123", "issue", "5"], ["123", "mr", "5"], ["456", "issue", "5"], ["456", "mr", "5"]]),
