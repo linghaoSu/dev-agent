@@ -474,7 +474,7 @@ export function PackageDetailPage({
                                     <> · <Link to={link}>可升级到 {shortVersion(item.currentSha)}</Link></>
                                   ) : null}
                                 </>
-                              ) : versionRule(item)}
+                              ) : "跟随最新同步"}
                             </div>
                           </li>
                         );
@@ -482,12 +482,9 @@ export function PackageDetailPage({
                     })}
                   </ul>
                 )}
-                <p className="skill-bind-foot">
-                  {references.hiddenCount > 0 ? `另有 ${references.hiddenCount} 处在你无权查看的项目或群组中。` : ""}
-                  {pinsOnBind
-                    ? "别人的个人包在绑定时锁定版本，对方之后的同步不会自动生效；升级在锁定的那一层操作。"
-                    : "这个包对所有绑定跟随分支：同步出的新版本立即生效。"}
-                </p>
+                {references.hiddenCount > 0 ? (
+                  <p className="skill-bind-foot">另有 {references.hiddenCount} 处在你无权查看的项目或群组中。</p>
+                ) : null}
               </>
             )
           ) : (
