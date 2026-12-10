@@ -68,24 +68,36 @@ import { App } from "./src/App.tsx";
 import { ProjectRelatedTasks } from "./src/views/profile/ProjectRelatedTasks.tsx";
 
 const requests = [];
+let visualScenario = false;
 const networkFetch = window.fetch.bind(window);
 const projectData = { id: 123, pathWithNamespace: "sample/project" };
-const mr = { iid: 10, title: "Respect queue scope", sourceBranch: "fix", targetBranch: "main" };
-const issue = { iid: 10, title: "Plan next release" };
-const run = (id, day, status, target) => ({
-  id, project: projectData, status, ...target, agent: "codex", trigger: "SLASH_REVIEW", payload: {},
-  createdAt: "2026-06-" + day + "T00:00:00.000Z", updatedAt: "2026-06-" + day + "T00:00:00.000Z",
-});
+const mr = { iid: 10, title: "fix(table): 修复空数据时的列宽抖动", sourceBranch: "fix", targetBranch: "main" };
+const issue = { iid: 10, title: "记录评审回写失败时的操作指引" };
+const fixtureAges = { "01": 120, "03": 90, "05": 32, "06": 32, "07": 10, "08": 1 };
+const run = (id, day, status, target) => {
+  const date = new Date(Date.now() - fixtureAges[day] * 60000).toISOString();
+  return { id, project: projectData, status, ...target, agent: "codex", trigger: "SLASH_REVIEW", payload: {},
+    createdAt: date, updatedAt: date };
+};
 const recent = run("mr-latest", "05", "COMPLETED", { mergeRequest: mr });
 const older = run("mr-older", "01", "FAILED", { mergeRequest: mr });
 const issueRun = run("issue-latest", "03", "FAILED", { issue });
 const nested = { ...run("review-view", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW" };
+const galleryRunning = run("gallery-running", "08", "RUNNING", { issue: { iid: 88, title: "表单校验规则抽成可复用组合" } });
+const galleryBlocked = run("gallery-blocked", "07", "BLOCKED_AUTH", { mergeRequest: { iid: 214, title: "feat(gateway): 支持按租户限流" } });
 const summaries = (filter) => {
   const mrTask = filter === "failed" ? older : recent;
   const all = [
     { key: "mr:123:10", kind: "mr", iid: 10, title: mr.title, latestTask: mrTask, taskCount: filter ? 1 : 2 },
     { key: "issue:123:10", kind: "issue", iid: 10, title: issue.title, latestTask: issueRun, taskCount: 1 },
   ].map((group) => ({ ...group, project: projectData, lastActivityAt: group.latestTask.createdAt }));
+  if (visualScenario) {
+    const runningGroup = { key: "issue:123:88", kind: "issue", iid: 88, title: galleryRunning.issue.title,
+      latestTask: galleryRunning, taskCount: 1, project: projectData, lastActivityAt: galleryRunning.createdAt };
+    const blockedGroup = { key: "mr:123:214", kind: "mr", iid: 214, title: galleryBlocked.mergeRequest.title,
+      latestTask: galleryBlocked, taskCount: 2, project: projectData, lastActivityAt: galleryBlocked.createdAt };
+    return [runningGroup, blockedGroup, ...all];
+  }
   if (filter === "failed") return all.reverse();
   return filter ? [] : all;
 };
@@ -97,14 +109,14 @@ const plan = {
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
-    user: { id: 42, username: "alice" }, canWrite: true, docsUrl: "https://example.com/docs",
+    user: { id: 42, username: "alice" }, canWrite: true, skillRegistryEnabled: true, docsUrl: "https://example.com/docs",
   }));
   if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: [123] }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
     approvals: [plan, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
   }));
   if (url.pathname === "/api/task-groups/locate") {
-    return Promise.resolve(Response.json({ groupKey: "mr:123:10", rowTaskId: recent.id, group: summaries(null)[0] }));
+    return Promise.resolve(Response.json({ groupKey: "mr:123:10", rowTaskId: recent.id, group: summaries(null).find((group) => group.key === "mr:123:10") }));
   }
   if (url.pathname.startsWith("/api/task-groups/")) {
     const key = decodeURIComponent(url.pathname).split("/")[3];
@@ -114,19 +126,21 @@ window.fetch = (input, options) => {
     return Promise.resolve(Response.json({ tasks }));
   }
   if (url.pathname.startsWith("/api/tasks/")) {
-    const task = [recent, older, issueRun, nested].find((item) => url.pathname.endsWith("/" + item.id));
+    const task = [recent, older, issueRun, nested, galleryRunning, galleryBlocked].find((item) => url.pathname.endsWith("/" + item.id));
     if (task) return Promise.resolve(Response.json({ task, logs: [] }));
   }
   if (url.pathname !== "/api/task-groups") return networkFetch(input, options);
   const project = url.searchParams.get("project");
   const kind = url.searchParams.get("kind");
   if (!kind) return Promise.resolve(Response.json({
-    groups: summaries(url.searchParams.get("filter")), statusCounts: { all: 3, failed: 2, running: 0, blocked: 0, completed: 1 },
+    groups: summaries(url.searchParams.get("filter")), statusCounts: visualScenario
+      ? { all: 6, failed: 2, running: 1, blocked: 2, completed: 1 }
+      : { all: 3, failed: 2, running: 0, blocked: 0, completed: 1 },
   }));
   requests.push([project, kind, url.searchParams.get("limit")]);
   const groups = project === "123" && (kind === "issue" || kind === "mr") ? [{
     key: kind + ":123:10", iid: 10,
-    title: kind === "issue" ? "Plan next release" : "Respect queue scope",
+    title: kind === "issue" ? "记录评审回写失败时的操作指引" : "fix(table): 修复空数据时的列宽抖动",
     latestTask: { id: kind + "-latest", status: "COMPLETED" },
   }] : [];
   return Promise.resolve(Response.json({ groups }));
@@ -143,7 +157,7 @@ function Fixture() {
     <App />
   </> : <Routes><Route path="/projects/:id" element={<Project />} /></Routes>;
 }
-createRoot(document.getElementById("fixture")).render(<BrowserRouter><Fixture /></BrowserRouter>);
+createRoot(document.getElementById("root")).render(<BrowserRouter><Fixture /></BrowserRouter>);
 
 const link = (name) => [...document.querySelectorAll("a")].find(item => item.textContent.includes(name));
 async function waitFor(check, description) {
@@ -158,14 +172,14 @@ function send(value) {
 }
 
 try {
-  await waitFor(() => link("Plan next release") && link("Respect queue scope"), "Object panels did not load");
-  const issueLink = new URL(link("Plan next release").href).search;
-  link("Respect queue scope").click();
+  await waitFor(() => link("记录评审回写失败时的操作指引") && link("fix(table): 修复空数据时的列宽抖动"), "Object panels did not load");
+  const issueLink = new URL(link("记录评审回写失败时的操作指引").href).search;
+  link("fix(table): 修复空数据时的列宽抖动").click();
   await waitFor(() => location.pathname === "/tasks", "Object link did not open the task queue");
   const mergeRequest = location.search;
   history.back();
-  await waitFor(() => link("Empty project") && link("Respect queue scope"), "Back navigation did not reload the project objects");
-  link("Respect queue scope").click();
+  await waitFor(() => link("Empty project") && link("fix(table): 修复空数据时的列宽抖动"), "Back navigation did not reload the project objects");
+  link("fix(table): 修复空数据时的列宽抖动").click();
   const parents = () => [...document.querySelectorAll(".task-row.queue-object-grid")];
   const filter = (name) => [...document.querySelectorAll('[aria-label="任务状态筛选"] button')].find((button) => button.textContent === name);
   await waitFor(() => parents().length === 2 && document.querySelector('[data-task-id="review-view"]'), "Grouped queue or nested review was missing");
@@ -190,8 +204,12 @@ try {
   link("Empty project").click();
   await waitFor(() => document.body.textContent.includes("这个项目还没有 Issue 任务。") &&
     document.body.textContent.includes("这个项目还没有合并请求任务。"), "Empty project did not render");
-  const empty = !link("Plan next release") && !link("Respect queue scope");
+  const empty = !link("记录评审回写失败时的操作指引") && !link("fix(table): 修复空数据时的列宽抖动");
+  visualScenario = true;
   document.querySelector('[data-queue-capture]').click();
+  await waitFor(() => parents().length === 4, "Visual queue mix did not load");
+  const galleryReview = parents().find((row) => row.textContent.includes(mr.title));
+  if (galleryReview.getAttribute("aria-expanded") !== "true") galleryReview.click();
   await waitFor(() => document.querySelector('[aria-label="任务项目范围"] button[aria-pressed="true"]')?.textContent === "星标项目" &&
     document.querySelector('[data-task-id="review-view"]'), "Starred queue or expanded review missing in visual state");
   const visual = await fetch("/queue-capture");
@@ -212,11 +230,14 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
   const receipt = new Promise<unknown>((resolve) => { report = resolve; });
   const profile = await mkdtemp(path.join(os.tmpdir(), "project-queue-chromium-"));
   const stylesheet = await readFile(path.resolve("apps/web/src/styles.css"), "utf8");
+  const [lightLogo, darkLogo] = await Promise.all([readFile("apps/web/public/logo.svg"), readFile("apps/web/public/logo-dark.svg")]);
   const server = createServer(async (request, response) => {
     if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (request.url === "/console.css") {
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
+    } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
+      response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
     } else if (request.url === "/queue-capture") {
       try {
         if (visualRoot) await captureQueue(profile, visualRoot);
@@ -231,7 +252,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(204).end();
     } else {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-        .end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/console.css"><main id="fixture"></main><script type="module" src="/fixture.js"></script>');
+        .end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/console.css"><main id="root"></main><script type="module" src="/fixture.js"></script>');
     }
   });
   server.listen(0, "127.0.0.1");
