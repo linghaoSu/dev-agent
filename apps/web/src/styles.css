@@ -1983,7 +1983,7 @@ a.token-top-ref:hover {
   .task-row.group-parent.queue-object-grid {
     grid-template-columns: minmax(0, 1fr) 58px 32px 72px;
     gap: 5px;
-    padding-inline: 10px;
+    padding-inline: 14px 25px;
   }
   .task-row .queue-object-main { justify-content: flex-start; }
   .task-row.group-parent .queue-object-id { display: block; }
@@ -7603,8 +7603,8 @@ a.actor-badge:hover .actor-name {
   .task-row.child-row {
     display: grid;
     gap: 6px;
-    width: calc(100% - 63px);
-    margin-inline: 35px 28px;
+    width: calc(100% - 74px);
+    margin-inline: 35px 39px;
     padding: 7px 6px;
   }
 
@@ -7614,7 +7614,7 @@ a.actor-badge:hover .actor-name {
 
   .task-row.child-row.nested-view-row {
     grid-template-columns: minmax(0, 1fr) auto;
-    width: calc(100% - 71px);
+    width: calc(100% - 82px);
     margin-inline-start: 43px;
     padding-inline-start: 16px;
     border-inline-start: 1px solid var(--border-strong);
