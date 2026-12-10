@@ -1061,6 +1061,7 @@ export function ProjectConnectSection({
                         sslLabel={sslLabel}
                         item={item}
                         key={item.id}
+                        picker={picker}
                         result={results?.get(item.id)}
                         running={inFlight.has(item.id)}
                         selected={selected.has(item.id)}
@@ -1071,7 +1072,7 @@ export function ProjectConnectSection({
                       />
                     );
                   })}
-                  {connectedItems.length > 0 ? (
+                  {!picker && connectedItems.length > 0 ? (
                     <tr className="repo-fold-row">
                       <td className="repo-fold-cell" colSpan={6}>
                         <button
@@ -1395,6 +1396,7 @@ function ProjectRow({
   hookUrl,
   sslLabel,
   item,
+  picker,
   result,
   running,
   selected,
@@ -1411,6 +1413,7 @@ function ProjectRow({
   hookUrl: string | undefined;
   sslLabel: string;
   item: ProjectConnectPreviewItem;
+  picker: boolean;
   result?: ProjectConnectResult;
   running: boolean;
   selected: boolean;
@@ -1469,6 +1472,7 @@ function ProjectRow({
         ) : (
           <ProjectConnectionBadge status={item.status} />
         )}
+        {picker && unknown && <button className="btn repo-conn-retry" disabled={disabled} onClick={onRetry} type="button">重试</button>}
       </td>
       <td className="repo-missing">
         {item.missing.length === 0 ? (
