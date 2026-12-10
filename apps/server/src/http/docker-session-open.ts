@@ -52,7 +52,7 @@ export async function openDockerSessionFromTask(
     delivery: { kind: "console", headSha, generation: lifecycle.generation },
   });
   if (result.status !== "session_opened") {
-    const reason = "reason" in result ? result.reason : "session_open_in_progress";
+    const reason = "reason" in result && result.reason ? result.reason : "session_open_in_progress";
     const message = "message" in result && result.message ? result.message : "Could not open the Docker session";
     throw new SessionActionError(reason, result.status === "blocked" ? 403 : 409, message);
   }

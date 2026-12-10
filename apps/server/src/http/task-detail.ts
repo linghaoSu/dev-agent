@@ -63,7 +63,8 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const user = oauthUserFromRequest(request);
     const gitlabUserId = user?.id;
     const canOpenDockerSession = user && hasWriteScope(user) && task.mergeRequest && session?.status !== "OPEN" &&
-      canOpenDockerSessionForTask(config, task, await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid)) &&
+      savedRunnerRoute(task) !== "ax" &&
+      canOpenDockerSessionForTask(config, task, await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid).catch(() => undefined)) &&
       await hasProjectAccess(request, task.project.id, DEVELOPER_ACCESS);
     const sessionCleanupPending = gitlabUserId !== undefined && session?.status === "CLOSED" &&
       task.runnerExecution?.backend === "ax" && await store.hasAxSessionRuntime(taskId, session.id).catch(error => {
