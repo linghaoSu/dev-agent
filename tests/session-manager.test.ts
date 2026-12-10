@@ -1242,6 +1242,7 @@ describe("SessionManager runtime ownership", () => {
 
     // Same image AND same agent → the retained container is the right place to exec into.
     const matching = await store.createTask({ ...createReviewInput(), agent: "codex" });
+    await store.updateProjectSettings(matching.project.id, { projectPrompt: "Retained workspace project guidance." }, 1);
     const matchingRunner = {
       startInteractive: vi.fn(() => new FakeInteractiveProcess()),
       containerLaunch: vi.fn(async () => ({
@@ -1251,7 +1252,9 @@ describe("SessionManager runtime ownership", () => {
     } as unknown as DockerAgentRunner;
     await createEnforceSessionManager(store, createConfig(), matchingRunner).open(matching);
     expect(matchingRunner.startInteractive).toHaveBeenCalledWith(
-      expect.objectContaining({ containerName: "ci-agent-mr-123-45" }),
+      expect.objectContaining({ containerName: "ci-agent-mr-123-45", env: expect.objectContaining({
+        [SESSION_PROJECT_INSTRUCTIONS_ENV]: expect.stringContaining("Retained workspace project guidance."),
+      }) }),
     );
   });
 

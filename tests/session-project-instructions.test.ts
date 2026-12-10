@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
+import { buildDockerExecArgs } from "../packages/runner/src/docker-runner.ts";
 import { buildGitLabAuthPreflightRunnerCommand, SESSION_PROJECT_INSTRUCTIONS_ENV } from "../packages/runner/src/launch-command.ts";
 
 const exec = promisify(execFile);
@@ -35,6 +36,16 @@ process.stdout.write(JSON.stringify({
         [SESSION_PROJECT_INSTRUCTIONS_ENV]: agent.endsWith("codex") ? JSON.stringify(instructions) : instructions,
         ...(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: JSON.stringify({ instructions: ["existing.md"], model: "synthetic/model" }) } : {}),
       };
+      const retainedExec = buildDockerExecArgs({ containerName: "retained-fixture", command, env: {
+        [SESSION_PROJECT_INSTRUCTIONS_ENV]: env[SESSION_PROJECT_INSTRUCTIONS_ENV],
+      } });
+      expect(retainedExec.args.slice(0, 2)).toEqual(["exec", "-i"]);
+      expect(retainedExec.args.join(" ")).not.toContain(instructions);
+      if (agent.endsWith("codex")) {
+        expect(retainedExec.envFile).toBe(`${SESSION_PROJECT_INSTRUCTIONS_ENV}=${JSON.stringify(instructions)}\n`);
+      } else {
+        expect(retainedExec.env?.[SESSION_PROJECT_INSTRUCTIONS_ENV]).toBe(instructions);
+      }
       const { stdout } = await exec(command[0]!, command.slice(1), { env });
       const launched = JSON.parse(stdout);
       expect(launched.promptRemainedInEnvironment).toBe(false);

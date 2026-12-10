@@ -1043,7 +1043,7 @@ integration("AX Session durable ownership", () => {
     expect((await f.store.getTask(f.task.id))!.runnerExecution).toBeUndefined();
   });
 
-  async function workspaceHarness(mr = false, agent: "codex" | "claude" = "codex") {
+  async function workspaceHarness(mr = false, agent: "codex" | "claude" | "opencode" = "codex") {
     const f = await fixture(true, mr, agent);
     await f.store.updateTask(f.task.id, { status: "COMPLETED", workspacePath: "/business/workspace" });
     const before = await f.store.getTask(f.task.id);
@@ -1541,7 +1541,8 @@ integration("AX Session durable ownership", () => {
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 
-  async function oauthHarness(actualProvider: "default" | "copilot" | "custom" = "default", mr = false, agent: "codex" | "claude" = "codex") {
+  async function oauthHarness(actualProvider: "default" | "copilot" | "custom" = "default", mr = false,
+    agent: "codex" | "claude" | "opencode" = "codex") {
     const h = await workspaceHarness(mr, agent);
     const home = await mkdtemp(path.join(tmpdir(), "ax-user-session-")); directories.push(home);
     const original = { tokens: { access_token: "original-session-access-token", refresh_token: "original-session-refresh-token" } };
@@ -2592,6 +2593,41 @@ integration("AX Session durable ownership", () => {
     expect(await proxy.resolve(issued.token)).toBeUndefined();
     expect(await proxy.resolve(business.token)).toBeDefined();
     expect(await first.axSessionRuntime.count()).toBe(0);
+  });
+
+  it.each(["claude", "opencode"] as const)("seals project instructions with AX %s's original configuration", async agent => {
+    const h = await oauthHarness("custom", false, agent);
+    const proxy = createProxyTaskTokenService(h.f.store);
+    const issued = await proxy.issue({ taskId: h.f.task.id, credentialId: "user-provider", session: {
+      id: h.f.session.id, gitlabUserId: 7, accessTokenExpiresAt: h.input.user.accessTokenExpiresAt,
+    } });
+    const launch = await h.resolveLaunch();
+    const projectInstructions = '使用项目术语。\nKeep "quoted words".';
+    const agentConfig = { instructions: ["existing.md"], model: "synthetic/provider" };
+    const started = await h.service.start({ ...h.input, resolveLaunch: async () => ({
+      ...launch, nativeMethod: "unknown", projectInstructions, proxyTokenHash: issued.tokenHash,
+      env: { ...launch.env, ...(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: JSON.stringify(agentConfig) } : {}) },
+      command: { executable: agent, extraArgs: ["--model", "synthetic/provider"] },
+    }) });
+    processes.push(started.process);
+    const execution = (await h.saved()).execution;
+    const request = JSON.parse(h.writes.get(execution.requestPath)!.toString());
+    expect(request.stdinMode).toBe("interactive");
+    expect(request.stdinFile).toBeUndefined();
+    expect(request.command.join(" ")).toContain("'synthetic/provider'");
+    if (agent === "claude") {
+      expect(request.command.join(" ")).toContain("--append-system-prompt");
+      expect(request.command.join(" ")).toContain(projectInstructions);
+      expect(request.files.some((file: { path: string }) => file.path === "project-instructions.md")).toBe(false);
+    } else {
+      expect(JSON.parse(request.env.OPENCODE_CONFIG_CONTENT)).toEqual({
+        ...agentConfig, instructions: ["existing.md", `${execution.directory}/private/project-instructions.md`],
+      });
+      const projectFile = request.files.find((file: { path: string }) => file.path === "project-instructions.md");
+      expect(Buffer.from(projectFile.content, "base64").toString("utf8")).toBe(projectInstructions);
+      expect(request.command.join(" ")).not.toContain(projectInstructions);
+    }
+    await started.process.terminate();
   });
 
   it("recovers the sealed nonnative Provider and revokes its original token after cleanup retry", async () => {
