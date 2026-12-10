@@ -348,7 +348,7 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
                 <KpiCard label="成功率" value={metrics.successRate === undefined ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`}
                   hint={`按完成时间 · ${metrics.completed} 完成 / ${metrics.completed + metrics.failed} 完成或失败`} />
               </div>
-              <TokenTrendPanel daily={usage.daily} rangeLabel={label} />
+              <TokenTrendPanel daily={usage.daily} range={report?.dates} />
               <BreakdownPanel
                 title="用量拆分" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens}
                 toolbar={
@@ -740,17 +740,61 @@ function PeriodSummaryCard({
  * the timezone note and a range segmented control, and a token + cost chart.
  * The chart stays on ECharts but takes every colour from `useChartTheme()`.
  */
-function dailyTable(points: TokenUsageDailyPoint[], label: string, visuallyHidden: boolean) {
+type UsageTrendPoint = TokenUsageDailyPoint & { endDate?: string };
+
+export function usageTrendBuckets(daily: TokenUsageDailyPoint[], dates: { from: string; to: string }): UsageTrendPoint[] {
+  const dayMs = 86_400_000;
+  const start = Date.parse(dates.from);
+  const span = Math.round((Date.parse(dates.to) - start) / dayMs) + 1;
+  if (!Number.isFinite(span) || span < 1) return [];
+  const daysPerBucket = Math.ceil(span / 40);
+  const dayAt = (offset: number) => new Date(start + offset * dayMs).toISOString().slice(0, 10);
+  const priced = daily.some((point) => point.estimatedCostUsd !== undefined);
+  const buckets: UsageTrendPoint[] = Array.from({ length: Math.ceil(span / daysPerBucket) }, (_, index) => ({
+    date: dayAt(index * daysPerBucket),
+    ...(daysPerBucket > 1 ? { endDate: dayAt(Math.min(span - 1, (index + 1) * daysPerBucket - 1)) } : {}),
+    total: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 0 },
+    unpricedTokens: 0,
+    taskCount: 0,
+  }));
+  for (const point of daily) {
+    const offset = (Date.parse(point.date) - start) / dayMs;
+    if (offset < 0 || offset >= span) continue;
+    const bucket = buckets[Math.floor(offset / daysPerBucket)];
+    if (!bucket) continue;
+    bucket.total.inputTokens += point.total.inputTokens;
+    bucket.total.outputTokens += point.total.outputTokens;
+    bucket.total.cachedInputTokens += point.total.cachedInputTokens;
+    bucket.total.totalTokens += point.total.totalTokens;
+    bucket.unpricedTokens += point.unpricedTokens;
+    bucket.taskCount += point.taskCount;
+    if (point.estimatedCostUsd !== undefined) {
+      bucket.estimatedCostUsd = (bucket.estimatedCostUsd ?? 0) + point.estimatedCostUsd;
+    }
+  }
+  if (priced) {
+    for (const bucket of buckets) {
+      if (bucket.total.totalTokens === 0) bucket.estimatedCostUsd ??= 0;
+    }
+  }
+  return buckets;
+}
+
+function trendPointLabel(point: UsageTrendPoint) {
+  return point.endDate && point.endDate !== point.date ? `${point.date} 至 ${point.endDate}` : point.date;
+}
+
+function dailyTable(points: UsageTrendPoint[], label: string, visuallyHidden: boolean) {
   return (
     <table className={visuallyHidden ? "sr-only-table" : "pp-table"}>
-      <caption>{label}每日 Token 消耗</caption>
+      <caption>{label} Token 消耗</caption>
       <thead>
         <tr><th scope="col">日期</th><th scope="col">Token</th><th scope="col">任务数</th><th scope="col">预估成本</th></tr>
       </thead>
       <tbody>
         {points.map((point) => (
           <tr key={point.date}>
-            <th scope="row">{point.date}</th>
+            <th scope="row">{trendPointLabel(point)}</th>
             <td>{formatTokenCount(point.total.totalTokens)}</td>
             <td>{point.taskCount}</td>
             <td>{point.estimatedCostUsd !== undefined ? formatCostUsd(point.estimatedCostUsd) : "—"}</td>
@@ -761,10 +805,14 @@ function dailyTable(points: TokenUsageDailyPoint[], label: string, visuallyHidde
   );
 }
 
-function TokenTrendPanel({ daily, rangeLabel }: { daily?: TokenUsageDailyPoint[]; rangeLabel?: string }) {
+function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; range?: { from: string; to: string } }) {
   const chartTheme = useChartTheme();
   const [rangeDays, setRangeDays] = useState<(typeof rangeOptions)[number]>(30);
-  const points = useMemo(() => rangeLabel ? daily ?? [] : (daily ?? []).slice(-rangeDays), [daily, rangeDays, rangeLabel]);
+  const rangeLabel = range && `${range.from} 至 ${range.to}`;
+  const points = useMemo<UsageTrendPoint[]>(
+    () => range ? usageTrendBuckets(daily ?? [], range) : (daily ?? []).slice(-rangeDays),
+    [daily, rangeDays, range],
+  );
   const rangeTotal = points.reduce((sum, point) => sum + point.total.totalTokens, 0);
   const rangeCost = points.reduce<number | undefined>(
     (sum, point) => point.estimatedCostUsd === undefined ? sum : (sum ?? 0) + point.estimatedCostUsd,
@@ -788,8 +836,18 @@ function TokenTrendPanel({ daily, rangeLabel }: { daily?: TokenUsageDailyPoint[]
       xAxis: {
         type: "category",
         boundaryGap: Boolean(rangeLabel),
-        data: points.map((point) => point.date.slice(5)),
-        axisLabel: { ...chartTheme.axisLabel, hideOverlap: true },
+        data: points.map((point) => rangeLabel ? trendPointLabel(point) : point.date.slice(5)),
+        axisLabel: {
+          ...chartTheme.axisLabel,
+          hideOverlap: true,
+          ...(rangeLabel ? {
+            interval: (index: number) => index === 0 || index === points.length - 1,
+            formatter: (_label: string, index: number) => {
+              const point = points[index];
+              return (index > 0 && index === points.length - 1 ? point?.endDate ?? point?.date : point?.date)?.slice(5) ?? "";
+            },
+          } : {}),
+        },
         axisLine: { lineStyle: { color: chartTheme.splitLine.lineStyle.color } },
         axisTick: { show: false },
       },
@@ -1093,7 +1151,7 @@ function BreakdownPanel({
 /** The design's `.tk-rows`: label · proportional bar · amount · percentage. */
 function BreakdownRows({ mono, rows, total }: { mono: boolean; rows: TokenUsageBreakdownRow[]; total: number }) {
   const visible = rows.slice(0, 8);
-  if (total <= 0 || visible.length === 0) {
+  if (visible.length === 0 || (total <= 0 && !visible.some((row) => row.taskCount))) {
     return <div className="token-period-empty">该周期暂无 Token 消耗</div>;
   }
   const max = Math.max(...visible.map((row) => row.totalTokens), 1);
@@ -1109,7 +1167,7 @@ function BreakdownRows({ mono, rows, total }: { mono: boolean; rows: TokenUsageB
             {formatTokenCount(row.totalTokens)}
             {row.estimatedCostUsd !== undefined ? ` · ${formatCostUsd(row.estimatedCostUsd)}` : ""}
           </span>
-          <span className="token-row-pct">{percentage(row.totalTokens, total)}</span>
+          <span className="token-row-pct">{row.taskCount === undefined ? percentage(row.totalTokens, total) : `${row.taskCount} 个任务`}</span>
         </li>
       ))}
     </ul>

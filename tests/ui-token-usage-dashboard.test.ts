@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { TokenUsageDashboardView } from "../apps/web/src/App.tsx";
 import type { TokenUsageBreakdownRow, TokenUsageDashboard, TokenUsageOperations } from "../apps/web/src/api.ts";
 import { formatTokenCount } from "../apps/web/src/components/shared.ts";
-import { reviewViewGenerationLines } from "../apps/web/src/views/TokenUsageDashboardView.tsx";
+import { reviewViewGenerationLines, usageTrendBuckets } from "../apps/web/src/views/TokenUsageDashboardView.tsx";
 
 const require = createRequire(import.meta.url);
 const { createElement } = require("../apps/web/node_modules/react/index.js") as {
@@ -62,6 +62,26 @@ describe("token usage dashboard UI", () => {
     expect(empty).toContain("暂无 Token 消耗");
     expect(empty).not.toContain("NaN");
     expect(empty).not.toContain("Infinity");
+  });
+
+  it("keeps empty and endpoint days, and bounds the number of long-range buckets", () => {
+    const makePoint = (date: string, tokens: number) => ({
+      date, total: { inputTokens: tokens, outputTokens: 0, cachedInputTokens: 0, totalTokens: tokens },
+      taskCount: 1, estimatedCostUsd: tokens / 10, unpricedTokens: 0,
+    });
+    const daily = [makePoint("2026-12-02", 10), makePoint("2026-12-05", 20)];
+    const gap = usageTrendBuckets(daily, { from: "2026-12-01", to: "2026-12-06" });
+    expect(gap.map((point) => point.date)).toEqual([
+      "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06",
+    ]);
+    expect(gap.map((point) => point.total.totalTokens)).toEqual([0, 10, 0, 0, 20, 0]);
+    expect(gap.map((point) => point.estimatedCostUsd)).toEqual([0, 1, 0, 0, 2, 0]);
+
+    const long = usageTrendBuckets(daily, { from: "2026-01-01", to: "2026-12-31" });
+    expect(long.length).toBeLessThanOrEqual(40);
+    expect(long[0]?.date).toBe("2026-01-01");
+    expect(long.at(-1)?.endDate).toBe("2026-12-31");
+    expect(long.reduce((sum, point) => sum + point.total.totalTokens, 0)).toBe(30);
   });
 
   it("formats token counts with compact units", () => {
