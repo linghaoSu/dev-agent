@@ -567,7 +567,7 @@ export function ProjectConnectSection({
       const seen = new Set(previous.map((candidate) => candidate.id));
       const newProjects = data.projects.filter((candidate) => !seen.has(candidate.id));
       setCandidates({ ...data, projects: [...previous, ...newProjects] });
-      if (newProjects.length) setPage(Math.floor(previous.length / PAGE_SIZE));
+      if (!picker && newProjects.length) setPage(Math.floor(previous.length / PAGE_SIZE));
     } catch (caught) {
       if (!mounted.current || seq !== requestSeq.current) return;
       const failure = caught instanceof Error ? caught : new Error(String(caught));
@@ -582,7 +582,10 @@ export function ProjectConnectSection({
   const allCandidates = candidates?.projects ?? [];
   const pageCount = Math.max(1, Math.ceil(allCandidates.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
-  const pageCandidates = useMemo(() => allCandidates.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE), [allCandidates, safePage]);
+  const pageCandidates = useMemo(
+    () => picker ? allCandidates : allCandidates.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
+    [allCandidates, picker, safePage],
+  );
 
   /**
    * Probe only the visible rows, retaining explicit selections on other pages.
@@ -902,8 +905,8 @@ export function ProjectConnectSection({
   const pageProbing = pageCandidates.some((candidate) => probing.has(candidate.id));
   const busy = running || disconnecting.size > 0;
   const overSelect = selectedItems.length > MAX_CONNECT_PROJECTS;
-  const offPageResults = [...(results?.values() ?? [])].filter((result) =>
-    !pageCandidates.some(({ id }) => id === result.id));
+  const visibleProjectIds = new Set(pageCandidates.map(({ id }) => id));
+  const offPageResults = [...(results?.values() ?? [])].filter((result) => !visibleProjectIds.has(result.id));
 
   if (oauthMissing) {
     return (
@@ -968,7 +971,7 @@ export function ProjectConnectSection({
         {cooling && <p className="sc-hint repo-hint" role="status">GitLab 限流，等待结束后可以重试。</p>}
         {inputError ? <p className="sc-err repo-err" id="repo-err" role="alert">{inputError}</p> : null}
         <div aria-live="polite" className="repo-summary">
-          {candidates && counts.total > 0 ? (
+          {candidates && counts.total > 0 && picker ? <span>已找到 {counts.total} 个项目</span> : candidates && counts.total > 0 ? (
             <>
               <span>已加载 <b>{counts.total}</b> 个项目</span>
               <span>本页已配置 <b>{counts.configured}</b></span>
@@ -1084,7 +1087,13 @@ export function ProjectConnectSection({
               </table>
             </div>
 
-            <nav aria-label="分页" className="repo-pager">
+            {picker ? (
+              candidates.nextPage !== undefined && (
+                <button className="btn repo-picker-more" disabled={busy || previewBusy || cooling} onClick={() => void loadMore()} type="button">
+                  {previewBusy ? "加载中…" : "加载更多"}
+                </button>
+              )
+            ) : <nav aria-label="分页" className="repo-pager">
               <button className="btn" disabled={safePage === 0 || busy} onClick={() => setPage(safePage - 1)} type="button">上一页</button>
               <span aria-live="polite" className="repo-pager-info">
                 第 {safePage + 1} 页 · 已加载 {counts.total} 项{previewBusy ? " · 加载中…" : pageProbing ? " · 检测中…" : ""}
@@ -1097,8 +1106,7 @@ export function ProjectConnectSection({
               >
                 下一页
               </button>
-            </nav>
-
+            </nav>}
           </>
         ) : null}
 

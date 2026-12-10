@@ -89,24 +89,25 @@ try {
   const configuredShown = [...document.querySelectorAll("tr")].some((row) =>
     row.textContent.includes("Alpha 2") && row.textContent.includes("已配置") && !row.hidden);
   checkbox(1).click();
-  find("button", "下一页").click();
+  find("button", "加载更多").click();
   await waitFor(() => find("button", "重试搜索"), "Rate-limited search did not expose retry");
   const cooldown = find("button", "重试搜索").disabled && reads.length === 2;
   find("button", "重试搜索").click();
   await waitFor(() => !find("button", "重试搜索")?.disabled, "Retry remained blocked after GitLab's wait");
   find("button", "重试搜索").click();
   await waitFor(() => checkbox(21), "Retry did not load the next page");
+  const appended = checkbox(1).checked;
   checkbox(21).click();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Gamma");
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await waitFor(() => checkbox(31), "New keyword did not show its own candidate");
   checkbox(31).click();
-  find("button", "接入所选仓库").click();
+  find("button", "接入所选项目").click();
   await waitFor(() => find("dialog", "sample/alpha-21"), "Selected projects did not reach confirmation");
   const noEarlyWrite = writes.length === 0 && find("dialog", "sample/alpha-1") && find("dialog button", "确认接入 3 个");
   find("dialog button", "确认接入 3 个").click();
   await waitFor(() => writes.length === 1, "Confirmation did not write the chosen IDs");
-  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ noSearchOnOpen, focusedSearch, configuredShown, cooldown, noEarlyWrite: Boolean(noEarlyWrite), reads, writes }) });
+  await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ noSearchOnOpen, focusedSearch, configuredShown, cooldown, appended, noEarlyWrite: Boolean(noEarlyWrite), reads, writes }) });
 } catch (error) {
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
@@ -148,7 +149,7 @@ it.skipIf(!chrome)("searches GitLab a page at a time and confirms project IDs se
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project connect browser receipt")), 22_000); }),
     ])).toEqual({
-      noSearchOnOpen: true, focusedSearch: true, configuredShown: true, cooldown: true, noEarlyWrite: true,
+      noSearchOnOpen: true, focusedSearch: true, configuredShown: true, cooldown: true, appended: true, noEarlyWrite: true,
       reads: [["Alpha", 1], ["Alpha", 2], ["Alpha", 2], ["Gamma", 1]], writes: [[1, 21, 31]],
     });
   } finally {

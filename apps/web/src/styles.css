@@ -5627,13 +5627,19 @@ a.actor-badge:hover .actor-name {
 .repo-picker .repo-row:has(input:checked) { background: var(--ac-bg); }
 .repo-picker .repo-foot { position: sticky; bottom: 0; background: var(--surface-2); }
 .repo-other-results { margin: 8px 0; padding-inline-start: 20px; color: var(--text-muted); font-size: 12px; }
-.repo-picker .repo-table { min-width: 0; }
+.repo-picker .repo-table { min-width: 0; table-layout: fixed; }
+.repo-picker .repo-table thead,
 .repo-picker .repo-missing,
-.repo-picker .repo-bot { display: none; }
-@media (max-width: 640px) {
-  .repo-picker .repo-table th,
-  .repo-picker .repo-table td { padding-inline: 5px; }
-}
+.repo-picker .repo-bot,
+.repo-picker .repo-disconnect-btn { display: none; }
+.repo-picker .repo-table td { padding: 8px; vertical-align: middle; }
+.repo-picker .repo-table td.repo-check { width: 36px; padding-left: 8px; }
+.repo-picker .repo-table td.repo-status { width: 82px; }
+.repo-picker .repo-table td.repo-actions { width: 0; padding: 0; }
+.repo-picker .repo-table td.repo-actions:has(.repo-conn-retry:not(.repo-disconnect-btn)) { width: 48px; }
+.repo-picker .repo-link { max-width: 100%; white-space: normal; }
+.repo-picker .repo-link > svg { display: none; }
+.repo-picker .repo-picker-more { margin-top: 8px; }
 .repo-project-label { display: grid; min-width: 0; gap: 3px; }
 .repo-project-label small { color: var(--text-muted); overflow-wrap: anywhere; }
 .repo-link .repo-path-t {
