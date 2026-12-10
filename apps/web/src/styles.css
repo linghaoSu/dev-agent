@@ -1785,6 +1785,7 @@ a.token-top-ref:hover {
   background: transparent;
   color: var(--text-muted);
   padding: 3px 0;
+  border: 0;
   font: inherit;
   cursor: pointer;
 }
