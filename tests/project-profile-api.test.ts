@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
+import { GitLabRequestError, type GitLabProject } from "../packages/gitlab/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
@@ -21,6 +22,7 @@ interface Options {
   managers?: string[];
   store?: InMemoryStore;
   gitlab?: ProjectProfileRoutesDeps["gitlab"];
+  viewerGitLab?: ProjectProfileRoutesDeps["viewerGitLab"];
   /** Queues a task; wrapped in the module task port as the module passes it (phase 2 2.0 E2b-1). */
   enqueueTask?: (taskId: string) => Promise<void>;
   now?: () => Date;
@@ -48,12 +50,75 @@ async function app(options: Options = {}) {
     config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: options.managers ?? ["root"], defaultAgent: "codex" },
     userAuth: { enabled: oauth, projectAccessLevel } as never,
     ...(options.gitlab ? { gitlab: options.gitlab } : {}),
+    ...(options.viewerGitLab ? { viewerGitLab: options.viewerGitLab } : {}),
     ...(options.enqueueTask ? { tasks: taskEnqueuePort({ store, enqueue: options.enqueueTask }) } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
   await fastify.ready();
   return { fastify, store, projectAccessLevel };
 }
+
+describe("repository conventions", () => {
+  const url = "/api/projects/7/profile/repository-conventions";
+  const sha = "a".repeat(40);
+  const asText = (text: string) => ({
+    body: new Response(text).body, contentType: "text/plain",
+  });
+
+  it("reads standard files on one default-branch commit as the Reporter", async () => {
+    const getProject = vi.fn(async () => ({ id: 7, default_branch: "develop" }) as GitLabProject);
+    const getBranchHeadSha = vi.fn(async () => sha);
+    const downloadProjectFileRaw = vi.fn(async (_project: number | string, path: string, _commit: string) => {
+      if (path === "CLAUDE.md") throw new GitLabRequestError(404, "File not found");
+      return asText("# 项目约定");
+    });
+    const viewerGitLab = vi.fn(() => ({ getProject, getBranchHeadSha, downloadProjectFileRaw }));
+    const { fastify, store } = await app({ viewerGitLab, access: REPORTER });
+    try {
+      const response = await fastify.inject({ method: "GET", url });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(viewerGitLab).toHaveBeenCalledWith(expect.objectContaining({ username: "alice" }));
+      expect(getBranchHeadSha).toHaveBeenCalledWith("7", "develop");
+      expect(downloadProjectFileRaw.mock.calls).toEqual([["7", "AGENTS.md", sha], ["7", "CLAUDE.md", sha]]);
+      expect(response.json()).toEqual({
+        branch: "develop", commit: sha, files: [
+          { path: "AGENTS.md", state: "available", text: "# 项目约定" },
+          { path: "CLAUDE.md", state: "missing" },
+        ],
+      });
+      expect((await fastify.inject({ method: "PUT", url, payload: { text: "changed" } })).statusCode).toBe(404);
+      expect(await store.listAuditEvents({ projectId: 7 })).toEqual([]);
+    } finally {
+      await fastify.close();
+    }
+  });
+
+  it("blocks a Guest before reading and reports invalid and unavailable files separately", async () => {
+    const viewerGitLab = vi.fn(() => ({
+      getProject: async () => ({ id: 7, default_branch: "main" }) as GitLabProject,
+      getBranchHeadSha: async () => sha,
+      downloadProjectFileRaw: async (_project: number | string, path: string) => {
+        if (path === "CLAUDE.md") throw new GitLabRequestError(503, "Private upstream error");
+        return { body: new Response(Uint8Array.of(0xc3, 0x28)).body, contentType: "application/octet-stream" };
+      },
+    }));
+    const denied = await app({ viewerGitLab, access: GUEST });
+    const allowed = await app({ viewerGitLab, access: MAINTAINER });
+    try {
+      expect((await denied.fastify.inject({ method: "GET", url })).statusCode).toBe(403);
+      expect(viewerGitLab).not.toHaveBeenCalled();
+      const response = await allowed.fastify.inject({ method: "GET", url });
+      expect(response.json().files).toEqual([
+        { path: "AGENTS.md", state: "invalid" },
+        { path: "CLAUDE.md", state: "unavailable" },
+      ]);
+      expect(response.body).not.toContain("Private upstream error");
+    } finally {
+      await Promise.all([denied.fastify.close(), allowed.fastify.close()]);
+    }
+  });
+});
 
 const RULE = {
   title: "金额字段一律用 Decimal 字符串传输",
