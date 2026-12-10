@@ -20,9 +20,10 @@ import { ProjectPromptSettingSection } from "./src/components/ProjectPromptSetti
 
 const root = createRoot(document.querySelector("#fixture"));
 const network = window.fetch.bind(window);
-const initial = "涉及表格组件时，说明验证过的空数据、窄容器和内容溢出场景。";
-const updated = "使用项目术语。
-只给出和本次改动有关的结论。";
+const initial = "请检查权限校验与错误处理。
+优先复用项目已有组件。";
+const updated = "请检查权限校验与错误处理。
+追加测试说明和边界条件。";
 let prompt = initial;
 let writes = 0;
 window.fetch = async (input, options) => {
@@ -51,7 +52,8 @@ function change(value) {
 }
 async function capture(name, narrow = false) {
   const response = await network("/capture/" + name + ".png", {
-    method: "POST", body: JSON.stringify(narrow ? { width: 390, height: 844 } : { width: 1440, height: 900 }),
+    method: "POST", body: JSON.stringify({ ...(narrow ? { width: 390, height: 844 } : { width: 1440, height: 900 }),
+      scrollTo: ".project-prompt-setting" }),
   });
   if (!response.ok) throw new Error(await response.text());
 }
@@ -62,15 +64,21 @@ try {
   await capture("narrow-summary", true);
   button("编辑").click();
   await waitFor(() => input()?.value === initial && document.activeElement === input(), "Edit did not open or focus");
+  const clear = button("清空内容").getBoundingClientRect();
+  const cancel = button("取消").getBoundingClientRect();
+  const save = button("保存").getBoundingClientRect();
+  if (!(clear.left < cancel.left && cancel.right <= save.left) || input().rows !== 5) {
+    throw new Error("The project Prompt editor action layout regressed");
+  }
   await capture("desktop-edit");
   await capture("narrow-edit", true);
-  change("This draft should be discarded");
+  change("未保存的编辑");
   button("取消").click();
   await waitFor(() => !input() && preview()?.textContent === initial && button("编辑") === document.activeElement,
     "Cancel did not restore the saved summary");
   if (writes !== 0) throw new Error("Cancel wrote to the server");
-  await capture("desktop-cancelled");
-  await capture("narrow-cancelled", true);
+  await capture("desktop-cancel");
+  await capture("narrow-cancel", true);
   button("编辑").click();
   await waitFor(input, "The editor did not reopen");
   change(updated);
@@ -78,8 +86,8 @@ try {
   button("保存").click();
   await waitFor(() => !input() && preview()?.textContent === updated && button("编辑") === document.activeElement &&
     query('[role="status"]')?.textContent.includes("已保存"), "Save did not return to the new summary");
-  await capture("desktop-saved");
-  await capture("narrow-saved", true);
+  await capture("desktop-save");
+  await capture("narrow-save", true);
   button("编辑").click();
   await waitFor(input, "The editor did not open to clear");
   button("清空内容").click();
@@ -130,7 +138,7 @@ it.skipIf(!chrome)("opens the project Prompt only for editing and keeps save and
     return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <link rel="stylesheet" href="/fixture.css"><style>#fixture { padding: 24px; } @media (max-width:600px) { #fixture { padding: 14px; } }</style>
-      <main class="settings-view" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
+      <main class="settings-view" aria-label="fe-agent 项目设置" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -144,7 +152,7 @@ it.skipIf(!chrome)("opens the project Prompt only for editing and keeps save and
   try {
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before project Prompt receipt (${code})`); }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No system settings browser receipt")), 33_000); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project Prompt browser receipt")), 33_000); }),
     ])).toEqual({ cancelled: true, saved: true, cleared: true, readOnly: true, writes: 2 });
   } finally {
     clearTimeout(timer);
