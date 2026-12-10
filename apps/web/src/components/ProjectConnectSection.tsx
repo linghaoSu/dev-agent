@@ -1,3 +1,4 @@
+import { Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -789,7 +790,7 @@ export function ProjectConnectSection({
       // still waiting on a retry, the retry button is the next action.
       const anyPending = failure !== null
         || [...merged.values()].some((item) => item.status !== "ok" || item.audit?.recorded === false);
-      window.setTimeout(() => (anyPending ? retryRef : matchRef).current?.focus({ preventScroll: true }), 0);
+      window.setTimeout(() => (anyPending ? retryRef.current : matchRef.current ?? inputRef.current)?.focus({ preventScroll: true }), 0);
     } finally {
       setRunning(false);
       onConnectingChange?.(false);
@@ -923,9 +924,10 @@ export function ProjectConnectSection({
     <>
       <div aria-busy={loading || undefined} className="settings-card repo-card">
         <div className="repo-bar">
-          <label className="repo-label" htmlFor="repo-pattern">
+          <label className={picker ? "sr-only" : "repo-label"} htmlFor="repo-pattern">
             搜索项目<span className="sr-only">：项目名、命名空间、路径、URL、ID 或通配符</span>
           </label>
+          {picker && <Search aria-hidden="true" className="repo-search-icon" size={14} />}
           <input
             aria-describedby={inputError ? "repo-err repo-hint" : "repo-hint"}
             aria-invalid={inputError ? "true" : "false"}
@@ -960,14 +962,14 @@ export function ProjectConnectSection({
             placeholder="项目名、命名空间、完整路径、URL、ID 或 group/*"
             ref={inputRef}
             spellCheck={false}
-            type="text"
+            type={picker ? "search" : "text"}
             value={pattern}
           />
-          <button className="btn" disabled={!pattern.trim() || loading || previewBusy || running || cooling} onClick={() => load(pattern)} ref={matchRef} type="button">
+          {!picker && <button className="btn" disabled={!pattern.trim() || loading || previewBusy || running || cooling} onClick={() => load(pattern)} ref={matchRef} type="button">
             搜索
-          </button>
+          </button>}
         </div>
-        <p className="sc-hint repo-hint" id="repo-hint">
+        <p className={picker && (candidates || otherError || loading) ? "sr-only" : "sc-hint repo-hint"} id="repo-hint">
           仅搜索你有权配置且未归档的项目。支持关键词、完整路径、项目 URL、数字 ID 和通配符 *。只检测当前页的状态。
         </p>
         {cooling && <p className="sc-hint repo-hint" role="status">GitLab 限流，等待结束后可以重试。</p>}
@@ -1048,7 +1050,7 @@ export function ProjectConnectSection({
                 <tbody>
                   {pageCandidates.map((candidate) => {
                     const item = statuses.get(candidate.id);
-                    if (!item) return <PendingRow candidate={candidate} key={candidate.id} />;
+                    if (!item) return <PendingRow candidate={candidate} key={candidate.id} picker={picker} />;
                     if (item.status === "configured" && !showConnected) return null;
                     return (
                       <ProjectRow
@@ -1344,12 +1346,16 @@ export function ProjectConnectSection({
   );
 }
 
-function ProjectLink({ item }: { item: Pick<ProjectConnectPreviewItem, "pathWithNamespace" | "webUrl" | "name"> }) {
+function ProjectLink({ item, compact = false }: {
+  item: Pick<ProjectConnectPreviewItem, "pathWithNamespace" | "webUrl" | "name">; compact?: boolean;
+}) {
+  const namespace = item.pathWithNamespace.slice(0, Math.max(0, item.pathWithNamespace.lastIndexOf("/")));
+  const source = compact ? namespace : item.pathWithNamespace;
   return (
     <a className="repo-link" href={item.webUrl} rel="noopener noreferrer" target="_blank" title={`在 GitLab 中打开 ${item.pathWithNamespace}`}>
       <span className="repo-project-label">
         <span className="repo-path-t">{item.name || item.pathWithNamespace}</span>
-        {item.name ? <small className="mono">{item.pathWithNamespace}</small> : null}
+        {item.name && source ? <small className="mono">{source}</small> : null}
       </span>
       <ExternalIcon />
       <span className="sr-only">（在 GitLab 中打开）</span>
@@ -1367,7 +1373,7 @@ export function ProjectConnectionBadge({ status }: { status: ProjectConnectStatu
 }
 
 /** Row for a candidate whose page probe has not answered yet: path is known, status is a skeleton. */
-function PendingRow({ candidate }: { candidate: ProjectConnectCandidate }) {
+function PendingRow({ candidate, picker }: { candidate: ProjectConnectCandidate; picker: boolean }) {
   return (
     <tr className="repo-row is-pending" data-status="pending">
       <td className="repo-check">
@@ -1375,7 +1381,7 @@ function PendingRow({ candidate }: { candidate: ProjectConnectCandidate }) {
           <input aria-label={`选择 ${candidate.pathWithNamespace}（检测中）`} checked={false} disabled readOnly type="checkbox" />
         </label>
       </td>
-      <td className="repo-path"><ProjectLink item={candidate} /></td>
+      <td className="repo-path"><ProjectLink compact={picker} item={candidate} /></td>
       <td className="repo-status">
         <span className="st busy"><span aria-hidden="true" className="sdot" />检测中…</span>
       </td>
@@ -1451,7 +1457,7 @@ function ProjectRow({
         </label>
       </td>
       <td className="repo-path">
-        <ProjectLink item={item} />
+        <ProjectLink compact={picker} item={item} />
         {unknown && item.error ? <div className="repo-step bad repo-unknown-why"><span className="rs-k">原因</span><span>{item.error}</span></div> : null}
         {steps.length > 0 ? (
           <div aria-label={stepsLabel} className="repo-steps" role="list">
