@@ -1602,6 +1602,9 @@ a:focus-visible {
   text-underline-offset: 2px;
 }
 .token-project-usage-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .token-project-usage-link { grid-column: 1 / -1; }
+}
 
 .token-row-label {
   display: flex;
