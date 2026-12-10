@@ -49,11 +49,18 @@ function ReadinessRow({ label, status, children }: {
   return <div className={status}><dt><Icon aria-hidden="true" size={16} />{label}</dt>{children}</div>;
 }
 
-export function ProjectReviewReadiness({ projectId, connection, hasSuccessfulReview, onProgress }: {
+export interface ProjectReadinessProgress {
+  confirmed: number;
+  open: boolean;
+  connected?: boolean;
+}
+
+export function ProjectReviewReadiness({ projectId, connection, hasSuccessfulReview, onProgress, expandedOverride }: {
   projectId: number;
   connection: ProjectConnectPreviewItem | null | undefined;
   hasSuccessfulReview?: boolean;
-  onProgress?: (confirmed: number | undefined) => void;
+  onProgress?: (progress: ProjectReadinessProgress) => void;
+  expandedOverride?: boolean;
 }) {
   const [expanded, setExpanded] = useState<boolean>();
   const [readiness, setReadiness] = useState<Readiness>();
@@ -125,17 +132,19 @@ export function ProjectReviewReadiness({ projectId, connection, hasSuccessfulRev
   const checks = [connectionReady, credentialReady, viewKnown, triggerKnown];
   const confirmed = checks.filter(Boolean).length;
   const allConfirmed = confirmed === checks.length;
-  const open = expanded ?? (!hasSuccessfulReview || !allConfirmed);
+  const open = expandedOverride ?? expanded ?? (!hasSuccessfulReview || !allConfirmed);
   const ToggleIcon = open ? ChevronDown : ChevronRight;
-  useEffect(() => { onProgress?.(readiness ? confirmed : undefined); }, [confirmed, onProgress, readiness]);
+  useEffect(() => {
+    onProgress?.({ confirmed, open, ...(connectionUnknown ? {} : { connected: connectionReady }) });
+  }, [confirmed, connectionReady, connectionUnknown, onProgress, open]);
 
   return (
-    <section className="pp-card project-review-readiness" aria-label="首评审就绪">
+    <section className="pp-card project-review-readiness" aria-label="首评审就绪" hidden={Boolean(onProgress) && !open}>
       <div className="pp-card-head">
-        <h2><button aria-controls="project-readiness-detail" aria-expanded={open}
+        <h2>{onProgress ? "首评审就绪" : <button aria-controls="project-readiness-detail" aria-expanded={open}
           className="project-readiness-toggle" onClick={() => setExpanded(!open)} type="button">
           <ToggleIcon aria-hidden="true" size={14} />首评审就绪
-        </button></h2>
+        </button>}</h2>
         {readiness && <span className={allConfirmed ? "pp-count" : "pp-count warn"}
           aria-label={`已确认 ${confirmed} 项，共 ${checks.length} 项`}>{confirmed}/{checks.length}</span>}
       </div>

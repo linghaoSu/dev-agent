@@ -133,6 +133,8 @@ Slots with no skill bound use the built-in generic methodology.
 
 Open **项目** (Projects) to browse repositories with task history by GitLab group. Filter by group or project path and open a repository’s project home. **依赖画像** (Dependencies) opens the existing dependency view. The project picker also opens repositories you can work on before they have task history.
 
+On a project home page, the header gives the repository, connection status, readiness and your role. On Overview, select **Readiness** in the header to open or close the first-review checklist. The effective Agent and model appear in the overview card.
+
 The project header stays above the profile tabs. It shows the project path and your GitLab role. Developer and Maintainer users can also see the configured default Agent and model, with the scope supplying each value.
 
 Use **概览** (Overview), **项目约定** (Conventions), **设置** (Settings), **用量** (Usage), and **接入** (Connection) within the project. Usage is calculated for the selected project. On Connection, users with the required GitLab access can recheck bot and webhook status.

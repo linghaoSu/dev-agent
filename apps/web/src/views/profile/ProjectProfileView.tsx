@@ -11,13 +11,14 @@ import { InlineNotice } from "../../components/ui/inline-notice.tsx";
 import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, relativeDay, ruleId, statusCounts, summarizeActiveProfileRules } from "./model.ts";
 import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileHarvest.tsx";
 import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
-import { ProjectSummary } from "./ProjectSummary.tsx";
+import { ProjectRunSummary, ProjectSummary } from "./ProjectSummary.tsx";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { conventionPages, ProfileConventionsLayout, ProfileConventionsOverview } from "./ProfileConventions.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
 import { RuleEditorPage, RuleListPage } from "./ProfileRulesPages.tsx";
 import { OutcomeStatsPage } from "./ProfileStatsPage.tsx";
 import { ProjectRelatedTasks } from "./ProjectRelatedTasks.tsx";
+import type { ProjectReadinessProgress } from "./ProjectReviewReadiness.tsx";
 
 /**
  * 项目画像 (docs/design/project-profile-design.md §2.1.4): one page per
@@ -67,7 +68,8 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionPages.some(([page]) => page === activeTab);
   const [preferenceRevision, setPreferenceRevision] = useState(0);
-  const [reviewReadiness, setReviewReadiness] = useState<number>();
+  const [reviewReadiness, setReviewReadiness] = useState<ProjectReadinessProgress>();
+  const [readinessOpen, setReadinessOpen] = useState<boolean>();
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -165,7 +167,8 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   );
   const routes = (
     <Routes>
-      <Route index element={<OverviewPage context={context} onReadiness={setReviewReadiness} />} />
+      <Route index element={<OverviewPage context={context} onReadiness={setReviewReadiness} preferenceRevision={preferenceRevision}
+        {...(readinessOpen !== undefined ? { expandedOverride: readinessOpen } : {})} />} />
       <Route path="settings" element={<>
         <ProjectRunnerSettings profile={profile} onSaved={() => setPreferenceRevision((value) => value + 1)} />
         <SettingsCard context={context} />
@@ -189,10 +192,10 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   return (
     <div className="pp-page">
       <div className="pp-head">
-        <ProjectSummary profile={profile} preferenceRevision={preferenceRevision}
-          {...(!activeTab && reviewReadiness !== undefined ? { reviewReadiness } : {})} />
+        <ProjectSummary profile={profile}
+          {...(reviewReadiness ? { readiness: reviewReadiness } : {})}
+          {...(!activeTab && reviewReadiness ? { onToggleReadiness: () => setReadinessOpen(!reviewReadiness.open) } : {})} />
       </div>
-      <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
       {profile.actingAsSystemManager ? (
         <InlineNotice tone="info">你以系统管理员身份查看本项目，修改会在审计里标注。</InlineNotice>
       ) : null}
@@ -212,8 +215,9 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   );
 }
 
-function OverviewPage({ context, onReadiness }: {
-  context: ProfileContext; onReadiness: (confirmed: number | undefined) => void;
+function OverviewPage({ context, onReadiness, preferenceRevision, expandedOverride }: {
+  context: ProfileContext; onReadiness: (progress: ProjectReadinessProgress) => void;
+  preferenceRevision: number; expandedOverride?: boolean;
 }) {
   const { profile, projectId, now } = context;
   const [hasSuccessfulReview, setHasSuccessfulReview] = useState(false);
@@ -228,7 +232,10 @@ function OverviewPage({ context, onReadiness }: {
   return (
     <>
       <ProjectConnectionTab canCheckConnection={profile.role === "maintainer"} projectId={profile.projectId} summary
-        hasSuccessfulReview={hasSuccessfulReview} onProgress={onReadiness} />
+        hasSuccessfulReview={hasSuccessfulReview} onProgress={onReadiness}
+        {...(expandedOverride !== undefined ? { expandedOverride } : {})} />
+      <ProjectRunSummary profile={profile} preferenceRevision={preferenceRevision} />
+      <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
       <ProjectRelatedTasks key={profile.projectId} projectId={profile.projectId} onSuccessfulReview={setHasSuccessfulReview} />
       <div className="pp-cards">
         <section className="pp-card">
