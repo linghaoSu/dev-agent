@@ -37,6 +37,8 @@ An ordinary provider review whose writer was released with a saved physical stop
 
 The controlled Codex bridge owns one root thread for commands, reports and token usage. Codex-created subagents may run in its session tree. The bridge reads their metadata from its fixed native process, checks both parent fields and the shared session ID, and traces ownership to the root. Child turns must name an owned root turn. The journal stores private child lifecycle evidence without child output or usage, and the normal root report and usage path continues to use only root notifications. Pending ownership reads, active child turns and unfinished tool items block the quiet fence even after the root turn ends. Takeover and cleanup also require their own process, turn and stop receipts. A retained execution verifies the original executable and arguments from its runner image pin.
 
+Codex 0.174 uses the same `subAgentActivity` `interacted` notification for queue-only messages and messages that can start a new child turn. A subsequent idle read does not prove the child has consumed the message. The bridge preserves the root turn result and withholds the quiet fence when delivery remains unconfirmed.
+
 For a controlled Codex startup that fails before the first execution checkpoint, the sweep checks the saved creation intent against the sandbox. It retires a failed sandbox and suspends a matching sandbox that started after the caller lost its response. A task that reached controlled execution still requires its execution stop evidence.
 
 ## Routing and sessions

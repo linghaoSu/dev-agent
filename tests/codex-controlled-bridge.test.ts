@@ -158,6 +158,11 @@ input.on('line', line => {
         grandchildEvent("turn/completed",{turn:{...nested,status:"completed"}});
         grandchildEvent("thread/status/changed",{status:{type:"idle"}});
       }
+      if (scenario.ambiguousDelivery) {
+        const interaction = {id:"queued-message",type:"subAgentActivity",kind:"interacted",agentThreadId:childId};
+        send({method:"item/started",params:{threadId:thread.id,turnId:turn.id,item:interaction}});
+        send({method:"item/completed",params:{threadId:thread.id,turnId:turn.id,item:interaction}});
+      }
       childEvent("thread/tokenUsage/updated",{turnId:"child-turn",tokenUsage:{total:{inputTokens:44444}}});
       send({method:"item/completed",params:{threadId:thread.id,turnId:turn.id,item:{id:"parent-result",type:"agentMessage",text:"synthetic-parent-result"}}});
       const hidden = {id:"nested-summary",type:"collabAgentToolCall",prompt:"synthetic-child-secret"};
@@ -655,6 +660,23 @@ describe("private Codex controlled bridge", () => {
     expect(late?.sequence).toBeLessThan(last!.sequence);
   });
 
+  it("cannot use an idle child read or a different child turn to prove a queued message delivered", async () => {
+    const f = fixture({ ownedChild: true, ambiguousDelivery: true, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    for (const id of ["confirm-ownership", "child-ended", "writer-drained"]) {
+      await f.client.readThread(id);
+      await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === id && op.state === "ACKNOWLEDGED") === true);
+    }
+    const ended = await f.client.status();
+    expect(ended).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 1 } });
+    expect(await f.client.startTurn("unsafe-takeover", "human", fenceFrom(ended))).toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    const journal = await f.client.observe();
+    expect(journal.records.filter(row => row.kind === "controlled-notification").map(row => JSON.stringify(row)))
+      .toEqual(expect.arrayContaining([expect.stringContaining("synthetic-parent-result")]));
+  });
+
   it("verifies a nested child through the pending ancestor back to the root", async () => {
     const f = fixture({ ownedChild: true, nested: true, deferChildRead: true, noTool: true });
     await f.start(); await readyThread(f);
@@ -782,13 +804,16 @@ it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read use
   } finally { await f.stop(); await new Promise<void>((resolve) => upstream.close(() => resolve())); }
 });
 
-it.skipIf(!realExecutable)("pinned Codex runs parent and subagent through an owned local provider", async () => {
+it.skipIf(!realExecutable).each([false, true])("pinned Codex runs an owned subagent (follow-up: %s)", async (followup) => {
   const f = fixture({}, realExecutable);
   const parentPrompt = "parent work for pinned native test";
   const childPrompt = "owned child work for pinned native test";
+  const followupPrompt = "owned child follow-up for pinned native test";
   const responses = new Set<string>();
   let permitChild: () => void = () => undefined;
   const childRelease = new Promise<void>(resolve => { permitChild = resolve; });
+  let permitFollowup: () => void = () => undefined;
+  const followupRelease = new Promise<void>(resolve => { permitFollowup = resolve; });
   const upstream = http.createServer(async (request, response) => {
     try {
       if (request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
@@ -798,21 +823,30 @@ it.skipIf(!realExecutable)("pinned Codex runs parent and subagent through an own
       const child = Array.isArray(input) && input.some(item => item.type === "agent_message" && item.recipient === "/root/worker");
       const send = (answer: string, id: string) => response.writeHead(200, { "content-type": "text/event-stream" })
         .end(responseStream(answer, f.launch.binding.model, id));
-      if (child) {
-        responses.add("child");
-        await childRelease;
-        send("synthetic-private-child-result", "child");
-      } else if (body.includes(parentPrompt) && !responses.has("spawn")) {
-        responses.add("spawn");
-        const item = { type: "function_call", call_id: "call-owned-child", namespace: "collaboration", name: "spawn_agent",
-          arguments: JSON.stringify({ message: childPrompt, task_name: "worker", fork_turns: "none" }) };
-        const completed = { id: "resp-spawn", object: "response", status: "completed", model: f.launch.binding.model, output: [item],
+      const sendTool = (name: string, args: Record<string, unknown>) => {
+        const item = { type: "function_call", call_id: `call-${name}`, namespace: "collaboration", name, arguments: JSON.stringify(args) };
+        const completed = { id: `resp-${name}`, object: "response", status: "completed", model: f.launch.binding.model, output: [item],
           usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
         response.writeHead(200, { "content-type": "text/event-stream" }).end([
           { type: "response.created", response: { ...completed, output: [] } },
           { type: "response.output_item.done", output_index: 0, item },
           { type: "response.completed", response: completed },
         ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+      };
+      if (child) {
+        const second = body.includes(followupPrompt);
+        responses.add(second ? "child-followup" : "child");
+        await (second ? followupRelease : childRelease);
+        send("synthetic-private-child-result", second ? "child-followup" : "child");
+      } else if (body.includes(parentPrompt) && !responses.has("spawn")) {
+        responses.add("spawn");
+        sendTool("spawn_agent", { message: childPrompt, task_name: "worker", fork_turns: "none" });
+      } else if (!responses.has("wait")) {
+        responses.add("wait");
+        sendTool("wait_agent", {});
+      } else if (followup && !responses.has("followup")) {
+        responses.add("followup");
+        sendTool("followup_task", { target: "worker", message: followupPrompt });
       } else {
         responses.add("parent");
         send("synthetic-visible-parent-result", "parent");
@@ -851,10 +885,18 @@ it.skipIf(!realExecutable)("pinned Codex runs parent and subagent through an own
       Boolean(value.turnObservation?.activeChildThreads && responses.has("child")), 15_000);
     expect(waiting).toMatchObject({ runtime: "LIVE", turnObservation: { activeChildThreads: 1 } });
     permitChild();
+    if (followup) {
+      const rootEnded = await waitFor(() => f.client.status(), value => value.runtime === "UNKNOWN" ||
+        (value.turnObservation?.turnEnded === true && responses.has("child-followup")), 15_000);
+      expect(rootEnded).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 1 } });
+      permitFollowup();
+      await waitFor(() => f.client.observe(), observed => observed.records.filter(row => row.kind === "native-child-evidence" && row.method === "turn/completed").length === 2, 15_000);
+    }
+    const expectedChildren = followup ? 1 : 0;
     const done = await waitFor(() => f.client.status(), (value) => value.runtime === "UNKNOWN" ||
-      Boolean(value.turnObservation?.turnEnded && value.turnObservation?.activeChildThreads === 0), 15_000);
-    expect(done).toMatchObject({ runtime: "LIVE", threadId: started.threadId, turnObservation: { turnEnded: true, activeChildThreads: 0 } });
-    expect(responses).toEqual(new Set(["spawn", "child", "parent"]));
+      Boolean(value.turnObservation?.turnEnded && value.turnObservation?.activeChildThreads === expectedChildren), 15_000);
+    expect(done).toMatchObject({ runtime: "LIVE", threadId: started.threadId, turnObservation: { turnEnded: true, activeChildThreads: expectedChildren } });
+    expect(responses).toEqual(new Set(["spawn", "child", "wait", "parent", ...(followup ? ["followup", "child-followup"] : [])]));
     const journal = await f.client.observe();
     expect(journal.records).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "native-child-bound", parentThreadId: started.threadId! }),
@@ -867,8 +909,9 @@ it.skipIf(!realExecutable)("pinned Codex runs parent and subagent through an own
     expect(JSON.stringify(journal.records.filter(row => row.kind === "native-child-evidence"))).not.toContain("synthetic-private-child-result");
   } finally {
     permitChild();
+    permitFollowup();
     await f.stop();
     upstream.closeAllConnections();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
-}, 47_000);
+}, 65_000);

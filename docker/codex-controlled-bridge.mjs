@@ -348,7 +348,7 @@ async function daemon(root) {
     }
   };
   const busyChildren = () => [...children.values()].filter(child => !child.verified || child.reading ||
-    child.awaitingTurn || [...child.activities.values()].some(ended => !ended) || child.status === "active" || [...child.turns.values()].some(turn => !turn.ended) ||
+    child.awaitingTurn || child.unconfirmedDelivery || [...child.activities.values()].some(ended => !ended) || child.status === "active" || [...child.turns.values()].some(turn => !turn.ended) ||
     [...child.items.values()].some(item => !item.ended)).length;
   const rootTurn = () => notifiedTurnId ?? activeTurnId ?? observedTurnId;
   const childFor = (id) => {
@@ -431,6 +431,10 @@ async function daemon(root) {
     if (!knownTurn) fail("native_child_turn_mismatch");
     for (const id of targets) {
       const child = childFor(id);
+      // Codex 0.174 reports both queued mail and turn-triggering mail as
+      // interacted. Neither an idle read nor an unrelated child turn proves
+      // that this delivery can no longer create a writer.
+      if (item.type === "subAgentActivity" && item.kind === "interacted") child.unconfirmedDelivery = true;
       if (spawn) {
         if ((child.expectedParent && child.expectedParent !== parentId) || (child.parent && child.parent !== parentId)) fail("native_child_binding_mismatch");
         child.expectedParent = parentId;
