@@ -57,7 +57,7 @@ export async function captureConsoleVisual(
         if (message.id === 3) return capture();
         if (message.id !== 1) return;
         if (message.result?.data) resolve(message.result.data);
-        else reject(new Error(message.error?.message ?? "Chrome returned no screenshot"));
+        else reject(new Error("Chrome returned no screenshot"));
       });
     });
     const directory = join(root, area);
