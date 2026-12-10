@@ -20,7 +20,11 @@ import { BrowserRouter, Link } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { App } from "./src/App.tsx";
 
+const readOnlySession = new URLSearchParams(location.search).get("fixture") === "readonly";
 const reads = [];
+const preferenceWrites = [];
+const effectiveReads = [];
+let projectDefault = null;
 const repositoryRequests = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
@@ -35,7 +39,7 @@ window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
-    user: { id: 42, username: "alice" }, canWrite: true, docsUrl: "https://example.com/docs",
+    user: { id: 42, username: "alice" }, canWrite: !readOnlySession, docsUrl: "https://example.com/docs",
   }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({ approvals: [] }));
   if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: [...stars] }));
@@ -71,7 +75,36 @@ window.fetch = (input, options) => {
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
     }));
   }
-  if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
+  if (url.pathname === "/api/preferences/effective") {
+    const projectId = url.searchParams.get("projectId");
+    const groupPath = url.searchParams.get("groupPath");
+    effectiveReads.push([projectId, groupPath]);
+    if (!projectId && groupPath === "sample/frontend") return Promise.resolve(Response.json({
+      ...preference,
+      defaultAgent: { value: "codex", source: { scopeKind: "group", scopeRef: groupPath } },
+      inherited: { defaultAgent: { value: "codex", source: { scopeKind: "system", scopeRef: null } }, perAgent: {} },
+    }));
+    return Promise.resolve(Response.json(projectId === "123" && projectDefault ? {
+      ...preference,
+      defaultAgent: { value: projectDefault, source: { scopeKind: "project", scopeRef: "123" } },
+      inherited: { defaultAgent: preference.defaultAgent, perAgent: preference.perAgent },
+    } : preference));
+  }
+  const scope = /^\/api\/preferences\/(group|project)\/(.+)$/.exec(url.pathname);
+  if (scope) {
+    const scopeKind = scope[1];
+    const scopeRef = decodeURIComponent(scope[2]);
+    if (scopeKind === "project" && options?.method === "PUT") {
+      projectDefault = JSON.parse(options.body).defaultAgent;
+      preferenceWrites.push([scopeRef, projectDefault]);
+    }
+    return Promise.resolve(Response.json({
+      scopeKind, scopeRef, defaultAgent: scopeKind === "project" ? projectDefault : "codex", perAgent: null,
+      updatedByUserId: null, updatedAt: null, layeredPreferenceEffective: true,
+    }));
+  }
+  if (url.pathname === "/api/auth-sources") return Promise.resolve(Response.json({ agents: [], readOnly: true }));
+  if (url.pathname === "/api/runners") return Promise.resolve(Response.json({ runners: [], defaultAgent: "codex", readOnly: true }));
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
     reads.push(["usage", id]);
@@ -97,6 +130,8 @@ window.fetch = (input, options) => {
 };
 createRoot(document.getElementById("root")).render(<BrowserRouter>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/456/usage">Other project usage</Link>
+  <Link data-fixture-settings="group" style={{ position: "absolute", clipPath: "inset(50%)" }} to="/settings/project?scope=group%3Asample%2Ffrontend&amp;label=sample%2Ffrontend">Group settings</Link>
+  <Link data-fixture-settings="project" style={{ position: "absolute", clipPath: "inset(50%)" }} to="/settings/project?scope=project%3A123&amp;label=sample%2Ffrontend%2Fproject-123">Project settings</Link>
   <App />
 </BrowserRouter>);
 
@@ -116,68 +151,115 @@ async function capture(page) {
 }
 
 try {
-  await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
-  const first = summary();
-  const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
-  await waitFor(() => !first.querySelector(".project-star").disabled, "Project header star did not load");
-  first.querySelector(".project-star").click();
-  await waitFor(() => pressed(first) === "true", "Project detail could not add a star");
-  const tabs = [];
-  for (const [tab, path, content] of [
-    ["项目约定", "/rules", "还没有规则"], ["设置", "/settings", "运行偏好"],
-    ["接入", "/connection", "已配置"], ["概览", "", "评审偏好"], ["用量", "/usage", "37"],
-  ]) {
-    projectTab(tab).click();
-    await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
-    if (path === "/rules") {
-      await waitFor(() => document.querySelector('.profile-repository-conventions summary'), "Repository conventions did not load");
-      document.querySelector('.profile-repository-conventions summary').click();
-      const card = document.querySelector('.profile-repository-conventions');
-      if (!card.querySelector("details").open || !card.textContent.includes("来自仓库文件")
-        || !card.textContent.includes("CLAUDE.md · 未找到") || window.repositoryScriptRan) {
-        throw new Error("Repository conventions did not show literal read-only text and missing state");
+  if (readOnlySession) {
+    const field = () => document.querySelector('[data-testid="run-preference-default-agent"]');
+    const save = () => document.querySelector('[data-testid="run-preference-save"]');
+    const chip = () => document.querySelector('[data-testid="run-preference-effective-defaultAgent"]')?.textContent;
+    await waitFor(() => chip()?.includes("群组 sample") && field()?.disabled && save()?.disabled, "Read-only project preferences were editable or lost their source");
+    await capture("project-readonly");
+    document.querySelector('[data-fixture-settings="group"]').click();
+    await waitFor(() => field()?.value === "codex" && field().disabled && save()?.disabled,
+      "Read-only group preferences were editable or never loaded");
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ readOnly: true, preferenceWrites }) });
+  } else {
+    await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
+    const first = summary();
+    const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
+    await waitFor(() => !first.querySelector(".project-star").disabled, "Project header star did not load");
+    first.querySelector(".project-star").click();
+    await waitFor(() => pressed(first) === "true", "Project detail could not add a star");
+    const tabs = [];
+    for (const [tab, path, content] of [
+      ["项目约定", "/rules", "还没有规则"], ["设置", "/settings", "运行偏好"],
+      ["接入", "/connection", "已配置"], ["概览", "", "评审偏好"], ["用量", "/usage", "37"],
+    ]) {
+      projectTab(tab).click();
+      await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
+      if (path === "/rules") {
+        await waitFor(() => document.querySelector('.profile-repository-conventions summary'), "Repository conventions did not load");
+        document.querySelector('.profile-repository-conventions summary').click();
+        const card = document.querySelector('.profile-repository-conventions');
+        if (!card.querySelector("details").open || !card.textContent.includes("来自仓库文件")
+          || !card.textContent.includes("CLAUDE.md · 未找到") || window.repositoryScriptRan) {
+          throw new Error("Repository conventions did not show literal read-only text and missing state");
+        }
+        const conventionPage = (page) => document.querySelector('nav[aria-label="项目约定"] a[href="/profile/123/' + page + '"]');
+        conventionPage("conventions").click();
+        const conventionOverview = () => document.querySelector('[aria-label="约定概览"]');
+        await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Convention overview did not load");
+        conventionOverview().querySelector('a[href="/profile/123/queue"]').click();
+        await waitFor(() => location.pathname === "/profile/123/queue" && document.querySelector(".pp-queue-tabs"), "Candidate navigation did not load");
+        if (conventionPage("queue").getAttribute("aria-current") !== "page") throw new Error("Candidate route not marked current");
+        history.back();
+        await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Back did not return to convention overview");
       }
-      const conventionPage = (page) => document.querySelector('nav[aria-label="项目约定"] a[href="/profile/123/' + page + '"]');
-      conventionPage("conventions").click();
-      const conventionOverview = () => document.querySelector('[aria-label="约定概览"]');
-      await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Convention overview did not load");
-      conventionOverview().querySelector('a[href="/profile/123/queue"]').click();
-      await waitFor(() => location.pathname === "/profile/123/queue" && document.querySelector(".pp-queue-tabs"), "Candidate navigation did not load");
-      if (conventionPage("queue").getAttribute("aria-current") !== "page") throw new Error("Candidate route not marked current");
-      history.back();
-      await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Back did not return to convention overview");
+      tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
+      if (path === "") {
+        await waitFor(() => document.body.textContent.includes("输出侧过滤"), "Project overview controls did not load");
+        await capture("project-detail");
+      }
     }
-    tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
-    if (path === "") {
-      await waitFor(() => document.body.textContent.includes("输出侧过滤"), "Project overview controls did not load");
-      await capture("project-detail");
-    }
+    document.querySelector('a[href="/profile/456/usage"]').click();
+    await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
+    const scoped = !summary().textContent.includes("sample/frontend/project-123");
+    summary().querySelector('a[href="/projects"]').click();
+    const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
+    await waitFor(() => catalogLink(), "Grouped project directory did not load");
+    const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
+    const catalogRow = catalogLink().closest("li");
+    const catalogSharedStar = pressed(catalogRow) === "true";
+    await waitFor(() => !document.querySelector(".target-picker [aria-busy='true']"), "Project picker did not settle");
+    if (document.body.textContent.includes("Fixture endpoint unavailable")) throw new Error("Catalog contains a fixture-only error");
+    await capture("project-list");
+    catalogRow.querySelector(".project-star").click();
+    await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
+    catalogLink().click();
+    await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
+    const starRemoved = pressed(summary()) === "false";
+    const scopeLink = (scope) => document.querySelector('[data-fixture-settings="' + scope + '"]');
+    const agent = () => document.querySelector('[data-testid="run-preference-default-agent"]');
+    const save = () => document.querySelector('[data-testid="run-preference-save"]');
+    const currentLabel = () => document.querySelector(".run-pref-state")?.textContent;
+    const sourceChip = () => document.querySelector('[data-testid="run-preference-effective-defaultAgent"]')?.textContent;
+    scopeLink("group").click();
+    await waitFor(() => agent()?.value === "codex" && currentLabel()?.includes("在 sample/frontend 层设置") &&
+      document.querySelector('[data-testid="run-preference-restore-defaultAgent"]')?.textContent.includes("恢复沿用后：Codex（来源：系统）"),
+      "Group deep link did not show its own preference and the system value after restore");
+    await capture("group-inheritance");
+    scopeLink("project").click();
+    await waitFor(() => agent()?.value === "" && currentLabel()?.includes("未设置项目偏好") && sourceChip()?.includes("群组 sample"), "Project deep link did not display the inherited default");
+    agent().value = "claude";
+    agent().dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => sourceChip()?.includes("本层自定义（未保存）"), "Project edit did not update its source");
+    save().click();
+    await waitFor(() => currentLabel()?.includes("在 sample/frontend/project-123 层设置") && preferenceWrites.length === 1,
+      "Project override did not save in its own scope");
+    await waitFor(() => document.querySelector('[data-testid="run-preference-restore-defaultAgent"]')?.textContent
+      .includes("恢复沿用后：Codex（来源：群组 sample）"), "Override did not preview the inherited value and source");
+    await capture("project-override");
+    document.querySelector('[data-testid="run-preference-clear"]').click();
+    await waitFor(() => sourceChip()?.includes("沿用上层（未保存）"), "Restoring inheritance did not clear the draft");
+    save().click();
+    await waitFor(() => preferenceWrites.length === 2 && agent()?.value === "" && currentLabel()?.includes("未设置项目偏好") && sourceChip()?.includes("群组 sample"),
+      "Project did not restore its group default");
+    await capture("project-inheritance");
+    history.back();
+    await waitFor(() => agent()?.value === "codex" && currentLabel()?.includes("在 sample/frontend 层设置"), "Browser Back retained stale project scope");
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({
+      tabs, scoped, catalog, catalogSharedStar, starRemoved, source: first.textContent.includes("群组 sample"), reads, repositoryRequests,
+      preferenceWrites, canonicalProjectReads: effectiveReads.some(([project]) => project === "123") &&
+        effectiveReads.every(([project, group]) => !project || !group),
+    }) });
   }
-  document.querySelector('a[href="/profile/456/usage"]').click();
-  await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
-  const scoped = !summary().textContent.includes("sample/frontend/project-123");
-  summary().querySelector('a[href="/projects"]').click();
-  const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
-  await waitFor(() => catalogLink(), "Grouped project directory did not load");
-  const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
-  const catalogRow = catalogLink().closest("li");
-  const catalogSharedStar = pressed(catalogRow) === "true";
-  await waitFor(() => !document.querySelector(".target-picker [aria-busy='true']"), "Project picker did not settle");
-  if (document.body.textContent.includes("Fixture endpoint unavailable")) throw new Error("Catalog contains a fixture-only error");
-  await capture("project-list");
-  catalogRow.querySelector(".project-star").click();
-  await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
-  catalogLink().click();
-  await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
-  await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
-  }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
 `;
 
-it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep-linked usage", async () => {
+it.skipIf(!chrome).each([
+  ["/profile/123/usage", false],
+  ["/profile/123/settings?fixture=readonly", true],
+] as const)("keeps scoped project settings and access from %s", async (entry, readOnly) => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
     define: { "import.meta.env.DEV": "false" }, alias: { "@": path.resolve("apps/web/src") },
@@ -196,13 +278,22 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
-    } else if (request.url === "/star-visual/project-detail" || request.url === "/star-visual/project-list") {
-      const name = request.url.split("/").at(-1);
+    } else if (["/star-visual/project-detail", "/star-visual/project-list", "/star-visual/group-inheritance", "/star-visual/project-inheritance", "/star-visual/project-override", "/star-visual/project-readonly"].includes(request.url ?? "")) {
+      const name = request.url!.split("/").at(-1);
+      const area = name?.endsWith("-inheritance") || name === "project-override" || name === "project-readonly" ? "inheritance" : "stars";
       try {
-        await captureConsoleVisual(profile, origin, "stars", `${name}-desktop.png`, undefined, { width: 1440, height: 900 });
-        await captureConsoleVisual(profile, origin, "stars", `${name}-narrow.png`, undefined, {
+        const inheritedSelector = area === "inheritance" ? '[data-testid="run-preference"]' : undefined;
+        await captureConsoleVisual(profile, origin, area, `${name}-desktop.png`, undefined, {
+          width: 1440, height: 900, scrollTo: inheritedSelector,
+        });
+        await captureConsoleVisual(profile, origin, area, `${name}-narrow.png`, undefined, {
           width: 390, height: 844,
-          scrollTo: name === "project-list" ? '.project-tree .project-star[aria-pressed="true"]' : undefined,
+          scrollTo: name === "project-list" ? '.project-tree .project-star[aria-pressed="true"]'
+            : inheritedSelector,
+          ...(inheritedSelector ? { check: `(() => {
+            const card = document.querySelector(${JSON.stringify(inheritedSelector)});
+            return card.getBoundingClientRect().width <= innerWidth && card.scrollWidth <= card.clientWidth;
+          })()` } : {}),
         });
         response.writeHead(204).end();
       } catch (error) {
@@ -224,7 +315,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
   if (!address || typeof address === "string") throw new Error("No project browser fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
-    ...consoleVisualChromeArgs, `--user-data-dir=${profile}`, `${origin}/profile/123/usage`], { stdio: "ignore" });
+    ...consoleVisualChromeArgs, `--user-data-dir=${profile}`, `${origin}${entry}`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -232,10 +323,11 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       receipt,
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
-    ])).toEqual({
+    ])).toEqual(readOnly ? { readOnly: true, preferenceWrites: [] } : {
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
       scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      preferenceWrites: [["123", "claude"], ["123", null]], canonicalProjectReads: true,
     });
   } finally {
     clearTimeout(timer);

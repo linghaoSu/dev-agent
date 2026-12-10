@@ -6,6 +6,8 @@ The main navigation opens Tasks, Projects, Usage and Skill packages. On narrow s
 
 Open your avatar menu to jump directly to **偏好** or **凭证**. Use **返回** in Settings to return to the page and filters you were viewing. On **我的凭证**, **新建凭证** starts registration. The credential state determines the action on its row. Open the row's more actions for additional operations. Removing a credential requires confirmation. Viewing your own credential list works with read-only authorization. Choose **提升授权** before making changes.
 
+A project’s effective Agent and model include settings inherited from its GitLab parent groups. Users with Developer access to the project can see the effective values and their sources. To open or edit a group’s own settings, you also need Developer access to that group. The settings form previews the value and source that will take effect after you clear an override. If GitLab cannot confirm the project’s parent, the preview marks the inherited value unknown.
+
 The “文档” (Docs) button in the top action bar includes an external-link icon and opens the documentation site in a new tab. Administrators configure its destination with the server-side `DOCS_URL` variable.
 
 For task failures, open the task’s run history and choose **Export redacted logs**. The download contains task status, recognized diagnostic events and relative timing. Repository names, URLs, credentials, prompts and raw output are omitted. Use **File a GitHub issue** to open the issue form, then attach the download yourself.

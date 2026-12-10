@@ -538,7 +538,9 @@ describe("preference API — effective view", () => {
     await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { perAgent: { codex: { model: "p" } } });
     await store.upsertRunPreference({ scopeKind: "group", scopeRef: "fe/alpha" }, { perAgent: { codex: { effort: "high" } } });
     await store.upsertRunPreference({ scopeKind: "user", scopeRef: String(ALICE) }, { defaultAgent: "claude" });
-    const { app } = await preferenceApp({ store, projectAccess: () => 40, groupAccess: () => 40 });
+    const { app } = await preferenceApp({
+      store, projectAccess: () => 40, groupAccess: () => 40, projectPath: async () => "fe/alpha/project-7",
+    });
 
     const view = (await app.inject({
       method: "GET",
@@ -572,10 +574,45 @@ describe("preference API — effective view", () => {
   });
 
   it("flags a project lookup that could not include the group layer", async () => {
-    const { app } = await preferenceApp({ projectAccess: () => 40 });
+    const { app } = await preferenceApp({
+      projectAccess: () => 40,
+      projectPath: async () => { throw new Error("GitLab unavailable"); },
+    });
     const view = (await app.inject({ method: "GET", url: "/api/preferences/effective?projectId=7" })).json();
     expect(view.groupPathMissing).toBe(true);
+    expect(view.inherited).toBeUndefined();
     expect(view.chain.some((layer: { scopeKind: string }) => layer.scopeKind === "group")).toBe(false);
+  });
+
+  it("inherits the verified project's parent and restores it without opening group settings", async () => {
+    let groupLevel = 30;
+    const { app, groupAccessLevel } = await preferenceApp({
+      projectAccess: () => 40, groupAccess: () => groupLevel, projectPath: async () => "fe/team/project-7",
+    });
+    const group = "/api/preferences/group/fe%2Fteam";
+    const project = "/api/preferences/project/7";
+    const effective = async () => (await app.inject({ method: "GET", url: "/api/preferences/effective?projectId=7" })).json();
+    const write = (url: string, defaultAgent: "codex" | "claude" | null) =>
+      app.inject({ method: "PUT", url, payload: { defaultAgent, perAgent: {} } });
+
+    expect((await write(group, "claude")).statusCode).toBe(200);
+    groupLevel = 0;
+    groupAccessLevel.mockClear();
+    expect((await effective()).defaultAgent).toEqual({ value: "claude", source: { scopeKind: "group", scopeRef: "fe/team" } });
+    expect(groupAccessLevel).not.toHaveBeenCalled();
+    const namedParent = await app.inject({ method: "GET", url: "/api/preferences/effective?projectId=7&groupPath=fe%2Fteam" });
+    expect(namedParent.statusCode).toBe(200);
+    expect(namedParent.json().defaultAgent.value).toBe("claude");
+    expect(groupAccessLevel).not.toHaveBeenCalled();
+    expect((await app.inject({ method: "GET", url: group })).statusCode).toBe(403);
+    expect((await write(group, "codex")).statusCode).toBe(403);
+
+    expect((await write(project, "codex")).statusCode).toBe(200);
+    const overridden = await effective();
+    expect(overridden.defaultAgent).toMatchObject({ value: "codex", source: { scopeKind: "project" } });
+    expect(overridden.inherited.defaultAgent).toEqual({ value: "claude", source: { scopeKind: "group", scopeRef: "fe/team" } });
+    expect((await write(project, null)).statusCode).toBe(200);
+    expect((await effective()).defaultAgent).toMatchObject({ value: "claude", source: { scopeKind: "group" } });
   });
 
   it("serves the system and default layers without OAuth, and refuses scoped parameters", async () => {
@@ -598,8 +635,9 @@ describe("preference API — effective view", () => {
     expect((await app.inject({ method: "GET", url: "/api/preferences/effective?groupPath=fe%2Falpha" })).statusCode).toBe(403);
     expect((await app.inject({ method: "GET", url: "/api/preferences/effective" })).statusCode).toBe(200);
 
-    // Maintainer on the project must not read an unrelated group's layers.
-    const mixed = await preferenceApp({ projectAccess: () => 40, groupAccess: () => 0 });
+    // A user with rights on both resources cannot combine unrelated layers
+    // into an effective project configuration.
+    const mixed = await preferenceApp({ projectAccess: () => 40, groupAccess: () => 30 });
     const response = await mixed.app.inject({
       method: "GET",
       url: "/api/preferences/effective?projectId=7&groupPath=other%2Fsecret",

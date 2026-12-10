@@ -20,15 +20,14 @@ export function ProjectSummary({ profile, preferenceRevision }: { profile: Proje
     if (!canReadPreferences) return;
     let live = true;
     setPreferences(undefined);
-    fetchEffectivePreference({ projectId: String(projectId), groupPath }).then(
+    fetchEffectivePreference({ projectId: String(projectId) }).then(
       (value) => { if (live) setPreferences(value); },
       () => { if (live) setPreferences(null); },
     );
     return () => { live = false; };
-  }, [canReadPreferences, groupPath, preferenceRevision, projectId]);
+  }, [canReadPreferences, preferenceRevision, projectId]);
 
-  const groupUnknown = preferences?.layeredPreferenceEffective &&
-    (preferences.groupPathMissing || !groupPath);
+  const groupUnknown = preferences?.layeredPreferenceEffective && preferences.groupPathMissing;
   const resolvedAgent = preferences?.defaultAgent;
   const agent = !groupUnknown || resolvedAgent?.source.scopeKind === "project" ? resolvedAgent : undefined;
   const resolvedModel = agent?.value ? preferences?.perAgent[agent.value]?.model : undefined;

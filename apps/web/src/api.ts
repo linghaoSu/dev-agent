@@ -2265,6 +2265,8 @@ export interface EffectivePreferenceView {
     model: { value: string | null; source: PreferenceSource };
     effort: { value: string | null; source: PreferenceSource };
   }>>;
+  /** Effective values with the current project or group override removed. */
+  inherited?: Pick<EffectivePreferenceView, "defaultAgent" | "perAgent">;
   chain: Array<{ scopeKind: string; scopeRef: string | null }>;
   groupPathMissing?: true;
   layeredPreferenceEffective: boolean;
@@ -2317,38 +2319,18 @@ export async function savePreference(scope: PreferenceScope, body: PreferenceBod
   return response.json() as Promise<PreferenceView>;
 }
 
-/**
- * The server gates each layer of the chain on its own, so a caller who holds
- * Maintainer on the project but not on its parent group gets a 403 for the
- * WHOLE request — a common GitLab layout. Dropping `groupPath` and retrying
- * keeps the rest of the chain visible; the caller renders the same
- * `groupPathMissing` hint either way.
- */
+/** A project’s inherited values resolve from its GitLab namespace on the server. */
 export async function fetchEffectivePreference(
   params: { projectId?: string; groupPath?: string },
 ): Promise<EffectivePreferenceView> {
-  const request = async (query: { projectId?: string; groupPath?: string }) => {
-    // The query is built by hand: `auth-boundary.test.ts` bars this module from
-    // naming the standard query-string builder, so no reader has to check
-    // whether a query parameter is bootstrapping credentials.
-    const parts: string[] = [];
-    if (query.projectId) parts.push(`projectId=${encodeURIComponent(query.projectId)}`);
-    if (query.groupPath) parts.push(`groupPath=${encodeURIComponent(query.groupPath)}`);
-    const suffix = parts.join("&");
-    return fetch(`/api/preferences/effective${suffix ? `?${suffix}` : ""}`, { credentials: "same-origin" });
-  };
-  const response = await request(params);
-  if (response.ok) return response.json() as Promise<EffectivePreferenceView>;
-  if (response.status === 403 && params.groupPath) {
-    const { groupPath: _dropped, ...rest } = params;
-    const retry = await request(rest);
-    if (retry.ok) {
-      const view = (await retry.json()) as EffectivePreferenceView;
-      return { ...view, groupPathMissing: true };
-    }
-    throw await codedError(retry, "无法读取生效偏好");
-  }
-  throw await codedError(response, "无法读取生效偏好");
+  // Keep construction explicit so every query field is visible at the auth boundary.
+  const parts: string[] = [];
+  if (params.projectId) parts.push(`projectId=${encodeURIComponent(params.projectId)}`);
+  if (params.groupPath) parts.push(`groupPath=${encodeURIComponent(params.groupPath)}`);
+  const query = parts.length > 0 ? `?${parts.join("&")}` : "";
+  const response = await fetch(`/api/preferences/effective${query}`, { credentials: "same-origin" });
+  if (!response.ok) throw await codedError(response, "无法读取生效偏好");
+  return response.json() as Promise<EffectivePreferenceView>;
 }
 
 const PREFERENCE_ERROR_TEXT: Record<string, string> = {

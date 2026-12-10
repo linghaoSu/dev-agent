@@ -9072,6 +9072,10 @@ a.actor-badge:hover .actor-name {
 
 /* ---- 运行偏好（#82 P1b-5） ---- */
 
+.run-preference {
+  min-width: 0;
+}
+
 .run-pref-note {
   margin: 0;
   padding: 12px 20px;
@@ -9176,6 +9180,16 @@ a.actor-badge:hover .actor-name {
   min-width: 0;
   font-size: 13px;
   color: var(--text-faint);
+}
+
+@media (max-width: 640px) {
+  .run-pref-control-line > .agent-select,
+  .run-pref-control-line > .agent-auth-input,
+  .run-pref-src-chip { max-width: 100%; }
+
+  .run-pref-src-chip { white-space: normal; overflow-wrap: anywhere; }
+  .run-pref-actions { flex-wrap: wrap; }
+  .run-pref-state { flex-basis: 100%; overflow-wrap: anywhere; }
 }
 
 /* A slot's text methodology (D17), shown verbatim when the effective row is expanded. */

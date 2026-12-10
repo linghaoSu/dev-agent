@@ -26,14 +26,14 @@ import { ProjectRelatedTasks } from "./ProjectRelatedTasks.tsx";
  * candidate queue and the false-positive page; phase 3 the dependency and
  * change-notice cards and pages (ProfileDependencies.tsx).
  */
-export function ProjectProfileView() {
+export function ProjectProfileView({ canWrite = true }: { canWrite?: boolean } = {}) {
   return (
     <Routes>
       {/* §2.7.5: the default page is 依赖画像; the project search moved into its head. */}
       <Route index element={<Navigate to="integrated" replace />} />
       <Route path="integrated" element={<IntegratedListPage />} />
       <Route path="integrated/:projectId" element={<IntegratedDetailPage />} />
-      <Route path=":projectId/*" element={<ProjectProfileRoute />} />
+      <Route path=":projectId/*" element={<ProjectProfileRoute canWrite={canWrite} />} />
     </Routes>
   );
 }
@@ -57,12 +57,12 @@ export interface ProfileContext {
   now: Date;
 }
 
-function ProjectProfileRoute() {
+function ProjectProfileRoute({ canWrite }: { canWrite: boolean }) {
   const { projectId = "" } = useParams();
-  return <ProjectProfileShell key={projectId} projectId={projectId} />;
+  return <ProjectProfileShell canWrite={canWrite} key={projectId} projectId={projectId} />;
 }
 
-function ProjectProfileShell({ projectId }: { projectId: string }) {
+function ProjectProfileShell({ canWrite, projectId }: { canWrite: boolean; projectId: string }) {
   const location = useLocation();
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionPages.some(([page]) => page === activeTab);
@@ -166,7 +166,7 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
     <Routes>
       <Route index element={<OverviewPage context={context} />} />
       <Route path="settings" element={<>
-        <ProjectRunnerSettings profile={profile} onSaved={() => setPreferenceRevision((value) => value + 1)} />
+        <ProjectRunnerSettings profile={profile} readOnly={!canWrite} onSaved={() => setPreferenceRevision((value) => value + 1)} />
         <SettingsCard context={context} />
       </>} />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />

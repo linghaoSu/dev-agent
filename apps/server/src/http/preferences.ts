@@ -8,6 +8,7 @@ import { isCustomProviderMethod } from "../custom-provider.ts";
 import { assertAgentModelChoice, getModelSelection, replaceModelSelection } from "../model-selection.ts";
 import type { ProviderConfigInput } from "../provider-config.ts";
 import type { TaskLaunchGate } from "../task-launch-request.ts";
+import { groupPathFromProjectPath } from "../preference-resolver.ts";
 import { ProviderAuthError } from "../provider-auth.ts";
 import {
   mirrorSystemPreference,
@@ -107,9 +108,11 @@ export interface EffectivePreferenceView {
     model: { value: string | null; source: PreferenceSource };
     effort: { value: string | null; source: PreferenceSource };
   }>>;
+  /** Effective values with the current project or group override removed. */
+  inherited?: Pick<EffectivePreferenceView, "defaultAgent" | "perAgent">;
   /** The layers that actually took part, nearest first. */
   chain: Array<{ scopeKind: RunPreferenceScopeKind; scopeRef: string | null }>;
-  /** Set when a `projectId` came without a `groupPath`: the group layer is missing entirely. */
+  /** Set when the project’s actual parent could not be established. */
   groupPathMissing?: true;
   /** See `PreferenceView.layeredPreferenceEffective`. */
   layeredPreferenceEffective: boolean;
@@ -466,11 +469,19 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
       }
       const user = requireUser(request);
       const projectId = wantsProject ? parseProjectId(query.projectId) : undefined;
-      const groupPath = wantsGroup ? parseGroupPath(query.groupPath) : undefined;
-      // Each layer is gated on its own: holding Maintainer on some project must
-      // not open an unrelated group's preferences.
-      if (projectId !== undefined) requireLevel(await userAuth.projectAccessLevel(user, projectId));
-      if (groupPath !== undefined) requireLevel(await userAuth.groupAccessLevel(user, groupPath));
+      const requestedGroup = wantsGroup ? parseGroupPath(query.groupPath) : undefined;
+      let groupPath = requestedGroup;
+      if (projectId !== undefined) {
+        requireLevel(await userAuth.projectAccessLevel(user, projectId));
+        const projectPath = await deps.projectPath?.(user, projectId).catch(() => undefined);
+        groupPath = projectPath ? groupPathFromProjectPath(projectPath) : undefined;
+        if (requestedGroup !== undefined && requestedGroup !== groupPath) {
+          if (!groupPath) throw new PreferenceRouteError(503, "暂时无法读取项目所属群组，请稍后重试", "access_check_unavailable");
+          throw new PreferenceRouteError(403, "请求的群组不是该项目的所属群组", "forbidden");
+        }
+      } else if (requestedGroup !== undefined) {
+        requireLevel(await userAuth.groupAccessLevel(user, requestedGroup));
+      }
       return resolveEffectiveLocally(deps, readSystemView, {
         ...(projectId !== undefined ? { projectId } : {}),
         ...(groupPath !== undefined ? { groupPath } : {}),
@@ -734,25 +745,31 @@ async function resolveEffectiveLocally(
     });
   }
 
-  const fallback: PreferenceSource = { scopeKind: "default", scopeRef: null };
-  const defaultAgentHit = layers.find((layer) => layer.defaultAgent !== null);
-  const perAgent: EffectivePreferenceView["perAgent"] = {};
-  for (const agent of AGENT_NAMES) {
-    const field = (key: "model" | "effort") => {
-      const hit = layers.find((layer) => layer.perAgent[agent]?.[key] != null);
-      return hit
-        ? { value: hit.perAgent[agent]![key], source: hit.source }
-        : { value: null, source: fallback };
+  const resolveFields = (candidateLayers: typeof layers) => {
+    const fallback: PreferenceSource = { scopeKind: "default", scopeRef: null };
+    const defaultAgentHit = candidateLayers.find((layer) => layer.defaultAgent !== null);
+    const perAgent: EffectivePreferenceView["perAgent"] = {};
+    for (const agent of AGENT_NAMES) {
+      const field = (key: "model" | "effort") => {
+        const hit = candidateLayers.find((layer) => layer.perAgent[agent]?.[key] != null);
+        return hit
+          ? { value: hit.perAgent[agent]![key], source: hit.source }
+          : { value: null, source: fallback };
+      };
+      const model = field("model");
+      const effort = field("effort");
+      if (model.value !== null || effort.value !== null) perAgent[agent] = { model, effort };
+    }
+    return {
+      defaultAgent: defaultAgentHit
+        ? { value: defaultAgentHit.defaultAgent, source: defaultAgentHit.source }
+        : { value: deps.config.defaultAgent, source: fallback },
+      perAgent,
     };
-    const model = field("model");
-    const effort = field("effort");
-    if (model.value !== null || effort.value !== null) perAgent[agent] = { model, effort };
-  }
+  };
   return {
-    defaultAgent: defaultAgentHit
-      ? { value: defaultAgentHit.defaultAgent, source: defaultAgentHit.source }
-      : { value: deps.config.defaultAgent, source: fallback },
-    perAgent,
+    ...resolveFields(layers),
+    ...(layered && input.groupPath ? { inherited: resolveFields(layers.slice(1)) } : {}),
     chain,
     // Carried from the system view rather than recomputed: one derivation of
     // the precedence rule per process.
