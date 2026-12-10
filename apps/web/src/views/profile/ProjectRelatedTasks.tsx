@@ -9,7 +9,11 @@ const objectGroups = {
   mr: { title: "最近的合并请求", label: "!", empty: "这个项目还没有合并请求任务。" },
 };
 
-function RecentObjectPanel({ projectId, kind }: { projectId: number; kind: keyof typeof objectGroups }) {
+const reviewTriggers = new Set(["MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW", "SLASH_REVIEW"]);
+
+function RecentObjectPanel({ projectId, kind, onSuccessfulReview }: {
+  projectId: number; kind: keyof typeof objectGroups; onSuccessfulReview?: (confirmed: boolean) => void;
+}) {
   const [groups, setGroups] = useState<TaskGroupPage["groups"]>();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -19,11 +23,16 @@ function RecentObjectPanel({ projectId, kind }: { projectId: number; kind: keyof
   useEffect(() => {
     let live = true;
     fetchTaskGroupPage({ projectId, kind, limit: 5 }).then(
-      (page) => { if (live) setGroups(page.groups); },
+      (page) => {
+        if (!live) return;
+        setGroups(page.groups);
+        onSuccessfulReview?.(page.groups.some(({ latestTask }) => latestTask.status === "COMPLETED"
+          && latestTask.reportStatus === "REPORTED" && reviewTriggers.has(latestTask.trigger)));
+      },
       () => { if (live) setError(true); },
     );
     return () => { live = false; };
-  }, [attempt, kind, projectId]);
+  }, [attempt, kind, onSuccessfulReview, projectId]);
 
   return (
     <section className="pp-card">
@@ -53,11 +62,13 @@ function RecentObjectPanel({ projectId, kind }: { projectId: number; kind: keyof
   );
 }
 
-export function ProjectRelatedTasks({ projectId }: { projectId: number }) {
+export function ProjectRelatedTasks({ projectId, onSuccessfulReview }: {
+  projectId: number; onSuccessfulReview?: (confirmed: boolean) => void;
+}) {
   return (
     <div className="pp-cards">
       <RecentObjectPanel projectId={projectId} kind="issue" />
-      <RecentObjectPanel projectId={projectId} kind="mr" />
+      <RecentObjectPanel projectId={projectId} kind="mr" {...(onSuccessfulReview ? { onSuccessfulReview } : {})} />
     </div>
   );
 }

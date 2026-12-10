@@ -67,8 +67,10 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   );
 }
 
-export function ProjectConnectionTab({ projectId, summary = false, canCheckConnection = true }: {
+export function ProjectConnectionTab({ projectId, summary = false, canCheckConnection = true, hasSuccessfulReview, onProgress }: {
   projectId: number; summary?: boolean; canCheckConnection?: boolean;
+  hasSuccessfulReview?: boolean;
+  onProgress?: (confirmed: number | undefined) => void;
 }) {
   const [status, setStatus] = useState<ProjectConnectPreviewItem | null>();
   const [revision, setRevision] = useState(0);
@@ -84,7 +86,8 @@ export function ProjectConnectionTab({ projectId, summary = false, canCheckConne
     return () => { live = false; };
   }, [canCheckConnection, projectId, revision]);
 
-  if (summary) return <ProjectReviewReadiness connection={status} key={revision} projectId={projectId} />;
+  if (summary) return <ProjectReviewReadiness connection={status} key={revision} projectId={projectId}
+    {...(hasSuccessfulReview !== undefined ? { hasSuccessfulReview } : {})} {...(onProgress ? { onProgress } : {})} />;
   return (
     <>
       <section className="pp-card">

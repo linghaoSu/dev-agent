@@ -68,6 +68,7 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionTabs.has(activeTab);
   const [preferenceRevision, setPreferenceRevision] = useState(0);
+  const [reviewReadiness, setReviewReadiness] = useState<number>();
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -170,7 +171,8 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   return (
     <div className="pp-page">
       <div className="pp-head">
-        <ProjectSummary profile={profile} preferenceRevision={preferenceRevision} />
+        <ProjectSummary profile={profile} preferenceRevision={preferenceRevision}
+          {...(!activeTab && reviewReadiness !== undefined ? { reviewReadiness } : {})} />
       </div>
       <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
       {profile.actingAsSystemManager ? (
@@ -197,7 +199,7 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
         </nav>
       ) : null}
       <Routes>
-        <Route index element={<OverviewPage context={context} />} />
+        <Route index element={<OverviewPage context={context} onReadiness={setReviewReadiness} />} />
         <Route path="settings" element={<>
           <ProjectRunnerSettings profile={profile} onSaved={() => setPreferenceRevision((value) => value + 1)} />
           <SettingsCard context={context} />
@@ -219,8 +221,11 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   );
 }
 
-function OverviewPage({ context }: { context: ProfileContext }) {
+function OverviewPage({ context, onReadiness }: {
+  context: ProfileContext; onReadiness: (confirmed: number | undefined) => void;
+}) {
   const { profile, projectId, now } = context;
+  const [hasSuccessfulReview, setHasSuccessfulReview] = useState(false);
   const counts = statusCounts(profile.rules);
   const queue = queueCounts(profile.rules);
   const active = profile.rules.filter((rule) => rule.status === "active");
@@ -233,8 +238,9 @@ function OverviewPage({ context }: { context: ProfileContext }) {
     .slice(0, Math.max(0, 4 - events.length));
   return (
     <>
-      <ProjectConnectionTab canCheckConnection={profile.role === "maintainer"} projectId={profile.projectId} summary />
-      <ProjectRelatedTasks key={profile.projectId} projectId={profile.projectId} />
+      <ProjectConnectionTab canCheckConnection={profile.role === "maintainer"} projectId={profile.projectId} summary
+        hasSuccessfulReview={hasSuccessfulReview} onProgress={onReadiness} />
+      <ProjectRelatedTasks key={profile.projectId} projectId={profile.projectId} onSuccessfulReview={setHasSuccessfulReview} />
       <div className="pp-cards">
         <section className="pp-card">
           <div className="pp-card-head"><h2><span className="pp-num">①</span>评审偏好</h2><span className="pp-phase p1">一期</span></div>
