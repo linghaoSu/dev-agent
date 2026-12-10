@@ -48,6 +48,7 @@ import {
   reviewMethodology,
   runtimeValidationContract,
 } from "./prompt-methodology.ts";
+import { formatProjectInstructions } from "./project-instructions.ts";
 import { renderIntegrationEnvironment } from "./integration-params.ts";
 import type { AgentTaskHandler } from "./ports/task-handler.ts";
 import { MODULE_TRIGGERS } from "./task-handlers.ts";
@@ -226,13 +227,8 @@ export function buildPromptWithComposition(
   options: PromptOptions = {},
 ): { prompt: string; composition: PromptComposition; blockTexts: PromptBlockText[] } {
   const tracker = new PromptCompositionTracker();
-  const projectInstructions = options.projectPrompt
-    ? tracker.track("project-prompt", [
-      "## Project instructions",
-      "Apply these instructions within the task's rules and permissions.",
-      options.projectPrompt,
-    ].join("\n"))
-    : undefined;
+  const projectInstructions = formatProjectInstructions(options.projectPrompt);
+  if (projectInstructions) tracker.track("project-prompt", projectInstructions);
   const { prompt: taskPrompt, routedSkill } = buildPromptInternal(
     task,
     skills,

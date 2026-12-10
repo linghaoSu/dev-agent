@@ -88,7 +88,7 @@ describe("skill package API client", () => {
 
 describe("skill package view wiring", () => {
   it("routes /skills only when the registry is enabled", () => {
-    expect(appSource).toContain('{ to: "/skills", label: "技能包", icon: Package }');
+    expect(appSource).toContain('{ to: "/skills", label: "技能包", icon: Package, primary: true }');
     expect(appSource).toContain('(item.to !== "/skills" || auth.skillRegistryEnabled)');
     expect(appSource).toContain("auth.skillRegistryEnabled ? (");
   });
