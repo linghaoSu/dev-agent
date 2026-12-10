@@ -14,7 +14,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
   clip?: { x: number; y: number; width: number; height: number },
-  viewport?: { width: number; height: number },
+  viewport?: { width: number; height: number; scrollTo?: string },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -45,13 +45,18 @@ export async function captureConsoleVisual(
       });
       browser.addEventListener("open", () => {
         if (!viewport) return capture();
-        send(2, "Emulation.setDeviceMetricsOverride", { ...viewport, deviceScaleFactor: 1, mobile: false });
+        send(2, "Emulation.setDeviceMetricsOverride", {
+          width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false,
+        });
       }, { once: true });
       browser.addEventListener("message", (event) => {
         const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string }; error?: { message?: string } };
         if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
         if (message.id === 2) return send(3, "Runtime.evaluate", {
-          expression: "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+          expression: `
+            ${viewport?.scrollTo ? `document.querySelector(${JSON.stringify(viewport.scrollTo)}).scrollIntoView({ block: "center" });` : ""}
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          `,
           awaitPromise: true,
         });
         if (message.id === 3) return capture();

@@ -24,6 +24,7 @@ const reads = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
+const since = "2026-10-25T00:00:00.000Z";
 const preference = {
   defaultAgent: { value: "codex", source },
   perAgent: { codex: { model: { value: "test-default", source } } },
@@ -46,6 +47,19 @@ window.fetch = (input, options) => {
     projectId: Number(profile[1]), projectPath: "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
     settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "developer",
   }));
+  const profileTool = /^\/api\/projects\/(123|456)\/profile\/(harvest|output-filter)$/.exec(url.pathname);
+  if (profileTool) {
+    const projectId = Number(profileTool[1]);
+    const role = "developer";
+    if (profileTool[2] === "harvest") return Promise.resolve(Response.json({
+      projectId, role, schedulerEnabled: true, runs: [], outcomeCounts: { accepted: 0, rejected: 0, ignored: 0, since },
+      state: { projectId, enabled: false, monthTokens: 0, monthlyTokenCap: 100000, runInputTokenCap: 20000, consecutiveFailures: 0 },
+    }));
+    return Promise.resolve(Response.json({
+      projectId, role, readiness: "unavailable", enabled: false, threshold: 0.85, effectiveModel: "fixture",
+      since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
+    }));
+  }
   if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
@@ -101,7 +115,10 @@ try {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
-    if (path === "") await capture("project-detail");
+    if (path === "") {
+      await waitFor(() => document.body.textContent.includes("输出侧过滤"), "Project overview controls did not load");
+      await capture("project-detail");
+    }
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
   await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
@@ -135,16 +152,23 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
   const receipt = new Promise<unknown>((resolve) => { report = resolve; });
   const profile = await mkdtemp(path.join(os.tmpdir(), "project-home-chromium-"));
   const stylesheet = await readFile(path.resolve("apps/web/src/styles.css"), "utf8");
+  const logo = await readFile(path.resolve("apps/web/public/logo.svg"));
+  const logoDark = await readFile(path.resolve("apps/web/public/logo-dark.svg"));
   const server = createServer(async (request, response) => {
     if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (request.url === "/console.css") {
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
+    } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
+      response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
     } else if (request.url === "/star-visual/project-detail" || request.url === "/star-visual/project-list") {
       const name = request.url.split("/").at(-1);
       try {
         await captureConsoleVisual(profile, origin, "stars", `${name}-desktop.png`, undefined, { width: 1440, height: 900 });
-        await captureConsoleVisual(profile, origin, "stars", `${name}-narrow.png`, undefined, { width: 390, height: 844 });
+        await captureConsoleVisual(profile, origin, "stars", `${name}-narrow.png`, undefined, {
+          width: 390, height: 844,
+          scrollTo: name === "project-list" ? '.project-tree .project-star[aria-pressed="true"]' : undefined,
+        });
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
