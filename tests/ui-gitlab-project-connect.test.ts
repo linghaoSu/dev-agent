@@ -289,13 +289,15 @@ describe("project connect source contract", () => {
     expect(cssSource).toContain(".st.unknown");
   });
 
-  it("limits selection and 接入 to this page's probed, connectable projects and keeps the 100 cap", () => {
+  it("limits per-page selection to connectable rows and confirms eligible IDs across pages", () => {
     expect(sectionSource).toContain("const MAX_CONNECT_PROJECTS = 100;");
     expect(sectionSource).toContain("probedItems.filter((item) => item.status === \"unconfigured\" || item.status === \"partial\")");
-    expect(sectionSource).toContain("connectableItems.filter((item) => selected.has(item.id))");
+    expect(sectionSource).toContain("const visibleItems = connectableItems;");
+    expect(sectionSource).toContain("const selectedItems = [...selected].flatMap((id) => {");
+    expect(sectionSource).toContain("const item = statuses.get(id);");
     expect(sectionSource).toContain("setConfirm({ ids: selectedItems.map((item) => item.id), retry: false })");
     expect(sectionSource).toContain("disabled={selectedItems.length === 0 || overSelect || running || previewBusy}");
-    // A fresh listing starts with an empty selection; probes fill it in per page.
+    // A fresh search clears selection; moving between pages preserves it.
     expect(sectionSource).toContain("setStatuses(new Map());\n        setProbing(new Set());\n        setSelected(new Set());");
     // 仅重试失败项目 accumulates across pages; the server caps one request at
     // 100, so run() must chunk rather than let a 120-id retry 400.
@@ -357,7 +359,7 @@ describe("project connect source contract", () => {
   it("covers loading, empty, truncated, permission, OAuth-missing and API error states", () => {
     expect(sectionSource).toContain("repo-skel-row");
     expect(sectionSource).toContain("没有匹配的项目");
-    expect(sectionSource).toContain("candidates?.truncated ? (");
+    expect(sectionSource).toContain("scan?.truncated ? (");
     expect(sectionSource).toContain("failure.code === \"invalid_pattern\" || failure.status === 404 || failure.status === 403");
     expect(sectionSource).toContain("当前部署为全开放模式");
     expect(sectionSource).toContain("role=\"alert\"");
