@@ -277,7 +277,10 @@ describe("private controlled Task coordinator", () => {
     const observe = (records: CodexBridgeObservation["records"]) => projectControlledJournal(state, { kind: "observe", records, nextOffset: "500", hasMore: false }, { offset: "0", sequence: 0 }, text => text);
     expect(() => observe([record])).toThrow("controlled_turn_receipt_changed");
     expect(() => observe([{ ...record, sequence: 2 }])).toThrow("controlled_journal_gap");
-    expect(() => observe([{ ...record, kind: "native-server-request" }])).toThrow("controlled_runtime_unknown");
+    expect(() => observe([{ ...record, kind: "native-server-request" }])).toThrow("unsupported_native_server_request");
+    expect(() => observe([{ ...record, kind: "native-exit" }])).toThrow("controlled_native_exited");
+    expect(() => observe([{ ...record, kind: "runtime-unknown", code: "native_turn_binding_mismatch" }])).toThrow("native_turn_binding_mismatch");
+    expect(() => observe([{ ...record, kind: "runtime-unknown" }])).toThrow("controlled_runtime_unknown");
     expect(() => observe([{ ...record, turnId: "original-auto-turn", status: ["completed"] }])).toThrow("controlled_turn_receipt_changed");
     expect(() => observe([{ ...record, kind: "controlled-notification", message: { method: ["turn/started"],
       params: { threadId: native.threadId, turn: { id: "original-auto-turn" } } } }])).toThrow("controlled_notification_invalid");

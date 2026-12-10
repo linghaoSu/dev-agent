@@ -90,12 +90,14 @@ const returnLink = () => document.querySelector(".settings-return");
 const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
 try {
-  await waitFor(() => nav() && pathname() === "/tasks", "Task navigation did not load or disabled direct link failed");
+  await waitFor(() => nav() && pathname() === "/tasks" && navLink("/tasks")?.getAttribute("aria-current") === "page",
+    "Task navigation did not commit after opening the console");
   check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
   check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
   nav().querySelector(".nav-parent").click();
   await waitFor(() => navLink("/settings/system")?.textContent.trim() === (manager ? "系统管理" : "部署状态"), "System navigation did not show the role-specific destination");
   nav().querySelector(".nav-parent").click();
+  await waitFor(() => nav().querySelector(".nav-parent").getAttribute("aria-expanded") === "false", "Settings navigation did not close");
   if (!manager) {
     const origin = location.pathname + location.search + location.hash;
     await capture("desktop-dark");
@@ -152,8 +154,10 @@ try {
     await waitFor(() => location.hash === "#preferences" && document.activeElement?.id === "preferences", "Preferences did not open and focus the target");
     check(returnLink().getAttribute("href").startsWith("/projects"), "Return link did not update after navigating projects");
   } else {
+    account().focus();
     account().click();
-    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Manager account did not open");
+    await waitFor(() => account().getAttribute("aria-expanded") === "true",
+      "Manager account did not open after navigation settled");
     accountLink("/settings/credentials").click();
     const primary = (id) => document.querySelector('[data-testid="cred-row-' + id + '"] .cred-acts > button:last-of-type');
     await waitFor(() => pathname() === "/settings/credentials" && primary("healthy"), "Writable credential page did not load");

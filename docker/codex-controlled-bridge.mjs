@@ -23,7 +23,12 @@ const MAX_OPERATIONS = 512;
 // Account plugins/apps are downloaded at startup and run their own MCP
 // servers (node ./mcp/launch.mjs) outside the task's process roles; a CI task
 // must not fetch or run account-level code or connectors.
-const NATIVE_ARGS = ["app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"];
+// The frozen process census supports one Codex thread. With recent models,
+// disabling legacy V1 alone still permits model-selected subagents.
+const NATIVE_ARGS = [
+  "app-server", "--stdio", "--disable", "multi_agent", "--disable", "multi_agent_v2", "-c", "agents.enabled=false",
+  "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
+];
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);

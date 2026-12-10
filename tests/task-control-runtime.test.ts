@@ -10,10 +10,11 @@ import { taskControlHash as hash } from "../apps/server/src/task-control.ts";
 import { CONTROLLED_BOOTSTRAP_FAILURE_PINS, CONTROLLED_BOOTSTRAP_RECEIPT_MS, ControlledTaskRuntimeFactory, prepareControlledRuntime, createAxControlledTransport, createAxControlledPersistence, assertControlledRuntimeTransition, assertControlledBootstrapFailure,
   createDockerControlledTransport, createLocalDockerControlledDriver, type ControlledRuntimePersistence, type ControlledRuntimeSnapshot,
   type ControlledDockerDriver, type ControlledRuntimeTransport } from "../apps/server/src/task-control-runtime.ts";
-import { codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeQuietFence } from "../packages/runner/src/codex-controlled-bridge.ts";
+import { CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeQuietFence } from "../packages/runner/src/codex-controlled-bridge.ts";
 import { syntheticBootstrapFailureRecord } from "./helpers/controlled-bootstrap-failure.ts";
 import { assertRunnerExecutionCheckpoint } from "../apps/server/src/store.ts";
 
+const legacyBridgeHash = "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e";
 const digest = "a".repeat(64), fullId = "b".repeat(64), execId = "c".repeat(64);
 const birth = (pid: number) => ({ platform: "linux" as const, pid, bootId: "a27e2ca4-836c-4ce9-902b-0d4e1903a7d4", startTicks: String(100 + pid) });
 function prepared(backend: "ax" | "docker" = "ax", overrides: Partial<Parameters<typeof prepareControlledRuntime>[0]> = {}) {
@@ -29,10 +30,12 @@ function prepared(backend: "ax" | "docker" = "ax", overrides: Partial<Parameters
   });
 }
 /** Test fixture only: production Docker has no memory persistence fallback. */
-function fixture(backend: "ax" | "docker" = "ax", writer = false) {
-  const p = prepared(backend, writer ? { pins: { bridgeModuleHash: digest, censusModuleHash: digest, executeModuleHash: digest, environmentModuleHash: digest,
+function fixture(backend: "ax" | "docker" = "ax", writer = false, bridgeModuleHash = digest) {
+  const p = prepared(backend, writer ? { pins: { bridgeModuleHash, censusModuleHash: digest, executeModuleHash: digest, environmentModuleHash: digest,
     gitProof: { workspaceModuleHash: digest, gitExecutableHash: digest } }, writeScope: { kind: "ax-mr-writer", trigger: "SLASH_FIX", projectId: 1, mergeRequestIid: 42,
-    headSha: "a".repeat(40), generation: 1, sourceProjectId: 2, sourceBranch: "fork-feature", targetBranch: "main" } } : {}), events: string[] = [];
+    headSha: "a".repeat(40), generation: 1, sourceProjectId: 2, sourceBranch: "fork-feature", targetBranch: "main" } } : {
+    pins: { bridgeModuleHash, censusModuleHash: digest, executeModuleHash: digest, environmentModuleHash: digest },
+  }), events: string[] = [];
   let snapshot: ControlledRuntimeSnapshot | undefined, calls = 0;
   const persistence: ControlledRuntimePersistence = {
     async read() { return snapshot && structuredClone(snapshot); },
@@ -48,7 +51,7 @@ function fixture(backend: "ax" | "docker" = "ax", writer = false) {
     native: { pid: 3, birth: birth(3) }, initialized: true, threadId: "owned-thread", journalOffset: "2", operations: [],
     toolsQuiescent: false, capabilities: { watch: true, takeover: false } };
   const journal: any[] = [
-    { version: 1, bindingHash: status.bindingHash, sequence: 1, kind: "native-started", pid: 3, birth: birth(3), argvHash: hash(codexControlledNativeCommand(p.plan.bridgeLaunch.executable)) },
+    { version: 1, bindingHash: status.bindingHash, sequence: 1, kind: "native-started", pid: 3, birth: birth(3), argvHash: hash(codexControlledNativeCommand(p.plan.bridgeLaunch.executable, p.plan.pins.bridgeModuleHash)) },
     { version: 1, bindingHash: status.bindingHash, sequence: 2, kind: "bridge-ready", daemon: birth(4) },
   ];
   const row = (pid: number, command: readonly string[], executableHash = digest) => ({ pid, ppid: pid === 1 ? 0 : 1, birth: birth(pid), state: "S",
@@ -56,7 +59,7 @@ function fixture(backend: "ax" | "docker" = "ax", writer = false) {
     executableBasename: pid === 1 && backend === "ax" ? "ax-task-runner" : command[0].includes("sleep") ? "sleep" : command[0] === "/native/codex" ? "codex" : "node" });
   const censusCommand = ["node", "/opt/ci-agent/codex-controlled-quiescence.mjs", "census-pair"];
   const processes = [row(1, p.plan.isolationPolicy.pid1.command), row(2, ["node", "/opt/ci-agent/ax-execute.mjs", p.plan.execution.requestPath, p.plan.execution.directory, p.plan.execution.requestHash]),
-    row(3, codexControlledNativeCommand(p.plan.bridgeLaunch.executable)), row(4, ["node", "/opt/ci-agent/codex-controlled-bridge.mjs", "daemon", "--root", p.plan.root]), row(5, censusCommand)];
+    row(3, codexControlledNativeCommand(p.plan.bridgeLaunch.executable, p.plan.pins.bridgeModuleHash)), row(4, ["node", "/opt/ci-agent/codex-controlled-bridge.mjs", "daemon", "--root", p.plan.root]), row(5, censusCommand)];
   const sample = { platform: "linux", startedAtNs: "1000000000", finishedAtNs: "1001000000", pidNamespace: "pid:[12345]", bootId: birth(1).bootId,
     collectorPid: 5, collectorModuleHash: digest, processes };
   const pair: any = { version: 1, kind: "census-pair", moduleHash: digest, samples: [structuredClone(sample), { ...structuredClone(sample), startedAtNs: "2001000000", finishedAtNs: "2002000000" }] };
@@ -311,6 +314,31 @@ describe("private controlled runtime factory", () => {
     expect(p.plan.bootstrap.initialize.opId.length).toBeLessThanOrEqual(64);
     expect(JSON.stringify(p.plan)).not.toContain("synthetic-private-marker");
   });
+  it.each([legacyBridgeHash, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH])("recovers the owned process using its sealed bridge pin %s", async bridgeHash => {
+    const f = fixture("ax", false, bridgeHash);
+    const launched = await f.factory().launch(f.p);
+    const command = codexControlledNativeCommand(f.p.plan.bridgeLaunch.executable, bridgeHash);
+    expect(command.includes("multi_agent_v2")).toBe(bridgeHash === CONTROLLED_SINGLE_THREAD_BRIDGE_HASH);
+    expect(command.includes("agents.enabled=false")).toBe(bridgeHash === CONTROLLED_SINGLE_THREAD_BRIDGE_HASH);
+    expect(launched.record.isolationRoles?.native.commandHash).toBe(hash(command));
+    expect(await f.factory().recover()).toEqual(launched);
+    expect(f.starts).toBe(1);
+  });
+
+  it.each([
+    [{ code: "native_turn_binding_mismatch" }, "native_turn_binding_mismatch"],
+    [{ code: "unsupported_native_server_request" }, "unsupported_native_server_request"],
+    [{ code: "bridge_unavailable", native: undefined }, "bridge_unavailable"],
+    [{ native: { pid: 3, birth: birth(3), exit: { code: 0, signal: null } } }, "controlled_native_exited"],
+  ])("retains the original frozen execution and reports its late fault %j", async (patch, code) => {
+    const f = fixture();
+    const launched = await f.factory().launch(f.p);
+    Object.assign(f.status, { runtime: "UNKNOWN", ...patch });
+    await expect(f.factory().recover()).rejects.toMatchObject({ code });
+    expect(f.snapshot).toEqual(launched);
+    expect(f.starts).toBe(1);
+  });
+
   it("refuses replay from any already persisted phase, including prepared", async () => {
     const f = fixture(); await f.factory().launch(f.p); const count = f.events.length;
     await expect(f.factory().launch(f.p)).rejects.toMatchObject({ code: "existing_runtime_observe_only" });
@@ -892,7 +920,7 @@ describe("model-before immutable isolation roles", () => {
     if (change === "PID1-argv") for (const sample of f.pair.samples) sample.processes[0].commandHash = hash(["guest", "serve"]);
     if (change === "extra-process") for (const sample of f.pair.samples) sample.processes.push(f.row(6, ["/bin/writer"]));
     if (change === "collector-argv") for (const sample of f.pair.samples) sample.processes.find((row: any) => row.pid === 5).commandHash = hash(["node", "codex-controlled-quiescence.mjs", "census-pair"]);
-    if (change === "native-argv") for (const sample of f.pair.samples) sample.processes.find((row: any) => row.pid === 3).commandHash = hash(codexControlledNativeCommand("codex"));
+    if (change === "native-argv") for (const sample of f.pair.samples) sample.processes.find((row: any) => row.pid === 3).commandHash = hash(codexControlledNativeCommand("codex", f.p.plan.pins.bridgeModuleHash));
     if (change === "sample-gap") f.pair.samples[1].startedAtNs = "1002000000";
     await expect(f.factory().launch(f.p)).rejects.toThrow();
     expect(f.snapshot!.record.isolationRoles).toBeUndefined(); expect(f.snapshot!.record.executionWrapper).toBeUndefined();
@@ -1149,6 +1177,18 @@ describe("AX bootstrap direct read boundary", () => {
     expect(f.guest.startProcess).not.toHaveBeenCalled(); expect(f.guest.writeFile).not.toHaveBeenCalled();
     expect(vi.mocked(f.guest.readFile).mock.calls.map(call => call[1])).toEqual(["launch-intent.json", "events.ndjson", "control.sock"].map(file => `${f.plan.root}/${file}`));
   });
+  it("keeps the audited predecessor bridge eligible for the same guarded cleanup observation", async () => {
+    const f = directFixture();
+    f.plan.pins.bridgeModuleHash = legacyBridgeHash;
+    vi.mocked(f.guest.readFile).mockImplementation(async function* (_ref, filename) {
+      if (filename.endsWith("control.sock")) { yield Buffer.alloc(0); return; }
+      throw Object.assign(Error("not found"), { code: 5 });
+    });
+    await expect(f.transport.readBootstrapFailure!(f.plan, "original-owner")).rejects.toThrow("bootstrap_launch_evidence_present");
+    expect(f.guest.startProcess).not.toHaveBeenCalled();
+    expect(f.guest.writeFile).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, "ENOENT", "EACCES", "5", 4, 7, 13, 14])("rejects ordinary, path and transport errors with code %s as absence", async code => {
     const f = directFixture(), error = Object.assign(Error("NOT_FOUND"), { code });
     vi.mocked(f.guest.readFile).mockImplementation(async function* () { throw error; });
