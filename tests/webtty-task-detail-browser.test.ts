@@ -179,12 +179,12 @@ const checkLayout = String.raw`
     const project = { id: 1, path: "project", pathWithNamespace: "fixture/project" };
     const base = { agent: "codex", status: "COMPLETED", createdAt: "2026-12-03T00:00:00Z", project };
     const view = { viewId: "fixture-view", viewTaskId: "generation", status: "READY", viewTaskStatus: "COMPLETED" };
-    const mergeRequest = { iid: 205, title: "修复空数据时的列宽抖动", sourceBranch: "fix/table", targetBranch: "main",
-      webUrl: "https://gitlab.example.test/fixture/project/-/merge_requests/205" };
+    const mergeRequest = { iid: 205, title: "fix(table): 修复空数据时的列宽抖动", sourceBranch: "fix/table", targetBranch: "main",
+      webUrl: "https://gitlab.example.test/ndx/frontend-engineering/vue-cli-plugins/fe-agent/-/merge_requests/205" };
     const findings = [
-      { title: "空数组会让列宽变成 0", category: "功能", path: "src/table/useColumnWidth.ts", line: 42, body: "保留最小列宽，避免首帧抖动。" },
+      { title: "空数组会让列首帧宽度变成 0", category: "功能", path: "src/table/useColumnWidth.ts", line: 42, body: "保留最小列宽，避免首帧抖动。" },
       { title: "卸载时移除 resize 监听", category: "清理", path: "src/table/Table.vue", line: 118, body: "组件卸载时移除监听。" },
-      { title: "补充空数据切换用例", category: "测试", path: "src/table/width.spec.ts", line: 8, body: "断言空数据更新后的列宽。" },
+      { title: "补充从空数据切换到有数据的用例", category: "测试", path: "src/table/__tests__/width.spec.ts", line: 8, body: "断言空数据更新后的列宽。" },
     ];
     const auditEvents = [
       { id: "first", action: "assign_review", result: "reserved", detail: "收到合并请求", source: "gitlab", createdAt: "2026-12-03T06:02:00Z" },
@@ -193,6 +193,7 @@ const checkLayout = String.raw`
     ];
     const render = (id, trigger, payload, available = false, reportStatus) => {
       const task = { ...base, id, trigger, payload, mergeRequest,
+        project: { ...base.project, pathWithNamespace: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" },
         ...(available ? { authSource: { actual: "default", model: "fixture-model", label: "fixture-credential", source: "group" } } : {}),
         ...(reportStatus ? { command: { kind: "review" }, reportStatus } : {}),
         ...(reportStatus === "FAILED_FINAL" ? { lastReportError: "GitLab 暂时无法连接" } : {}),
