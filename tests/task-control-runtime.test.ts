@@ -99,7 +99,7 @@ function fixture(backend: "ax" | "docker" = "ax", writer = false, bridgeModuleHa
 }
 
 describe("private controlled runtime factory", () => {
-  async function completedFixture(backend: "ax" | "docker" = "ax", lostAck = false, writer = false, outcome = "completed") {
+  async function completedFixture(backend: "ax" | "docker" = "ax", lostAck = false, writer = false, outcome = "completed", passiveChildReplay = false) {
     const f = fixture(backend, writer), runtime = f.factory(), launched = await runtime.launch(f.p);
     const facade = runtime.coordinatorRuntime(launched), bridge = f.transport.bridge;
     const end = { version: 1, bindingHash: f.status.bindingHash, sequence: f.journal.length + 1, kind: "turn-ended",
@@ -118,6 +118,7 @@ describe("private controlled runtime factory", () => {
         const row = { ...fields, version: 1, bindingHash: command.bindingHash, sequence: f.journal.length + 1, kind };
         f.journal.push(row); return row;
       };
+      if (passiveChildReplay) append("native-child-evidence", { method: "turn/completed", replay: true, status: "completed", threadId: "owned-child" });
       append("operation-intent", { opId: command.opId, bodyHash, state: "DISPATCHING", command, method: "stdin/eof" });
       append("bridge-stopping", { toolsQuiescent: false });
       const nativeExit = append("native-exit", { pid: 3, birth: birth(3), code: 0, signal: null });
@@ -254,6 +255,19 @@ describe("private controlled runtime factory", () => {
     for (const sample of c.f.pair.samples) sample.processes = sample.processes.filter((row: any) => row.pid !== 9);
     expect((await c.runtime.finalizeCompleted(c.input)).record.phase).toBe("exited"); expect(c.shutdowns).toBe(1);
     await expect(c.runtime.finalizeCompleted({ ...c.input, completionHash: hash("other-completion") })).rejects.toMatchObject({ code: "shutdown_intent_already_frozen" });
+  });
+  it("requires the owner receipt and post-stop census even for a terminal-only stop", async () => {
+    const c = await completedFixture("ax", false, false, "completed", true);
+    const input = { ...c.input, quietFence: { ...c.input.quietFence, terminalOnly: true as const } };
+    c.setExitReady(false);
+    expect((await c.runtime.finalizeCompleted(input)).record.shutdown).toMatchObject({ state: "UNKNOWN", quietFence: { terminalOnly: true } });
+    await expect(c.facade.client.startTurn("takeover", "must not send", input.quietFence)).rejects.toMatchObject({ code: "runtime_shutdown_started" });
+    c.setExitReady(true);
+    for (const sample of c.f.pair.samples) sample.processes.push(c.f.row(9, ["synthetic-late-writer"]));
+    expect((await c.runtime.finalizeCompleted(input)).record.shutdown?.state).toBe("UNKNOWN");
+    for (const sample of c.f.pair.samples) sample.processes = sample.processes.filter((row: any) => row.pid !== 9);
+    expect((await c.runtime.finalizeCompleted(input)).record.shutdown?.state).toBe("CONFIRMED");
+    expect(c.shutdowns).toBe(1);
   });
   it("cannot confirm owner EXIT0 when the native exit receipt is absent", async () => {
     const c = await completedFixture(), bridge = c.f.transport.bridge;

@@ -13,7 +13,7 @@ import { syntheticBootstrapFailureRecord } from "./helpers/controlled-bootstrap-
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
 const { Prisma } = createRequire(new URL("../apps/server/package.json", import.meta.url))("@prisma/client");
 
-function completed() {
+function completed(terminalOnly = false) {
   const key = randomBytes(32), taskId = "controlled-retention-task", receiptHash = hash("early-real-backend-receipt");
   const name = `ci-agent-${createHash("sha256").update(taskId).digest("hex").slice(0, 40)}`;
   const { plan } = prepareControlledRuntime({ backend: "ax", route: { name, atespace: "owned-space" },
@@ -34,17 +34,17 @@ function completed() {
   state = reduceTaskControlUsage(state, { turnId: "final-auto", epoch: 0, eventId: hash("confirmed-usage"), journalSequence: 1, model: plan.launch.model,
     threadTotal: { inputTokens: 8, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 3, reasoningOutputTokens: 0, totalTokens: 11 } }).state;
   state = reduceTaskControl(state, { kind: "turn_end", nativeHash: hash(native), turnId: "final-auto", epoch: 0, status: "completed", receiptHash: hash("end") });
-  state = reduceTaskControl(state, { kind: "quiescence", receipt: { kind: "codex_bridge_tools_quiescent", nativeHash: hash(native),
+  if (!terminalOnly) state = reduceTaskControl(state, { kind: "quiescence", receipt: { kind: "codex_bridge_tools_quiescent", nativeHash: hash(native),
     executionId: plan.launch.initialExecutionId, requestHash: plan.launch.initialRequestHash, turnId: "final-auto", epoch: 0,
     turnEndReceiptHash: hash("end"), journalCursor: "999", evidenceHash: hash("whole-process-census") } });
   state = reduceTaskControl(state, { kind: "claim_completion", turnId: "final-auto", epoch: 0, endReceiptHash: hash("end"),
-    quiescenceHash: hash(state.activeTurn!.quiescence), logCursor: "42" });
+    ...(terminalOnly ? { terminalStopCursor: "999" } : { quiescenceHash: hash(state.activeTurn!.quiescence) }), logCursor: "42" });
   const record: ControlledRuntimeRecord = syntheticIsolationRecord({ version: 1, plan, phase: "running", processId: native.processId, ownerPid: 2,
     initialize: { state: "ACKNOWLEDGED", receipt: { ...plan.bootstrap.initialize, kind: "initialize", state: "ACKNOWLEDGED" } },
     threadStart: { state: "ACKNOWLEDGED", receipt: { ...plan.bootstrap.threadStart, kind: "thread-start", state: "ACKNOWLEDGED" } },
     frozen: { daemonBirth: syntheticBirth(124), nativeBirth: syntheticBirth(123), native, freshThread: true, threadStartReceiptHash: freshThreadReceiptHash } });
   const completionHash = hash(state.completion), quietFence = { journalCursor: "999", turnEndReceiptHash: hash("end"), turnId: "final-auto", epoch: 0,
-    threadId: native.threadId, nativeBirthHash: native.birthTime };
+    threadId: native.threadId, nativeBirthHash: native.birthTime, ...(terminalOnly ? { terminalOnly: true as const } : {}) };
   const opId = hash({ kind: "shutdown", taskId, executionId: plan.execution.executionId, requestHash: plan.execution.requestHash, completionHash, quietFence });
   record.phase = "exited";
   record.shutdown = { opId, bodyHash: hash({ version: 1, bindingHash: codexBridgeBindingHash(plan.bridgeLaunch.binding), kind: "shutdown", opId, quietFence }),
@@ -66,6 +66,15 @@ function completed() {
   delete retired.payloadJson.runnerSandbox; retired.runnerExecutionJson = null; retired.runClaimUntil = null;
   return { state, record, stop, row, retired, control };
 }
+
+it("retains AX stop and consumption provenance for a terminal-only seal", () => {
+  const f = completed(true);
+  expect(f.state.activeTurn?.quiescence).toBeUndefined();
+  expect(f.stop).toMatchObject({ completionHash: hash(f.state.completion), record: { shutdown: {
+    quietFence: { terminalOnly: true, journalCursor: "999" }, state: "CONFIRMED", receipt: { nativeExitHash: hash("native-exit") },
+  } } });
+  expect(() => assertTaskControlledRetired(taskFromRow(f.retired), f.control)).not.toThrow();
+});
 
 // Faithful transaction/FK behavior for this deletion boundary only. No database,
 // cluster resource, model or native process is touched by these tests.

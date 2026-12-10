@@ -8,7 +8,7 @@
  * re-exports them under the same names.
  */
 import type { AxExecutionIdentity } from "@ci-agent/shared";
-import type { CodexBridgeExecutionExit, CodexBridgeLaunch, CodexBridgeOperation, CodexBridgeProcessBirth, CodexBridgeQuietFence } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
+import type { CodexBridgeExecutionExit, CodexBridgeLaunch, CodexBridgeOperation, CodexBridgeProcessBirth, CodexBridgeStopFence } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
 import type { TaskControlLaunch, TaskControlNative } from "./task-control.ts";
 
 export interface ControlledDockerTarget {
@@ -78,7 +78,7 @@ export interface ControlledRuntimeBootstrapFailure {
   census: ControlledHelperReceipt;
 }
 export interface ControlledRuntimeShutdown {
-  opId:string;bodyHash:string;completionHash?:string;failure?:{reason:"writer_head_fenced_handoff";hash:string};quietFence:CodexBridgeQuietFence;
+  opId:string;bodyHash:string;completionHash?:string;failure?:{reason:"writer_head_fenced_handoff";hash:string};quietFence:CodexBridgeStopFence;
   state:"DISPATCHING"|"UNKNOWN"|"CONFIRMED";
   receipt?:{nativeExitHash:string;acknowledgementHash:string;journalCursor:string;postCensusHash:string;owner:CodexBridgeExecutionExit & {processId:string}};
 }

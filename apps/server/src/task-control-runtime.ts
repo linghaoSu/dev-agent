@@ -7,7 +7,7 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, withAxNodeGypCache, planAxExecution, uploadAxExecution, startAxExecution, isAxReadFileNotFoundError, type AxExecutionUpload, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import { CodexControlledBridgeClient, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeBinding, type CodexBridgeLaunch,
-  type CodexBridgeJournalRecord, type CodexBridgeOperation, type CodexBridgeProcessBirth, type CodexBridgeStatus, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeExecutionExit } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
+  type CodexBridgeJournalRecord, type CodexBridgeOperation, type CodexBridgeProcessBirth, type CodexBridgeStatus, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeStopFence, type CodexBridgeExecutionExit } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
 import { assertRunnerExecutionCheckpoint, type TaskQueueStore } from "./store.ts";
 import { isBootstrapNotification, taskControlHash, type PrismaTaskControlStore, type TaskControlClaim, type TaskControlLaunch, type TaskControlNative } from "./task-control.ts";
 import { createCodexControlledEnvironment, codexControlledEnvironmentFile } from "../../../docker/codex-controlled-environment.mjs";
@@ -29,7 +29,7 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // This exception depends on these audited modules' guard-before-launch and
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
-  bridgeModuleHash: "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7",
+  bridgeModuleHash: "6e9ea395c10cf3cd3c5c198a5c5dedbe3f89cc5a6e85510e3fc72e4847e4becd",
   executeModuleHash: "661db36f54d384ecf0b76278e4d6c2274e1e94213668b560f0a4b08cc6e1d331",
   environmentModuleHash: "d49bd185343d7fba0f9ac13afc710398edc50af93b190066e3b5de3b799a717e",
 } as const;
@@ -43,6 +43,7 @@ function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
     "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
   ];
   const auditedBridges = [CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+    "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7",
     "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e"];
   if (!auditedBridges.includes(pins.bridgeModuleHash)) return false;
   if (pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash ||
@@ -487,7 +488,8 @@ function assertShutdown(record:ControlledRuntimeRecord){
       || stop.failure.reason !== "writer_head_fenced_handoff" || !exactKeys(stop.failure,["reason","hash"]) || !digest(stop.failure.hash) || stop.quietFence?.epoch!==0 : !digest(stop.completionHash))
     || !exactKeys(stop,["opId","bodyHash",...(stop.failure?["failure"]:["completionHash"]),"quietFence","state","receipt"]) || !["DISPATCHING","UNKNOWN","CONFIRMED"].includes(stop.state)) fail("invalid_shutdown_intent");
   const fence=stop.quietFence;
-  if(!fence || !exactKeys(fence,["journalCursor","turnEndReceiptHash","turnId","epoch","threadId","nativeBirthHash"])
+  const terminal = fence?.terminalOnly === true && record.plan.launch.backend === "ax" && !stop.failure;
+  if(!fence || !exactKeys(fence,["journalCursor","turnEndReceiptHash","turnId","epoch","threadId","nativeBirthHash",...(terminal?["terminalOnly"]:[])])
     || typeof fence.journalCursor!=="string" || !/^(0|[1-9][0-9]{0,8})$/.test(fence.journalCursor) || Number(fence.journalCursor)>64*1024*1024
     || !Number.isSafeInteger(fence.epoch)||fence.epoch<0 || !fence.turnId || /[\x00-\x1f\x7f]/.test(fence.turnId) || fence.turnId.length>256
     || !digest(fence.turnEndReceiptHash) || fence.threadId!==record.frozen.native.threadId || fence.nativeBirthHash!==record.frozen.native.birthTime
@@ -969,7 +971,7 @@ export class ControlledTaskRuntimeFactory {
 
   /** The final AUTO marker remains owned by TaskControl/Worker. This method
    * stops its already-bound runtime only; it never reports or releases locks. */
-  finalizeCompleted(input:{completionHash:string;quietFence:CodexBridgeQuietFence}):Promise<ControlledRuntimeSnapshot>{
+  finalizeCompleted(input:{completionHash:string;quietFence:CodexBridgeStopFence}):Promise<ControlledRuntimeSnapshot>{
     return this.finalizeTerminal(input);
   }
 
@@ -1028,7 +1030,12 @@ export class ControlledTaskRuntimeFactory {
       try{
         const observed=await client.observe(input.quietFence.journalCursor,100);
         if(observed.hasMore || !observed.records.length) return pending();
-        const intent=observed.records[0];
+        const passiveChildNotice = (record: CodexBridgeJournalRecord) => record.kind === "native-child-evidence" && (
+          record.method === "thread/closed" || (record.method === "turn/completed" && record.replay === true) ||
+          (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(String(record.status)))
+        );
+        const intent = input.quietFence.terminalOnly ? observed.records.find(record => !passiveChildNotice(record)) : observed.records[0];
+        if (!intent) return pending();
         if(intent.kind!=="operation-intent" || intent.opId!==identity.opId || intent.bodyHash!==identity.bodyHash || intent.method!=="stdin/eof"
           || intent.nativeDispatch!==undefined || !same(intent.command,{version:1,bindingHash:client.bindingHash,kind:"shutdown",opId:identity.opId,quietFence:input.quietFence,...(input.failure?{failure:input.failure}:{})})) return pending();
         const nativeExits=observed.records.filter(record=>record.kind==="native-exit"),acknowledgements=observed.records.filter(record=>record.kind==="operation-receipt"&&record.opId===identity.opId);
@@ -1036,10 +1043,8 @@ export class ControlledTaskRuntimeFactory {
         if(nativeExits.length!==1 || acknowledgements.length!==1 || summaries.length>1
           || summaries.some(record=>!Number.isSafeInteger(record.bytes)||Number(record.bytes)<0||!digest(record.sha256))
           || observed.records.some(record => {
-            const harmlessChildTail = record.kind === "native-child-evidence" && (
-              record.method === "thread/closed" || record.method === "turn/completed" ||
-              (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(String(record.status)))
-            );
+            const harmlessChildTail = passiveChildNotice(record) || (!input.quietFence.terminalOnly &&
+              record.kind === "native-child-evidence" && record.method === "turn/completed");
             return (!harmlessChildTail && !["operation-intent","bridge-stopping","native-exit","operation-receipt","native-stderr-summary"].includes(record.kind))
             || (record.kind==="operation-intent"&&record!==intent) || (record.kind==="operation-receipt"&&record.opId!==identity.opId);
           })) return pending();

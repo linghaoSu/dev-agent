@@ -277,6 +277,13 @@ describe("private Codex controlled bridge", () => {
         "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"]);
   });
 
+  it.each([
+    "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7",
+    "6e9ea395c10cf3cd3c5c198a5c5dedbe3f89cc5a6e85510e3fc72e4847e4becd",
+  ])("checks a retained disabled runner against its own startup argv", bridgeHash => {
+    expect(codexControlledNativeCommand("/codex", bridgeHash)).toEqual(codexControlledNativeCommand("/codex", CONTROLLED_SINGLE_THREAD_BRIDGE_HASH));
+  });
+
   it("preserves the fixed task sandbox and reasoning preference in the original native thread", async () => {
     const f = fixture(); f.launch.sandbox = "danger-full-access"; f.launch.reasoningEffort = "high";
     fs.writeFileSync(path.join(f.root, "launch.json"), JSON.stringify(f.launch), { mode: 0o600 });
@@ -660,21 +667,33 @@ describe("private Codex controlled bridge", () => {
     expect(late?.sequence).toBeLessThan(last!.sequence);
   });
 
-  it("cannot use an idle child read or a different child turn to prove a queued message delivered", async () => {
+  it("keeps an unconfirmed delivery out of handoff and requires EOF proof for terminal stop", async () => {
     const f = fixture({ ownedChild: true, ambiguousDelivery: true, noTool: true });
     await f.start(); await readyThread(f);
     await f.client.startTurn("parent-turn", "synthetic input");
-    await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    const stillWorking = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect(stillWorking.turnObservation?.terminalStopReady).toBeUndefined();
+    expect(await f.client.shutdown("cannot-stop-a-writer", { ...fenceFrom(stillWorking), terminalOnly: true }))
+      .toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
     for (const id of ["confirm-ownership", "child-ended", "writer-drained"]) {
       await f.client.readThread(id);
       await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === id && op.state === "ACKNOWLEDGED") === true);
     }
     const ended = await f.client.status();
-    expect(ended).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 1 } });
+    expect(ended).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 1, terminalStopReady: true } });
     expect(await f.client.startTurn("unsafe-takeover", "human", fenceFrom(ended))).toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
     const journal = await f.client.observe();
     expect(journal.records.filter(row => row.kind === "controlled-notification").map(row => JSON.stringify(row)))
       .toEqual(expect.arrayContaining([expect.stringContaining("synthetic-parent-result")]));
+    const terminal = { ...fenceFrom(await f.client.status()), terminalOnly: true } as const;
+    expect(() => f.client.startTurn("wrong-fence", "human", terminal)).toThrow("invalid_quiet_fence");
+    expect(await f.client.shutdown("terminal-stop", terminal)).toMatchObject({ state: "DISPATCHING" });
+    const stopped = await waitFor(() => f.client.observe(), result => result.records
+      .some(row => row.kind === "operation-receipt" && row.opId === "terminal-stop"));
+    expect(stopped.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "native-exit", code: 0 }),
+      expect.objectContaining({ kind: "operation-receipt", opId: "terminal-stop", state: "ACKNOWLEDGED", toolsQuiescent: false }),
+    ]));
   });
 
   it("verifies a nested child through the pending ancestor back to the root", async () => {
@@ -905,12 +924,14 @@ it.skipIf(!realExecutable).each(bundledSubagentsEnabled ? [false, true] : [false
       const rootEnded = await waitFor(() => f.client.status(), value => value.runtime === "UNKNOWN" ||
         (value.turnObservation?.turnEnded === true && responses.has("child-followup")), 15_000);
       expect(rootEnded).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 1 } });
+      expect(rootEnded.turnObservation?.terminalStopReady).toBeUndefined();
       permitFollowup();
       await waitFor(() => f.client.observe(), observed => observed.records.filter(row => row.kind === "native-child-evidence" && row.method === "turn/completed").length === 2, 15_000);
     }
     const expectedChildren = followup ? 1 : 0;
     const done = await waitFor(() => f.client.status(), (value) => value.runtime === "UNKNOWN" ||
-      Boolean(value.turnObservation?.turnEnded && value.turnObservation?.activeChildThreads === expectedChildren), 15_000);
+      Boolean(value.turnObservation?.turnEnded && value.turnObservation?.activeChildThreads === expectedChildren
+        && (!followup || value.turnObservation.terminalStopReady)), 15_000);
     expect(done).toMatchObject({ runtime: "LIVE", threadId: started.threadId, turnObservation: { turnEnded: true, activeChildThreads: expectedChildren } });
     expect(responses).toEqual(new Set(["spawn", "child", "wait", "parent", ...(followup ? ["followup", "child-followup"] : [])]));
     const journal = await f.client.observe();
@@ -923,6 +944,21 @@ it.skipIf(!realExecutable).each(bundledSubagentsEnabled ? [false, true] : [false
     expect(projection).toContain("synthetic-visible-parent-result");
     expect(projection).not.toContain("synthetic-private-child-result");
     expect(JSON.stringify(journal.records.filter(row => row.kind === "native-child-evidence"))).not.toContain("synthetic-private-child-result");
+    let final = done;
+    if (!followup) {
+      await f.client.startTurn("pinned-manual-turn", "synthetic manual continuation", fenceFrom(done));
+      final = await waitFor(() => f.client.status(), value => value.runtime === "UNKNOWN" ||
+        Boolean(value.turnObservation?.turnEnded && value.turnObservation.turnId !== done.turnObservation?.turnId), 10_000);
+      expect(final).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 0 } });
+    }
+    expect(await f.client.shutdown("native-confirmed-stop", { ...fenceFrom(final), ...(followup ? { terminalOnly: true } : {}) }))
+      .toMatchObject({ state: "DISPATCHING" });
+    const stopped = await waitFor(() => f.client.observe(), observed => observed.records
+      .some(row => row.kind === "operation-receipt" && row.opId === "native-confirmed-stop"), 10_000);
+    expect(stopped.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "native-exit", code: 0 }),
+      expect.objectContaining({ kind: "operation-receipt", opId: "native-confirmed-stop", state: "ACKNOWLEDGED", toolsQuiescent: false }),
+    ]));
   } finally {
     permitChild();
     permitFollowup();

@@ -6,7 +6,7 @@ import type { AgentLog, TriggerType, Task } from "@ci-agent/shared";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { decrypt, encrypt } from "./token-cipher.ts";
-import { codexControlledNativeCommand, type CodexBridgeQuietFence } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
+import { codexControlledNativeCommand, type CodexBridgeQuietFence, type CodexBridgeStopFence } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
 import type { ControlledRuntimeRecord, ControlledRuntimeSnapshot } from "./task-control-types.ts";
 
 export const MAX_TASK_CONTROL_OPERATIONS = 64;
@@ -64,6 +64,9 @@ export interface TaskControlNative {
   cwd: string;
   executableHash: string;
 }
+
+type CompletionEvidence = { quiescenceHash: string; terminalStopCursor?: never } | { terminalStopCursor: string; quiescenceHash?: never };
+type TaskControlCompletion = { turnId: string; epoch: number; endReceiptHash: string; logCursor: string } & CompletionEvidence;
 
 export interface TaskControlTurn {
   id: string;
@@ -176,7 +179,7 @@ export interface TaskControlState {
     batches: { afterOffset: string; nextOffset: string; afterSequence: number; nextSequence: number; batchHash: string }[];
     turnLogs: { turnId: string; epoch: number; count: number; firstCursor: string; lastCursor: string }[];
   };
-  completion?: { turnId: string; epoch: number; endReceiptHash: string; quiescenceHash: string; logCursor: string; usageHash?: string };
+  completion?: TaskControlCompletion & { usageHash?: string };
   failure?: { reason: "writer_head_fenced_handoff"; opId: string; turnId: string; epoch: number;
     endReceiptHash: string; quiescenceHash: string; proofHash: string; logCursor: string; usageHash?: string };
 }
@@ -628,7 +631,7 @@ function assertState(state: TaskControlState): void {
   if (state.completion) {
     const turn = state.activeTurn;
     cursor(state.completion.logCursor);
-    if (state.mode !== "AUTO" || current || !turn || turn.kind !== "AUTO" || !["completed", "failed"].includes(turn.status) || !turn.quiescence || state.completion.turnId !== turn.id || state.completion.epoch !== turn.epoch || state.completion.endReceiptHash !== turn.endReceiptHash || state.completion.quiescenceHash !== taskControlHash(turn.quiescence)) fail("invalid_saved_completion");
+    if (state.mode !== "AUTO" || current || !turn || turn.kind !== "AUTO" || !["completed", "failed"].includes(turn.status) || state.completion.turnId !== turn.id || state.completion.epoch !== turn.epoch || state.completion.endReceiptHash !== turn.endReceiptHash || !completionEvidenceMatches(state, state.completion)) fail("invalid_saved_completion");
     if (state.usage ? state.completion.usageHash !== finalUsageHash(state, turn.id, turn.epoch) : state.completion.usageHash !== undefined) fail("invalid_saved_completion_usage");
   }
   if (state.failure) {
@@ -693,6 +696,23 @@ function quiet(state: TaskControlState): boolean {
   const turn = state.activeTurn;
   return !!turn && turn.status !== "running" && !!turn.endReceiptHash && !!turn.quiescence
     && (!state.journal || turn.quiescence.journalCursor === state.journal.offset);
+}
+
+function completionEvidenceMatches(state: TaskControlState, evidence: CompletionEvidence): boolean {
+  if (evidence.terminalStopCursor !== undefined) {
+    cursor(evidence.terminalStopCursor);
+    return evidence.quiescenceHash === undefined && state.launch.backend === "ax" && state.journal?.offset === evidence.terminalStopCursor;
+  }
+  digest(evidence.quiescenceHash);
+  return quiet(state) && evidence.quiescenceHash === taskControlHash(state.activeTurn!.quiescence);
+}
+
+export function controlledCompletionStopFence(state: TaskControlState): CodexBridgeStopFence | undefined {
+  const { native, activeTurn: turn, completion } = state;
+  const journalCursor = completion?.terminalStopCursor ?? turn?.quiescence?.journalCursor;
+  if (!completion || !native || !turn?.endReceiptHash || !journalCursor) return undefined;
+  return { journalCursor, turnEndReceiptHash: turn.endReceiptHash, turnId: turn.id, epoch: turn.epoch, threadId: native.threadId,
+    nativeBirthHash: native.birthTime, ...(completion.terminalStopCursor !== undefined ? { terminalOnly: true } : {}) };
 }
 
 /** Pure transition: an identical op returns its saved state, even after its ACK.
@@ -781,7 +801,7 @@ export type TaskControlAction =
   | { kind: "quiescence"; receipt: TaskControlQuiescence }
   | { kind: "advance_handoff"; opId: string }
   | { kind: "reject_fenced_takeover"; opId: string; proof: TaskControlWriterHeadProof }
-  | { kind: "claim_completion"; turnId: string; epoch: number; endReceiptHash: string; quiescenceHash: string; logCursor: string };
+  | ({ kind: "claim_completion" } & TaskControlCompletion);
 
 function nativeObservationAction(action: TaskControlAction): boolean {
   return ["initial_turn_ack", "unknown", "interrupt_ack", "turn_start_ack", "turn_end", "interrupt_already_ended", "quiescence", "claim_completion", "reject_fenced_takeover"].includes(action.kind);
@@ -943,8 +963,9 @@ export function reduceTaskControl(previous: TaskControlState, action: TaskContro
       epoch: turn.epoch, endReceiptHash: turn.endReceiptHash!, quiescenceHash: taskControlHash(turn.quiescence), proofHash: action.proof.hash,
       logCursor: state.journal!.lastLogCursor, ...(state.usage ? { usageHash: finalUsageHash(state, turn.id, turn.epoch) } : {}) };
   } else {
-    id(action.turnId); integer(action.epoch); digest(action.endReceiptHash); digest(action.quiescenceHash); cursor(action.logCursor);
-    const completion = { turnId: action.turnId, epoch: action.epoch, endReceiptHash: action.endReceiptHash, quiescenceHash: action.quiescenceHash, logCursor: action.logCursor,
+    id(action.turnId); integer(action.epoch); digest(action.endReceiptHash); cursor(action.logCursor);
+    const evidence = action.terminalStopCursor !== undefined ? { terminalStopCursor: action.terminalStopCursor } : { quiescenceHash: action.quiescenceHash };
+    const completion = { turnId: action.turnId, epoch: action.epoch, endReceiptHash: action.endReceiptHash, ...evidence, logCursor: action.logCursor,
       ...(state.usage ? { usageHash: finalUsageHash(state, action.turnId, action.epoch) } : {}) };
     if (state.completion) {
       if (!isDeepStrictEqual(state.completion, completion)) fail("completion_receipt_changed");
@@ -954,7 +975,7 @@ export function reduceTaskControl(previous: TaskControlState, action: TaskContro
     // A failed final AUTO turn (e.g. a rejected credential) is still terminal: it
     // is finalized (native stopped, credential synced) and reported as failed.
     // Interrupted turns come from a takeover and keep their handoff semantics.
-    if (state.mode !== "AUTO" || state.pendingOpId || !turn || turn.kind !== "AUTO" || !["completed", "failed"].includes(turn.status) || state.failure || !quiet(state) || turn.id !== action.turnId || turn.epoch !== action.epoch || turn.endReceiptHash !== action.endReceiptHash || taskControlHash(turn.quiescence) !== action.quiescenceHash) fail("final_auto_turn_required");
+    if (state.mode !== "AUTO" || state.pendingOpId || !turn || turn.kind !== "AUTO" || !["completed", "failed"].includes(turn.status) || state.failure || !completionEvidenceMatches(state, action) || turn.id !== action.turnId || turn.epoch !== action.epoch || turn.endReceiptHash !== action.endReceiptHash) fail("final_auto_turn_required");
     if (state.journal) {
       const logs = state.journal.turnLogs.find(value => value.turnId === turn.id && value.epoch === turn.epoch);
       if (!logs || action.logCursor !== logs.lastCursor) fail("final_auto_log_provenance_required");

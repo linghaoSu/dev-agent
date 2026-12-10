@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
-import { reduceTaskControl, createTaskControl, taskControlHash, assertTaskControlTaskSnapshot, type TaskControlState, type TaskControlLaunch } from "./task-control.ts";
+import { controlledCompletionStopFence, reduceTaskControl, createTaskControl, taskControlHash, assertTaskControlTaskSnapshot, type TaskControlState, type TaskControlLaunch } from "./task-control.ts";
 import { assertControlledRuntimeTransition, assertControlledBootstrapFailure, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { assertRunnerExecutionCheckpoint } from "./store.ts";
@@ -90,13 +90,12 @@ export function createTaskControlledStopAttestation(taskId: string, state: TaskC
   // Reuses the full domain validator without making a new completion or changing state.
   reduceTaskControl(state, { kind: "claim_completion", ...state.completion });
   assertControlledRuntimeTransition(record, record);
-  const turn = state.activeTurn!, stop = record.shutdown;
+  const stop = record.shutdown;
   if (state.launch.writeScope && !record.plan.pins.gitProof || record.phase !== "exited" || stop?.state !== "CONFIRMED" || !stop.receipt
     || !isDeepStrictEqual(record.plan.launch, state.launch) || !isDeepStrictEqual(record.frozen?.native, state.native)
     || record.frozen?.threadStartReceiptHash !== state.initial.freshThreadReceiptHash
     || stop.completionHash !== taskControlHash(state.completion)
-    || !isDeepStrictEqual(stop.quietFence, { journalCursor: turn.quiescence!.journalCursor, turnEndReceiptHash: turn.endReceiptHash!,
-      turnId: turn.id, epoch: turn.epoch, threadId: state.native.threadId, nativeBirthHash: state.native.birthTime })) fail();
+    || !isDeepStrictEqual(stop.quietFence, controlledCompletionStopFence(state))) fail();
   const body = { version: 1 as const, taskId, bindingHash: state.bindingHash, controlStateHash: taskControlHash(state),
     controlRevision: state.revision, completionHash: taskControlHash(state.completion), record: structuredClone(record) };
   const result = { ...body, hash: taskControlHash(body) };

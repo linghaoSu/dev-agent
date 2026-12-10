@@ -27,6 +27,8 @@ const NATIVE_ARGS = [
 const MAX_CHILDREN = 64;
 const MAX_CHILD_RECORDS = 32;
 const NON_WRITING_ITEMS = ["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan", "contextCompaction"];
+const passiveChildNotice = record => record.kind === "native-child-evidence" && (record.method === "thread/closed" ||
+  (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(record.status)) || (record.method === "turn/completed" && record.replay === true));
 const nativeId = (value) => typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\x00-\x1f\x7f]/u.test(value);
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
@@ -162,7 +164,8 @@ function validateCommand(command, bindingHash) {
     if(command.kind==="turn-start") text(command.input, MAX_INPUT);
     if (command.quietFence !== undefined || command.kind==="shutdown") {
       const fence = command.quietFence;
-      exact(fence, ["journalCursor", "turnEndReceiptHash", "turnId", "epoch", "threadId", "nativeBirthHash"]);
+      const terminal = command.kind === "shutdown" && !command.failure && fence?.terminalOnly === true;
+      exact(fence, ["journalCursor", "turnEndReceiptHash", "turnId", "epoch", "threadId", "nativeBirthHash", ...(terminal ? ["terminalOnly"] : [])]);
       text(fence.turnId); text(fence.threadId);
       if (typeof fence.journalCursor !== "string" || !/^(0|[1-9][0-9]{0,8})$/.test(fence.journalCursor) || Number(fence.journalCursor) > MAX_JOURNAL
         || !Number.isSafeInteger(fence.epoch) || fence.epoch < 0 || !/^[a-f0-9]{64}$/.test(fence.turnEndReceiptHash ?? "")
@@ -238,6 +241,7 @@ async function daemon(root) {
   let notifiedThreadId, notifiedTurnId;
   let deferredNotifications = [], deferredBytes = 0;
   let observedTurnId, endedTurnReceiptHash, endedTurnStatus, shutdownPending, sessionId, unknownNativeRequests = 0;
+  let terminalStop = false;
   const children = new Map(), childReads = new Map();
   let childReadCount = 0;
   const activeToolItems = new Map();
@@ -300,7 +304,7 @@ async function daemon(root) {
     const receipt=append("native-exit", {...nativeExit,pid:native.pid,birth:nativeBirth});
     if (pending.size || childReads.size) markUnknown("native_exit_with_pending_operation");
     if(shutdownPending && shutdownPending.state==="DISPATCHING"){
-      shutdownPending.state=code===0 && signal===null && !fault && !activeToolItems.size && !unknownNativeRequests && !busyChildren() ? "ACKNOWLEDGED":"UNKNOWN";
+      shutdownPending.state=code===0 && signal===null && !fault && !activeToolItems.size && !unknownNativeRequests && !busyChildren(terminalStop) ? "ACKNOWLEDGED":"UNKNOWN";
       if(shutdownPending.state==="UNKNOWN") shutdownPending.code="native_exit_unconfirmed";
       append("operation-receipt",{...shutdownPending,threadId,turnId:observedTurnId,nativeExitHash:hash(canonical(receipt)),toolsQuiescent:false});
     }
@@ -348,8 +352,8 @@ async function daemon(root) {
       activeToolItems.delete(item.id);
     }
   };
-  const busyChildren = () => [...children.values()].filter(child => !child.verified || child.reading ||
-    child.awaitingTurn || child.unconfirmedDelivery || [...child.activities.values()].some(ended => !ended) || child.status === "active" || [...child.turns.values()].some(turn => !turn.ended) ||
+  const busyChildren = (terminal = false) => [...children.values()].filter(child => !child.verified || child.reading ||
+    child.awaitingTurn || (!terminal && child.unconfirmedDelivery) || [...child.activities.values()].some(ended => !ended) || child.status === "active" || [...child.turns.values()].some(turn => !turn.ended) ||
     [...child.items.values()].some(item => !item.ended)).length;
   const rootTurn = () => notifiedTurnId ?? activeTurnId ?? observedTurnId;
   const childFor = (id) => {
@@ -470,6 +474,7 @@ async function daemon(root) {
         [...child.turns.values()].some(value => !value.ended))) fail("native_child_turn_mismatch");
       if (ended ? !["completed", "interrupted", "failed"].includes(turn.status) : turn.status !== "inProgress") fail("native_child_turn_mismatch");
       if (!previous?.ended) child.turns.set(turn.id, { root: turn.rootTurnId, ended, status: turn.status });
+      if (previous?.ended && ended) event.replay = true;
       child.awaitingTurn = false;
       event.turnId = turn.id; event.rootTurnId = turn.rootTurnId; event.status = turn.status;
     } else if (method === "item/started" || method === "item/completed") {
@@ -586,11 +591,13 @@ async function daemon(root) {
     } catch (error) { markUnknown(error?.code?.startsWith?.("native_child_") ? error.code : "native_protocol_or_frame_error"); native.stdout.pause(); }
   });
   native.stdout.on("end", () => { if (tail.length) markUnknown("native_partial_frame"); });
+  const mayStopTerminal = () => busyChildren() > 0 && busyChildren(true) === 0;
   const status = () => ({ kind: "status", runtime: fault || nativeExit || closing ? "UNKNOWN" : "LIVE", ...(fault ? { code: fault } : closing?{code:"bridge_stopping"}:{}),
     native: { pid: native.pid, birth: nativeBirth, ...(nativeExit ? { exit: nativeExit } : {}) }, threadId, activeTurnId,
     initialized, journalOffset: String(offset), operations: [...operations.values()].map(({ opId, kind, bodyHash, state, code }) => ({ opId, kind, bodyHash, state, ...(code ? { code } : {}) })),
     ...(observedTurnId ? { turnObservation: { turnId: observedTurnId, activeToolItems: [...activeToolItems.keys()].sort(), unknownNativeRequests,
       unsupportedChildThreads: false, activeChildThreads: busyChildren(), turnEnded: !!endedTurnReceiptHash && !activeTurnId && !pendingTurn,
+      ...(mayStopTerminal() ? { terminalStopReady: true } : {}),
       ...(endedTurnReceiptHash ? { turnEndReceiptHash: endedTurnReceiptHash } : {}) } } : {}),
     toolsQuiescent: false, capabilities: { watch: true, takeover: false } });
   const dispatch = (command) => {
@@ -618,12 +625,21 @@ async function daemon(root) {
       append("operation-receipt", { ...operation, threadId, nativeDispatch: "not-sent", toolsQuiescent: false });
       return { kind: "operation", operation: { ...operation }, toolsQuiescent: false };
     };
-    const quietMatches=(fence)=>{
+    const quietMatches=(fence, terminal = false)=>{
       let actualBirthHash;try{actualBirthHash=hash(canonical(birth(native.pid)));}catch{return false;}
-      return fence.journalCursor===String(offset) && fs.fstatSync(journal).size===offset && fence.turnId===observedTurnId
+      let matchingCursor = fence.journalCursor === String(offset);
+      if (!matchingCursor && terminal) {
+        // An ordered replay from the same journal may contain only terminal
+        // child notices. Every other change invalidates the result seal.
+        try {
+          const suffix = observe(root, { afterOffset: fence.journalCursor, limit: 100 }, bindingHash);
+          matchingCursor = !suffix.hasMore && suffix.records.every(passiveChildNotice);
+        } catch { return false; }
+      }
+      return matchingCursor && fs.fstatSync(journal).size===offset && fence.turnId===observedTurnId
         && fence.turnEndReceiptHash===endedTurnReceiptHash && completedTurns.has(fence.turnId) && fence.threadId===threadId
         && fence.nativeBirthHash===hash(canonical(nativeBirth)) && actualBirthHash===fence.nativeBirthHash
-        && !activeTurnId && !pendingTurn && !pending.size && !activeToolItems.size && !unknownNativeRequests && !busyChildren()
+        && !activeTurnId && !pendingTurn && !pending.size && !activeToolItems.size && !unknownNativeRequests && !busyChildren(terminal)
         && !deferredNotifications.length && !tail.length && !native.stdout.readableLength;
     };
     if(command.kind==="shutdown"){
@@ -638,7 +654,9 @@ async function daemon(root) {
       // handoff failure stays limited to the untouched original turn.
       const everyStartAcknowledged=originalStarts.length>0 && originalStarts.every(value=>value.state==="ACKNOWLEDGED");
       const ended=command.failure ? ["interrupted","failed"].includes(endedTurnStatus) && originalOnly : endedTurnStatus==="completed" || endedTurnStatus==="failed" && everyStartAcknowledged;
-      if(!initialized || !threadId || !ended || !quietMatches(command.quietFence)) return rejectQuietSend();
+      const terminal = command.quietFence.terminalOnly === true;
+      if(!initialized || !threadId || !ended || (terminal && !mayStopTerminal()) || !quietMatches(command.quietFence, terminal)) return rejectQuietSend();
+      terminalStop = terminal;
       shutdownPending={opId:command.opId,kind:command.kind,bodyHash,state:"DISPATCHING"};operations.set(command.opId,shutdownPending);
       append("operation-intent",{...shutdownPending,command,method:"stdin/eof"});
       close(false);
