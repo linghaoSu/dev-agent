@@ -89,7 +89,8 @@ describe("system locale settings", () => {
   });
 
   it.each([SYSTEM_MANAGER, { oauth: false }])("keeps an authorized setting durable and rejects unsupported values", async (input) => {
-    const { fastify, store } = await app(input);
+    const store = new InMemoryStore();
+    const { fastify } = await app({ ...input, store });
     const update = (locale: string) => fastify.inject({ method: "PUT", url: "/api/system/locale", payload: { locale } });
     expect((await update("en")).json()).toEqual({ locale: "en" });
     expect((await update("de")).statusCode).toBe(400);
