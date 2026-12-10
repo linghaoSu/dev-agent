@@ -69,6 +69,22 @@ const responses = {
     detail: "Runner credential probe completed.",
   },
   "/api/skills/v1/sources": { sources: [] },
+  "/api/system/version-info": {
+    server: { commit: "a123456789bc", node: "v22.14.0", startedAt: "2026-12-01T08:00:00Z" },
+    backend: "local", runners: [],
+  },
+  "/api/preferences/effective": {
+    defaultAgent: { value: "codex", source: { scopeKind: "default", scopeRef: null } },
+    perAgent: {}, chain: [{ scopeKind: "system", scopeRef: null }], layeredPreferenceEffective: true,
+  },
+  "/api/preferences/system": {
+    scopeKind: "system", scopeRef: null, defaultAgent: null, perAgent: null,
+    updatedByUserId: null, updatedAt: null, layeredPreferenceEffective: true,
+  },
+  "/api/preferences/project/7": {
+    scopeKind: "project", scopeRef: "7", defaultAgent: null, perAgent: null,
+    updatedByUserId: null, updatedAt: null, layeredPreferenceEffective: true,
+  },
   "/api/system/credential-bindings": { bindings: [], canUnbindOthers: true },
   "/api/credential-targets": { targets: [{ kind: "project", ref: "7", label: "sample/allowed", bindingCount: 2 }], truncated: false },
   "/api/credential-targets/bound": { targets: [{ kind: "project", ref: "7", label: "sample/allowed", bindingCount: 2 }], degraded: false },
@@ -134,6 +150,7 @@ async function waitFor(check, description) {
 async function capture(name) {
   const response = await fetch("/capture/" + name);
   if (!response.ok) throw new Error(await response.text());
+  if (credentialScope) check(!document.body.innerText.includes("Unconfigured fixture endpoint"), "Credential capture included a fixture error");
 }
 const nav = () => document.querySelector(".nav-list");
 const navLink = (path) => nav().querySelector('a[href^="' + path + '"]');
@@ -151,6 +168,9 @@ async function checkCredentialScopes() {
   await waitFor(() => nav() && document.querySelector(".settings-view"), "System settings did not load");
   if (manager) {
     await waitFor(adminRow, "Operator credentials did not load");
+    if (document.querySelector(".version-info")) {
+      await waitFor(() => document.querySelector('[data-testid="version-info-copy"]'), "Adjacent version information did not load");
+    }
     check(adminRow().textContent.includes("登录已过期") && adminRow().textContent.includes("@carol") &&
       !adminRow().textContent.includes(syntheticMaterial), "Operator row exposed material or omitted owner and expiry");
     check(!button(adminRow(), "交互登录"), "Operator can take over another user's credential");

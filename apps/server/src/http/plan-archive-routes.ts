@@ -12,7 +12,7 @@ import { type IssuePlanActionResult, type PlanArchiveActionBody, getPlanArtifact
 import { handleIssuePlanCommand } from "./issue-plan.ts";
 import { handleMergeRequestPlanCommand } from "./merge-request-plan.ts";
 import { approvalForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
-import { oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { isCurrentPlanArtifact, proxyLocalPlannotator } from "./plannotator-proxy.ts";
 import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 
@@ -171,14 +171,30 @@ export interface ApprovalRouteDeps {
 export function registerApprovalRoutes(fastify: FastifyInstance, {
   config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions,
 }: ApprovalRouteDeps): void {
-  fastify.get("/api/approvals", async (request) => ({
-    approvals: (await filterByProjectAccess(
+  fastify.get("/api/approvals", async (request) => {
+    const user = oauthUserFromRequest(request);
+    const visible = await filterByProjectAccess(
       request,
       await store.listPendingPlanArtifacts(),
       (item) => item.task.project.id,
       REPORTER_ACCESS,
-    )).map((item) => approvalForOperatorApi(item, config, taskApiOptions())),
-  }));
+    );
+    const reviewers = new Map<number, Promise<boolean>>();
+    const approvals = await Promise.all(visible.map(async (item) => {
+      const entry = approvalForOperatorApi(item, config, taskApiOptions());
+      const actor = item.task.approvalActor ?? item.task.triggerActor;
+      if (!user || !hasWriteScope(user) || !actor) return entry;
+      const mine = actor.gitlabUserId === undefined
+        ? actor.username.toLowerCase() === user.username.toLowerCase()
+        : actor.gitlabUserId === user.id;
+      if (!mine) return entry;
+      const projectId = item.task.project.id;
+      const access = reviewers.get(projectId) ?? hasProjectAccess(request, projectId, DEVELOPER_ACCESS);
+      reviewers.set(projectId, access);
+      return await access ? { ...entry, needsYourReview: true } : entry;
+    }));
+    return { approvals };
+  });
 
   fastify.post("/api/approvals/:artifactId/archive", async (request, reply) => {
     const artifactId = (request.params as { artifactId: string }).artifactId;

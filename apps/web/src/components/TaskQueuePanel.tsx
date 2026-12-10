@@ -1,15 +1,17 @@
 import { Crosshair, X } from "lucide-react";
+import { useId, useState } from "react";
 
+import type { ApprovalItem } from "../api.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
-import type { Filter } from "../task-status.ts";
+import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
 
 const FILTER_ORDER = ["all", "running", "blocked", "failed", "completed"] satisfies Filter[];
 
 const FILTER_LABELS: Record<Filter, string> = {
   all: "全部",
   running: "运行中",
-  blocked: "阻塞",
+  blocked: "认证阻塞",
   failed: "失败",
   completed: "完成",
 };
@@ -20,6 +22,7 @@ export interface QueueProjectScope {
 }
 
 export function TaskQueuePanel({
+  attention,
   expanded,
   filter,
   groups,
@@ -41,6 +44,7 @@ export function TaskQueuePanel({
   onRetry,
   onSelectTask,
 }: {
+  attention: ApprovalItem[];
   expanded: ReadonlySet<string>;
   filter: Filter;
   groups: TaskGroup[];
@@ -63,28 +67,49 @@ export function TaskQueuePanel({
   onRetry: () => void;
   onSelectTask: (taskId: string) => void;
 }) {
+  const [attentionOpen, setAttentionOpen] = useState(false);
+  const attentionId = useId();
   const known = state === "ready" || groups.length > 0;
   return (
     <div className="queue-panel">
-      <div className="panel-head">
-        <h2>任务队列</h2>
-        <span className="cnt" title="已加载的分组 · 当前筛选下的任务总数">
-          {known ? groups.length : "—"} 组 · {totalCount ?? "—"} 个任务
-        </span>
+      <div className="panel-head queue-panel-head">
+        <div className="queue-heading">
+          <h2>任务队列</h2>
+          <span className="cnt" title="已加载对象数与当前筛选的运行总数">
+            {known ? groups.length : "—"} 个对象 · {totalCount ?? "—"} 次运行
+          </span>
+          <button aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
+            onClick={() => setAttentionOpen((open) => !open)} type="button">待我处理 <strong>{attention.length}</strong></button>
+        </div>
         {projectScope ? <div className="segmented" role="group" aria-label="任务项目范围">
           <button aria-pressed={projectScope.starredOnly} className={projectScope.starredOnly ? "selected" : ""}
             onClick={() => { if (!projectScope.starredOnly) projectScope.change(true); }} type="button">星标项目</button>
           <button aria-pressed={!projectScope.starredOnly} className={!projectScope.starredOnly ? "selected" : ""}
             onClick={() => { if (projectScope.starredOnly) projectScope.change(false); }} type="button">全部项目</button>
         </div> : null}
-        <div className="segmented">
+        <div className="segmented" role="group" aria-label="任务状态筛选">
           {FILTER_ORDER.map((item) => (
-            <button className={filter === item ? "selected" : ""} key={item} onClick={() => onFilterChange(item)} type="button">
+            <button aria-pressed={filter === item} className={filter === item ? "selected" : ""}
+              key={item} onClick={() => onFilterChange(item)} type="button">
               {FILTER_LABELS[item]}
             </button>
           ))}
         </div>
       </div>
+
+      <section aria-label="待我处理" className="queue-attention" hidden={!attentionOpen} id={attentionId}>
+        {attention.length ? <>
+          <h3>计划审批</h3>
+          <ul>{attention.map((item) => (
+            <li key={item.id}>
+              <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
+                <strong>{approvalPlanTypeLabel(item.type)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
+                <span>{item.project.pathWithNamespace}</span>
+              </a>
+            </li>
+          ))}</ul>
+        </> : <p>没有需要你处理的计划审批。</p>}
+      </section>
 
       {locatedNotice ? (
         <div className="located-notice" role="status">

@@ -532,6 +532,7 @@ export interface BrowserArtifactOperation {
 
 export interface ApprovalItem {
   id: string;
+  needsYourReview?: boolean;
   type: "issue" | "merge_request";
   approvalStatus: "PENDING";
   planHash: string;
@@ -3142,6 +3143,11 @@ async function profileJson<T>(url: string, fallback: string, init?: { method: st
   if (!response.ok) throw await codedError(response, fallback);
   return response.json() as Promise<T>;
 }
+
+export const fetchProfileRepositoryConventions = (projectId: string) =>
+  profileJson<import("@ci-agent/shared").ProfileRepositoryConventions>(
+    `/api/projects/${encodeURIComponent(projectId)}/profile/repository-conventions`, "无法读取仓库约定",
+  );
 
 export const fetchProjectProfile = (projectId: string | number) =>
   profileJson<ProjectProfileView>(profileBase(projectId), "无法读取项目画像");
