@@ -1305,8 +1305,8 @@ export class GitLabClient {
       archived: String(options.archived ?? false),
       simple: "false",
       per_page: String(options.perPage ?? 100),
-      order_by: "id",
-      sort: "asc",
+      order_by: options.search ? "similarity" : "id",
+      sort: options.search ? "desc" : "asc",
     });
     if (options.minAccessLevel !== undefined) {
       params.set("min_access_level", String(options.minAccessLevel));

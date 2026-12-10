@@ -46,6 +46,8 @@ export interface ProjectConnectPreviewItem {
 
 export interface ProjectConnectCandidate {
   id: number;
+  /** Lower ranks are exact matches and stay first across loaded search pages. */
+  matchRank?: 0 | 1 | 2;
   name?: string;
   pathWithNamespace: string;
   webUrl: string;
@@ -530,7 +532,7 @@ export async function searchProjectConnectCandidates(
       ...(search ? { search } : {}),
     });
     const text = pattern.toLowerCase();
-    const matchRank = (project: ProjectConnectCandidate) => {
+    const matchRank = (project: ProjectConnectCandidate): NonNullable<ProjectConnectCandidate["matchRank"]> => {
       const path = project.pathWithNamespace.toLowerCase();
       return path === text ? 0 : project.name?.toLowerCase() === text || path.slice(path.lastIndexOf("/") + 1) === text ? 1 : 2;
     };
@@ -538,7 +540,8 @@ export async function searchProjectConnectCandidates(
       .filter((project) => project.archived !== true && typeof project.path_with_namespace === "string")
       .filter((project) => !matches || matches(project.path_with_namespace))
       .map((project) => candidateOf(project, settings))
-      .sort((a, b) => matchRank(a) - matchRank(b) || a.pathWithNamespace.localeCompare(b.pathWithNamespace));
+      .map((project) => ({ ...project, matchRank: matchRank(project) }))
+      .sort((a, b) => a.matchRank - b.matchRank);
     return { ...candidateResult(settings, pattern, projects), ...(found.truncated ? { nextPage: page + 1 } : {}) };
   } catch (error) {
     if (error instanceof GitLabRequestError && error.statusCode === 429) {

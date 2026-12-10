@@ -410,7 +410,7 @@ describe("GET /api/gitlab/projects/connect-candidates", () => {
     try {
       const first = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=ALPHA&page=1", headers });
       expect(first.statusCode).toBe(200);
-      expect(first.json()).toMatchObject({ nextPage: 2, projects: [{ id: 12 }, { id: 10 }] });
+      expect(first.json()).toMatchObject({ nextPage: 2, projects: [{ id: 12, matchRank: 1 }, { id: 10, matchRank: 2 }] });
       expect(list).toHaveBeenNthCalledWith(1, { minAccessLevel: 40, archived: false, page: 1, perPage: 20, search: "ALPHA" });
       expect(factory).toHaveBeenCalledWith("plain-access-token");
 

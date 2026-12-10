@@ -1102,6 +1102,8 @@ export interface ProjectConnectPreviewItem {
 /** One matched project before any probing (`connect-candidates`). */
 export interface ProjectConnectCandidate {
   id: number;
+  /** Lower ranks are exact matches and stay first across loaded search pages. */
+  matchRank?: 0 | 1 | 2;
   name?: string;
   pathWithNamespace: string;
   webUrl: string;
