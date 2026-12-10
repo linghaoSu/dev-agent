@@ -3,8 +3,8 @@ import { useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { ProfileAttentionView } from "@ci-agent/shared";
-import { fetchProfileAttention, fetchSkillPackages, type ApprovalItem, type GitLabAuthorizationWait, type SkillPackage } from "../api.ts";
-import { packageState } from "../views/skills/model.ts";
+import { fetchProfileAttention, fetchSkillBindingAttention, fetchSkillPackages, type ApprovalItem, type GitLabAuthorizationWait, type SkillBindingAttention, type SkillPackage } from "../api.ts";
+import { packageState, settingsLink } from "../views/skills/model.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
 import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
@@ -82,6 +82,9 @@ export function TaskQueuePanel({
   const [skillAttention, setSkillAttention] = useState<{
     actor: string; failed?: SkillPackage[]; error?: string;
   }>();
+  const [pinAttention, setPinAttention] = useState<{
+    actor: string; projectId?: number; items?: SkillBindingAttention[]; truncated?: boolean; error?: string;
+  }>();
   const [profileAttention, setProfileAttention] = useState<{
     projectId: number | undefined; data?: ProfileAttentionView; error?: string;
   }>();
@@ -97,7 +100,7 @@ export function TaskQueuePanel({
     return () => { current = false; };
   }, [attentionOpen, projectId]);
   useEffect(() => {
-    if (!attentionOpen || !skillAttentionOwner) return;
+    if (!attentionOpen || !skillAttentionOwner || projectId !== undefined) return;
     let current = true;
     void fetchSkillPackages().then(
       (items) => {
@@ -113,8 +116,23 @@ export function TaskQueuePanel({
       },
     );
     return () => { current = false; };
-  }, [attentionOpen, skillAttentionOwner]);
-  const skills = skillAttention?.actor === skillAttentionOwner ? skillAttention : undefined;
+  }, [attentionOpen, skillAttentionOwner, projectId]);
+  useEffect(() => {
+    if (!attentionOpen || !skillAttentionOwner) return;
+    let current = true;
+    void fetchSkillBindingAttention(projectId).then(
+      (data) => { if (current) setPinAttention({ actor: skillAttentionOwner, projectId, ...data }); },
+      (error: unknown) => {
+        if (current) setPinAttention({
+          actor: skillAttentionOwner, projectId, error: error instanceof Error ? error.message : "无法读取技能版本待处理事项",
+        });
+      },
+    );
+    return () => { current = false; };
+  }, [attentionOpen, projectId, skillAttentionOwner]);
+  const skills = projectId === undefined && skillAttention?.actor === skillAttentionOwner ? skillAttention : undefined;
+  const pins = pinAttention?.actor === skillAttentionOwner && pinAttention?.projectId === projectId ? pinAttention : undefined;
+  const outdatedSlots = pins?.items?.filter((item) => showAllAttention || item.mine) ?? [];
   const failedPackages = skills?.failed?.filter((item) =>
     showAllAttention || (item.scope === "personal" && item.owner.toLowerCase() === skillAttentionOwner?.toLowerCase())) ?? [];
   const known = state === "ready" || groups.length > 0;
@@ -122,8 +140,9 @@ export function TaskQueuePanel({
   const profile = profileAttention?.projectId === projectId ? profileAttention : undefined;
   const candidates = profile?.data?.candidates.filter((item) => showAllAttention || item.mine) ?? [];
   const drafts = profile?.data?.drafts.filter((item) => showAllAttention || item.mine) ?? [];
-  const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length + failedPackages.length;
-  const completeCount = Boolean(profile?.data && !profile.data.truncated && (!skillAttentionOwner || skills?.failed));
+  const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length + failedPackages.length + outdatedSlots.length;
+  const completeCount = Boolean(profile?.data && !profile.data.truncated && (!skillAttentionOwner
+    || (pins?.items && !pins.truncated && (projectId !== undefined || skills?.failed))));
   return (
     <div className="queue-panel">
       <div className="panel-head queue-panel-head">
@@ -189,11 +208,17 @@ export function TaskQueuePanel({
             </li>
           ))}</ul>
         </> : null}
-        {failedPackages.length ? <>
+        {failedPackages.length || outdatedSlots.length ? <>
           <h3>技能包需要处理</h3>
           <ul>{failedPackages.map((item) => (
             <li key={item.name}>
               <Link to={`/skills/${encodeURIComponent(item.name)}`}><strong>{item.name}</strong><span>同步失败</span></Link>
+            </li>
+          ))}{outdatedSlots.map((item) => (
+            <li key={`${item.label}:${item.slot}:${item.skill}`}>
+              <Link to={settingsLink(item.scope, { label: item.label, slot: item.slot })}>
+                <strong>{item.skill}</strong><span>{item.label} · 可升级至 {item.version.slice(0, 12)}</span>
+              </Link>
             </li>
           ))}</ul>
         </> : null}
@@ -211,8 +236,11 @@ export function TaskQueuePanel({
         {profile?.data?.truncated ? <p>项目较多，仅显示本次检查到的项目。可从项目页面查看其待处理事项。</p> : null}
         {attentionOpen && !profile ? <p role="status">正在读取项目待处理事项…</p> : null}
         {skills?.error ? <p role="status">{skills.error}</p> : null}
-        {attentionOpen && skillAttentionOwner && !skills ? <p role="status">正在读取技能包待处理事项…</p> : null}
-        {!attentionCount && profile?.data && !profile.data.truncated && (!skillAttentionOwner || skills?.failed)
+        {pins?.error ? <p role="status">{pins.error}</p> : null}
+        {pins?.truncated ? <p>绑定范围较多，仅显示本次检查到的技能绑定。</p> : null}
+        {attentionOpen && skillAttentionOwner && (!pins || (projectId === undefined && !skills))
+          ? <p role="status">正在读取技能包待处理事项…</p> : null}
+        {!attentionCount && completeCount
           ? <p>没有可以处理的事项。</p> : null}
       </section>
 

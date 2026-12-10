@@ -69,6 +69,7 @@ import { ProjectRelatedTasks } from "./src/views/profile/ProjectRelatedTasks.tsx
 
 const requests = [];
 const attentionRequests = [];
+const pinRequests = [];
 const networkFetch = window.fetch.bind(window);
 const projectData = { id: 123, pathWithNamespace: "sample/project" };
 const mr = { iid: 10, title: "Respect queue scope", sourceBranch: "fix", targetBranch: "main" };
@@ -100,6 +101,13 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
     user: { id: 42, username: "alice" }, canWrite: true, skillRegistryEnabled: true, docsUrl: "https://example.com/docs",
   }));
+  if (url.pathname === "/api/skills/v1/binding-attention") {
+    const projectId = url.searchParams.get("projectId");
+    pinRequests.push(projectId);
+    return Promise.resolve(Response.json({ items: projectId === null ? [
+      { skill: "frontend:vue-review", scope: { kind: "group", ref: "sample" }, label: "sample", slot: "review", version: "1234567890abcdef", mine: false },
+    ] : [], truncated: false }));
+  }
   if (url.pathname === "/api/skills/v1/sources") return Promise.resolve(Response.json({
     sources: [
       { name: "own-skill-failure", scope: "personal", owner: "alice", status: "active", canManage: true, lastError: "sync failed" },
@@ -204,7 +212,8 @@ try {
   const authWait = link("Own GitLab wait")?.getAttribute("href") === "/tasks?task=pending-own" &&
     link("重新授权")?.getAttribute("href") === "/api/auth/gitlab/start?returnTo=%2Ftasks%3Ftask%3Dpending-own";
   [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
-  await waitFor(() => link("Other plan") && link("Shared notice"), "Broader attention scope did not reveal a shared draft");
+  await waitFor(() => link("Other plan") && link("Shared notice") &&
+    document.querySelector(".queue-attention-toggle strong").textContent === "5", "Broader attention scope did not reveal a shared draft and complete total");
   const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "5" &&
     link("Shared notice").getAttribute("href") === "/profile/123/notices#notice-draft-1";
   filter("失败").click();
@@ -226,14 +235,15 @@ try {
   if (!visual.ok) throw new Error(await visual.text());
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("Own GitLab wait") && link("own-skill-failure"), "Own skill or authorization wait did not load");
-  const ownSkill = !link("shared-skill-failure") && link("own-skill-failure").getAttribute("href") === "/skills/own-skill-failure";
+  const ownSkill = !link("frontend:vue-review") && !link("shared-skill-failure") && link("own-skill-failure").getAttribute("href") === "/skills/own-skill-failure";
   [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
-  await waitFor(() => link("shared-skill-failure"), "Shared skill requiring a manager did not appear");
+  await waitFor(() => link("shared-skill-failure") && link("frontend:vue-review"), "Shared skills did not appear");
   const skillActions = ownSkill && !link("read-only-skill") && !link("delisted-skill") &&
-    link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure";
+    link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure" &&
+    link("frontend:vue-review").getAttribute("href") === "/settings/project?scope=group%3Asample&label=sample&slot=review#skill-binding";
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
-  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, attentionRequests, skillActions, emptyStatus, empty, requests });
+  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, attentionRequests, pinRequests, skillActions, emptyStatus, empty, requests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -296,6 +306,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       authWait: true,
       skillActions: true,
       attentionRequests: ["123", null],
+      pinRequests: ["123", null],
       emptyStatus: true,
       empty: true,
       requests: expect.arrayContaining([["123", "issue", "5"], ["123", "mr", "5"], ["456", "issue", "5"], ["456", "mr", "5"]]),

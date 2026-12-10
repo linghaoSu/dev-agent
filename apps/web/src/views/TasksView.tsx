@@ -70,7 +70,7 @@ export function TasksView({
         <TaskQueuePanel
           attention={attention}
           authorizationWaits={authorizationWaits}
-          skillAttentionOwner={showSkillAttention && projectId === undefined ? currentUsername : undefined}
+          skillAttentionOwner={showSkillAttention ? currentUsername : undefined}
           expanded={queue.expanded}
           projectScope={projectScope}
           projectId={projectId}
