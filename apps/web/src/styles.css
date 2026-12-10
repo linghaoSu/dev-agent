@@ -354,7 +354,8 @@ pre {
   color: var(--text-muted);
 }
 
-.nav-item.active {
+.nav-item.active,
+.personal-settings-nav .nav-item[aria-current="page"] {
   color: var(--accent-strong);
   font-weight: 500;
   background: var(--accent-soft);

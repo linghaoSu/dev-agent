@@ -20,6 +20,7 @@ import { BrowserRouter } from "react-router-dom";
 import { App } from "./src/App.tsx";
 
 const manager = location.pathname === "/skills";
+const directCredentials = location.pathname === "/settings/credentials";
 const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle");
 const verifiedToday = new Date();
 verifiedToday.setHours(9, 12, 0, 0);
@@ -87,115 +88,130 @@ const account = () => document.querySelector(".operator-identity");
 const accountLink = (hash) => document.querySelector('#account-links a[href$="' + hash + '"]');
 const pathname = () => location.pathname;
 const returnLink = () => document.querySelector(".settings-return");
+const personalNav = () => document.querySelector(".personal-settings-nav");
 const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
 try {
-  await waitFor(() => nav() && pathname() === "/tasks", "Task navigation did not load or disabled direct link failed");
-  check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
-  check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
-  nav().querySelector(".nav-parent").click();
-  await waitFor(() => navLink("/settings/system")?.textContent.trim() === (manager ? "系统管理" : "部署状态"), "System navigation did not show the role-specific destination");
-  nav().querySelector(".nav-parent").click();
-  if (!manager) {
-    const origin = location.pathname + location.search + location.hash;
-    await capture("desktop-dark");
-    account().focus();
-    account().click();
-    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open");
-    check([...document.querySelectorAll("#account-links a")].map((a) => a.textContent.trim()).join(" ") === "偏好 凭证", "Account destinations did not match the design");
-    await capture("desktop-account");
-    accountLink("#preferences").focus();
-    keyEscape(accountLink("#preferences"));
-    await waitFor(() => account().getAttribute("aria-expanded") === "false" && document.activeElement === account(), "Escape did not restore account trigger focus");
-    account().click();
-    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not reopen");
-    accountLink("/settings/credentials").click();
-    await waitFor(() => pathname() === "/settings/credentials" && document.activeElement?.id === "credentials", "Credentials did not open and focus the target");
-    await waitFor(() => document.querySelector('[data-testid="cred-row-healthy"]'), "Read-only credential list did not load");
-    check(!document.querySelector('[data-testid="cred-new"]') && !document.querySelector(".credential-row-menu"),
-      "Read-only credential list exposed a write action");
-    check(returnLink().getAttribute("href") === origin, "Settings did not preserve the URL search and hash");
+  if (directCredentials) {
+    await waitFor(() => personalNav()?.querySelector('[aria-current="page"]')?.textContent.trim() === "我的凭证", "Direct credentials context navigation did not load");
+    check(returnLink().getAttribute("href") === "/tasks", "Direct credentials return must go to Tasks");
     returnLink().click();
-    await waitFor(() => location.pathname + location.search + location.hash === origin, "Settings did not return to the original URL");
-    history.back();
-    await waitFor(() => pathname() === "/settings/credentials", "Browser Back did not re-open credentials");
-    history.forward();
-    await waitFor(() => location.pathname + location.search + location.hash === origin, "Browser Forward did not restore tasks");
-
-    await capture("narrow-dark");
-    document.querySelector('button[aria-label="切换到浅色主题"]').click();
-    await waitFor(() => document.documentElement.dataset.theme === "light", "Light theme did not apply");
-    await capture("narrow-light");
-    check(innerWidth <= 900, "Native viewport did not use the compact shell");
-    const links = [...nav().querySelectorAll(":scope > a")];
-    const [top] = links.map((link) => link.getBoundingClientRect().top);
-    check(links.length === 4 && links.every((link) => link.getBoundingClientRect().top === top), "Primary destinations wrapped on the narrow viewport");
-    check(nav().getBoundingClientRect().height <= 48, "Narrow navigation took more than a single row");
-    const more = nav().querySelector(".nav-more");
-    more.focus();
-    more.click();
-    const approvals = navLink("/approvals");
-    await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reveal approvals");
-    approvals.focus();
-    keyEscape(approvals);
-    await waitFor(() => more.getAttribute("aria-expanded") === "false" && document.activeElement === more, "Escape did not restore More trigger focus");
-    more.click();
-    await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reopen");
-    await capture("narrow-utilities");
-    approvals.click();
-    await waitFor(() => pathname() === "/approvals", "Approvals did not open from More");
-    navLink("/projects").click();
-    await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page", "Projects did not open from primary navigation");
-    account().click();
-    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open in Projects");
-    accountLink("#preferences").click();
-    await waitFor(() => location.hash === "#preferences" && document.activeElement?.id === "preferences", "Preferences did not open and focus the target");
-    check(returnLink().getAttribute("href").startsWith("/projects"), "Return link did not update after navigating projects");
+    await waitFor(() => pathname() === "/tasks", "Direct credentials return did not open Tasks");
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ directCredentials }) });
   } else {
-    account().click();
-    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Manager account did not open");
-    accountLink("/settings/credentials").click();
-    const primary = (id) => document.querySelector('[data-testid="cred-row-' + id + '"] .cred-acts > button:last-of-type');
-    await waitFor(() => pathname() === "/settings/credentials" && primary("healthy"), "Writable credential page did not load");
-    check(document.querySelector('[data-testid="cred-new"]'), "Create credential did not appear");
-    check(primary("healthy").textContent.trim() === "验证", "Healthy credential did not offer verification");
-    check(document.querySelector('[data-testid="cred-row-healthy"] .cred-acts > [data-testid="cred-audit-healthy"]'),
-      "Healthy credential history is missing from the row");
-    check(!document.body.textContent.includes("fixture-material-must-not-render"), "Credential material reached the page");
-    if (lifecycle) {
-      check(primary("stopped").textContent.trim() === "交互登录" && primary("expired").textContent.trim() === "删除",
-        "Recovery or expiry actions did not follow their credential state");
-      primary("healthy").click();
-      const row = document.querySelector('[data-testid="cred-row-healthy"]');
-      await waitFor(() => row.querySelector(".cred-note")?.textContent === "验证通过" &&
-        row.querySelector(".cred-detail pre")?.textContent === "Runner credential probe completed.", "Verify notice and redacted probe were not rendered together");
-      const checked = () => {
-        const note = row.querySelector(".cred-note").getBoundingClientRect();
-        const detail = row.querySelector(".cred-detail").getBoundingClientRect();
-        return note.height > 0 && detail.height > 0 && note.bottom <= detail.top;
-      };
-      check(checked(), "Verify notice and probe detail overlap");
-      await capture("credentials-verify-narrow");
-      primary("stopped").click();
-      await waitFor(() => interactiveStarts === 1 && document.querySelector('[data-testid="cred-row-stopped"] [role="alert"]'),
-        "Interactive login did not use the recovering credential");
-      primary("expired").click();
-      await waitFor(() => document.querySelector('[data-testid="cred-delete-dialog"]')?.open, "Expired credential skipped delete confirmation");
+    await waitFor(() => nav() && pathname() === "/tasks", "Task navigation did not load or disabled direct link failed");
+    check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
+    check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
+    nav().querySelector(".nav-parent").click();
+    await waitFor(() => navLink("/settings/system")?.textContent.trim() === (manager ? "系统管理" : "部署状态"), "System navigation did not show the role-specific destination");
+    nav().querySelector(".nav-parent").click();
+    if (!manager) {
+      const origin = location.pathname + location.search + location.hash;
+      await capture("desktop-dark");
+      account().focus();
+      account().click();
+      await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open");
+      check([...document.querySelectorAll("#account-links a")].map((a) => a.textContent.trim()).join(" ") === "偏好 凭证", "Account destinations did not match the design");
+      await capture("desktop-account");
+      accountLink("#preferences").focus();
+      keyEscape(accountLink("#preferences"));
+      await waitFor(() => account().getAttribute("aria-expanded") === "false" && document.activeElement === account(), "Escape did not restore account trigger focus");
+      account().click();
+      await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not reopen");
+      accountLink("/settings/credentials").click();
+      await waitFor(() => pathname() === "/settings/credentials" && document.activeElement?.id === "credentials", "Credentials did not open and focus the target");
+      await waitFor(() => document.querySelector('[data-testid="cred-row-healthy"]'), "Read-only credential list did not load");
+      check(!document.querySelector('[data-testid="cred-new"]') && !document.querySelector(".credential-row-menu"),
+        "Read-only credential list exposed a write action");
+      check([...personalNav().querySelectorAll("a")].map((link) => link.textContent.trim()).join(" ") === "任务 偏好 我的凭证",
+        "Personal settings did not replace the primary navigation");
+      check(returnLink().getAttribute("href") === origin, "Settings did not preserve the URL search and hash");
+      returnLink().click();
+      await waitFor(() => location.pathname + location.search + location.hash === origin, "Settings did not return to the original URL");
+      history.back();
+      await waitFor(() => pathname() === "/settings/credentials", "Browser Back did not re-open credentials");
+      history.forward();
+      await waitFor(() => location.pathname + location.search + location.hash === origin, "Browser Forward did not restore tasks");
+
+      await capture("narrow-dark");
+      document.querySelector('button[aria-label="切换到浅色主题"]').click();
+      await waitFor(() => document.documentElement.dataset.theme === "light", "Light theme did not apply");
+      await capture("narrow-light");
+      check(innerWidth <= 900, "Native viewport did not use the compact shell");
+      const links = [...nav().querySelectorAll(":scope > a")];
+      const [top] = links.map((link) => link.getBoundingClientRect().top);
+      check(links.length === 4 && links.every((link) => link.getBoundingClientRect().top === top), "Primary destinations wrapped on the narrow viewport");
+      check(nav().getBoundingClientRect().height <= 48, "Narrow navigation took more than a single row");
+      const more = nav().querySelector(".nav-more");
+      more.focus();
+      more.click();
+      const approvals = navLink("/approvals");
+      await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reveal approvals");
+      approvals.focus();
+      keyEscape(approvals);
+      await waitFor(() => more.getAttribute("aria-expanded") === "false" && document.activeElement === more, "Escape did not restore More trigger focus");
+      more.click();
+      await waitFor(() => approvals.getBoundingClientRect().width > 0, "More did not reopen");
+      await capture("narrow-utilities");
+      approvals.click();
+      await waitFor(() => pathname() === "/approvals", "Approvals did not open from More");
+      navLink("/projects").click();
+      await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page", "Projects did not open from primary navigation");
+      account().click();
+      await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open in Projects");
+      accountLink("#preferences").click();
+      await waitFor(() => location.hash === "#preferences" && document.activeElement?.id === "preferences", "Preferences did not open and focus the target");
+      check(returnLink().getAttribute("href").startsWith("/projects"), "Return link did not update after navigating projects");
     } else {
-      check(document.querySelectorAll(".credential-type-icon").length === 3, "Credential type icons are missing");
-      check(document.querySelector('[data-testid="cred-row-claude"]').textContent.includes("已验证可用") &&
-        document.querySelector('[data-testid="cred-row-pending"]').textContent.includes("待完成 GitHub 授权"), "Design scenario did not include both verified rows and pending Copilot");
-      await capture("credentials-desktop");
-      await capture("credentials-narrow");
-      const menu = document.querySelector('[data-testid="cred-row-healthy"] .credential-row-menu');
-      menu.querySelector("summary").click();
-      await waitFor(() => menu.open && menu.querySelector('[data-testid="cred-delete-healthy"]').getBoundingClientRect().width > 0, "Credential delete is missing from the row menu");
-      await capture("credentials-narrow-menu");
-      keyEscape(menu.querySelector("summary"));
-      await waitFor(() => !menu.open && document.activeElement === menu.querySelector("summary"), "Escape did not close the row menu");
+      // The optional /skills entry redirects before the Tasks shell settles.
+      // Both that transition and the queue's URL normalization close navigation disclosures.
+      await waitFor(() => document.querySelector('.task-table[aria-busy="false"]'), "Manager redirect did not settle on Tasks");
+      account().focus();
+      account().click();
+      await waitFor(() => account().getAttribute("aria-expanded") === "true", "Manager account did not open");
+      accountLink("/settings/credentials").click();
+      const primary = (id) => document.querySelector('[data-testid="cred-row-' + id + '"] .cred-acts > button:last-of-type');
+      await waitFor(() => pathname() === "/settings/credentials" && primary("healthy"), "Writable credential page did not load");
+      check(document.querySelector('[data-testid="cred-new"]'), "Create credential did not appear");
+      check(primary("healthy").textContent.trim() === "验证", "Healthy credential did not offer verification");
+      check(document.querySelector('[data-testid="cred-row-healthy"] .cred-acts > [data-testid="cred-audit-healthy"]'),
+        "Healthy credential history is missing from the row");
+      check(!document.body.textContent.includes("fixture-material-must-not-render"), "Credential material reached the page");
+      if (lifecycle) {
+        check(primary("stopped").textContent.trim() === "交互登录" && primary("expired").textContent.trim() === "删除",
+          "Recovery or expiry actions did not follow their credential state");
+        primary("healthy").click();
+        const row = document.querySelector('[data-testid="cred-row-healthy"]');
+        await waitFor(() => row.querySelector(".cred-note")?.textContent === "验证通过" &&
+          row.querySelector(".cred-detail pre")?.textContent === "Runner credential probe completed.", "Verify notice and redacted probe were not rendered together");
+        const checked = () => {
+          const note = row.querySelector(".cred-note").getBoundingClientRect();
+          const detail = row.querySelector(".cred-detail").getBoundingClientRect();
+          return note.height > 0 && detail.height > 0 && note.bottom <= detail.top;
+        };
+        check(checked(), "Verify notice and probe detail overlap");
+        await capture("credentials-verify-narrow");
+        primary("stopped").click();
+        await waitFor(() => interactiveStarts === 1 && document.querySelector('[data-testid="cred-row-stopped"] [role="alert"]'),
+          "Interactive login did not use the recovering credential");
+        primary("expired").click();
+        await waitFor(() => document.querySelector('[data-testid="cred-delete-dialog"]')?.open, "Expired credential skipped delete confirmation");
+      } else {
+        check(document.querySelectorAll(".credential-type-icon").length === 3, "Credential type icons are missing");
+        check(document.querySelector('[data-testid="cred-row-claude"]').textContent.includes("已验证可用") &&
+          document.querySelector('[data-testid="cred-row-pending"]').textContent.includes("待完成 GitHub 授权"), "Design scenario did not include both verified rows and pending Copilot");
+        await capture("credentials-desktop");
+        await capture("credentials-narrow");
+        const menu = document.querySelector('[data-testid="cred-row-healthy"] .credential-row-menu');
+        menu.querySelector("summary").click();
+        await waitFor(() => menu.open && menu.querySelector('[data-testid="cred-delete-healthy"]').getBoundingClientRect().width > 0, "Credential delete is missing from the row menu");
+        await capture("credentials-narrow-menu");
+        keyEscape(menu.querySelector("summary"));
+        await waitFor(() => !menu.open && document.activeElement === menu.querySelector("summary"), "Escape did not close the row menu");
+      }
     }
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
   }
-  await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
@@ -204,6 +220,7 @@ try {
 it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/skills", true],
+  ["/settings/credentials", false],
   ["/skills?credentials-lifecycle=1", true],
 ] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
   const bundle = await esbuild.build({
@@ -234,12 +251,14 @@ it.skipIf(!chrome).each([
           const page = document.querySelector(".personal-credentials-page");
           const row = page.querySelector('[data-testid="cred-row-healthy"]');
           const menu = row.querySelector(".credential-row-menu").getBoundingClientRect();
+          const links = [...document.querySelectorAll(".personal-settings-nav a")];
+          const top = links[0]?.getBoundingClientRect().top;
           const rowEnd = row.getBoundingClientRect().right;
           const note = row.querySelector(".cred-note")?.getBoundingClientRect();
           const detail = row.querySelector(".cred-detail")?.getBoundingClientRect();
           return innerWidth === 390 && page.getBoundingClientRect().width > 320 &&
             document.documentElement.scrollWidth <= innerWidth && getComputedStyle(page).outlineStyle === "none" &&
-            rowEnd - menu.right < 25 && (note ? Boolean(detail?.height && note.height && note.bottom <= detail.top) : true);
+            rowEnd - menu.right < 25 && links.length === 3 && links.every((link) => link.getBoundingClientRect().top === top) && (note ? Boolean(detail?.height && note.height && note.bottom <= detail.top) : true);
         })()` : `(() => {
           const links = [...document.querySelectorAll(".nav-list > a")];
           const positions = links.map((link) => link.getBoundingClientRect().top);
@@ -280,7 +299,7 @@ it.skipIf(!chrome).each([
       receipt,
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No shell fixture receipt")), 24_000); }),
-    ])).toEqual({ manager });
+    ])).toEqual(entry === "/settings/credentials" ? { directCredentials: true } : { manager });
   } finally {
     clearTimeout(timer);
     child.kill();
