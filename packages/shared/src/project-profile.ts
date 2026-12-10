@@ -610,6 +610,16 @@ export interface ProjectProfileView extends ProfileScope {
   actingAsSystemManager?: true;
 }
 
+export interface ProfileRepositoryConventions {
+  branch?: string;
+  commit?: string;
+  files: {
+    path: "AGENTS.md" | "CLAUDE.md";
+    state: "available" | "missing" | "invalid" | "unavailable";
+    text?: string;
+  }[];
+}
+
 export interface ProfileMergeRequestSummary {
   iid: number;
   title: string;

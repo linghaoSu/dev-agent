@@ -961,6 +961,7 @@ model ReviewViewQuestion {
   headSha      String
   selection    Json
   question     String
+  projectPromptSnapshot String?
   answer       String?
   status       String     @default("PENDING")
   runOwner     String?
