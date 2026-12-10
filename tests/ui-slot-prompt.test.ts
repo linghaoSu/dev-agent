@@ -116,7 +116,7 @@ describe("layered prompt view (slot-prompt-preview-plan stage C)", () => {
       composition: { blocks: [{ id: "header", hash: "h".repeat(64) }], promptHash: "p".repeat(64) },
       taskId: "t1",
     }));
-    expect(html).toContain("查看全文（分层着色）");
+    expect(html).toContain('data-testid="prompt-full-text" type="button">查看全文</button>');
     expect(html).toContain("prompt-layer-badge prompt-layer-contract");
     expect(provenanceSource).toContain('<PromptSegmentsText segments={view.segments} testId="prompt-full-text-body" />');
     expect(provenanceSource).toContain("fetchPromptSegments(taskId)");

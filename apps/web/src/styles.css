@@ -4054,12 +4054,14 @@ a.actor-badge:hover .actor-name {
    ============================================================ */
 .provenance-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 26px;
   padding: 24px;
 }
 
 .provenance-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   min-width: 0;
 }
@@ -4078,6 +4080,40 @@ a.actor-badge:hover .actor-name {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+
+.prompt-composition-head {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.prompt-composition-head h3 { color: var(--text); font-size: 15px; letter-spacing: 0; text-transform: none; }
+.prompt-composition-head p { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
+.prompt-composition-head .text-button { flex: 0 0 auto; }
+.prompt-composition .prompt-block:not(.skipped) {
+  grid-template-columns: 26px minmax(0, 1fr) 104px 14px;
+  gap: 8px;
+}
+.prompt-composition .prompt-block-index { width: 26px; padding-inline: 0; }
+.prompt-block-source { min-width: 0; }
+.prompt-composition-technical { border-block: 1px solid var(--border); }
+.prompt-composition-technical > summary { padding: 10px 0; cursor: pointer; color: var(--text-muted); }
+.prompt-composition-hashes {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 10px;
+}
+
+.prompt-composition-hash dt { color: var(--text-muted); font-size: 11px; }
+
+.prompt-composition-hash dd { margin: 2px 0 0; }
+
+.prompt-composition-hash code {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 11.5px;
+  user-select: text;
+}
+.prompt-composition-technical .provenance-flag { margin-bottom: 10px; }
 
 /* The head's `?` belongs to the heading, so it sits next to it rather than
    inheriting the gap that separates the heading from the right-aligned flag. */

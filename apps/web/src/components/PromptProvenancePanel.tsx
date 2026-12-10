@@ -27,9 +27,11 @@ export function promptBlockLabel(id: string): string {
 }
 
 /** The layer badge of a block id, or nothing for an id the table does not know. */
-export function PromptLayerBadge({ id }: { id: string }) {
+export function PromptLayerBadge({ id, source }: { id: string; source?: string }) {
   const layer = PROMPT_BLOCKS[id]?.layer;
-  return layer ? <span className={`prompt-layer-badge prompt-layer-${layer}`}>{PROMPT_LAYER_LABELS[layer]}</span> : null;
+  return layer ? <span className={`prompt-layer-badge prompt-layer-${layer}`} title={PROMPT_LAYER_LABELS[layer]}>
+    {source ?? PROMPT_LAYER_LABELS[layer]}
+  </span> : null;
 }
 
 export function shortHash(hash: string): string {
@@ -398,6 +400,21 @@ export function feSkillsHintText(composition: PromptComposition): string {
   return "本次运行没有 legacy-skill-pack 探测记录，通常是部署未配置 the legacy skill directory。";
 }
 
+const promptBlockSources: Record<string, string> = {
+  "task-statement": "任务约定",
+  "project-prompt": "项目全局 Prompt",
+  "project-profile": "项目画像",
+  "merge-request-context": "GitLab 上下文",
+  "issue-context": "GitLab 上下文",
+};
+
+function promptBlockSource(id: string, composition: PromptComposition): string | undefined {
+  if (id === "routed-skill" && composition.routedSkill) {
+    return composition.routedSkill.kind === "text" ? "槽位文本" : "技能包";
+  }
+  return promptBlockSources[id];
+}
+
 export function PromptCompositionPanel({
   availableOrdinals,
   composition,
@@ -410,22 +427,24 @@ export function PromptCompositionPanel({
 }) {
   const [openBlock, setOpenBlock] = useState<number | null>(null);
   const [fullText, setFullText] = useState(false);
+  const hashes = [
+    { label: "提示词哈希", hash: composition.promptHash },
+    ...composition.blocks.map((block, index) => ({ label: `${index + 1}. ${block.id}`, hash: block.hash })),
+  ];
   const textId = useId();
   return (
-    <section className="provenance-section">
-      <header className="provenance-section-head">
-        <h3>提示词构成</h3>
-        <RoutingFlag composition={composition} />
+    <section className="provenance-section prompt-composition">
+      <header className="provenance-section-head prompt-composition-head">
+        <div>
+          <h3>本次 Prompt</h3>
+          <p>{composition.blocks.length} 个块 · 按组装顺序</p>
+        </div>
         {taskId && availableOrdinals?.length ? (
-          <button className="btn" data-testid="prompt-full-text" onClick={() => setFullText(true)} type="button">
-            查看全文（分层着色）
+          <button className="text-button" data-testid="prompt-full-text" onClick={() => setFullText(true)} type="button">
+            查看全文
           </button>
         ) : null}
       </header>
-      <div className="provenance-hash">
-        <span>提示词哈希</span>
-        <code title={composition.promptHash}>{shortHash(composition.promptHash)}</code>
-      </div>
       <ol className="prompt-block-list">
         {/*
           Keyed by index as well as id: PromptCompositionTracker.toBlocks()
@@ -445,10 +464,9 @@ export function PromptCompositionPanel({
               <span className="prompt-block-index">{index + 1}</span>
               <div className="prompt-block-main">
                 <strong title={block.id}>{promptBlockLabel(block.id)}</strong>
-                <small>{block.id}</small>
+                <small title={block.hash}>{block.id} · {shortHash(block.hash)}</small>
               </div>
-              <PromptLayerBadge id={block.id} />
-              <code title={block.hash}>{shortHash(block.hash)}</code>
+              <span className="prompt-block-source"><PromptLayerBadge id={block.id} source={promptBlockSource(block.id, composition)} /></span>
             </>
           );
           return openable ? (
@@ -494,6 +512,18 @@ export function PromptCompositionPanel({
       {composition.blocks.length > 0 && !availableOrdinals?.length ? (
         <p className="prompt-text-unavailable">正文未保留或已过期。仍可查看块的顺序、来源和哈希。</p>
       ) : null}
+      <details className="prompt-composition-technical">
+        <summary>哈希与技术标识</summary>
+        <dl className="prompt-composition-hashes">
+          {hashes.map(({ label, hash }) => (
+            <div className="prompt-composition-hash" key={label}>
+              <dt>{label}</dt>
+              <dd><code>{hash}</code></dd>
+            </div>
+          ))}
+        </dl>
+        <RoutingFlag composition={composition} />
+      </details>
       {fullText && taskId ? <PromptFullTextDialog onClose={() => setFullText(false)} taskId={taskId} /> : null}
     </section>
   );
