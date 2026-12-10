@@ -5760,13 +5760,10 @@ export class Worker {
         task = pinned;
       }
     } else await this.ensureTaskRunnableForCompletion(task, runOwner);
-    // Public questions and browser-backed implementations use their ordinary
-    // AX runtime. A task that already recorded a controlled sandbox keeps it.
-    const ordinaryBrowser = task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
-      this.config.playwrightBrowser?.projectOrigins[String(task.project.id)] &&
-      this.config.browserArtifactRoot;
+    // Issue planning and implementation keep their ordinary Issue lifecycle.
+    // A task that already recorded a controlled sandbox keeps that sandbox.
     const controlledSandbox = (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
-      || Boolean(this.config.taskControl && !publicQuestion && !ordinaryBrowser && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
+      || Boolean(this.config.taskControl && !publicQuestion && !issuePlan && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
         && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
         && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
     if (controlledSandbox && !ax.controlled) {

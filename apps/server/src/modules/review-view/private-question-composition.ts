@@ -66,7 +66,7 @@ export async function composePrivateReviewQuestions(input: {
         && await realpath(socketRoot).catch(() => undefined) === socketRoot) {
       const info = await lstat(socketRoot).catch(() => undefined);
       if (info?.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700) {
-        const allowNativeOAuth = !docker.config.taskControl && !docker.config.serverEgressProxy &&
+        const allowNativeOAuth = !docker.config.serverEgressProxy &&
           !docker.config.codexExecutableHost &&
           await inspectPrivateDockerQuestionImage(imageId, true) === imageId;
         const grants = createDockerQuestionResponsesGrants({ ...access, getTask: id => docker.store.getTask(id),

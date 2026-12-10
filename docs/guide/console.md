@@ -75,6 +75,8 @@ Docker and AX can use a Codex API key you own and have bound to the project, wit
 
 Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. Eligible signed-in viewers, including Reporters, can ask when the project has a supported private-question route. Docker needs a compatible local runner and a Codex credential owned by the viewer and bound to the project. The stock runner supports native Codex OAuth when the credential is available for a read-only snapshot. Docker also supports Codex API keys. The action is separate from the permission to post a GitLab comment.
 
+Docker private questions with native Codex OAuth remain available when task takeover is enabled for AX projects.
+
 A question is tied to the selected lines and the exact review version. If the MR changes before submission, open its new ready review view and select the lines again. If a temporary error occurs, retry from the same selection and draft.
 
 ## Token usage
