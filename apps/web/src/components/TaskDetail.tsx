@@ -202,7 +202,28 @@ export function TaskDetail({
     <aside className="detail-panel">
       <div className="panel-head compact detail-head">
         <div className="detail-toolbar">
-          <span className="task-target" title={selectedTask.project.pathWithNamespace}>{getTaskTargetLabel(selectedTask)}</span>
+          <div className="detail-title">
+            <span className="task-target" title={selectedTask.project.pathWithNamespace}>{getTaskTargetLabel(selectedTask)}</span>
+            <Tooltip.Provider delayDuration={250}>
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <h2 tabIndex={0}>{taskTitle}</h2>
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                  <Tooltip.Content
+                    align="start"
+                    className="task-title-popover"
+                    collisionPadding={12}
+                    side="bottom"
+                    sideOffset={8}
+                  >
+                    {taskTitle}
+                  </Tooltip.Content>
+                </Tooltip.Portal>
+              </Tooltip.Root>
+            </Tooltip.Provider>
+            <StatusChip task={selectedTask} />
+          </div>
           <div className="detail-actions">
             <ReviewViewAction task={run} view={reviewView} child={reviewChild} />
             <select
@@ -218,45 +239,26 @@ export function TaskDetail({
               <option value="opencode">opencode</option>
             </select>
             <button
+              aria-label={rerunInProgress ? "触发中" : "重跑"}
               className="text-button"
               disabled={!canRerunTask(selectedTask) || rerunInProgress}
               onClick={() => onRerunTask(selectedTask, rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
               type="button"
             >
               <RotateCw size={15} />
-              {rerunInProgress ? "触发中" : "重跑"}
+              <span>{rerunInProgress ? "触发中" : "重跑"}</span>
             </button>
             <button
+              aria-label="取消"
               className="danger-button"
               disabled={isTerminalStatus(selectedTask.status)}
               onClick={() => onCancelTask(selectedTask)}
               type="button"
             >
               <CircleStop size={15} />
-              取消
+              <span>取消</span>
             </button>
           </div>
-        </div>
-        <div className="detail-title">
-          <Tooltip.Provider delayDuration={250}>
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <h2 tabIndex={0}>{taskTitle}</h2>
-              </Tooltip.Trigger>
-              <Tooltip.Portal>
-                <Tooltip.Content
-                  align="start"
-                  className="task-title-popover"
-                  collisionPadding={12}
-                  side="bottom"
-                  sideOffset={8}
-                >
-                  {taskTitle}
-                </Tooltip.Content>
-              </Tooltip.Portal>
-            </Tooltip.Root>
-          </Tooltip.Provider>
-          <StatusChip task={selectedTask} />
         </div>
         <dl aria-label="运行摘要" className="detail-run-facts">
           <div><dt>Agent</dt><dd>{run.agent}{run.runnerExecution?.backend === "ax" ? " · AX" : ""}</dd></div>

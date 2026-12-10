@@ -2620,8 +2620,8 @@ a.actor-badge:hover .actor-name {
 .detail-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  padding: 12px 20px;
+  gap: 4px;
+  padding: 6px 20px;
 }
 
 .detail-toolbar {
@@ -2634,6 +2634,7 @@ a.actor-badge:hover .actor-name {
 
 .detail-toolbar .task-target {
   flex: 0 1 auto;
+  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2642,7 +2643,7 @@ a.actor-badge:hover .actor-name {
 .detail-title {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
@@ -2699,7 +2700,7 @@ a.actor-badge:hover .actor-name {
 
 .detail-actions .text-button,
 .detail-actions .danger-button {
-  padding: 6px 8px;
+  padding: 4px 8px;
   font-size: 12px;
 }
 
@@ -7484,7 +7485,8 @@ a.actor-badge:hover .actor-name {
 
   .detail-head { padding-inline: 12px; }
   .detail-actions .rerun-agent-select { width: 74px; min-width: 74px; }
-  .detail-review-status { display: none; }
+  .detail-actions button > span,
+  .detail-review-action > span { display: none; }
   .prompt-block-content { margin-inline: 12px; }
   .prompt-block.openable { gap: 6px; padding-inline: 8px; }
 
