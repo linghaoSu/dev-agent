@@ -1,4 +1,8 @@
+import type { AgentName } from "@ci-agent/shared";
 import type { RunnerPlaywrightPolicy } from "./agent-runner.ts";
+
+export const SESSION_PROJECT_INSTRUCTIONS_ENV = "CI_AGENT_SESSION_PROJECT_INSTRUCTIONS";
+type SessionInstructionsAgent = AgentName | "owned-codex";
 
 export function buildGitLabAuthPreflightRunnerCommand(
   command: string[],
@@ -18,6 +22,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
     commandPrefix?: readonly string[];
     startupMarker?: string;
     checkAgentExecutable?: boolean;
+    sessionInstructions?: SessionInstructionsAgent;
   },
 ): string[] {
   const taskPidFile = options.taskId ? runnerTaskPidFile(options.taskId) : undefined;
@@ -27,7 +32,14 @@ export function buildGitLabAuthPreflightRunnerCommand(
   ].filter((target): target is string => Boolean(target));
   const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
   const ownerArgs = [...(options.foregroundOwner ?? []), ...(options.commandPrefix ?? [])];
-  const commandInvocation = shellQuoteArgs([...ownerArgs, ...command]) + promptRedirect;
+  const sessionInstructions = options.sessionInstructions;
+  const argumentPosition = sessionInstructions === "owned-codex" ? 4 : 1;
+  const projectArgs = sessionInstructions === "claude" ? '--append-system-prompt "$project_instructions"'
+    : sessionInstructions === "codex" || sessionInstructions === "owned-codex" ? '-c "developer_instructions=$project_instructions"'
+    : undefined;
+  const commandInvocation = (projectArgs
+    ? [shellQuoteArgs([...ownerArgs, ...command.slice(0, argumentPosition)]), projectArgs, shellQuoteArgs(command.slice(argumentPosition))].join(" ")
+    : shellQuoteArgs([...ownerArgs, ...command])) + promptRedirect;
   const useCodeGraphStartup = (options.axNativeCodeGraph === "codex" || options.waitForCodeGraph) && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
   const codegraphInvocation = useCodeGraphStartup ? shellQuoteArgs([
@@ -41,7 +53,22 @@ export function buildGitLabAuthPreflightRunnerCommand(
       `  exec ${codegraphInvocation}`,
       "fi",
     ] : []),
-    `exec ${commandInvocation}`,
+    ...(sessionInstructions ? [
+      `project_instructions="$${SESSION_PROJECT_INSTRUCTIONS_ENV}"`,
+      `unset ${SESSION_PROJECT_INSTRUCTIONS_ENV}`,
+    ] : []),
+    ...(sessionInstructions === "opencode" ? [
+      'session_instructions_file="$(mktemp)"',
+      `trap 'rm -f "$session_instructions_file"' EXIT`,
+      `printf '%s' "$project_instructions" > "$session_instructions_file"`,
+      `OPENCODE_CONFIG_CONTENT="$(node -e ${shellQuote([
+        'const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}");',
+        'config.instructions = [...(config.instructions || []), process.argv[1]];',
+        'process.stdout.write(JSON.stringify(config));',
+      ].join("\n"))} "$session_instructions_file")"`,
+      "export OPENCODE_CONFIG_CONTENT",
+      commandInvocation,
+    ] : [`exec ${commandInvocation}`]),
   ];
   const preflightScript = [
     gitLabAuthPreflightScript(),
@@ -139,16 +166,17 @@ export function buildInteractiveRunnerCommand(
   command: string[],
   workspace?: string,
   startupMarker?: string,
-  options?: { reportChildExit: boolean; codegraph?: boolean },
+  options?: { reportChildExit: boolean; codegraph?: boolean; sessionInstructions?: SessionInstructionsAgent },
 ): string[] {
-  const script = buildInteractiveTerminalScript(command, workspace, startupMarker, options?.codegraph);
+  const script = buildInteractiveTerminalScript(command, workspace, startupMarker, options?.codegraph, options?.sessionInstructions);
   const flags = options?.reportChildExit ? "-qe" : "-q";
   return ["sh", "-lc", `script ${flags} /dev/null -c ${shellQuoteArgs([script])}`];
 }
 
-export function buildInteractiveTerminalScript(command: string[], workspace?: string, startupMarker?: string, codegraph = true): string {
+export function buildInteractiveTerminalScript(command: string[], workspace?: string, startupMarker?: string, codegraph = true,
+  sessionInstructions?: SessionInstructionsAgent): string {
   const [, , preflightScript] = buildGitLabAuthPreflightRunnerCommand(command, {
-    consumePromptStdin: false, codegraph,
+    consumePromptStdin: false, codegraph, sessionInstructions,
     ...(workspace ? { workspace } : {}),
     ...(startupMarker ? { startupMarker } : {}),
   });

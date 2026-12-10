@@ -2569,6 +2569,7 @@ integration("AX Session durable ownership", () => {
     const issued = await proxy.issue({ taskId: h.f.task.id, credentialId: "user-provider", session: {
       id: h.f.session.id, gitlabUserId: 7, accessTokenExpiresAt: h.input.user.accessTokenExpiresAt } });
     const launch = { env: { GITLAB_TOKEN: h.input.user.accessToken, OPENAI_API_KEY: issued.token, CODEX_HOME: "/global/codex" },
+      projectInstructions: "Use the project glossary for this terminal.",
       nativeMethod: "unknown" as const, actualProvider: provider, proxyTokenHash: issued.tokenHash,
       injection: { agent: "codex" as const, credentialId: "user-provider", method: provider === "copilot" ? "copilot" as const : "openai_chat" as const },
       command: { commandConfig: { agent: "codex" as const, overrides: ["model_provider=ci_agent_custom"] } } };
@@ -2576,7 +2577,11 @@ integration("AX Session durable ownership", () => {
     expect(await first.axCredentialReservation.count()).toBe(0);
     const execution = (await h.saved()).execution;
     const request = JSON.parse(h.writes.get(execution.requestPath)!.toString());
-    expect(request.command.join(" ")).toContain("model_provider=ci_agent_custom");
+    const nativeCommand = request.command.join(" ");
+    expect(nativeCommand).toContain("model_provider=ci_agent_custom");
+    expect(nativeCommand).toContain('developer_instructions="Use the project glossary for this terminal."');
+    expect(request.stdinMode).toBe("interactive");
+    expect(request.stdinFile).toBeUndefined();
     expect(request.files.some((file: { path: string }) => file.path === ".codex/auth.json")).toBe(false);
     expect(request.env.CODEX_HOME).toBeUndefined();
     expect(request.env.XDG_CONFIG_HOME).toBe(`${execution.directory}/private/.config`);

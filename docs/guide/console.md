@@ -166,7 +166,7 @@ Entering a credential does not mean tasks will use it — it must be **bound** t
 
 ### Project settings
 
-Maintainers can set a **Project prompt** (项目全局提示词) under the project's Settings tab. Use it for instructions shared by reviews, planning, implementation, fixes, and automated questions in that project. It applies to new agent runs on Docker and AX, including a new MR answer generated from an approved terminal turn. Empty the field and save to remove it. The task's rules and permissions still apply. Keep secrets out of this field.
+Maintainers can set a **Project prompt** (项目全局提示词) under the project's Settings tab. Use it for instructions shared by reviews, planning, implementation, fixes, and automated questions in that project. It applies to new agent runs on Docker and AX, including a new MR answer generated from an approved terminal turn. Empty the field and save to remove it. The task's rules and permissions still apply. A new interactive terminal loads the current setting when its process starts. Reconnecting keeps the instructions from that start. Keep secrets out of this field.
 
 Run preferences show the parent group supplying an inherited Agent, model, or effort. When a project maintainer cannot read the group preferences, the form shows that the inherited source is unknown.
 

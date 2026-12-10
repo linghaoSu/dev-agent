@@ -29,6 +29,7 @@ import { resetWorkspaceLeasesForTests, tryAcquireMergeRequestLease, tryAcquireWo
 import { InteractiveExecutableUnavailableError, InteractiveProcess, type DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
 import type { InteractiveSessionRuntime, InteractiveSessionLaunch } from "../apps/server/src/ports/interactive-session-runtime.ts";
+import { SESSION_PROJECT_INSTRUCTIONS_ENV } from "../packages/runner/src/launch-command.ts";
 import { AxInteractiveProcess, type AxInteractiveGuest } from "../packages/runner/src/ax/interactive.ts";
 
 interface SessionRuntime {
@@ -622,9 +623,10 @@ describe("SessionManager runtime ownership", () => {
     }
   });
 
-  it("shares one OAuth process start across concurrent attaches by the same user", async () => {
+  it("uses one Docker launch prompt for concurrent attaches and reconnects", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createReviewInput());
+    await store.updateProjectSettings(task.project.id, { projectPrompt: "Original Docker project guidance." }, 1);
     const process = new FakeInteractiveProcess();
     const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
     const sessions = createEnforceSessionManager(store, createOAuthConfig(), runner);
@@ -635,7 +637,13 @@ describe("SessionManager runtime ownership", () => {
       sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket()),
     ]);
 
+    expect(runner.startInteractive).toHaveBeenCalledWith(expect.objectContaining({ env: expect.objectContaining({
+      [SESSION_PROJECT_INSTRUCTIONS_ENV]: expect.stringContaining("Original Docker project guidance."),
+    }) }));
+    await store.updateProjectSettings(task.project.id, { projectPrompt: "Updated Docker project guidance." }, 1);
+    await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
     expect(runner.startInteractive).toHaveBeenCalledTimes(1);
+    expect(process.write).not.toHaveBeenCalled();
     await sessions.close(task.id);
   });
 
@@ -2266,17 +2274,24 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
 
   const rolloutConfig = (): AppConfig => ({ ...createOAuthConfig(), runnerBackend: "docker", axProjects: ["group/project"] });
 
-  it("runs the console Session of a task routed to AX on the adapter, never the local runner", async () => {
+  it("uses the startup project instructions on the AX adapter and keeps them on reconnect", async () => {
     const store = new InMemoryStore();
     const task = await createConfirmedAxTask(store);
     const process = new FakeInteractiveProcess();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
+    await store.updateProjectSettings(task.project.id, { projectPrompt: "Original AX project guidance." }, 1);
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
+      expect((await input.resolveLaunch()).projectInstructions).toContain("Original AX project guidance.");
+      return { process, redactor: createSecretRedactor([]) };
+    });
     const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
     const sessions = createEnforceSessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined, undefined, { start });
     expect(sessions.axSessionsAvailable()).toBe(true);
     const user = oauthUser(1, "alice");
     await sessions.open(task, user);
     await sessions.attach(task.id, user, new FakeSocket());
+    await store.updateProjectSettings(task.project.id, { projectPrompt: "Updated AX project guidance." }, 1);
+    await sessions.attach(task.id, user, new FakeSocket());
+    expect(process.write).not.toHaveBeenCalled();
     expect(start).toHaveBeenCalledTimes(1);
     expect(runner.startInteractive).not.toHaveBeenCalled();
     await sessions.close(task.id);
