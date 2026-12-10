@@ -885,7 +885,8 @@ describe("GitLab OAuth user boundary", () => {
         });
         return store.createIssuePlanArtifact({ taskId: task.id, projectId, issueIid: iid,
           planHash: `plan-${iid}`, sourcePath: `/tmp/plan-${iid}.md`, sourceTokenHash: `hash-${iid}`,
-          publicSourceUrl: `https://ci-agent.example/web/plans/${iid}/source.md` });
+          publicSourceUrl: `https://ci-agent.example/web/plans/${iid}/source.md`,
+          plannotatorUrl: `https://plannotator.example/a/plan-${iid}` });
       };
       const ownPlan = await addPendingPlan(123, 1, 42);
       const anotherPlan = await addPendingPlan(123, 2, 73);
