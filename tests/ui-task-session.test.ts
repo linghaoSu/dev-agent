@@ -62,12 +62,16 @@ describe("AX console task sessions", () => {
     expect(render(value, detail(value))).not.toContain(">打开终端<");
   });
 
-  it("offers close for the current open session and reopen after closing", () => {
+  it("shows continuation, attach tools, and reopen in their respective states", () => {
     const open = render(task(), detail(task(), session));
     expect(open).toContain("已有终端会话");
     expect(open).toContain("继续连接");
     expect(open).not.toContain("关闭会话");
-    expect(render(task(), detail(task(), session), "owner", true)).toContain("关闭会话");
+    // The connected close control lives in TaskDetail's portal. The browser
+    // fixture verifies the actual dock is visible, hit-testable and connected.
+    const connected = render(task(), detail(task(), session), "owner", true);
+    expect(connected).not.toContain("继续连接");
+    expect(connected).toContain("生成 CLI / iTerm 令牌");
     expect(open).toContain(`会话最晚于 ${formatTimestamp(session.expiresAt)} 到期。GitLab 登录凭证可能更早到期。`);
     const closed = render(task(), detail(task(), { ...session, status: "CLOSED" }));
     expect(closed).toContain("会话已关闭");
