@@ -1760,6 +1760,9 @@ a.token-top-ref:hover {
 .queue-attention ul { list-style: none; padding: 0; margin: 4px 0 0; }
 .queue-attention a { display: grid; gap: 3px; padding: 7px 0; color: var(--text); overflow-wrap: anywhere; }
 .queue-attention a span { color: var(--text-muted); font-size: 12px; }
+.queue-attention .segmented { margin-bottom: 8px; }
+.queue-attention-auth { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.queue-attention-auth a:last-child { flex: none; color: var(--accent-strong); }
 
 .task-table {
   display: flex;

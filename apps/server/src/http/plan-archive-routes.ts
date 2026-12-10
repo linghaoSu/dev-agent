@@ -162,38 +162,44 @@ export interface ApprovalRouteDeps {
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
   plannotatorProxy: ServerAppDependencies["plannotatorProxy"];
+  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel">;
   hasProjectAccess: RouteAccess["hasProjectAccess"];
-  filterByProjectAccess: RouteAccess["filterByProjectAccess"];
   taskApiOptions: () => TaskApiOptions;
 }
 
 /** The console approval list (pending plans) and archiving a pending plan from it. */
 export function registerApprovalRoutes(fastify: FastifyInstance, {
-  config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions,
+  config, store, userAuth, plannotatorProxy, hasProjectAccess, taskApiOptions,
 }: ApprovalRouteDeps): void {
   fastify.get("/api/approvals", async (request) => {
     const user = oauthUserFromRequest(request);
-    const visible = await filterByProjectAccess(
-      request,
-      await store.listPendingPlanArtifacts(),
-      (item) => item.task.project.id,
-      REPORTER_ACCESS,
-    );
-    const reviewers = new Map<number, Promise<boolean>>();
-    const approvals = await Promise.all(visible.map(async (item) => {
-      const entry = approvalForOperatorApi(item, config, taskApiOptions());
+    const [pending, actorWaits] = await Promise.all([
+      store.listPendingPlanArtifacts(), user ? store.listTasksAwaitingActorOAuth(user.id) : [],
+    ]);
+    const suspended = actorWaits.filter((task) => task.awaitingActorOauthSince && !task.privateReviewQuestion);
+    const projectIds = new Set([...pending.map(({ task }) => task.project.id), ...suspended.map((task) => task.project.id)]);
+    const levels = new Map(user ? await Promise.all([...projectIds].map(async (id) =>
+      [id, await userAuth.projectAccessLevel(user, id)] as const)) : []);
+    const canAccess = (id: number, minimum: number) => {
+      const level = levels.get(id);
+      return typeof level === "number" && level >= minimum;
+    };
+    const visible = pending.filter(({ task }) => !userAuth.enabled || canAccess(task.project.id, REPORTER_ACCESS));
+    const options = taskApiOptions();
+    const approvals = visible.map((item) => {
+      const entry = approvalForOperatorApi(item, config, options);
+      if (!user || !hasWriteScope(user) || !canAccess(item.task.project.id, DEVELOPER_ACCESS)) return entry;
       const actor = item.task.approvalActor ?? item.task.triggerActor;
-      if (!user || !hasWriteScope(user) || !actor) return entry;
-      const mine = actor.gitlabUserId === undefined
-        ? actor.username.toLowerCase() === user.username.toLowerCase()
-        : actor.gitlabUserId === user.id;
-      if (!mine) return entry;
-      const projectId = item.task.project.id;
-      const access = reviewers.get(projectId) ?? hasProjectAccess(request, projectId, DEVELOPER_ACCESS);
-      reviewers.set(projectId, access);
-      return await access ? { ...entry, needsYourReview: true } : entry;
+      const mine = actor && (actor.gitlabUserId === undefined
+        ? actor.username.toLowerCase() === user.username.toLowerCase() : actor.gitlabUserId === user.id);
+      return { ...entry, canReview: true, ...(mine ? { needsYourReview: true } : {}) };
+    });
+    const authorizationWaits = suspended.filter((task) => canAccess(task.project.id, DEVELOPER_ACCESS)).map((task) => ({
+      taskId: task.id,
+      project: { id: task.project.id, pathWithNamespace: task.project.pathWithNamespace },
+      title: task.mergeRequest?.title ?? task.issue?.title,
     }));
-    return { approvals };
+    return { approvals, authorizationWaits };
   });
 
   fastify.post("/api/approvals/:artifactId/archive", async (request, reply) => {

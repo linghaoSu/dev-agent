@@ -14,7 +14,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-async function captureQueue(profile: string, root: string): Promise<void> {
+async function captureQueue(profile: string, root: string, prefix = ""): Promise<void> {
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{
     type: string; url: string; webSocketDebuggerUrl: string;
@@ -53,9 +53,9 @@ async function captureQueue(profile: string, root: string): Promise<void> {
         }))))` });
       frames.push({ name, observation: (dom.result as { value?: unknown }).value });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
-      await writeFile(path.join(directory, `${name}.png`), Buffer.from(String(screenshot.data), "base64"));
+      await writeFile(path.join(directory, `${prefix}${name}.png`), Buffer.from(String(screenshot.data), "base64"));
     }
-    await writeFile(path.join(directory, "observations.json"), JSON.stringify(frames, null, 2));
+    await writeFile(path.join(directory, `${prefix}observations.json`), JSON.stringify(frames, null, 2));
   } finally {
     socket.close();
   }
@@ -92,7 +92,7 @@ const summaries = (filter) => {
 const plan = {
   id: "own-plan", type: "issue", approvalStatus: "PENDING", project: projectData, task: issueRun,
   target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan" },
-  needsYourReview: true,
+  canReview: true, needsYourReview: true,
 };
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
@@ -101,7 +101,10 @@ window.fetch = (input, options) => {
   }));
   if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: [123] }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
-    approvals: [plan, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
+    approvals: [plan,
+      { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } },
+      { ...plan, id: "reader-plan", canReview: false, needsYourReview: false, target: { ...plan.target, title: "Read-only plan" } }],
+    authorizationWaits: [{ taskId: "pending-own", project: projectData, title: "Own GitLab wait" }],
   }));
   if (url.pathname === "/api/task-groups/locate") {
     return Promise.resolve(Response.json({ groupKey: "mr:123:10", rowTaskId: recent.id, group: summaries(null)[0] }));
@@ -174,6 +177,11 @@ try {
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
+  const authWait = link("Own GitLab wait")?.getAttribute("href") === "/tasks?task=pending-own" &&
+    link("重新授权")?.getAttribute("href") === "/api/auth/gitlab/start?returnTo=%2Ftasks%3Ftask%3Dpending-own";
+  [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
+  await waitFor(() => link("Other plan"), "Broader attention scope did not reveal an actionable plan");
+  const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "3";
   filter("失败").click();
   await waitFor(() => location.search.includes("task=mr-older") && document.querySelector('[data-task-id="mr-older"]')?.getAttribute("aria-current") === "true", "Filter did not choose an older matching run of the same MR");
   const failed = parents().map((row) => [row.querySelector(".queue-object-id").textContent, row.querySelector(".queue-object-count").textContent]);
@@ -191,7 +199,11 @@ try {
     document.querySelector('[data-task-id="review-view"]'), "Starred queue or expanded review missing in visual state");
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
-  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests });
+  document.querySelector(".queue-attention-toggle").click();
+  await waitFor(() => link("Own GitLab wait"), "No authorization wait in visual state");
+  const visualAttention = await fetch("/queue-capture/attention");
+  if (!visualAttention.ok) throw new Error(await visualAttention.text());
+  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait, emptyStatus, empty, requests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -212,9 +224,9 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (request.url === "/console.css") {
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
-    } else if (request.url === "/queue-capture") {
+    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/attention") {
       try {
-        if (visualRoot) await captureQueue(profile, visualRoot);
+        if (visualRoot) await captureQueue(profile, visualRoot, request.url.endsWith("/attention") ? "attention-" : "");
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
@@ -250,6 +262,8 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       initial: ["MR !10", "Issue #10"],
       failed: [["Issue #10", "1 次"], ["MR !10", "1 次"]],
       ownAttention: true,
+      allAttention: true,
+      authWait: true,
       emptyStatus: true,
       empty: true,
       requests: expect.arrayContaining([["123", "issue", "5"], ["123", "mr", "5"], ["456", "issue", "5"], ["456", "mr", "5"]]),

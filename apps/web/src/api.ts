@@ -532,6 +532,7 @@ export interface BrowserArtifactOperation {
 
 export interface ApprovalItem {
   id: string;
+  canReview?: boolean;
   needsYourReview?: boolean;
   type: "issue" | "merge_request";
   approvalStatus: "PENDING";
@@ -563,6 +564,17 @@ export interface ApprovalItem {
     planArchiveUrl: string;
     gitlabTargetUrl?: string;
   };
+}
+
+export interface GitLabAuthorizationWait {
+  taskId: string;
+  project: Pick<Task["project"], "id" | "pathWithNamespace">;
+  title?: string;
+}
+
+export interface ApprovalList {
+  approvals: ApprovalItem[];
+  authorizationWaits?: GitLabAuthorizationWait[];
 }
 
 export type ReviewScope = "diff" | "full";
@@ -1425,13 +1437,12 @@ export async function fetchRunners(): Promise<RunnerStatusResponse> {
   return response.json() as Promise<RunnerStatusResponse>;
 }
 
-export async function fetchApprovals(): Promise<ApprovalItem[]> {
+export async function fetchApprovals(): Promise<ApprovalList> {
   const response = await fetch("/api/approvals", { credentials: "same-origin" });
   if (!response.ok) {
     throw new ApiError(response.status, await errorMessage(response, "Failed to load approvals"));
   }
-  const data = (await response.json()) as { approvals: ApprovalItem[] };
-  return data.approvals;
+  return response.json() as Promise<ApprovalList>;
 }
 
 export async function fetchArtifactSources(): Promise<ArtifactSource[]> {
