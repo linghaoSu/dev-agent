@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
@@ -177,6 +177,72 @@ function RestorePreferenceHint({ active, value, testId, label }: {
   return <small className="run-pref-effective" data-testid={testId}>恢复沿用后：{text}</small>;
 }
 
+interface ScopedPreferenceEditor {
+  field: string | null;
+  edit: (field: string) => void;
+  cancel: () => void;
+}
+
+function ScopedPreferenceField({ field, title, scopeKind, editor, enabled, saved, source, inherited, fallback, onSave, onRestore, children }: {
+  field: string;
+  title: string;
+  scopeKind: PreferenceScope["kind"];
+  editor: ScopedPreferenceEditor;
+  enabled: boolean;
+  saved: string;
+  source?: FieldSource;
+  inherited?: { value: string | null; source: PreferenceSource };
+  fallback: string;
+  onSave: () => void;
+  onRestore: () => void;
+  children: ReactNode;
+}) {
+  const editing = editor.field === field;
+  const panel = useRef<HTMLDivElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (editing) {
+      if (!wasEditing.current) panel.current?.querySelector<HTMLElement>("input, select")?.focus();
+      wasEditing.current = true;
+    } else if (wasEditing.current && enabled) {
+      editButton.current?.focus();
+      wasEditing.current = false;
+    }
+  }, [editing, enabled]);
+  const layer = scopeKind === "project" ? "本项目" : "本群组";
+  const hasOverride = Boolean(saved);
+  return (
+    <div className="scoped-preference-field" data-preference-field={field}>
+      <div className="scoped-preference-row">
+        <div className="scoped-preference-values">
+          <span className="run-pref-effective">{title}</span>
+          <strong>{saved || source?.value || fallback}</strong>
+          <small>来源：{hasOverride ? layer : source?.layer ?? "待确认"}</small>
+          <RestorePreferenceHint active={hasOverride} value={inherited}
+            label={field === "defaultAgent" ? (raw) => labelForAgent(raw as AgentName) : undefined}
+            testId={`run-preference-restore-${field}`} />
+        </div>
+        {enabled && !editing ? <div className="scoped-preference-actions">
+          <button className="text-button" disabled={editor.field !== null} data-testid={`run-preference-edit-${field}`}
+            onClick={() => editor.edit(field)} ref={editButton} type="button">{hasOverride ? "修改" : "覆盖"}</button>
+          {hasOverride ? <button className="text-button" disabled={editor.field !== null} data-testid={`run-preference-inherit-${field}`}
+            onClick={onRestore} type="button">恢复沿用</button> : null}
+        </div> : null}
+      </div>
+      {editing ? <div className="scoped-preference-edit" ref={panel}>
+        {children}
+        <div className="scoped-preference-actions">
+          <button className="btn btn-primary" disabled={!enabled} data-testid="run-preference-save" onClick={onSave} type="button">
+            保存到{layer}
+          </button>
+          <button className="text-button" disabled={!enabled} onClick={editor.cancel} type="button">取消</button>
+        </div>
+      </div> : null}
+    </div>
+  );
+}
+
 function scopeDescription(scopeKind: PreferenceScope["kind"], scopeLabel: string): string {
   if (scopeKind === "system") {
     return `设置整个部署的默认 Agent 与各 Runner 的模型 / 推理强度。Codex / Claude 未填写时使用 Runner / CLI 默认，opencode 模型必填；群组和项目可覆盖这里。${HARD_FAIL_TEXT}`;
@@ -249,10 +315,8 @@ export function preferenceDraftFromLoad(result: PreferenceLoadResult): Preferenc
 /**
  * The 「运行偏好」 block, shared by project, group and system scopes.
  *
- * One parameterised component rather than four copies: the layout is identical
- * across the design's project / group / system pages, and multiple
- * copies of a form whose PUT replaces the whole scope would drift apart in ways
- * that silently clear each other's fields.
+ * Project and group settings edit one value at a time. The system form and
+ * scoped rows share the same saved draft because a PUT replaces the whole scope.
  */
 export function RunPreferenceSection({
   scope,
@@ -300,6 +364,7 @@ export function RunPreferenceSection({
   // the targets API at all and guessing it here would need a second rule.
   const [refusal, setRefusal] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "err" | "warn"; text: string } | null>(null);
 
   const scopeKey = `${scope.kind}:${"ref" in scope ? scope.ref : ""}`;
@@ -322,6 +387,7 @@ export function RunPreferenceSection({
     let cancelled = false;
     setRefusal(null);
     setFeedback(null);
+    setEditing(null);
     const apply = (result: PreferenceLoadResult) => {
       if (cancelled) return;
       setView(result.view);
@@ -353,14 +419,15 @@ export function RunPreferenceSection({
   const oauthMissing = loadError !== null && view === null && scope.kind !== "system"
     && loadError === preferenceErrorMessage(new CodedApiError(503, "", "oauth_required"));
   const locked = Boolean(readOnly) || oauthMissing || refusal !== null;
-  const save = () => {
-    if (saving || loadState !== "ready") return;
+  const save = (nextDraft: PreferenceDraft = draft) => {
+    if (locked || saving || loadState !== "ready") return;
     setSaving(true);
     setFeedback(null);
-    void savePreference(scope, preferenceBodyFromDraft(draft, scope.kind))
+    void savePreference(scope, preferenceBodyFromDraft(nextDraft, scope.kind))
       .then((next) => {
         setView(next);
         setDraft(preferenceDraftFromView(next));
+        if (!next.preferenceMirrorFailed) setEditing(null);
         loadEffective();
         onSaved?.();
         setFeedback(next.preferenceMirrorFailed
@@ -372,7 +439,10 @@ export function RunPreferenceSection({
         // The project and group layers are optimistically writable: the targets
         // API does not report a group access level at all, so the server's 403
         // is the only honest judge, and one rule beats two.
-        if (isForbidden(caught) || isOauthMissing(caught)) setRefusal(text);
+        if (isForbidden(caught) || isOauthMissing(caught)) {
+          setRefusal(text);
+          setEditing(null);
+        }
         if (caught instanceof CodedApiError && caught.status === 401) onUnauthorized?.(caught);
         setFeedback({ tone: "err", text });
       })
@@ -404,6 +474,11 @@ export function RunPreferenceSection({
       onSave={save}
       scopeKind={scope.kind}
       scopeLabel={scopeLabel}
+      {...(scope.kind !== "system" ? { scopedEditor: {
+        field: editing,
+        edit: (field: string) => { setFeedback(null); setEditing(field); },
+        cancel: () => { if (view) setDraft(preferenceDraftFromView(view)); setEditing(null); setFeedback(null); },
+      } } : {})}
       view={view}
       {...(retryable ? { onRetry: () => setRetryToken((token) => token + 1) } : {})}
       {...(providerRoutedAgents ? { providerRoutedAgents } : {})}
@@ -440,6 +515,7 @@ export function RunPreferenceForm({
   opencodeCatalog,
   scopeKind,
   scopeLabel,
+  scopedEditor,
   view,
 }: {
   busy: boolean;
@@ -456,10 +532,11 @@ export function RunPreferenceForm({
   onClear: () => void;
   onDraft: (next: PreferenceDraft) => void;
   onRetry?: () => void;
-  onSave: () => void;
+  onSave: (next?: PreferenceDraft) => void;
   opencodeCatalog?: readonly Pick<OpencodeCatalogModel, "id" | "variants">[];
   scopeKind: PreferenceScope["kind"];
   scopeLabel: string;
+  scopedEditor?: ScopedPreferenceEditor;
   view: PreferenceView | null;
 }) {
   const loading = loadState === "loading";
@@ -503,6 +580,25 @@ export function RunPreferenceForm({
     ...(view?.effectiveSource ? { valueSource: view.effectiveSource.defaultAgent } : {}),
   });
 
+  const defaultAgentControl = (
+    <div className="run-pref-control-line">
+      <select
+        aria-label="默认 Agent"
+        className="agent-select"
+        data-testid="run-preference-default-agent"
+        disabled={defaultAgentDisabled}
+        onChange={(event) => onDraft({ ...draft, defaultAgent: event.currentTarget.value as AgentName | "" })}
+        value={draft.defaultAgent}
+      >
+        <option value="">{inheritOptionLabel(defaultAgentSource, scopeKind)}</option>
+        {PREFERENCE_AGENTS.map((agent) => (
+          <option key={agent} value={agent}>{labelForAgent(agent)}</option>
+        ))}
+      </select>
+      <FieldSourceChip scopeKind={scopeKind} source={defaultAgentSource} testId="run-preference-effective-defaultAgent" />
+    </div>
+  );
+
   return (
     <section className="settings-section run-preference" data-testid="run-preference">
       <div className="settings-label">
@@ -512,8 +608,16 @@ export function RunPreferenceForm({
       <div className="settings-card run-pref-card">
         {notice ? <p className={notice.tone === "err" ? "run-pref-note err" : "run-pref-note"}>{notice.text}</p> : null}
         {effective?.groupPathMissing ? <p className="run-pref-note warn">{GROUP_PATH_MISSING_TEXT}</p> : null}
+        {layeredOff ? <p className="run-pref-note warn">本层设置暂不生效。</p> : null}
 
-        <label className="pref-row run-pref-row">
+        {scopedEditor ? (
+          <ScopedPreferenceField field="defaultAgent" title="默认 Agent" enabled={!defaultAgentDisabled}
+            saved={view?.defaultAgent ? labelForAgent(view.defaultAgent) : ""} scopeKind={scopeKind} editor={scopedEditor}
+            source={defaultAgentSource} inherited={effective?.inherited?.defaultAgent} fallback="待确认"
+            onSave={() => onSave()} onRestore={() => onSave({ ...draft, defaultAgent: "" })}>
+            {defaultAgentControl}
+          </ScopedPreferenceField>
+        ) : <label className="pref-row run-pref-row">
           <div className="pref-label">
             <strong>默认 Agent</strong>
             <span>
@@ -521,27 +625,12 @@ export function RunPreferenceForm({
             </span>
           </div>
           <div className="run-pref-field">
-            <div className="run-pref-control-line">
-              <select
-                aria-label="默认 Agent"
-                className="agent-select"
-                data-testid="run-preference-default-agent"
-                disabled={defaultAgentDisabled}
-                onChange={(event) => onDraft({ ...draft, defaultAgent: event.currentTarget.value as AgentName | "" })}
-                value={draft.defaultAgent}
-              >
-                <option value="">{inheritOptionLabel(defaultAgentSource, scopeKind)}</option>
-                {PREFERENCE_AGENTS.map((agent) => (
-                  <option key={agent} value={agent}>{labelForAgent(agent)}</option>
-                ))}
-              </select>
-              <FieldSourceChip scopeKind={scopeKind} source={defaultAgentSource} testId="run-preference-effective-defaultAgent" />
-            </div>
+            {defaultAgentControl}
             <RestorePreferenceHint active={scopeKind !== "system" && !layeredOff && Boolean(draft.defaultAgent || view?.defaultAgent)}
               value={effective?.inherited?.defaultAgent} label={(raw) => labelForAgent(raw as AgentName)}
               testId="run-preference-restore-defaultAgent" />
           </div>
-        </label>
+        </label>}
 
         {PREFERENCE_AGENTS.map((agent) => (
           <AgentPreferenceRow
@@ -558,13 +647,20 @@ export function RunPreferenceForm({
             saved={{ model: view?.perAgent?.[agent]?.model ?? "", effort: view?.perAgent?.[agent]?.effort ?? "" }}
             scopeKind={scopeKind}
             scopeRef={view?.scopeRef}
+            {...(scopedEditor ? { scoped: {
+              editor: scopedEditor,
+              effectiveKnown: Boolean(inherited),
+              onSave: () => onSave(),
+              onRestore: (field: "model" | "effort") => onSave({ ...draft, perAgent: { ...draft.perAgent,
+                [agent]: { ...(draft.perAgent[agent] ?? { model: "", effort: "" }), [field]: "" } } }),
+            } } : {})}
             {...(view?.effectiveSource?.perAgent[agent] ? { valueSource: view.effectiveSource.perAgent[agent]! } : {})}
             {...(agent === "opencode" && opencodeCatalog ? { modelSuggestions: opencodeCatalog } : {})}
             {...(inherited?.perAgent[agent] ? { effective: inherited.perAgent[agent]! } : {})}
           />
         ))}
 
-        <div className="run-pref-actions">
+        {!scopedEditor || failed ? <div className="run-pref-actions">
           <span className="run-pref-state">
             {loading ? LOADING_TEXT : untouched ? emptyScopeText(scopeKind) : `在 ${scopeLabel} 层设置`}
           </span>
@@ -573,6 +669,7 @@ export function RunPreferenceForm({
               重试
             </button>
           ) : null}
+          {!scopedEditor ? <>
           <button
             className="btn"
             data-testid="run-preference-clear"
@@ -586,12 +683,13 @@ export function RunPreferenceForm({
             className="btn btn-primary"
             data-testid="run-preference-save"
             disabled={disabled || opencodeModelMissing}
-            onClick={onSave}
+            onClick={() => onSave()}
             type="button"
           >
             保存偏好
           </button>
-        </div>
+          </> : null}
+        </div> : null}
         {/*
           Persistent live region, same reason as the auth-source cards: a region
           mounted together with its text is not reliably announced.
@@ -642,6 +740,7 @@ function AgentPreferenceRow({
   saved,
   scopeKind,
   scopeRef,
+  scoped,
   valueSource,
 }: {
   agent: AgentName;
@@ -661,6 +760,7 @@ function AgentPreferenceRow({
   saved: { model: string; effort: string };
   scopeKind: PreferenceScope["kind"];
   scopeRef?: string | null;
+  scoped?: { editor: ScopedPreferenceEditor; effectiveKnown: boolean; onSave: () => void; onRestore: (field: "model" | "effort") => void };
   valueSource?: "row" | "legacyFile" | "unset";
 }) {
   const effortLabel = AGENT_EFFORT_LABEL[agent];
@@ -698,6 +798,94 @@ function AgentPreferenceRow({
     ? OPENCODE_MODEL_PLACEHOLDER
     : inheritOptionLabel(modelSource, scopeKind);
 
+  const modelControl = (
+    <div className="run-pref-field">
+      <div className="run-pref-control-line">
+        <input
+          aria-label={`${labelForAgent(agent)} 模型`}
+          aria-invalid={modelRequired && !draft.model.trim() ? true : undefined}
+          className="agent-auth-input mono"
+          data-testid={`run-preference-model-${agent}`}
+          disabled={disabled || providerRouted}
+          list={listId}
+          onChange={(event) => onChange({ ...draft, model: event.currentTarget.value })}
+          placeholder={providerRouted ? "由凭证路由的模型映射决定" : modelPlaceholder}
+          required={modelRequired}
+          value={draft.model}
+        />
+        <FieldSourceChip scopeKind={scopeKind} source={modelSource} testId={`run-preference-effective-${agent}-model`} />
+      </div>
+      <RestorePreferenceHint active={!scoped && scopeKind !== "system" && !layeredOff && !providerRouted && Boolean(draft.model || saved.model)}
+        value={restore?.model} />
+      {listId ? (
+        <datalist id={listId}>
+          {modelSuggestions!.map((model) => <option key={model.id} value={model.id} />)}
+        </datalist>
+      ) : null}
+      {/* Provider-routed launches take their model from the binding mapping. */}
+      {providerRouted ? <span className="run-pref-effective">{PROVIDER_ROUTED_MODEL_TEXT}</span> : null}
+      {modelRequired && !draft.model.trim()
+        ? <span className="run-pref-effective err">{OPENCODE_MODEL_REQUIRED_TEXT}</span>
+        : null}
+    </div>
+  );
+  const effortControl = (
+    <div className="run-pref-field">
+      <div className="run-pref-control-line">
+        {options ? (
+          <select
+            aria-label={`${labelForAgent(agent)} ${effortLabel}`}
+            className="agent-auth-input"
+            data-testid={`run-preference-effort-${agent}`}
+            disabled={disabled || options.length === 0}
+            onChange={(event) => onChange({ ...draft, effort: event.currentTarget.value })}
+            title={options.length === 0 ? NO_EFFORT_TIERS_TEXT : undefined}
+            value={draft.effort}
+          >
+            <option value="">{inheritOptionLabel(effortSource, scopeKind)}</option>
+            {options.map((option) => (
+              <option key={option} value={option}>{option}</option>
+            ))}
+          </select>
+        ) : (
+          <input
+            aria-label={`${labelForAgent(agent)} ${effortLabel}`}
+            className="agent-auth-input mono"
+            data-testid={`run-preference-effort-${agent}`}
+            disabled={disabled}
+            onChange={(event) => onChange({ ...draft, effort: event.currentTarget.value })}
+            placeholder={inheritOptionLabel(effortSource, scopeKind)}
+            value={draft.effort}
+          />
+        )}
+        <FieldSourceChip scopeKind={scopeKind} source={effortSource} testId={`run-preference-effective-${agent}-effort`} />
+      </div>
+      <RestorePreferenceHint active={!scoped && scopeKind !== "system" && !layeredOff && Boolean(draft.effort || saved.effort)} value={restore?.effort} />
+      {options?.length === 0 ? <span className="run-pref-effective">{NO_EFFORT_TIERS_TEXT}</span> : null}
+      {options === undefined
+        ? <span className="run-pref-effective">当前模型的档位未知，可手动输入 variant；请确认上游支持该值</span>
+        : null}
+    </div>
+  );
+  if (scoped) {
+    return <>
+      <ScopedPreferenceField title={`${labelForAgent(agent)} 模型`} field={`${agent}-model`}
+        saved={providerRouted ? "" : saved.model}
+        source={providerRouted ? { kind: "inherit", layer: "凭证模型映射", dirty: false } : modelSource} inherited={restore?.model}
+        fallback={providerRouted ? "由凭证路由决定" : scoped.effectiveKnown ? "CLI 默认" : "待确认"}
+        scopeKind={scopeKind} editor={scoped.editor} enabled={!disabled && !providerRouted}
+        onSave={scoped.onSave} onRestore={() => scoped.onRestore("model")}>
+        {modelControl}
+      </ScopedPreferenceField>
+      <ScopedPreferenceField title={`${labelForAgent(agent)} ${effortLabel}`} field={`${agent}-effort`}
+        saved={saved.effort} source={effortSource} inherited={restore?.effort}
+        fallback={options?.length === 0 ? NO_EFFORT_TIERS_TEXT : scoped.effectiveKnown ? "使用模型默认值" : "待确认"}
+        scopeKind={scopeKind} editor={scoped.editor} enabled={!disabled && options?.length !== 0}
+        onSave={scoped.onSave} onRestore={() => scoped.onRestore("effort")}>
+        {effortControl}
+      </ScopedPreferenceField>
+    </>;
+  }
   return (
     <div className="pref-row run-pref-row run-pref-agent">
       <div className="pref-label">
@@ -705,71 +893,8 @@ function AgentPreferenceRow({
         <span>模型 / {effortLabel}</span>
       </div>
       <div className="run-pref-agent-fields">
-        <div className="run-pref-field">
-          <div className="run-pref-control-line">
-            <input
-              aria-label={`${labelForAgent(agent)} 模型`}
-              aria-invalid={modelRequired && !draft.model.trim() ? true : undefined}
-              className="agent-auth-input mono"
-              data-testid={`run-preference-model-${agent}`}
-              disabled={disabled || providerRouted}
-              list={listId}
-              onChange={(event) => onChange({ ...draft, model: event.currentTarget.value })}
-              placeholder={providerRouted ? "由凭证路由的模型映射决定" : modelPlaceholder}
-              required={modelRequired}
-              value={draft.model}
-            />
-            <FieldSourceChip scopeKind={scopeKind} source={modelSource} testId={`run-preference-effective-${agent}-model`} />
-          </div>
-          <RestorePreferenceHint active={scopeKind !== "system" && !layeredOff && !providerRouted && Boolean(draft.model || saved.model)}
-            value={restore?.model} />
-          {listId ? (
-            <datalist id={listId}>
-              {modelSuggestions!.map((model) => <option key={model.id} value={model.id} />)}
-            </datalist>
-          ) : null}
-          {/* Provider-routed launches take their model from the binding mapping. */}
-          {providerRouted ? <span className="run-pref-effective">{PROVIDER_ROUTED_MODEL_TEXT}</span> : null}
-          {modelRequired && !draft.model.trim()
-            ? <span className="run-pref-effective err">{OPENCODE_MODEL_REQUIRED_TEXT}</span>
-            : null}
-        </div>
-        <div className="run-pref-field">
-          <div className="run-pref-control-line">
-            {options ? (
-              <select
-                aria-label={`${labelForAgent(agent)} ${effortLabel}`}
-                className="agent-auth-input"
-                data-testid={`run-preference-effort-${agent}`}
-                disabled={disabled || options.length === 0}
-                onChange={(event) => onChange({ ...draft, effort: event.currentTarget.value })}
-                title={options.length === 0 ? NO_EFFORT_TIERS_TEXT : undefined}
-                value={draft.effort}
-              >
-                <option value="">{inheritOptionLabel(effortSource, scopeKind)}</option>
-                {options.map((option) => (
-                  <option key={option} value={option}>{option}</option>
-                ))}
-              </select>
-            ) : (
-              <input
-                aria-label={`${labelForAgent(agent)} ${effortLabel}`}
-                className="agent-auth-input mono"
-                data-testid={`run-preference-effort-${agent}`}
-                disabled={disabled}
-                onChange={(event) => onChange({ ...draft, effort: event.currentTarget.value })}
-                placeholder={inheritOptionLabel(effortSource, scopeKind)}
-                value={draft.effort}
-              />
-            )}
-            <FieldSourceChip scopeKind={scopeKind} source={effortSource} testId={`run-preference-effective-${agent}-effort`} />
-          </div>
-          <RestorePreferenceHint active={scopeKind !== "system" && !layeredOff && Boolean(draft.effort || saved.effort)} value={restore?.effort} />
-          {options?.length === 0 ? <span className="run-pref-effective">{NO_EFFORT_TIERS_TEXT}</span> : null}
-          {options === undefined
-            ? <span className="run-pref-effective">当前模型的档位未知，可手动输入 variant；请确认上游支持该值</span>
-            : null}
-        </div>
+        {modelControl}
+        {effortControl}
       </div>
     </div>
   );

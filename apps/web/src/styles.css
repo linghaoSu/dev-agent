@@ -9135,6 +9135,39 @@ a.actor-badge:hover .actor-name {
   color: var(--text-faint);
 }
 
+.scoped-preference-field {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.scoped-preference-field:last-of-type { border-bottom: 0; }
+.scoped-preference-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 14px;
+}
+.scoped-preference-values {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.scoped-preference-values small { color: var(--text-muted); }
+.scoped-preference-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scoped-preference-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 9px;
+  margin-block-start: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-3);
+}
+.scoped-preference-edit > .run-pref-control-line,
+.scoped-preference-edit > .run-pref-field { flex: 1 1 160px; }
+
 @media (max-width: 640px) {
   .run-pref-control-line > .agent-select,
   .run-pref-control-line > .agent-auth-input,
