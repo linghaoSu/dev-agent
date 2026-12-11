@@ -1,0 +1,162 @@
+import { randomUUID } from "node:crypto";
+import {
+  CodexSessionCensus,
+  type CodexCensusRequest,
+  type CodexMainTurnReceipt,
+  type CodexSessionActivity,
+} from "./codex-session-census.ts";
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const unknown: CodexSessionActivity = { main: "unknown", descendants: "unknown" };
+
+type RecordValue = Record<string, unknown>;
+type Root = { threadId: string; sessionId: string };
+type Id = string | number;
+type ReadRequest = { resolve(value: unknown): void; reject(error: Error): void };
+
+function record(value: unknown): RecordValue | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : undefined;
+}
+
+function isId(value: unknown): value is Id {
+  return Number.isSafeInteger(value) || (typeof value === "string" && value.length > 0 && value.length <= 128);
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" && uuid.test(value) && value !== "00000000-0000-0000-0000-000000000000";
+}
+
+/** Owns the observation of one authenticated, private app-server/TUI connection. */
+export class CodexSessionObserver {
+  private readonly namespace = `ci-agent-census-${randomUUID()}-`;
+  private nextRead = 0;
+  private connected = true;
+  private opening?: { id: Id; threadId?: string };
+  private readonly temporaryStarts = new Set<Id>();
+  private census?: CodexSessionCensus;
+  private rootThreadId?: string;
+  private readonly reads = new Map<string, ReadRequest>();
+
+  private readonly workspace: string;
+  private readonly sendNative: (line: string) => Promise<void>;
+  private readonly onMainTurn?: (receipt: CodexMainTurnReceipt) => void;
+
+  constructor(workspace: string, sendNative: (line: string) => Promise<void>,
+    onMainTurn?: (receipt: CodexMainTurnReceipt) => void) {
+    this.workspace = workspace;
+    this.sendNative = sendNative;
+    this.onMainTurn = onMainTurn;
+  }
+
+  tuiFrame(value: unknown): boolean {
+    const request = record(value);
+    if (!request) return false;
+    const id = request.id;
+    if (typeof id === "string" && id.startsWith(this.namespace)) return false;
+    if (!this.connected || !isId(id)) return true;
+    const params = record(request.params);
+    if (request.method === "thread/unsubscribe") {
+      if (!isUuid(params?.threadId) || params.threadId === this.rootThreadId) {
+        this.opening = undefined;
+        this.clearCensus();
+      } else this.census?.invalidateRoster();
+      return true;
+    }
+    // The stock TUI starts an ephemeral app-server thread to generate its title or recap.
+    // Close cannot rely on a roster read while such a thread is still being created.
+    if (request.method === "thread/start" && params?.ephemeral === true) {
+      this.temporaryStarts.add(id);
+      this.census?.invalidateRoster();
+      return true;
+    }
+    if (request.method === "thread/resume" && isUuid(params?.threadId) && !params.path && !params.history
+      && this.census?.isKnownDescendant(params.threadId)) {
+      this.census.invalidateRoster();
+      return true;
+    }
+    if (request.method === "thread/start" || request.method === "thread/resume" || request.method === "thread/fork") {
+      const overlap = this.opening !== undefined;
+      this.clearCensus();
+      this.opening = undefined;
+      if (!overlap && params
+        && (params.cwd === undefined || params.cwd === null || params.cwd === this.workspace)
+        && (request.method !== "thread/resume" || (isUuid(params.threadId) && !params.path && !params.history))) {
+        this.opening = { id, ...(request.method === "thread/resume" ? { threadId: params.threadId as string } : {}) };
+      }
+    } else this.census?.nativeRequest(request);
+    return true;
+  }
+
+  /** Return false for observer-owned RPC responses, including late replies. */
+  nativeFrame(value: unknown): boolean {
+    const message = record(value);
+    if (!message) return false;
+    const id = message.id;
+    if (typeof id === "string" && id.startsWith(this.namespace)) {
+      const request = this.reads.get(id);
+      if (message.error) request?.reject(new Error("Codex census RPC failed"));
+      else request?.resolve(message.result);
+      return false;
+    }
+    if (!this.connected) return true;
+    if (isId(id) && this.temporaryStarts.delete(id)) return true;
+    if (this.opening !== undefined && id === this.opening.id) {
+      const opening = this.opening;
+      this.opening = undefined;
+      const thread = record(record(message.result)?.thread);
+      if (!message.error && thread?.cwd === this.workspace && thread.parentThreadId === null
+        && isUuid(thread.id) && isUuid(thread.sessionId) && (!opening.threadId || thread.id === opening.threadId)) {
+        this.bind({ threadId: thread.id, sessionId: thread.sessionId });
+      }
+    } else {
+      const receipt = this.census?.nativeEvent(message);
+      if (receipt) this.onMainTurn?.(receipt);
+    }
+    return true;
+  }
+
+  async snapshot(signal: AbortSignal): Promise<CodexSessionActivity> {
+    const census = this.census;
+    if (!this.connected || !census || this.temporaryStarts.size > 0 || signal.aborted) return unknown;
+    const activity = await census.snapshot(signal);
+    return this.connected && census === this.census && !signal.aborted ? activity : unknown;
+  }
+
+  ownedRootThreadId(): string | undefined { return this.rootThreadId; }
+
+  disconnect(): void {
+    this.connected = false;
+    this.temporaryStarts.clear();
+    this.opening = undefined;
+    this.clearCensus();
+  }
+
+  private clearCensus(): void {
+    this.census?.disconnect();
+    this.census = undefined;
+    this.rootThreadId = undefined;
+    for (const request of this.reads.values()) request.reject(new Error("Codex census session changed"));
+    this.reads.clear();
+  }
+
+  private bind(root: Root): void {
+    const request: CodexCensusRequest = async (method, params, signal) => {
+      signal.throwIfAborted();
+      const id = this.namespace + ++this.nextRead;
+      let pending!: ReadRequest;
+      const response = new Promise<unknown>((resolve, reject) => { pending = { resolve, reject }; });
+      const abort = () => pending.reject(new Error("Codex census RPC timed out"));
+      signal.addEventListener("abort", abort, { once: true });
+      this.reads.set(id, pending);
+      try {
+        void this.sendNative(JSON.stringify({ id, method, params })).catch(pending.reject);
+        return await response;
+      } finally {
+        signal.removeEventListener("abort", abort);
+        this.reads.delete(id);
+      }
+    };
+    this.census = new CodexSessionCensus(root, request);
+    this.rootThreadId = root.threadId;
+  }
+}
