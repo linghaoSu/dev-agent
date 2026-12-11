@@ -42,9 +42,10 @@ jobs:
         run: |
           echo "KUBECONFIG=$RUNNER_TEMP/substrate-smoke.kubeconfig" >> "$GITHUB_ENV"
           export KUBECONFIG="$RUNNER_TEMP/substrate-smoke.kubeconfig"
+          KIND_CLUSTER_NAME=ci-agent-smoke hack/create-kind-cluster.sh
           go run ./cmd/ate-setup deploy ate-system --kind --kind-cluster-name ci-agent-smoke \
             --sandbox-classes=gvisor --image-repo ghcr.io/agent-substrate/substrate --image-tag v1.0.1 \
-            --credential-provider='{"enabled":false}'
+            --credential-provider='{"enabled":false}' --rollout-timeout=4m
       - name: Verify Actor lifecycle and signed result
         run: bash scripts/substrate-live-smoke/run.sh
       - name: Collect cluster failure context
