@@ -93,6 +93,29 @@ describe("authenticated Substrate review intake", () => {
       expect(recordResult).toHaveBeenCalledTimes(1);
     } finally { await app.close(); }
   });
+
+  it("keeps candidate bytes and the Manager signature bound to the authenticated run", async () => {
+    const app = Fastify();
+    const recordGitCandidate = vi.fn(async (): Promise<"accepted"> => "accepted");
+    registerSubstrateReviewIntake(app, { input: async () => undefined, bindManagerKey: async () => "missing",
+      recordResult: async () => "missing", recordGitCandidate }, substrateActorVerifier(issuer, async () => signing.publicKey));
+    try {
+      const url = `${runPath}/git-candidate`;
+      const value = { targetSha, baseSha: "b".repeat(40), candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+        bundleSha256: "e".repeat(64), bundle: "Zml4dHVyZQ" };
+      const payload = `${JSON.stringify(value)}\n`;
+      const headers = { "content-type": "application/json", authorization: `Bearer ${await token()}` };
+      expect((await app.inject({ method: "PUT", url, headers: { ...headers, authorization: `Bearer ${await token({ aud: ["other"] })}` }, payload })).statusCode).toBe(401);
+      expect((await app.inject({ method: "PUT", url, headers, payload })).statusCode).toBe(403);
+      const signed = { ...headers, "x-dev-agent-manager-signature": "candidate-signature" };
+      expect((await app.inject({ method: "PUT", url, headers: signed, payload: JSON.stringify({ ...value, candidateSha: "truncated" }) })).statusCode).toBe(400);
+      expect(recordGitCandidate).not.toHaveBeenCalled();
+      expect((await app.inject({ method: "PUT", url, headers: signed, payload })).statusCode).toBe(204);
+      expect(recordGitCandidate).toHaveBeenCalledOnce();
+      expect(recordGitCandidate).toHaveBeenCalledWith("review-run", identity, value,
+        { rawBody: Buffer.from(payload), signature: "candidate-signature" });
+    } finally { await app.close(); }
+  });
 });
 
 
