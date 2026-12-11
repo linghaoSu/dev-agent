@@ -52,6 +52,7 @@ describe("public release workflow", () => {
     { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile", cliVersion: undefined },
     { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
     { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
+    { component: "codex-session", recipe: "docker/substrate-codex-session.Dockerfile", cliVersion: "0.174.0" },
   ])("publishes a $component receipt only for the approved recipe, release and digest", ({ component, recipe, cliVersion }) => {
     const addon = yaml.load(read(".github/workflows/substrate-addon-image.yml"));
     expect(addon.on.workflow_dispatch.inputs.component.options).toContain(component);
@@ -66,16 +67,28 @@ describe("public release workflow", () => {
     const recipeCommit = "b".repeat(40);
     const image = `ghcr.io/linghaosu/dev-agent-substrate-${component}@sha256:${"c".repeat(64)}`;
     const imageVersion = cliVersion ?? releaseTag;
+    const base = component === "codex-session" ? {
+      baseImage: `ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:${"e".repeat(64)}`,
+      baseRecipeCommit: "f".repeat(40),
+    } : undefined;
+    const baseArgs = base ? [base.baseImage, base.baseRecipeCommit] : [];
     const document = { version: 1, platform: "linux/amd64", component, repository: "linghaoSu/dev-agent",
-      releaseTag, releaseCommit, recipeCommit, imageVersion, image };
+      releaseTag, releaseCommit, recipeCommit, imageVersion, image, ...base };
     const verifier = fileURLToPath(new URL("../scripts/verify-substrate-addon-image.sh", import.meta.url));
-    const verify = (version: string) => spawnSync("bash", [
-      verifier, "--schema-only", receipt, component, releaseTag, releaseCommit, recipeCommit, version, image,
+    const verify = (version: string, approval = baseArgs) => spawnSync("bash", [
+      verifier, "--schema-only", receipt, component, releaseTag, releaseCommit, recipeCommit, version, image, ...approval,
     ], { encoding: "utf8" });
     try {
       writeFileSync(receipt, JSON.stringify(document));
       expect(verify(imageVersion).stdout).toBe(`${image}\n`);
       expect(verify(cliVersion ? releaseTag : "1.0.0").status).not.toBe(0);
+      if (base) {
+        expect(verify(imageVersion, []).status).not.toBe(0);
+        expect(verify(imageVersion, [base.baseImage, "1".repeat(40)]).status).not.toBe(0);
+        expect(verify(imageVersion, [base.baseImage.replace(/e{64}$/, "0".repeat(64)), base.baseRecipeCommit]).status).not.toBe(0);
+        writeFileSync(receipt, JSON.stringify({ ...document, imageVersion: "0.175.0" }));
+        expect(verify("0.175.0").status).not.toBe(0);
+      }
       writeFileSync(receipt, JSON.stringify({ ...document, recipeCommit: "d".repeat(40) }));
       expect(verify(imageVersion).status).not.toBe(0);
     } finally {
