@@ -3352,10 +3352,12 @@ export const restoreProfileFilteredFinding = (projectId: string | number, taskId
 
 // ---- Project profile phase 3: dependencies, change notices (project-profile-design §2.5.11; views/profile/ProfileDependencies.tsx) ----
 
-import type { ChangeNoticeItem, ChangeNoticeRecord, IntegratedProjectDetail, IntegratedProjectsView, ProjectDependencyOverview } from "@ci-agent/shared";
+import type { ChangeNoticeItem, ChangeNoticeRecord, ConnectedProject, IntegratedProjectDetail, IntegratedProjectsView, ProjectDependencyOverview } from "@ci-agent/shared";
 
 export const fetchProfileDependencies = (projectId: string | number) =>
   profileJson<ProjectDependencyOverview>(`${profileBase(projectId)}/dependencies`, "无法读取依赖关系");
+
+export const fetchConnectedProjects = () => profileJson<{ projects: ConnectedProject[] }>("/api/projects/connected", "无法读取已接入项目");
 
 /** Project profile §2.7.5: the 依赖画像 page. */
 export const fetchIntegratedProjects = () => profileJson<IntegratedProjectsView>("/api/profile/integrated", "无法读取依赖画像");
