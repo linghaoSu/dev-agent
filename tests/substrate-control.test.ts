@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   SubstrateControlClient,
+  type SubstrateActor,
   loadSubstrateControlServiceDefinition,
 } from "../packages/runner/src/substrate/control.ts";
 
@@ -24,7 +25,7 @@ const policy = { metadata: { ...policyRef, uid: "c7a7d2ad-1a54-4316-915e-0fac4d0
 describe("Substrate v1.0.1 Control API over gRPC", () => {
   let server: grpc.Server;
   let client: SubstrateControlClient;
-  let currentActor: typeof actor | undefined;
+  let currentActor: (typeof actor & { status?: SubstrateActor["status"] }) | undefined;
   let currentPolicy: typeof policy | undefined;
   let policyBlocked: boolean;
   let unconfirmedPolicy: boolean;
@@ -71,6 +72,13 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
         if (!currentPolicy) return done({ code: grpc.status.FAILED_PRECONDITION });
         done(null, { actor: currentActor, resumed: true });
       },
+      SuspendActor: (call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) => {
+        calls("suspend", call.request);
+        currentActor = { ...actor, status: { state: 4, assignedNode: "", lastAssignedGeneration: 3, snapshots: [
+          { uuid: "durable", generation: 3, owner: 1, fidelity: 1, durableSnapshot: { state: 2 } },
+        ] } };
+        done(null, { actor: currentActor });
+      },
       DeleteActor: (
         call: grpc.ServerUnaryCall<{ actor: typeof ref; options: { uid?: string; version?: string } }, typeof actor>,
         done: grpc.sendUnaryData<typeof actor>,
@@ -100,7 +108,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
   it("uses the released request paths and DeleteOptions wire fields", () => {
     // substrate v1.0.1 DeleteActorRequest: actor=1; options=2 with version=1 and uid=2.
     const methods = Object.values(service);
-    for (const rpc of ["GetActor", "CreateActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "ResumeActor", "DeleteActor"]) {
+    for (const rpc of ["GetActor", "CreateActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "ResumeActor", "SuspendActor", "DeleteActor"]) {
       expect(methods.some(method => method.path === `${pathPrefix}${rpc}`)).toBe(true);
     }
     const method = methods.find(method => method.path === `${pathPrefix}DeleteActor`)!;
@@ -147,6 +155,22 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
     await expect(client.startActor({ ...metadata, uid: "fa6ed313-f5df-443e-9ce1-31b20d408bb3" }, []))
       .rejects.toThrow("identity changed before start");
     expect(calls.mock.calls.map(([operation]) => operation)).toEqual(["create", "get"]);
+  });
+
+  it("requests synchronous suspension and requires a durable snapshot owned by the same Actor", async () => {
+    currentActor = { ...actor, status: { state: 2, assignedNode: "worker" } };
+    await expect(client.checkpointActor(metadata)).resolves.toMatchObject({ metadata, status: { state: 4 } });
+    expect(calls).toHaveBeenNthCalledWith(2, "suspend", { actor: ref, options: { mode: 1 } });
+    await expect(client.checkpointActor(metadata)).resolves.toMatchObject({ status: { lastAssignedGeneration: 3 } });
+    expect(calls.mock.calls.filter(([operation]) => operation === "suspend")).toHaveLength(1);
+
+    currentActor = { ...actor, status: { state: 4, assignedNode: "worker", lastAssignedGeneration: 4, snapshots: [
+      { uuid: "pending", generation: 4, owner: 1, fidelity: 1, durableSnapshot: { state: 1 } },
+    ] } };
+    await expect(client.checkpointActor(metadata)).rejects.toThrow("durable checkpoint was not confirmed");
+    await expect(client.checkpointActor({ ...metadata, uid: "fa6ed313-f5df-443e-9ce1-31b20d408bb3" }))
+      .rejects.toThrow("identity changed before suspend");
+    expect(calls.mock.calls.filter(([operation]) => operation === "suspend")).toHaveLength(1);
   });
 
   it("keeps both delete guards and propagates rejected preconditions without retrying", async () => {

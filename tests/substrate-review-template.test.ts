@@ -57,6 +57,12 @@ describe("Substrate review ActorTemplate", () => {
       ["management", ["checkout", "control", "output", "trust", "manager-key", "browser-artifacts"]],
       ["playwright", ["browser-commands", "browser-artifacts"]],
     ]);
+    const oauth = buildReviewActorTemplate({ ...input, playwright: browser, modelGateway: { model: "fixture-model" } }).template;
+    expect(oauth.containers[0]?.env).toEqual(expect.arrayContaining([
+      { name: "CODEX_CA_CERTIFICATE", value: "/run/ci-agent-trust/roots.pem" },
+      { name: "CI_AGENT_CODEX_MODEL", value: "fixture-model" },
+      { name: "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE", value: "/run/ci-agent-browser-command/ready.json" },
+    ]));
     expect(template.containers[3]).toMatchObject({
       image: browser.image, env: [{ name: "CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN", value: browser.previewOrigin }],
     });
