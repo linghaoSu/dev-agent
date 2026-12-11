@@ -92,7 +92,7 @@ try {
   });
   assert.equal(bind.status, 204);
   const started = await api.startActor(actor.metadata, [{
-    https: { hostnames: [host], ports: { numbers: [443] }, effects: { replaceHeaders: [{
+    https: { hostnames: [host, host + ".cluster.local"], ports: { numbers: [443] }, effects: { replaceHeaders: [{
       header: "Authorization", prefix: "Bearer ", actorJwt: { audiences: ["dev-agent-substrate-run-v1"], expirationSeconds: "300" },
     }] } },
   }]);
