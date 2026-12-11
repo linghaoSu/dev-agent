@@ -1,3 +1,4 @@
+import { AxWorkerPanel } from "./AxWorkerPanel.tsx";
 import { AdminCredentialsSection } from "../../components/AdminCredentialsSection.tsx";
 import { ConfigRow } from "../../components/ConfigRow.tsx";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
@@ -91,6 +92,8 @@ export function SystemSettingsPage() {
         {overviewError ? <p className="runner-load-note" role="alert">凭证路由加载失败：{overviewError}</p> : null}
         <RunnerSection authSources={overview} error={runnersError} overview={runners} />
       </section>
+
+      {canManageAgentAuth && <AxWorkerPanel key={gitlabUserId} />}
 
       <RunnerCredentialRoutesSection
         canManage={canManageAgentAuth}

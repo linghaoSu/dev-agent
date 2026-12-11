@@ -1422,6 +1422,54 @@ export async function fetchSystemVersionInfo(): Promise<SystemVersionInfo> {
   return response.json() as Promise<SystemVersionInfo>;
 }
 
+export interface AxWorkerAssignment {
+  actorId: string;
+  createdAt: string | null;
+  executionId?: string | null;
+  taskAccess?: "hidden";
+  task: {
+    id: string;
+    projectId: number;
+    projectPath?: string | null;
+    mergeRequestIid: number | null;
+    triggeredBy?: string | null;
+  } | null;
+}
+
+export interface AxPoolWorker {
+  id: string;
+  name: string;
+  state: "active" | "draining" | null;
+  ready: boolean | null;
+  available: boolean | null;
+  assignmentCount: number;
+  assignments: AxWorkerAssignment[];
+}
+
+export interface AxWorkerPool {
+  id: string;
+  name: string;
+  desiredReplicas: number | null;
+  registeredWorkers: number | null;
+  readyWorkers: number | null;
+  freeWorkers: number | null;
+  occupiedWorkers?: number | null;
+  workers: AxPoolWorker[];
+}
+
+export interface AxWorkerPoolsOverview {
+  observedAt?: string;
+  pools: AxWorkerPool[];
+}
+
+export async function fetchAxWorkerPools(signal: AbortSignal): Promise<AxWorkerPoolsOverview> {
+  const response = await fetch("/api/system/ax/worker-pools", { credentials: "same-origin", signal });
+  if (!response.ok) {
+    throw new ApiError(response.status, await errorMessage(response, "暂无法读取 AX Worker 池"));
+  }
+  return response.json() as Promise<AxWorkerPoolsOverview>;
+}
+
 export async function fetchRunners(): Promise<RunnerStatusResponse> {
   const response = await fetch("/api/runners", { credentials: "same-origin" });
   if (!response.ok) {
