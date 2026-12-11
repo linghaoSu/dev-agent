@@ -7,6 +7,7 @@ export interface ReviewActorTemplateInput {
   resources: { cpuMillicores: number; memoryBytes: number };
   reviewOrigin: string;
   images: { codex: string; checkout: string; manager: string };
+  modelGateway?: { model: string; effort?: string };
 }
 
 const imagePattern = /^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/;
@@ -48,12 +49,23 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     throw new Error("Substrate review requires three distinct digest-pinned images");
   }
   if (Object.keys(workerSelector).length === 0) throw new Error("Substrate review requires a worker pool selector");
+  if (input.modelGateway && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(input.modelGateway.model) ||
+    (input.modelGateway.effort && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/.test(input.modelGateway.effort)))) {
+    throw new Error("Substrate review requires a supported Codex model and reasoning effort");
+  }
   const env = [
     { name: "NODE_EXTRA_CA_CERTS", value: caFile },
     { name: "SSL_CERT_FILE", value: caFile },
     { name: "GIT_SSL_CAINFO", value: caFile },
   ];
-  const intakeEnv = [...env, { name: "CI_AGENT_REVIEW_ORIGIN", value: httpsOrigin(input.reviewOrigin) }];
+  const origin = httpsOrigin(input.reviewOrigin);
+  const intakeEnv = [...env, { name: "CI_AGENT_REVIEW_ORIGIN", value: origin }];
+  const modelEnv = input.modelGateway ? [
+    { name: "CI_AGENT_CODEX_GATEWAY_ORIGIN", value: origin },
+    { name: "CI_AGENT_CODEX_MODEL", value: input.modelGateway.model },
+    { name: "CI_AGENT_CODEX_EFFORT", value: input.modelGateway.effort ?? "" },
+    { name: "CODEX_API_KEY", value: "substrate-egress-placeholder" },
+  ] : [{ name: "OPENAI_API_KEY", value: "substrate-egress-placeholder" }];
   const template: SubstrateActorTemplateSpec = {
     metadata: { atespace, name: "" },
     workerSelector: { matchLabels: workerSelector },
@@ -66,7 +78,8 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     ],
     containers: [
       {
-        name: "coding-agent", image: codex, env,
+        name: "coding-agent", image: codex,
+        env: [...env, { name: "CODEX_CA_CERTIFICATE", value: caFile }, ...modelEnv],
         volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust],
         securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
       },
