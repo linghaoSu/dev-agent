@@ -43,19 +43,23 @@ describe("authenticated Substrate review intake", () => {
 
   it("dispatches only authenticated bounded input/result requests and redacts the presented token", async () => {
     const app = Fastify();
-    const input = vi.fn(async () => ({ prompt: "Review this change", repositoryUrl: "https://git.example.test/group/project.git", targetSha }));
+    const staged = { runId: "review-run", baseSha: "b".repeat(40), targetBranch: "main", targetSha,
+      prompt: "Review this change", repositoryUrl: "https://git.example.test/group/project.git" };
+    const input = vi.fn(async () => staged);
     const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
     registerSubstrateReviewIntake(app, { input, recordResult }, substrateActorVerifier(issuer, async () => signing.publicKey));
     try {
-      expect((await app.inject({ method: "GET", url: `${runPath}/input` })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: "/internal/substrate/run/input" })).statusCode).toBe(401);
       expect(input).not.toHaveBeenCalled();
       const jwt = await token();
       const headers = { authorization: `Bearer ${jwt}` };
-      const response = await app.inject({ method: "GET", url: `${runPath}/input`, headers });
+      const response = await app.inject({ method: "GET", url: "/internal/substrate/run/input", headers });
       expect(response.statusCode).toBe(200);
       expect(response.headers["cache-control"]).toBe("no-store");
-      expect(response.json()).toMatchObject({ runId: "review-run", targetSha });
-      expect(input).toHaveBeenCalledWith("review-run", identity);
+      expect(response.json()).toEqual(staged);
+      expect(input).toHaveBeenCalledWith(identity, undefined);
+      expect((await app.inject({ method: "GET", url: `${runPath}/input`, headers })).statusCode).toBe(200);
+      expect(input).toHaveBeenLastCalledWith(identity, "review-run");
       const result = await app.inject({ method: "PUT", url: `${runPath}/result`, headers,
         payload: { targetSha, status: "completed", review: { comments: [{ body: `Observed ${jwt}` }] } } });
       expect(result.statusCode).toBe(204);

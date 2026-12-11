@@ -232,7 +232,7 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 
 When omitted, the server leaves the Substrate recovery client closed. This option enables startup and periodic recovery of terminal or orphaned Actors. Task routing is configured separately.
 
-`SUBSTRATE_ACTOR_JWT_ISSUER` enables the internal review input and result routes. Set it to the HTTPS origin configured on the Substrate v1.0.1 identity provider. The server fetches signing keys from `/openid/v1/jwks` on that origin. Configure the review Actor egress gateway to inject a bearer Actor JWT with audience `dev-agent-substrate-run-v1`. The server authenticates the Actor UID and its exact task run before providing inputs or storing a result.
+`SUBSTRATE_ACTOR_JWT_ISSUER` enables the internal review input and result routes. Set it to the HTTPS origin configured on the Substrate v1.0.1 identity provider. The server fetches signing keys from `/openid/v1/jwks` on that origin. Configure the review Actor egress gateway to inject a bearer Actor JWT with audience `dev-agent-substrate-run-v1`. Actors fetch their current run ID, fixed MR base and head, target branch, and prompt from `/internal/substrate/run/input`. The server verifies the Actor identity and current task claim before supplying inputs, and checks the Actor and head again before storing a result.
 
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
