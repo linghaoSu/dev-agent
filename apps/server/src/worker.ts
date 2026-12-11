@@ -128,6 +128,9 @@ import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, typ
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
+import { loadSubstrateApprovedImplementation } from "./runtime/substrate/approved-implementation.ts";
+import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr } from "./runtime/substrate/approved-mr-publication.ts";
+import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
 import { readPinnedIssuePlanMarkdown, requireApprovedIssuePlanArtifact, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { ReportWritebackTimeoutError, StatusNoteCreationInProgressError, allowsReviewedHeadRerun, buildPlanArchiveUrl, codexSessionBindingForCurrentTask, generationForLegacyMergeRequestTask, invalidReportRetryPatch, isAutomaticMergeRequestReviewTask, isRecoverableReportStatus, isRunnerInfrastructureExitCode, isStandaloneMergeRequestFixTask, mergeRequestContainerName, mergeRequestContextPriorityNoteIds, mergeRequestContextSelector, messageFromError, nativeResumeBindingForTask, nativeResumeBindingInvalidReason, processDelayMs, processTaskRunOwner, redactPlanArtifactSecret, releaseProcessClaimPatch, runnerContextTargetForTask, summarizePlanAnnotationError, summarizeWorkerTask } from "./worker-support/misc.ts";
@@ -154,6 +157,7 @@ type WorkerWorkspaceProvider =
   Partial<Pick<
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
+    | "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit"
   >>;
 
 function canUseRetainedDockerReviewTranscript(task: Task): boolean {
@@ -310,7 +314,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice" | "requiresPlan" | "assertPlanPrerequisites">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice" | "requiresPlan" | "requiresApprovedMrImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -938,7 +942,7 @@ export class Worker {
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview;
     const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
-      && (agentHandler ? nativeReview?.requiresProjectChangeNotice?.(task) : (nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task)
+      && (agentHandler ? nativeReview?.requiresProjectChangeNotice?.(task) : (nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
       ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
@@ -1322,7 +1326,7 @@ export class Worker {
     // §18.8.5 pre-warm: the hover types' dependencies install beside the review, not after it. After
     // prepare: a /review is queued without a head and only gets one when its workspace is checked out.
     if (claimCategory === "automaticReview" || claimCategory === "review") this.reviewHooksStarted(runnableTask);
-    if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
+    if (isApprovedMergeRequestPlanImplementationTask(runnableTask) && !admitted.substrateReview) {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
     const substrateIssuePlan = admitted.substrateReview && isIssuePlanTask(runnableTask);
@@ -1378,8 +1382,12 @@ export class Worker {
     let task = prepared.executionTask;
     const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
     const isNativePlan = substrateReview?.requiresPlan?.(task);
+    const approvedMr = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
     const hasIntegrationEnvironment = Object.keys(this.config.integrationParams ?? {}).length > 0;
     substrateReview?.assertPlanPrerequisites?.(task, hasIntegrationEnvironment);
+    if (approvedMr && (!substrateReview?.requiresApprovedMrImplementation?.(task) || !substrateReview.supports(task) || hasIntegrationEnvironment)) {
+      throw new Error("Native Substrate MR implementation requires matching approval, direct source and supported execution context");
+    }
     const gateway = substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
     const needsCredential = gateway === "codex-native-oauth" || gateway === "claude-apikey";
     if (needsCredential) {
@@ -1396,6 +1404,7 @@ export class Worker {
         || Object.keys(this.config.integrationParams ?? {}).length) {
         throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
       }
+      const approved = approvedMr ? await loadSubstrateApprovedImplementation(this.store, task.id, runOwner) : undefined;
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
@@ -1408,6 +1417,7 @@ export class Worker {
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
+        nativeApprovedPlanMarkdown: approved?.markdown,
       });
       if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
       await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
@@ -1433,12 +1443,61 @@ export class Worker {
       if (reuse?.inheritContext) await this.resolvePlanRevisionContext(reuse, current, true);
     }
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
-    const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id)
-      : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id, task.agent);
+    let message: string;
+    if (result.status === "git-candidate") {
+      if (!approvedMr || result.targetSha !== task.headSha) throw new Error("Native implementation candidate targets another task");
+      const headSha = await this.publishNativeApprovedMr(task, runOwner, result.candidate, state, signal);
+      message = substrateAssistantLog(`已修复: 已发布并确认提交 ${headSha}`, task.id);
+    } else {
+      if (approvedMr) throw new Error("Native approved implementation requires a signed Git candidate");
+      message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id)
+        : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id, task.agent);
+    }
     if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
       await this.store.addLog(task.id, "stdout", message);
     }
     return 0;
+  }
+
+  private async publishNativeApprovedMr(task: Task, owner: string,
+    candidate: import("./runtime/substrate/git-candidate.ts").SubstrateGitCandidate, state: TaskRunState, signal: AbortSignal) {
+    const workspace = this.preparation.workspaceProvider;
+    if (!task.mergeRequest || !workspace?.prepareVerifiedImplementationReference ||
+      !workspace.createVerifiedImplementationCommit || !workspace.publishVerifiedImplementationCommit) {
+      throw new Error("Native approved MR publisher is unavailable");
+    }
+    const { headSha } = await publishSubstrateApprovedMrCandidate(task, owner, candidate, {
+      store: this.store,
+      workspace: { prepareVerifiedImplementationReference: workspace.prepareVerifiedImplementationReference.bind(workspace),
+        createVerifiedImplementationCommit: workspace.createVerifiedImplementationCommit.bind(workspace),
+        publishVerifiedImplementationCommit: workspace.publishVerifiedImplementationCommit.bind(workspace) },
+      authorize: async current => {
+        const auth = await this.resolveFinalActorWriteAuthForTask(current);
+        if (!auth.ok) return undefined;
+        state.actorTokensForRedaction.push(auth.token);
+        state.rebuildPersistRedactor();
+        return { token: auth.token, username: "oauth2", name: auth.name, email: auth.email };
+      },
+      readSource: (current, auth, proofSignal) => this.readAuthorizedDirectMrSource(current, auth.token, proofSignal),
+    }, signal);
+    return headSha;
+  }
+
+  private async readAuthorizedDirectMrSource(task: Task, token: string, signal?: AbortSignal) {
+    const target = task.mergeRequest;
+    if (!target) throw new Error("Native publication requires the direct merge request");
+    const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
+    const mr = await gitlab.getMergeRequest(task.project.id, target.iid, signal);
+    if (mr.state !== "opened" || mr.iid !== target.iid || mr.source_project_id !== task.project.id
+      || mr.target_project_id !== task.project.id || mr.source_branch !== target.sourceBranch || mr.target_branch !== target.targetBranch) {
+      throw new Error("Native publication source no longer matches the original direct merge request");
+    }
+    const branch = await gitlab.getRepositoryBranch(task.project.id, target.sourceBranch);
+    signal?.throwIfAborted();
+    if (branch.name !== target.sourceBranch || branch.can_push !== true || !branch.commit?.id) {
+      throw new Error("The approver cannot write to the original merge request source branch");
+    }
+    return branch.commit.id;
   }
 
   private async pinSubstrateReviewModel(task: Task, runOwner: string, gateway: "codex-native-oauth" | "claude-apikey",
@@ -2858,6 +2917,16 @@ export class Worker {
     if (admitted.substrateReview && this.axShuttingDown && runnerAbortController.signal.aborted) {
       state.axRecovery = { shutdown: true, message: "Substrate Worker detached for shutdown" };
       return;
+    }
+    if (admitted.substrateReview && error instanceof SubstratePublicationPending) {
+      const key = "substratePublicationReconciliationAttempts";
+      const value = (currentTask.payload as Record<string, unknown> | undefined)?.[key];
+      const attempts = typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+      if (attempts < 8 && await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+        key, value: attempts + 1 })) {
+        state.axRecovery = { shutdown: false, message: "Substrate publication needs GitLab reconciliation", retryDelayMs: 30_000 };
+        return;
+      }
     }
     if (this.axLoaded && this.axShuttingDown && runnerAbortController.signal.aborted) {
       state.axRecovery = { shutdown: true, message: "AX worker detached for shutdown" };
@@ -6734,6 +6803,13 @@ export class Worker {
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.candidateSha;
     }
+    if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && input.status === "COMPLETED" && isPinnedSubstrateReview(task)) {
+      const latest = await this.store.getTask(task.id);
+      const publication = latest && readPublishedSubstrateApprovedMr(latest);
+      if (!publication) throw new Error("Native implementation cannot complete before confirming its published commit");
+      patch.reportableGeneration = publication.generation;
+      patch.reportableHeadSha = publication.headSha;
+    }
     const controlled = current && await this.controlledMrWriterState(current);
     if (controlled && input.status === "COMPLETED") {
       const postflight = (await import("./task-controlled-writer.ts")).readControlledMrPostflight(current!, controlled);
@@ -8227,6 +8303,23 @@ export class Worker {
       } catch (error) {
         if (classifyGitLabReportError(error).retryable) throw error;
         return "AX rebase source is no longer available";
+      }
+      return undefined;
+    }
+    if (task.status === "COMPLETED" && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isPinnedSubstrateReview(task)) {
+      const published = readPublishedSubstrateApprovedMr(task);
+      if (!published || task.reportableHeadSha !== published.headSha || task.reportableGeneration !== published.generation ||
+        lifecycle?.status !== "OPEN" || lifecycle.generation !== published.generation) {
+        return "Native implementation publication no longer matches the open merge request";
+      }
+      const resolver = this.preparation.userAuth;
+      const auth = resolver && await resolveActorWriteAuth(task, resolver, resolver.hasWriteScope, this.config.gitlabUrl);
+      if (!auth?.ok) return "Native implementation approval authorization is unavailable";
+      try {
+        if (await this.readAuthorizedDirectMrSource(task, auth.token) !== published.headSha) return "Native implementation branch advanced before reporting";
+      } catch (error) {
+        if (classifyGitLabReportError(error).retryable) throw error;
+        return "Native implementation branch is no longer available";
       }
       return undefined;
     }

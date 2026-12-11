@@ -1,3 +1,7 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { GitLabClient } from "../packages/gitlab/src/index.ts";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -2626,6 +2630,101 @@ describe("Worker", () => {
     expect(executePrompt).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     expect(stageInput).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("publishes only the archived approved MR candidate (approved: %s)", async approved => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-approved-mr-"));
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd })).stdout.trim();
+    try {
+      await git(tempDir, "init", "--initial-branch=main", "--object-format=sha1", "--template=");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Base");
+      const base = await git(tempDir, "rev-parse", "HEAD");
+      await git(tempDir, "switch", "-c", "candidate");
+      await writeFile(path.join(tempDir, "change"), "fixture");
+      await git(tempDir, "add", "change");
+      await git(tempDir, "commit", "-m", "Candidate");
+      const candidateSha = await git(tempDir, "rev-parse", "HEAD");
+      const candidateTree = await git(tempDir, "rev-parse", "HEAD^{tree}");
+      await git(tempDir, "update-ref", "refs/ci-agent/candidate", candidateSha);
+      await git(tempDir, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
+      const bytes = await readFile(path.join(tempDir, "candidate.bundle"));
+      const bundleSha256 = createHash("sha256").update(bytes).digest("hex");
+      const store = new InMemoryStore();
+      const project = { id: 123, pathWithNamespace: "sample/project", defaultBranch: "main" };
+      const mergeRequest = { iid: 29, title: "Fix the fixture", sourceBranch: "topic", targetBranch: "main" };
+      const approver = { gitlabUserId: 79, username: "approver", name: "Approver", email: "approver@example.test" };
+      const planTask = await store.createTask({ trigger: "MR_FIX_PLAN", agent: "codex", project, mergeRequest, generation: 1, headSha: base, payload: {} });
+      const markdown = "# Approved fixture change";
+      const sourcePath = path.join(tempDir, "approved.md");
+      await writeFile(sourcePath, markdown);
+      const plan = await store.createMergeRequestPlanArtifact({ taskId: planTask.id, projectId: project.id, mergeRequestIid: mergeRequest.iid,
+        headSha: base, generation: 1, sourceBranch: "topic", targetBranch: "main", sourcePath, planHash: planHash(markdown),
+        sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" });
+      const task = await store.createTask({ project, mergeRequest, headSha: base, generation: 1, agent: "codex",
+        trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: approver,
+        payload: { approvedPlan: { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: "42" },
+          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } } });
+      if (approved) await store.approveMergeRequestPlanArtifact({ artifactId: plan.id, approvalNoteId: "42", implementationTaskId: task.id,
+        approvalActor: approver, expectedHeadSha: base, expectedGeneration: 1 });
+      await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+        generation: 1, status: "OPEN", headSha: base, containerId: "", workspacePath: "" });
+      let remoteHead = base;
+      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(async () => ({
+        iid: mergeRequest.iid, state: "opened", project_id: project.id, source_project_id: project.id, target_project_id: project.id,
+        source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch, sha: remoteHead,
+      }));
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
+        name: mergeRequest.sourceBranch, can_push: true, commit: { id: remoteHead },
+      }));
+      const push = vi.fn(async (input: { headSha: string }) => {
+        remoteHead = input.headSha;
+        return { headSha: remoteHead };
+      });
+      const prepareMergeRequest = vi.fn();
+      const createCommit = vi.fn(async () => ({ headSha: candidateSha }));
+      const executePrompt = vi.fn();
+      const reportSuccess = vi.fn();
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
+        { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          substrateReview: { supports: () => true, requiresApprovedMrImplementation: () => true, modelProvider: "codex-native-oauth",
+            dispatch: async (current, _owner, buildPrompt) => {
+              expect(current.headSha).toBe(base);
+              const rendered = await buildPrompt();
+              expect(rendered).toContain(markdown);
+              expect(rendered).toContain("实施候选已准备:");
+              expect(rendered).not.toContain("synthetic-approver-token");
+              return { status: "git-candidate", targetSha: base, candidate: { candidateSha, candidateTree, bundleSha256, bytes } };
+            },
+          },
+          workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
+            prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "main"); },
+            createVerifiedImplementationCommit: createCommit, publishVerifiedImplementationCommit: push },
+          userAuth: { hasWriteScope: () => true, authenticateUserId: async id => id === approver.gitlabUserId ? {
+            id, ...approver, accessToken: "synthetic-approver-token", scopes: ["api", "write_repository"],
+          } : undefined },
+        });
+      await worker.processTask(task.id);
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+      const saved = await store.getTask(task.id);
+      if (!approved) {
+        expect(saved, saved?.errorMessage).toMatchObject({ status: "FAILED" });
+        expect(push).not.toHaveBeenCalled();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        return;
+      }
+      expect(saved, saved?.errorMessage).toMatchObject({ status: "COMPLETED", reportableHeadSha: candidateSha, reportableGeneration: 1 });
+      expect(createCommit).toHaveBeenCalledWith(expect.objectContaining({ baseSha: base, candidateTree,
+        identity: expect.objectContaining({ name: approver.name, email: approver.email }) }));
+      expect(push).toHaveBeenCalledOnce();
+      expect(push).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: "topic", baseSha: base, headSha: candidateSha }));
+      expect(reportSuccess).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("waits for late runner stdout before publishing MR plan artifacts", async () => {

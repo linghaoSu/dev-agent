@@ -85,6 +85,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
       }
+      const approvedMr = task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ? review.approvedMrImplementation : undefined;
+      if (task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && (!approvedMr || gateway !== "codex-native-oauth"
+        || task.project.id !== review.project.id || task.project.pathWithNamespace !== review.project.pathWithNamespace)) {
+        throw new Error("Substrate approved implementation is outside its configured Codex project");
+      }
       const projectNotice = task?.trigger === "PROFILE_CHANGE_NOTICE" ? review.changeNotice : undefined;
       const browserForTask = task?.agent === "codex" &&
         (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW")
@@ -95,6 +100,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
           modelGateway: { model: saved.model, effort: saved.modelEffort,
             ...(gateway === "claude-apikey" ? { claudeImage: review.claude!.image } : {}),
           },
+          ...(approvedMr ? { images: approvedMr.images } : {}),
           ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
@@ -154,6 +160,7 @@ export async function loadSubstrateRuntime(input: {
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
       modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+      allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
       allowUpdatedReview: review.allowUpdatedReview,
       buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
       allowProjectChangeNotice: review.changeNotice !== undefined,
