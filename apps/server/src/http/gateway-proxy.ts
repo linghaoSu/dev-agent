@@ -22,6 +22,7 @@ import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-sto
 import type { NativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
+import { observeReviewModelUsage, type ReviewModelUsage } from "../runtime/substrate/review-usage.ts";
 import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "../store.ts";
 import { headerValue, tokensEqual } from "./operator-auth.ts";
@@ -511,6 +512,7 @@ interface SubstrateCodexLease {
   model: string;
   authorization: NativeCodexModelAuthorization;
   isActive(): Promise<boolean>;
+  recordUsage?(usage: ReviewModelUsage): Promise<void>;
 }
 
 export const SUBSTRATE_CODEX_GATEWAY_BASE_PATH = "/internal/substrate/model/v1";
@@ -549,8 +551,19 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       }
       if (!await entry.lease.isActive()) return reply.code(403).send({ error: deps.lane ? "Session model lease ended" : "Review model lease ended" });
       const signal = reviewLeaseSignal(reply, entry.lease);
-      const { authorization } = entry.lease;
-      return forwardCodexResponses(request, reply, fetcher, {
+      const { authorization, recordUsage } = entry.lease;
+      const observeUpstream: GatewayFetcher = async (url, init) => {
+        const response = await fetcher(url, init);
+        const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
+        if (!response.ok || !response.body || !recordUsage ||
+          (contentType !== "text/event-stream" && contentType !== "application/json")) return response;
+        const observed = response.body.pipeThrough(observeReviewModelUsage(contentType === "text/event-stream", async usage => {
+          try { await recordUsage(usage); }
+          catch { request.log.error("Could not record native review model token usage"); }
+        }));
+        return new Response(observed, { status: response.status, statusText: response.statusText, headers: response.headers });
+      };
+      return forwardCodexResponses(request, reply, observeUpstream, {
         bearer: authorization.bearer, presented: entry.presented, nativeOAuth: authorization,
       }, new Uint8Array(Buffer.from(JSON.stringify({ ...body, store: false }))), signal);
     });
