@@ -22,7 +22,14 @@ function httpsOrigin(value: string): URL {
   return url;
 }
 
-export function buildDependencyScanActorTemplate(input: DependencyScanActorTemplateInput): {
+const goSymbols = { name: "go-symbols", originKey: "CI_AGENT_SCAN", audience: DEPENDENCY_SCAN_AUDIENCE };
+type SingleReadOnlyWorkload = { name: string; originKey: string; audience: string };
+
+export function buildDependencyScanActorTemplate(input: DependencyScanActorTemplateInput) {
+  return buildReadOnlyActorTemplate(input, goSymbols);
+}
+
+export function buildReadOnlyActorTemplate(input: DependencyScanActorTemplateInput, workload: SingleReadOnlyWorkload): {
   template: SubstrateActorTemplateSpec; rules: SubstrateEgressRule[]; templateVersion: string;
 } {
   const { atespace, workerSelector, resources: { cpuMillicores, memoryBytes }, image, gitlabReadCredentialUri } = input;
@@ -44,12 +51,12 @@ export function buildDependencyScanActorTemplate(input: DependencyScanActorTempl
       trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" },
     }] } }],
     containers: [{
-      name: "go-symbols", image, securityContext: { capabilities: { drop: ["ALL"] } },
+      name: workload.name, image, securityContext: { capabilities: { drop: ["ALL"] } },
       env: [
         { name: "NODE_EXTRA_CA_CERTS", value: `${trustPath}/roots.pem` },
         { name: "GIT_SSL_CAINFO", value: `${trustPath}/roots.pem` },
-        { name: "CI_AGENT_SCAN_ORIGIN", value: scan.origin },
-        { name: "CI_AGENT_SCAN_REPOSITORY_ORIGIN", value: repository.origin },
+        { name: workload.originKey + "_ORIGIN", value: scan.origin },
+        { name: workload.originKey + "_REPOSITORY_ORIGIN", value: repository.origin },
       ],
       volumeMounts: [{ name: "trust", mountPath: trustPath }],
     }],
@@ -59,12 +66,12 @@ export function buildDependencyScanActorTemplate(input: DependencyScanActorTempl
     { https: {
       hostnames: [scan.hostname], ports: { numbers: [Number(scan.port || 443)] },
       effects: { replaceHeaders: [{ header: "Authorization", prefix: "Bearer ",
-        actorJwt: { audiences: [DEPENDENCY_SCAN_AUDIENCE], expirationSeconds: "300" } }] },
+        actorJwt: { audiences: [workload.audience], expirationSeconds: "300" } }] },
     } },
     { https: {
       hostnames: [repository.hostname], ports: { numbers: [Number(repository.port || 443)] },
       effects: { replaceHeaders: [{ header: "Authorization", prefix: "Basic ", credentialUri: gitlabReadCredentialUri }] },
     } },
   ];
-  return { template: { ...template, metadata: { atespace, name: `ci-go-symbols-${templateVersion}` } }, rules, templateVersion };
+  return { template: { ...template, metadata: { atespace, name: `ci-${workload.name}-${templateVersion}` } }, rules, templateVersion };
 }

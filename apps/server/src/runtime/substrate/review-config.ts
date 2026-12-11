@@ -21,6 +21,7 @@ const reviewOptions = z.object({
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
   allowUpdatedReview: z.boolean().optional(),
+  indexImage: z.string().optional(),
   model: z.discriminatedUnion("provider", [
     z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
     z.object({ provider: z.literal("codex-native-oauth") }).strict(),

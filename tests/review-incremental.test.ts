@@ -11,6 +11,7 @@ import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { setupEnforce } from "./helpers/enforce-fixture.ts";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { SubstrateReviewDispatcher, substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import { SubstrateReviewIndexDispatcher } from "../apps/server/src/runtime/substrate/review-index-dispatch.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
@@ -122,10 +123,20 @@ describe("§19.6.2 incremental re-review", () => {
     const gitlab = { getMergeRequest, createDraftMergeRequest: vi.fn(),
       getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace })) };
     let staged: SubstrateReviewInput | undefined;
-    const start = vi.fn();
+    const start = vi.fn(), indexStart = vi.fn(), indexCleanup = vi.fn(async () => undefined);
+    const indexRunId = "review-index-" + "1".repeat(40);
+    const indexStage = vi.fn<ConstructorParameters<typeof SubstrateReviewIndexDispatcher>[0]["receipts"]["stage"]>()
+      .mockImplementation(async (_claim, value) => ({ ...value, runId: indexRunId }));
+    const indexBuilder = new SubstrateReviewIndexDispatcher({ project, gitlabBaseUrl: config.gitlabUrl,
+      actors: { start: indexStart, cleanup: indexCleanup }, runs: { get: async () => undefined },
+      receipts: { stage: indexStage, abandon: vi.fn(async () => false), result: async () => indexStart.mock.calls.length ? {
+        status: "completed", headSha: head, indexes: [{ sha: head, gzip: gzipSync(JSON.stringify(index.data)).toString("base64") }],
+      } : undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "index" }, templateVersion: "index-v1", rules: [] }),
+    });
     const dispatcher = new SubstrateReviewDispatcher({
       project, gitlabOrigin: config.gitlabUrl, modelProvider: "codex-native-oauth", allowUpdatedReview: true,
-      gitlab, actors: { start }, runs: { get: async () => undefined },
+      buildCodeIndexes: indexBuilder.build.bind(indexBuilder), gitlab, actors: { start }, runs: { get: async () => undefined },
       receipts: {
         stageInput: async (_taskId, _owner, _runId, value) => { staged = value; return true; },
         stagedInput: async () => staged,
@@ -157,10 +168,9 @@ describe("§19.6.2 incremental re-review", () => {
       });
       const indexes = new CodeIndexStore({ root: path.join(cwd, "indexes") });
       const fixtureIndex = path.join(cwd, "index.json.gz");
-      for (const [sha, fixture] of [[head, index], [reviewed, previousIndex]] as const) {
-        writeFileSync(fixtureIndex, gzipSync(JSON.stringify(fixture.data)));
-        await indexes.save(project.id, sha, fixtureIndex);
-      }
+      writeFileSync(fixtureIndex, gzipSync(JSON.stringify(previousIndex.data)));
+      await indexes.save(project.id, reviewed, fixtureIndex);
+      expect(await indexes.has(project.id, head)).toBe(false);
       const reportSuccess = vi.fn(async () => undefined);
       const reporter = { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter;
       const worker = await createEnforceWorker(store, config, runner, reporter, { ...workerDeps, gitlabClient: gitlab,
@@ -174,13 +184,21 @@ describe("§19.6.2 incremental re-review", () => {
       expect(completed && isPinnedSubstrateReview(completed)).toBe(true);
       expect(completed?.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth",
         credentialId: credentials.codex?.id, model } });
-      expect(incrementalReviewMarkerOf(completed?.payload)).toEqual({ fromHeadSha: reviewed });
+      const reviewDecision = (await store.getLogs(taskId)).find(log => log.message.startsWith("增量重审："))?.message;
+      expect(incrementalReviewMarkerOf(completed?.payload), reviewDecision).toEqual({ fromHeadSha: reviewed });
       expect(fetchMergeRequestCommits).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(project),
         expect.any(Object), [head], expect.any(AbortSignal));
       expect(staged).toMatchObject({ baseSha: base, targetSha: head, reviewMode: "updated" });
       expect(staged?.prompt).toContain(`the previous review covered ${reviewed}`);
       expect(staged?.prompt).toContain("Previous exact-head finding");
       expect(staged?.prompt).not.toContain("Older finding");
+      expect(indexStage).toHaveBeenCalledWith(expect.objectContaining({ taskId }), expect.objectContaining({
+        headSha: head, previousHeadSha: reviewed, commits: [head],
+      }));
+      expect(indexStart).toHaveBeenCalledOnce();
+      expect(indexStart).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId, runId: indexRunId }), expect.any(AbortSignal));
+      expect(indexCleanup).toHaveBeenCalledWith(indexRunId, expect.any(AbortSignal));
+      expect(await indexes.has(project.id, head)).toBe(true);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId }), expect.any(AbortSignal));
       expect(reportSuccess).toHaveBeenCalledTimes(1);
       expect((await push(reviewed, base)).json()).toMatchObject({ status: "ignored", reason: "stale_merge_request_head" });
@@ -189,6 +207,28 @@ describe("§19.6.2 incremental re-review", () => {
       expect(ensurePersistentContainer).not.toHaveBeenCalled();
       expect(executePrompt).not.toHaveBeenCalled();
     } finally { await app.close(); }
+  });
+
+  it.each([true, false])("releases an aborted index run only when its claim is still current (%s)", async ownsClaim => {
+    const project = { id: 7, pathWithNamespace: "fixture/review" };
+    const headSha = "a".repeat(40), previousHeadSha = "b".repeat(40);
+    const task = await new InMemoryStore().createTask({
+      project, mergeRequest: { iid: 11, sourceBranch: "topic", targetBranch: "main" },
+      trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha, payload: {},
+    });
+    const stopped = new AbortController();
+    const cleanup = vi.fn(), abandon = vi.fn(async () => ownsClaim);
+    const runId = "review-index-" + "d".repeat(40);
+    const dispatcher = new SubstrateReviewIndexDispatcher({ project, gitlabBaseUrl: "https://git.fixture",
+      actors: { start: vi.fn(async () => { stopped.abort(); throw stopped.signal.reason; }), cleanup },
+      runs: { get: async () => undefined },
+      receipts: { stage: async (_claim, value) => ({ ...value, runId }), result: async () => undefined, abandon },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "index" }, templateVersion: "v1", rules: [] }),
+    });
+    await expect(dispatcher.build(task, "owner", previousHeadSha, [headSha], stopped.signal)).rejects.toThrow();
+    expect(abandon).toHaveBeenCalledWith({ taskId: task.id, runOwner: "owner" }, runId);
+    if (ownsClaim) expect(cleanup).toHaveBeenCalledWith(runId, expect.any(AbortSignal));
+    else expect(cleanup).not.toHaveBeenCalled();
   });
 
   it("is off by default and configurable", () => {

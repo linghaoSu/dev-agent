@@ -529,6 +529,10 @@ if (config.substrateActorJwtIssuer) {
     const { registerSubstrateDependencyScanIntake } = await import("./runtime/substrate/dependency-scan-intake.ts");
     registerSubstrateDependencyScanIntake(app, substrateRuntime.scanReceipts, config.substrateActorJwtIssuer);
   }
+  if (substrateRuntime?.reviewIndexReceipts) {
+    const { registerSubstrateReviewIndexIntake } = await import("./runtime/substrate/review-index-intake.ts");
+    registerSubstrateReviewIndexIntake(app, substrateRuntime.reviewIndexReceipts, config.substrateActorJwtIssuer);
+  }
 }
 // AX only, every 30s: reconcile closed/expired AX Sessions (stop, archive
 // history, release credentials, delete the sandbox), then suspend the sandboxes
