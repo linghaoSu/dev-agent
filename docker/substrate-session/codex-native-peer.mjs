@@ -140,8 +140,10 @@ async function run(resume) {
   const terminalPath = join(directory, "terminal.sock");
   let server, terminal, native, observer, closeFront, closeActivity;
   try {
-    server = child(["-a", "never", "-c", 'sandbox_mode="workspace-write"',
-      "-c", "sandbox_workspace_write.network_access=true", ...modelSettings(), "app-server", "--listen", `unix://${nativePath}`], "ignore");
+    // Pinned Codex uses the remote TUI's resolved permissions for thread/start.
+    const settings = ["-a", "never", "-c", 'sandbox_mode="workspace-write"',
+      "-c", "sandbox_workspace_write.network_access=true", ...modelSettings()];
+    server = child([...settings, "app-server", "--listen", `unix://${nativePath}`], "ignore");
     void server.result.then(abort);
     while (!(await stat(nativePath).then(entry => entry.isSocket(), () => false))) {
       await delay(50, undefined, { signal: startup });
@@ -157,7 +159,8 @@ async function run(resume) {
     closeFront = await openPeer(terminalPath, native, observer, startup);
     closeActivity = ownActivity(observer);
     startup.throwIfAborted();
-    terminal = child(["--remote", `unix://${terminalPath}`, ...(resume ? ["resume", resume] : []), ...fixedArgs], "inherit");
+    terminal = child([...settings, "--remote", `unix://${terminalPath}`,
+      ...(resume ? ["resume", resume] : []), ...fixedArgs], "inherit");
     const code = await Promise.race([terminal.result, once(lifecycle.signal, "abort").then(() => 1)]);
     return requestedStop ? 0 : code;
   } finally {
