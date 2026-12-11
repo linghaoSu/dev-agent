@@ -25,6 +25,28 @@ describe("Substrate review runtime composition", () => {
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...review, model: { ...review.model, provider: "codex-native-oauth" } } })).toThrow();
   });
 
+  it("opts into a native Session only with a private mTLS router and the configured OAuth review project", () => {
+    const oauth = { ...review, model: { provider: "codex-native-oauth" as const } };
+    const session = {
+      routerOrigin: "https://router.example.invalid", routerCaFile: "/run/secrets/router-ca.pem",
+      routerCertFile: "/run/secrets/router-client.pem", routerKeyFile: "/run/secrets/router-key.pem",
+      capabilityKeyFile: "/run/secrets/session-key", images: { session: pin("session", "d"), checkout: pin("checkout", "b") },
+    };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session }).session).toEqual(session);
+    const dependencyScan = { project: review.project, workerSelector: review.workerSelector, resources: review.resources,
+      scanOrigin: "https://scan.example.invalid", image: pin("scan", "e"), gitlabReadCredentialUri: review.gitlabCredentialUri };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session, dependencyScan }))
+      .toEqual({ cleanup, review: oauth, session, dependencyScan });
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, session })).toThrow("OAuth review project");
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review, session })).toThrow("OAuth review project");
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session: {
+      ...session, routerOrigin: "http://router.example.invalid",
+    } })).toThrow();
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session: {
+      ...session, routerKeyFile: "relative-path.pem",
+    } })).toThrow();
+  });
+
   it("builds only the three exact TLS rules and uses secret references", () => {
     const gitlab = "https://gitlab.example.invalid";
     const { rules } = reviewEgressSettings(review, gitlab);
