@@ -12,13 +12,14 @@ export function actorOrigin() {
   return url.origin;
 }
 
-export async function request(url, { signal, token = actorToken, method = "GET", body, codeOnly = false, pending = [] }) {
+export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [] }) {
   let response;
   try {
     response = await fetch(url, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), redirect: "error", method,
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(signature ? { "x-dev-agent-manager-signature": signature } : {}) },
+      ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
     });
   } catch {
     signal.throwIfAborted();
@@ -43,6 +44,7 @@ export async function discoverReview(origin, signal) {
   const input = await poll(() => request(`${origin}/internal/substrate/run/input`, { signal, pending: [404] }), signal);
   const repo = typeof input?.repositoryUrl === "string" ? URL.parse(input.repositoryUrl) : null;
   if (typeof input?.runId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(input.runId)
+    || typeof input.actorUid !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(input.actorUid)
     || typeof input.targetSha !== "string" || !sha.test(input.targetSha)
     || typeof input.baseSha !== "string" || !sha.test(input.baseSha)
     || typeof input.targetBranch !== "string" || !input.targetBranch || input.targetBranch.length > 255
