@@ -27,6 +27,7 @@ const (
 	InvalidHead
 	StartFailed
 	Closed
+	BrowserPending
 )
 
 type StartRequest struct {
@@ -45,17 +46,18 @@ type Receipt struct {
 }
 
 type Runner struct {
-	mu          sync.Mutex
-	workdir     string
-	output      string
-	executable  string
-	claude      *claudeReview
-	gatewayArgs []string
-	current     *Receipt
-	process     *os.Process
-	done        chan struct{}
-	stopping    bool
-	closing     bool
+	mu             sync.Mutex
+	workdir        string
+	output         string
+	executable     string
+	claude         *claudeReview
+	gatewayArgs    []string
+	browserEnabled bool
+	current        *Receipt
+	process        *os.Process
+	done           chan struct{}
+	stopping       bool
+	closing        bool
 }
 
 func (r *Runner) persist() error {
@@ -149,6 +151,9 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	head, err := git.Output()
 	if err != nil || strings.TrimSpace(string(head)) != input.TargetSHA {
 		return InvalidHead
+	}
+	if r.browserEnabled && !browserReady() {
+		return BrowserPending
 	}
 	stdout, err := os.OpenFile(filepath.Join(r.output, "stdout.jsonl"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0640)
 	if err != nil {

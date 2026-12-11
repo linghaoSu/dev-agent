@@ -143,9 +143,10 @@ its publisher. The verifier does not run the add-on.
 ## Publish and verify Substrate review images
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
-Dev Agent release. Select `codex`, `manager`, or `checkout`. Supply the exact
-CLI version only for `codex`. The manager and checkout are versioned using the
-selected Dev Agent release tag. Each invocation builds one image and attaches
+Dev Agent release. Supply the exact CLI version for `codex` or
+`codex-playwright`. The manager, checkout and Playwright sidecar use the
+selected Dev Agent release tag. Browser-enabled review templates use the
+independent `codex-playwright` and `playwright` images. Each invocation builds one image and attaches
 one signed digest receipt. The core release image manifest stays separate.
 
 Each receipt records the component, `linux/amd64` OCI reference, release tag and
@@ -163,7 +164,7 @@ provenance from the named GitHub-hosted workflow at the approved recipe commit.
 It prints the verified OCI reference. For a restricted runtime network, copy
 each approved reference through the authorized registry mirror with digest
 preservation. Compare the raw mirrored manifest digest before configuring the
-three Actor template images. Verify image availability from the actual
+Actor template images. Verify image availability from the actual
 Substrate WorkerPool, which uses the atelet Actor image cache.
 
 ### Native Substrate Claude review image
