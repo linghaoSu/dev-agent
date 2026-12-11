@@ -60,29 +60,17 @@ describe("server config", () => {
     expect(() => loadConfig({ DOCS_URL: "javascript:alert(1)" })).toThrow("DOCS_URL must use http: or https:");
   });
 
-  it("keeps Artifact Service opt-in and loads its GitLab manager usernames", () => {
-    expect(loadConfig({})).toMatchObject({
-      artifactRoot: undefined,
-      artifactManagerUsers: [],
-      artifactAllowHttp: false,
-    });
-    expect(loadConfig({ ARTIFACT_ROOT: "   " }).artifactRoot).toBeUndefined();
-
-    const configured = loadConfig({
-      ARTIFACT_ROOT: " /opt/fe-agent/artifacts ",
-      ARTIFACT_MANAGER_USERS: "[\" alice \",\"bob\",\"\"]",
-      ARTIFACT_ALLOW_HTTP: "1",
-      // Retired hostname and byte-limit settings must not affect runtime configuration.
-      ARTIFACT_URL_ALLOWLIST: "legacy.example.test",
-      ARTIFACT_FETCH_MAX_BYTES: "1",
-    });
-    expect(configured).toMatchObject({
-      artifactRoot: "/opt/fe-agent/artifacts",
-      artifactManagerUsers: ["alice", "bob"],
-      artifactAllowHttp: true,
-    });
-    expect(configured).not.toHaveProperty("artifactUrlAllowlist");
-    expect(configured).not.toHaveProperty("artifactMaxBytes");
+  it("ignores retired design source settings and preserves browser artifact configuration", () => {
+    const env = {
+      BROWSER_ARTIFACT_ROOT: "/opt/fe-agent/browser-artifacts",
+      BROWSER_RECORDING_ENABLED: "1",
+    };
+    expect(loadConfig({
+      ...env,
+      ARTIFACT_ROOT: "/opt/fe-agent/artifacts",
+      ARTIFACT_MANAGER_USERS: "alice",
+      ARTIFACT_SWEEP_INTERVAL_MS: "not-a-number",
+    })).toEqual(loadConfig(env));
   });
 
   it("uses the current bot variables when a removed name is also set", () => {

@@ -1,4 +1,4 @@
-import { Activity, Bell, Database, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
+import { Activity, Bell, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
@@ -8,7 +8,6 @@ import { useTheme, usePolling } from "./hooks.ts";
 import { taskGroupKey } from "@ci-agent/shared";
 import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, taskMatchesFilter, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
 import { ApprovalsView } from "./views/ApprovalsView.tsx";
-import { ArtifactSourcesView } from "./views/ArtifactSourcesView.tsx";
 import { ProjectsView } from "./views/ProjectsView.tsx";
 import { ProjectProfileView } from "./views/profile/ProjectProfileView.tsx";
 import { PersonalCredentialsPage, PersonalSettingsPage } from "./views/settings/PersonalSettingsPage.tsx";
@@ -27,7 +26,7 @@ export { TokenUsagePanel } from "./components/TokenUsagePanel.tsx";
 export { TokenUsageDashboardView } from "./views/TokenUsageDashboardView.tsx";
 export { TranscriptStream, turnStaysOpen } from "./components/transcript.tsx";
 
-type View = "tasks" | "dashboard" | "approvals" | "sources" | "skills" | "profile" | "settings";
+type View = "tasks" | "dashboard" | "approvals" | "skills" | "profile" | "settings";
 
 const navItems = [
   { to: "/tasks", label: "任务", icon: ListChecks, primary: true },
@@ -35,14 +34,12 @@ const navItems = [
   { to: "/dashboard", label: "用量", icon: Activity, primary: true },
   { to: "/skills", label: "技能包", icon: Package, primary: true },
   { to: "/approvals", label: "待审批", icon: Bell },
-  { to: "/sources", label: "制品源", icon: Database },
 ];
 
 const viewCopy: Record<View, { title: string }> = {
   tasks: { title: "任务" },
   dashboard: { title: "用量" },
   approvals: { title: "待审批" },
-  sources: { title: "制品源" },
   skills: { title: "技能包" },
   profile: { title: "项目" },
   settings: { title: "设置" },
@@ -68,9 +65,6 @@ function viewFromPath(pathname: string): View {
   }
   if (pathname.startsWith("/approvals")) {
     return "approvals";
-  }
-  if (pathname.startsWith("/sources")) {
-    return "sources";
   }
   if (pathname.startsWith("/skills")) {
     return "skills";
@@ -162,7 +156,6 @@ export function App() {
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [tokenUsageDashboard, setTokenUsageDashboard] = useState<TokenUsageDashboard | null>(null);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
-  const [sourcesRefreshToken, setSourcesRefreshToken] = useState(0);
   const [runnersRefreshToken, setRunnersRefreshToken] = useState(0);
   const knownApprovalIds = useRef<Set<string> | null>(null);
 
@@ -179,8 +172,7 @@ export function App() {
     setMoreNavOpen(false);
     setAccountOpen(false);
   }, [location.key]);
-  const activeView = (requestedView === "sources" && auth && !auth.canManageArtifacts) ||
-    (requestedView === "skills" && auth && !auth.skillRegistryEnabled)
+  const activeView = requestedView === "skills" && auth && !auth.skillRegistryEnabled
     ? "tasks"
     : requestedView;
   const selectedId = searchParams.get("task");
@@ -269,7 +261,7 @@ export function App() {
     return true;
   }, []);
 
-  const handleArtifactUnauthorized = useCallback(() => {
+  const handleSkillUnauthorized = useCallback(() => {
     setAuth(null);
     resetQueueRef.current();
     setApprovals([]);
@@ -493,9 +485,6 @@ export function App() {
       refreshDetail(),
       ...(activeView === "dashboard" ? [refreshDashboard()] : []),
     ]);
-    if (activeView === "sources") {
-      setSourcesRefreshToken((value) => value + 1);
-    }
     if (activeView === "settings") {
       setRunnersRefreshToken((value) => value + 1);
     }
@@ -561,7 +550,7 @@ export function App() {
     ? approvalsError
     : activeView === "dashboard"
       ? dashboardError
-      : activeView === "sources" || activeView === "skills" || activeView === "profile"
+      : activeView === "skills" || activeView === "profile"
         ? null
       // With nothing loaded the queue shows its own error and retry in the list.
       : tasksError ?? (activeView === "tasks" ? detailError : null) ?? (queue.groups.length ? queue.error : null);
@@ -586,7 +575,6 @@ export function App() {
   }
 
   const visibleNav = navItems.filter((item) =>
-    (item.to !== "/sources" || auth.canManageArtifacts) &&
     (item.to !== "/skills" || auth.skillRegistryEnabled));
   const renderNavItem = (item: typeof navItems[number]) => (
     <NavLink
@@ -803,17 +791,6 @@ export function App() {
                 />
               }
             />
-            {auth.canManageArtifacts ? (
-              <Route
-                path="/sources"
-                element={
-                  <ArtifactSourcesView
-                    refreshToken={sourcesRefreshToken}
-                    onUnauthorized={handleArtifactUnauthorized}
-                  />
-                }
-              />
-            ) : null}
             {auth.skillRegistryEnabled ? (
               <Route
                 path="/skills/*"
@@ -821,7 +798,7 @@ export function App() {
                   <SkillPackagesView
                     userId={auth.user.id}
                     canAdmin={Boolean(auth.canAdminSkills)}
-                    onUnauthorized={handleArtifactUnauthorized}
+                    onUnauthorized={handleSkillUnauthorized}
                   />
                 }
               />

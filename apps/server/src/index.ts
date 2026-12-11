@@ -51,16 +51,10 @@ import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
 import { authorizeAxSessionModel } from "./http/route-access.ts";
 import { createModulePorts } from "./module-ports.ts";
-import { tryCreateArtifactService } from "./artifacts/service.ts";
 import { SkillRegistry } from "./skills/registry.ts";
 import { SkillResolver } from "./skills/resolver.ts";
 import { SkillStore, skillSourceGitHosts } from "./skills/store.ts";
 import { skillSourceScope } from "./skills/types.ts";
-import {
-  DEFAULT_ARTIFACT_CONNECT_TIMEOUT_MS,
-  DEFAULT_ARTIFACT_SWEEP_INTERVAL_MS,
-  DEFAULT_ARTIFACT_SYNC_TIMEOUT_MS,
-} from "./artifacts/types.ts";
 
 const config = loadConfig();
 // AX Guest channel without a client certificate: allowed only as an explicit,
@@ -164,28 +158,6 @@ const gitlabContextProvider = new GitLabContextProvider(gitlabClient, {
   botUsername: config.botUsername,
   integrationParamPrefixes: config.integrationParamPrefixes ?? [],
 });
-if (config.artifactRoot && !userAuth.enabled) {
-  throw new Error(
-    "GitLab OAuth is required when ARTIFACT_ROOT is set (artifact source management uses GitLab identities)",
-  );
-}
-if (config.artifactRoot && (config.artifactManagerUsers?.length ?? 0) === 0) {
-  throw new Error(
-    "ARTIFACT_MANAGER_USERS is required when ARTIFACT_ROOT is set (refuse unrestricted artifact source management)",
-  );
-}
-const artifactService = config.artifactRoot
-  ? tryCreateArtifactService({
-      root: config.artifactRoot,
-      connectTimeoutMs: config.artifactConnectTimeoutMs ?? DEFAULT_ARTIFACT_CONNECT_TIMEOUT_MS,
-      syncTimeoutMs: config.artifactSyncTimeoutMs ?? DEFAULT_ARTIFACT_SYNC_TIMEOUT_MS,
-      allowHttp: config.artifactAllowHttp ?? false,
-      sweepIntervalMs: config.artifactSweepIntervalMs ?? DEFAULT_ARTIFACT_SWEEP_INTERVAL_MS,
-    })
-  : undefined;
-if (artifactService) {
-  await artifactService.init();
-}
 const gitlabHost = new URL(config.gitlabUrl).hostname.toLowerCase();
 const skillStore = config.skillStoreRoot
   ? new SkillStore({
@@ -440,7 +412,6 @@ const worker = createWorkerForQueue({
   queue,
   plannotatorProxy,
   userAuth: workerUserAuth,
-  artifacts: artifactService,
   ...workerCredentialHooks(credentialGateDeps),
   // The same credential delivery the AX backend, the sessions and the app got: a business task's issuance and revocations (1.6 C2).
   credentialDelivery,
@@ -506,7 +477,6 @@ const app = await createServerApp({
   axConfirmLoginStopped: axBackend?.confirmLoginStopped,
   axNativeCredentialAgents: axBackend?.nativeCredentialAgents,
   axConfirmProbeStopped: axBackend?.confirmProbeStopped,
-  artifacts: artifactService,
   ...(skillRegistry ? { skillRegistry } : {}),
   ...(skillStore ? { skillStore } : {}),
   ...(skillResolver ? { skillResolver } : {}),
@@ -608,13 +578,8 @@ let stopCredentialOwnerSweep: (() => Promise<void>) | undefined;
 let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
-let stopArtifactSweep: (() => Promise<void>) | undefined;
 if (dockerLiveQuestion && !loadedAxBackend) {
   app.addHook("onClose", async () => { await stopDockerLiveQuestionRecovery?.(); });
-}
-if (artifactService) {
-  artifactService.startBackgroundSync((error) => app.log.error(error, "Artifact fetcher sweep failed"));
-  stopArtifactSweep = () => artifactService.stopBackgroundSync();
 }
 
 // AX only (RUNNER_BACKEND=ax, or RUNNER_AX_PROJECTS under docker since 2.9 R3):
@@ -652,7 +617,6 @@ const drainAxWork = () => axDrain ??= (async () => {
     withinAxShutdownBudget("credential owner sweep", stopCredentialOwnerSweep?.()),
     withinAxShutdownBudget("process reclaim", stopProcessReclaim?.()),
     withinAxShutdownBudget("Docker terminal reply recovery", stopDockerLiveQuestionRecovery?.()),
-    withinAxShutdownBudget("artifact sweep", stopArtifactSweep?.()),
     withinAxShutdownBudget("AX Session and sandbox sweeps", stopAxBackgroundSweep?.()),
     withinAxShutdownBudget("startup reconciliation", pendingStartupReconcile),
     // Bull close waits for active jobs; an unfinished job is recovered by the
@@ -741,7 +705,6 @@ await startServer({
     stopModuleSchedulers?.();
     stopCredentialOwnerSweep?.();
     stopProcessReclaim?.();
-    stopArtifactSweep?.();
     plannotatorProxy.close();
     // Login containers hold a RW mount of a plaintext credential directory and
     // outlive the process that started them, so the fatal path stops them here

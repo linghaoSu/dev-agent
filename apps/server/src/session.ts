@@ -1,16 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
 import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
-import {
-  parseArtifactWorkspaceCapabilities,
-  upgradeLegacyCapabilityPaths,
-  writeCapabilitiesFile,
-} from "./artifacts/pin.ts";
-import type { ArtifactWorkspaceCapabilities } from "./artifacts/types.ts";
 import { codexStartedThreadId, promoteLatestCodexExecSession } from "./agents/codex/session-history.ts";
 import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
@@ -48,8 +41,6 @@ import {
 import { credentialIdFromLabels } from "./retained-credential-label.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import {
-  artifactSessionInjection,
-  taskCapabilitiesHostDir,
   runnerEnvForMergeRequest,
   runnerEnvForSession,
   runnerExecutables,
@@ -1166,9 +1157,6 @@ export class SessionManager {
 
       const containerName = reuse.containerName;
       const gatewayHistory = !containerName ? await this.codexGatewayHistoryForSession(task, credential.injection) : undefined;
-      const artifactRuntime = await this.resolveArtifactRuntime(task, {
-        includeMount: !containerName,
-      });
       // Sessions get the same per-launch provider routing as worker tasks —
       // an interactive resume must talk to the same upstream the task used.
       // 令牌先签发再解析路由：provider-config 只有拿到明文才能把它写进正确的键，
@@ -1187,7 +1175,6 @@ export class SessionManager {
       }
       const launchEnv: Record<string, string> = {
         ...runnerEnvForMergeRequest(this.config, credential.injection),
-        ...artifactRuntime.env,
         ...providerInjection.env,
         ...gatewayHistory?.env,
       };
@@ -1220,7 +1207,6 @@ export class SessionManager {
               ...(credential.injection ? { credentialInjection: { hostDir: credential.injection.hostDir } } : {}),
             }),
             ...(gatewayHistory ? [gatewayHistory.mount] : []),
-            ...artifactRuntime.volumeMounts,
             ...proxyTokenDelivery.volumeMounts,
           ],
           // Ignored for docker exec; an ephemeral fallback container needs the
@@ -2111,10 +2097,6 @@ export class SessionManager {
       signal.throwIfAborted();
       const sessionEnv = runnerEnvForSession(this.config, user, credential.injection);
       const { GITLAB_TOKEN, ...env } = sessionEnv;
-      // The OAuth path always starts a fresh ephemeral container — it passes no
-      // containerName — so it must carry the artifact mounts itself even when
-      // the task has a retained container from its worker run.
-      const artifactRuntime = await this.resolveArtifactRuntime(task, { includeMount: true });
       // The full launch rather than the providerInjectionForAgent thin wrapper:
       // enforce's second line of defence needs the route actually resolved for
       // this launch, not just the injection.
@@ -2141,7 +2123,6 @@ export class SessionManager {
       } : prepareWorkspace;
       const launchEnv: Record<string, string> = {
         ...env,
-        ...artifactRuntime.env,
         ...providerInjection.env,
         ...gatewayHistory?.env,
       };
@@ -2167,7 +2148,6 @@ export class SessionManager {
             ...(credential.injection ? { credentialInjection: { hostDir: credential.injection.hostDir } } : {}),
           }),
           ...(gatewayHistory ? [gatewayHistory.mount] : []),
-          ...artifactRuntime.volumeMounts,
           ...proxyTokenDelivery.volumeMounts,
         ],
         dockerNetwork: this.config.runnerDockerNetwork,
@@ -2457,64 +2437,6 @@ export class SessionManager {
     });
     this.processes.set(taskId, process);
     if (!ax || !this.axDraining) process.resumeOutput?.();
-  }
-
-  /**
-   * Re-inject original design pins into interactive sessions when the task's
-   * immutable capabilities file still exists (same hash as the worker run).
-   *
-   * A session may be the first thing to touch a task after an upgrade, so it
-   * applies the same legacy-path rewrite the worker does — otherwise it would
-   * hand the agent a manifest whose `pin.path` is empty while the prompt says
-   * to open it and not download. Anything unreadable, malformed, or
-   * un-upgradable yields no injection at all.
-   */
-  private async resolveArtifactRuntime(
-    task: Task,
-    options: { includeMount: boolean },
-  ): Promise<{
-    env: Record<string, string>;
-    volumeMounts: ReturnType<typeof artifactSessionInjection>["volumeMounts"];
-  }> {
-    // Whether to mount is decided by how the container is actually started, not
-    // by whether the task has a retained one: only a docker exec into that
-    // container can rely on mounts made at create time.
-    const injection = artifactSessionInjection(task, this.config, {
-      includeMount: options.includeMount,
-    });
-    if (!injection.hostFile) {
-      return { env: {}, volumeMounts: [] };
-    }
-    let capabilities: ArtifactWorkspaceCapabilities | undefined;
-    try {
-      capabilities = parseArtifactWorkspaceCapabilities(
-        JSON.parse(await readFile(injection.hostFile, "utf8")),
-      );
-    } catch {
-      return { env: {}, volumeMounts: [] };
-    }
-    if (!capabilities || capabilities.artifact_workspace.pins.length === 0) {
-      return { env: {}, volumeMounts: [] };
-    }
-    const upgraded = upgradeLegacyCapabilityPaths(capabilities);
-    if (upgraded) {
-      const hostDir = taskCapabilitiesHostDir(task.id, this.config);
-      if (!hostDir) {
-        return { env: {}, volumeMounts: [] };
-      }
-      try {
-        await writeCapabilitiesFile(hostDir, upgraded);
-      } catch {
-        // Only the on-disk file reaches the container; without a successful
-        // rewrite the agent would read empty paths.
-        this.recordLog(task.id, "system", "Artifact pins could not be upgraded; design sources unavailable in this session");
-        return { env: {}, volumeMounts: [] };
-      }
-    }
-    return {
-      env: injection.env,
-      volumeMounts: injection.volumeMounts,
-    };
   }
 
   private oauthEnabled(): boolean {

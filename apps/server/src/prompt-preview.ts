@@ -205,7 +205,6 @@ export const PREVIEW_PLACEHOLDER = {
   selenium: "<Selenium 地址>",
   browserDir: "<浏览器制品目录>",
   integrationUrl: "<联调地址>",
-  capabilities: "<制品清单路径>",
   warning: "<运行时警告>",
   slotText: "<槽位文本>",
 } as const;
@@ -405,7 +404,7 @@ function layoutBuild(trigger: TriggerType, options: PromptOptions) {
     [skill],
     snapshot,
     reuse,
-    { ...runnerEnv, [`${LAYOUT_PREFIX}API_URL`]: P.integrationUrl, AGENT_CAPABILITIES_FILE: P.capabilities },
+    { ...runnerEnv, [`${LAYOUT_PREFIX}API_URL`]: P.integrationUrl },
     [P.warning],
     { integrationParamPrefixes: [LAYOUT_PREFIX], ...options },
   );
