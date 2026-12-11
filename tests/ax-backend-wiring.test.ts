@@ -226,14 +226,20 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
         call.arguments[1]?.getText().includes("stopDockerLiveQuestionRecovery?.()")) : [];
       expect(dockerReplyClose).toHaveLength(event === "onClose" ? 1 : 0);
       for (const call of dockerReplyClose) expect(isInsideAxBranch(call)).toBe(false);
-      const substrateCalls = calls.filter(call => insideEnabledBranch(call, "substrateCleanup"));
-      expect(substrateCalls, `${callee}(${event}) in the Substrate branch`).toHaveLength(event === "preClose" ? 0 : 1);
+      const substrateCalls = calls.filter(call => insideEnabledBranch(call, "substrateRuntime"));
+      expect(substrateCalls, `${callee}(${event}) in the Substrate branch`).toHaveLength(1);
       const axCalls = calls.filter(call => !dockerReplyClose.includes(call) && !substrateCalls.includes(call));
       expect(axCalls, `${callee}(${event})`).toHaveLength(1);
       expect(isInsideAxBranch(axCalls[0]!), `${callee}(${event}) inside if (loadedAxBackend)`).toBe(true);
       if (callee === "process.on") {
-        const substrateBranch = insideEnabledBranch(substrateCalls[0]!, "substrateCleanup");
+        const substrateBranch = insideEnabledBranch(substrateCalls[0]!, "substrateRuntime");
         expect(insideEnabledBranch(axCalls[0]!, "loadedAxBackend")?.elseStatement).toBe(substrateBranch);
+      }
+      if (event === "preClose") {
+        const statement = substrateCalls[0]!.parent;
+        const guarded = statement.parent.parent;
+        expect(ts.isIfStatement(guarded) && guarded.expression.getText()).toBe("substrateRuntime.dispatcher && !loadedAxBackend");
+        expect(substrateCalls[0]!.arguments[1]?.getText()).toContain("await worker.shutdown()");
       }
     }
   });
