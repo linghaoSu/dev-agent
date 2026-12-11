@@ -7,13 +7,13 @@ on:
         description: Substrate image to publish
         required: true
         type: choice
-        options: [codex, codex-session, manager, checkout, review-index, playwright, profile-checkout, claude-review]
+        options: [codex, codex-session, manager, checkout, review-index, playwright, profile-checkout, claude-review, codex-playwright]
       release-tag:
         description: Published Dev Agent release to receive the image receipt
         required: true
         type: string
       codex-version:
-        description: Exact CLI version for codex or codex-session
+        description: Exact CLI version for codex, codex-playwright or codex-session
         type: string
       codex-base:
         description: Approved signed Codex image by digest, required for codex-session

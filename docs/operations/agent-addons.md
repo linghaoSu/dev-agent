@@ -144,9 +144,10 @@ its publisher. The verifier does not run the add-on.
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
 Dev Agent release. Select `codex`, `codex-session`, `manager`, `checkout`,
-`review-index`, `playwright`, `profile-checkout`, or `claude-review`. The
-`playwright` component builds the dedicated browser sidecar for review templates
-with browser access. Supply the exact CLI version for `codex` or `codex-session`.
+`review-index`, `playwright`, `codex-playwright`, `profile-checkout`, or `claude-review`.
+The `playwright` component builds the browser sidecar. The distinct `codex-playwright`
+component includes the Codex CLI and browser client. Supply the exact CLI version
+for `codex`, `codex-playwright`, or `codex-session`.
 The Claude CLI version comes from the frozen npm lock. The remaining components
 use the selected Dev Agent release tag. Each invocation builds one image and
 attaches one signed digest receipt. The core release image manifest stays separate.
