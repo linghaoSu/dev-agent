@@ -43,6 +43,7 @@ import {
   reviewViewHoverLaneHandler,
   removeHoverHandoff,
   type ReviewViewHoverLaneDeps,
+  type NativeViewDiffPort,
 } from "./review-view/hover-lane.ts";
 import { hasActiveReviewViewHoverTask } from "./review-view/hover-task.ts";
 import {
@@ -210,6 +211,7 @@ export interface ModuleTaskHandlerDeps {
   axProjectReferences?: boolean;
   /** project-profile-design §2.5.3：符号扫描检出消费方默认分支的快照（P2 待定 4：不是端口）。 */
   prepareDefaultBranchCheckout: ProfileDependencyScanDeps["prepareCheckout"];
+  nativeViewDiff?: NativeViewDiffPort;
   /** 依赖扫描的告警日志（生产上是 app.log.warn）。 */
   log: (message: string) => void;
   /** 机器人 GitLab 客户端（审查视图生成读 MR、关联 issue、diffs）。 */
@@ -248,6 +250,7 @@ export function moduleTaskHandlers(deps: ModuleTaskHandlerDeps): TaskHandler[] {
       store,
       config,
       hoverDiffs,
+      ...(deps.nativeViewDiff ? { nativeViewDiff: deps.nativeViewDiff } : {}),
       ...(testHooks?.computeHover ? { computeHover: testHooks.computeHover } : {}),
       ...(testHooks?.prewarmHover ? { prewarmHover: testHooks.prewarmHover } : {}),
     }),
