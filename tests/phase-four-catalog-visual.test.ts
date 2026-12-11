@@ -111,6 +111,7 @@ const rowsFit = `(async () => {
     rows: picked.map((row) => ({
       ...rect(row), name: row.querySelector(".repo-path-t").textContent, path: row.querySelector(".repo-project-label small").textContent,
       highlight: row.querySelector(".repo-path-t mark")?.textContent,
+      statusRight: Math.round(row.querySelector(".repo-status .st").getBoundingClientRect().right),
     })),
     button: { ...rect(primary), text: primary.textContent.trim() },
     selection: dialog.querySelector(".repo-selected").textContent.trim(),
@@ -119,7 +120,8 @@ const rowsFit = `(async () => {
   return response.ok && picked.length === 3 && selected && primary && dialog.scrollWidth <= dialog.clientWidth + 1
     && rows.scrollWidth <= rows.clientWidth + 1 && getComputedStyle(primary).backgroundColor !== "rgba(0, 0, 0, 0)"
     && geometry.selection.includes("已选 1 个项目") && geometry.rows.map((row) => row.path).join(",") === "sample/frontend,sample/frontend,sample/ui"
-    && geometry.rows.every((row) => row.highlight === "fe" && Math.abs(row.width - geometry.dialog.width) <= 4);
+    && geometry.rows.every((row) => row.highlight === "fe" && Math.abs(row.width - geometry.dialog.width) <= 4
+      && row.height >= 44 && row.height <= 50 && Math.abs(row.statusRight - (geometry.button.x + geometry.button.width)) <= 4);
 })()`;
 
 const browserScript = String.raw`

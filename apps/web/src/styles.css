@@ -5552,6 +5552,7 @@ a.actor-badge:hover .actor-name {
 }
 .repo-picker > .skill-dialog-head { padding: 12px var(--repo-inset) 8px; border: 0; }
 .repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 18px; }
+.repo-picker .skill-dialog-close:not(:hover) { border-color: transparent; }
 .repo-picker-body { max-height: calc(100dvh - 128px); overflow-y: auto; }
 .repo-picker .repo-card { padding: 0; border: 0; background: transparent; box-shadow: none; }
 .repo-picker .repo-bar { position: relative; display: block; }
@@ -5578,7 +5579,7 @@ a.actor-badge:hover .actor-name {
   position: sticky;
   bottom: 0;
   margin-top: 0;
-  padding: 12px var(--repo-inset);
+  padding: 10px var(--repo-inset);
   border-top: 1px solid var(--border);
   background: var(--surface-2);
 }
@@ -5605,15 +5606,22 @@ a.actor-badge:hover .actor-name {
 .repo-picker .repo-missing,
 .repo-picker .repo-bot,
 .repo-picker .repo-actions { display: none; }
-.repo-picker .repo-table td { padding: 6px 8px; vertical-align: middle; }
-.repo-picker .repo-table td.repo-check { width: calc(var(--repo-inset) + 24px); padding-left: var(--repo-inset); }
-.repo-picker .repo-table td.repo-status { width: calc(72px + var(--repo-inset)); padding-right: var(--repo-inset); }
+.repo-picker .repo-table td { padding: 4px 8px; vertical-align: middle; }
+.repo-picker .repo-table td.repo-check { width: calc(var(--repo-inset) + 20px); padding-inline-start: var(--repo-inset); }
+.repo-picker .repo-cb { justify-content: flex-start; }
+.repo-picker .repo-table td.repo-path { padding-inline-start: 6px; }
+.repo-picker .repo-table td.repo-status {
+  width: calc(72px + var(--repo-inset)); padding-inline-end: var(--repo-inset); text-align: end;
+}
 .repo-picker .repo-status .repo-conn-retry { display: block; margin-top: 4px; }
 .repo-picker .repo-link { max-width: 100%; white-space: normal; }
 .repo-picker .repo-link > svg { display: none; }
 .repo-picker .repo-link mark { background: var(--ac-bg); color: var(--accent-strong); border-radius: 2px; }
 @media (max-width: 500px) {
   .repo-picker { --repo-inset: 12px; }
+  .repo-picker > .skill-dialog-head { padding-block: 15px 14px; }
+  .repo-picker .repo-summary { margin-top: 10px; }
+  .repo-picker .repo-foot { padding-block: 12px; }
   .repo-picker .repo-foot .btn { min-height: 36px; }
 }
 .repo-picker .repo-picker-more { margin-top: 8px; }
