@@ -109,7 +109,8 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
   };
 }
 
-export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atespace: string, onCleanupError: (runId: string) => void) {
+export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atespace: string,
+  onCleanupError: (runId: string) => void, sweepCaches?: (signal: AbortSignal) => Promise<void>) {
   const sweep = createSubstrateActorSweep(db, service, atespace, onCleanupError);
   const shutdown = new AbortController();
   let pending: Promise<void> | undefined;
@@ -132,9 +133,14 @@ export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atesp
     },
     reap: (): Promise<void> => {
       if (shutdown.signal.aborted) return Promise.resolve();
-      return pending ??= sweep(AbortSignal.any([shutdown.signal, AbortSignal.timeout(SWEEP_TIMEOUT_MS)]))
-        .catch(() => { throw new Error("Substrate Actor cleanup sweep failed"); })
-        .finally(() => { pending = undefined; });
+      if (!pending) {
+        const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(SWEEP_TIMEOUT_MS)]);
+        pending = sweep(signal)
+          .then(async () => { if (!signal.aborted) await sweepCaches?.(signal); })
+          .catch(() => { throw new Error("Substrate Actor cleanup sweep failed"); })
+          .finally(() => { pending = undefined; });
+      }
+      return pending;
     },
     close: async (): Promise<void> => {
       shutdown.abort();

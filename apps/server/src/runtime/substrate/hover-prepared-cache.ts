@@ -61,9 +61,16 @@ export class SubstrateHoverPreparedCache {
       || !sourceRunId || !name.test(sourceActorName) || !Number.isFinite(expiresAt.valueOf())) {
       throw new Error("Invalid native dependency cache reservation");
     }
-    const tagName = `ci-hc-${key.slice(0, 40)}`;
+    const tagName = `ci-hc-${createHash("sha256").update(JSON.stringify([key, sourceRunId])).digest("hex").slice(0, 40)}`;
     const data = { ...intent, tagName };
-    const row = await this.db.substrateHoverCache.upsert({ where: { key }, create: data, update: {} });
+    let row = await this.db.substrateHoverCache.upsert({ where: { key }, create: data, update: {} });
+    if (row.state === "retired" && row.sourceRunId !== sourceRunId) {
+      const [renewed] = await this.db.substrateHoverCache.updateManyAndReturn({
+        where: { key, state: "retired", tagUid: row.tagUid },
+        data: { ...data, state: "preparing", tagUid: null, tagVersion: null },
+      });
+      if (renewed) row = renewed;
+    }
     if (row.sourceRunId !== sourceRunId || row.atespace !== atespace || row.sourceActorUid !== sourceActorUid
       || row.sourceActorName !== sourceActorName || row.templateUid !== templateUid || row.tagName !== tagName || row.state === "retired" || row.state === "retiring") {
       return undefined;
@@ -101,7 +108,7 @@ export class SubstrateHoverPreparedCache {
   async recordReady(key: string, sourceActorUid: string, tag: SubstrateTag, db: CacheDb = this.db): Promise<boolean> {
     const { metadata, status, scope, sourceActor } = tag;
     const snapshot = status?.snapshot;
-    if (!uuid.test(metadata.uid) || !/^[1-9][0-9]*$/.test(metadata.version) || scope !== 1
+    if (!uuid.test(metadata.uid) || !/^[1-9][0-9]*$/.test(metadata.version) || metadata.deleteTime || scope !== 1
       || snapshot?.fidelity !== 1 || snapshot?.owner !== 2 || snapshot.durableSnapshot?.state !== 2
       || !status?.actorTemplateUid || (snapshot.actorTemplateUid && snapshot.actorTemplateUid !== status.actorTemplateUid)
       || sourceActor.atespace !== metadata.atespace
@@ -119,6 +126,15 @@ export class SubstrateHoverPreparedCache {
       where: { key, templateUid, state: "ready", expiresAt: { gt: new Date() } },
     });
     return row?.tagUid ? { cacheKey: row.key, atespace: row.atespace, name: row.tagName, uid: row.tagUid } : undefined;
+  }
+
+  async expired(atespace: string, now: Date, after: string, limit: number): Promise<string[]> {
+    const rows = await this.db.substrateHoverCache.findMany({
+      where: { atespace, key: { gt: after }, expiresAt: { lte: now }, state: { in: ["ready", "retiring"] },
+        borrowers: { none: { state: { not: "released" } } } },
+      orderBy: { key: "asc" }, take: limit, select: { key: true },
+    });
+    return rows.map(row => row.key);
   }
 
   async beginRetirement(key: string, now: Date): Promise<SubstrateMetadata | undefined> {

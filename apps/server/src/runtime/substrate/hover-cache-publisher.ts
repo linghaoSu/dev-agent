@@ -40,7 +40,7 @@ export class SubstrateHoverCachePublisher {
     const tag = existing ?? await this.createTag(ref, identity, input, signal);
     if (!tag) return undefined;
     const snapshot = tag.status?.snapshot;
-    if (tag.metadata.atespace !== ref.atespace || tag.metadata.name !== ref.name || tag.scope !== 1
+    if (tag.metadata.atespace !== ref.atespace || tag.metadata.name !== ref.name || tag.metadata.deleteTime || tag.scope !== 1
       || tag.sourceActor.atespace !== identity.atespace || tag.sourceActor.name !== identity.name
       || tag.status?.actorTemplateUid !== templateUid || (tag.status.sourceActorUid && tag.status.sourceActorUid !== identity.uid)
       || snapshot?.owner !== 2 || snapshot.fidelity !== 1

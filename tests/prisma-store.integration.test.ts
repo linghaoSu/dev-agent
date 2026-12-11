@@ -3703,5 +3703,12 @@ describePrisma("native dependency cache borrowers", () => {
     await expect(cache.confirmRetirement(key, randomUUID())).resolves.toBe(false);
     await expect(cache.confirmRetirement(key, tag.metadata.uid)).resolves.toBe(true);
     await expect(cache.get(key, templateUid)).resolves.toBeUndefined();
+    const nextSource = { ...source, sourceRunId: "prewarm-new", sourceActorName: "prewarm-new", sourceActorUid: randomUUID() };
+    const renewed = await cache.reserve(nextSource);
+    expect(renewed).toMatchObject({ state: "preparing", tagUid: null });
+    expect(renewed?.tagName).not.toBe(reserved.tagName);
+    await expect(cache.recordReady(key, sourceActorUid, tag)).resolves.toBe(false);
+    await expect(cache.reserve(source)).resolves.toBeUndefined();
+    await expect(runs.reserve(borrower)).resolves.toMatchObject({ sourceCache, progress: { state: "released" } });
   });
 });

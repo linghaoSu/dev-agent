@@ -210,7 +210,7 @@ export class SubstrateActorService {
     if (source) {
       const tag = await this.control.getTag?.(source, signal);
       const snapshot = tag?.status?.snapshot;
-      if (!tag || !sameRef(source, tag.metadata) || tag.metadata.uid !== source.uid || tag.scope !== 1
+      if (!tag || !sameRef(source, tag.metadata) || tag.metadata.uid !== source.uid || tag.metadata.deleteTime || tag.scope !== 1
         || snapshot?.fidelity !== 1 || snapshot.owner !== 2 || snapshot.durableSnapshot?.state !== 2) {
         throw new Error("Native dependency cache Tag changed before Actor creation");
       }
