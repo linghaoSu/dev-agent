@@ -80,6 +80,7 @@ http {
   assert.equal(received.at(-1)?.bodyBytes, 4096);
   assert.equal((await call(sessionBoot, { method: "POST", body: "{}" })).status, 401);
   assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024) })).status, 204);
+  assert.equal(received.at(-1)?.bodyBytes, 10 * 1024 * 1024);
   assert.equal((await call(indexInput)).status, 401);
   const calls = received.length;
   for (const url of ["/internal/substrate", "/internal/substrate/admin", run + "/secret", model + "/", sessionBoot + "/other", sessionModel + "/", "/internal/substrate/session",
