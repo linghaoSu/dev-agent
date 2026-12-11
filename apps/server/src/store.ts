@@ -4634,7 +4634,16 @@ export class InMemoryStore implements TaskStore {
   listProjectPackages: DependencyStore["listProjectPackages"] = (...args) => this.dependencyTables.listProjectPackages(...args);
   listProjectDependencies: DependencyStore["listProjectDependencies"] = (...args) => this.dependencyTables.listProjectDependencies(...args);
   listApiSchemaRoots: DependencyStore["listApiSchemaRoots"] = (...args) => this.dependencyTables.listApiSchemaRoots(...args);
-  replaceDependencySymbolUsage: DependencyStore["replaceDependencySymbolUsage"] = (...args) => this.dependencyTables.replaceDependencySymbolUsage(...args);
+  replaceDependencySymbolUsage: DependencyStore["replaceDependencySymbolUsage"] = async (...args) => {
+    const claim = args[3]?.claim;
+    if (claim) {
+      const task = this.tasks.get(claim.taskId);
+      if (task?.status !== "RUNNING" || task.trigger !== "PROFILE_DEPENDENCY_SCAN"
+        || task.project.id !== args[0] || task.runOwner !== claim.runOwner
+        || !(Date.parse(task.runClaimUntil ?? "") > Date.now())) return false;
+    }
+    return this.dependencyTables.replaceDependencySymbolUsage(...args);
+  };
   listDependencySymbolUsage: DependencyStore["listDependencySymbolUsage"] = (...args) => this.dependencyTables.listDependencySymbolUsage(...args);
   saveExportChangeSet: DependencyStore["saveExportChangeSet"] = (...args) => this.dependencyTables.saveExportChangeSet(...args);
   getExportChangeSet: DependencyStore["getExportChangeSet"] = (...args) => this.dependencyTables.getExportChangeSet(...args);

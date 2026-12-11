@@ -255,7 +255,8 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
   const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
   const vite = await createViteServer({
     root: webRoot,
-    server: { middlewareMode: true, hmr: false, watch: null },
+    // Vite middleware still binds a standalone HMR socket unless WS itself is disabled.
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: "custom",
   });
   const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))

@@ -14,7 +14,7 @@ const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const actorUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** The fixed JWKS path and custom claim are part of the v1.0.1 Actor JWT contract. */
-export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey) {
+export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, audience = SUBSTRATE_REVIEW_AUDIENCE) {
   const origin = URL.parse(issuer);
   if (!origin || origin.protocol !== "https:" || issuer !== origin.origin) {
     throw new Error("Substrate Actor JWT issuer must be an HTTPS origin");
@@ -23,7 +23,7 @@ export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey) {
   return async (token: string): Promise<SubstrateActorIdentity | undefined> => {
     try {
       const { payload } = await jwtVerify(token, keys, {
-        issuer, audience: SUBSTRATE_REVIEW_AUDIENCE, algorithms: ["ES256", "RS256"], typ: "JWT",
+        issuer, audience, algorithms: ["ES256", "RS256"], typ: "JWT",
         requiredClaims: ["sub", "exp", "nbf", "iat"], maxTokenAge: 3600,
       });
       const claim = payload["actor.ate.dev"];
@@ -41,10 +41,15 @@ export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey) {
 function sanitizeResult(result: SubstrateReviewResult, token: string): SubstrateReviewResult {
   if (result.status === "failed") return result;
   const redactor = createTaskRedactor({ secrets: [token] });
+  if (result.status === "planned") return { ...result, markdown: redactor.redact(result.markdown) };
   const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
-  const { changeSummary, comments } = result.review;
+  const { changeSummary, comments, resolvedDiscussions } = result.review;
   return { ...result, review: {
     ...(changeSummary === undefined ? {} : { changeSummary: redact(changeSummary) }),
+    ...(resolvedDiscussions === undefined ? {} : {
+      resolvedDiscussions: resolvedDiscussions.flatMap(({ discussionId, evidence }) =>
+        redactor.redact(discussionId) === discussionId ? [{ discussionId, evidence: redactor.redact(evidence) }] : []),
+    }),
     comments: comments.map(({ line, ...text }) => ({
       ...Object.fromEntries(Object.entries(text).map(([key, value]) => [key, redact(value)])),
       body: redactor.redact(text.body), ...(line === undefined ? {} : { line }),
