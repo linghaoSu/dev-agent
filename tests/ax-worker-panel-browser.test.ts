@@ -1,11 +1,15 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import Fastify, { type FastifyRequest } from "fastify";
+import { expect, it, vi } from "vitest";
+import { registerAxWorkerPoolScaleRoute, type RecordWorkerPoolScale } from "../apps/server/src/http/ax-worker-pool-scale.ts";
+import { registerAxWorkerPoolRoutes, type AxWorkerPoolOperator } from "../apps/server/src/http/ax-worker-pools.ts";
 
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 
@@ -15,6 +19,69 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 };
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
+const workerRoute = "/api/system/ax/worker-pools";
+const fixtureObservedAt = "2026-12-11T06:25:06.000Z";
+const uid = (number: number) => `40000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+
+function scopedOperator(onWrite: () => void) {
+  let replicas = 12;
+  let resourceVersion = "301";
+  const scalePath = "/apis/ate.dev/v1alpha1/namespaces/sample/workerpools/ax-main/scale";
+  const pool = { namespace: "sample", name: "ax-main" };
+  const atespace = "dev-agent";
+  const task = "task-demo-205-0007";
+  const sandbox = `ci-agent-${createHash("sha256").update(task).digest("hex").slice(0, 40)}`;
+  const assigned = (name: string, tenant: string, number: number, createdAt: string) => ({
+    actor: { atespace: tenant, name }, actorUid: uid(number),
+    metadata: { createTime: { seconds: String(Date.parse(createdAt) / 1000), nanos: 0 } },
+  });
+  const assignments = new Map([
+    ["ax-main-02", [assigned(sandbox, atespace, 42, "2026-12-11T05:07:12.000Z")]],
+    ["ax-main-03", [assigned("unmatched-internal-actor", atespace, 43, "2026-12-11T05:50:00.000Z")]],
+    ["ax-main-04", [assigned("foreign-actor-must-not-render", "foreign-tenant", 44, "2026-12-11T06:10:00.000Z")]],
+  ]);
+  const rows = [{
+    id: task, projectId: 42, projectPath: "sample/frontend", mergeRequestIid: 205, executionId: "exec-demo-205-b7f1",
+    triggeredBy: "@alice", privateReviewQuestion: false, sandboxName: sandbox, sandboxAtespace: atespace,
+    payload: { runnerSandbox: {
+      version: 1, backend: "ax", name: sandbox, atespace, image: "synthetic",
+      pinnedTemplate: { name: "fixture", uid: uid(20) }, pinnedActorUid: uid(42),
+    } },
+  }];
+  const operator: AxWorkerPoolOperator = {
+    pools: [pool], atespace, getPool: async () => ({ ...pool, uid: uid(1), desiredReplicas: replicas, readyReplicas: 9, resourceVersion }),
+    scale: {
+      maxReplicas: new Map([["sample/ax-main", 16]]),
+      transport: async ({ path, body }) => {
+        expect(path).toBe(scalePath);
+        if (body) {
+          onWrite();
+          expect(body).toEqual({ kind: "Scale", apiVersion: "autoscaling/v1",
+            metadata: { namespace: pool.namespace, name: pool.name, uid: uid(1), resourceVersion: "301" },
+            spec: { replicas: 14 },
+          });
+          replicas = 14;
+          resourceVersion = "302";
+        }
+        return { status: 200, body: {
+          metadata: { ...pool, uid: uid(1), resourceVersion }, spec: { replicas },
+        } };
+      },
+    },
+    substrate: {
+      listWorkers: async () => Array.from({ length: 9 }, (_, index) => ({
+        metadata: { name: `ax-main-0${index + 1}`, uid: uid(index + 2) },
+        workerNamespace: pool.namespace, workerPool: pool.name, workerPodUid: uid(index + 12),
+        status: { state: index === 2 ? 2 : 1 },
+      })),
+      listAssignments: async (worker) => assignments.get(worker.metadata.name) ?? [],
+    },
+    db: { $queryRaw: (async () => rows) as unknown as AxWorkerPoolOperator["db"]["$queryRaw"] },
+    client: { getTask: async () => undefined },
+  };
+  return operator;
+}
+
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
@@ -22,11 +89,13 @@ import { App } from "./src/App.tsx";
 
 const mode = new URLSearchParams(location.search).get("mode");
 const manager = mode !== "member";
-const scaling = mode.startsWith("scale-");
+const wiredScale = mode === "wired-scale";
+const scaling = mode.startsWith("scale-") || wiredScale;
 const networkFetch = window.fetch.bind(window);
 let workerRequests = 0;
 let scaleRequests = 0;
 let submittedScale;
+let scaleOperationId;
 let desiredReplicas = 12;
 const observedAt = "2026-12-11T06:25:06.000Z";
 const worker = (number, assignments = []) => ({
@@ -71,6 +140,10 @@ window.fetch = (input, options) => {
   if (pathname === "/api/system/ax/worker-pools/sample/ax-main/scale") {
     scaleRequests += 1;
     submittedScale = { method: options.method, ...JSON.parse(options.body) };
+    if (wiredScale) return networkFetch(input, options).then(async (response) => {
+      scaleOperationId = (await response.clone().json()).operationId;
+      return response;
+    });
     if (mode === "scale-denied") return Promise.resolve(Response.json({ code: "forbidden" }, { status: 403 }));
     if (mode === "scale-conflict") return Promise.resolve(Response.json({ code: "AX_WORKER_POOL_CHANGED" }, { status: 409 }));
     desiredReplicas = 14;
@@ -83,6 +156,7 @@ window.fetch = (input, options) => {
   }
   if (pathname === "/api/system/ax/worker-pools") {
     workerRequests += 1;
+    if (wiredScale) return networkFetch(input, options);
     if (mode === "denied" && workerRequests > 1) return Promise.resolve(new Response(null, { status: 403 }));
     if ((mode === "unavailable" && workerRequests === 1) || (mode === "scale-refresh-failed" && workerRequests === 2)) {
       return Promise.resolve(new Response(null, { status: 503 }));
@@ -166,9 +240,10 @@ try {
       check(button("提交扩容").disabled && scaleRequests === 0, "Pool ceiling was bypassed");
       enter("14");
       await waitFor(() => !button("提交扩容").disabled, "Valid expansion could not be submitted");
-      if (mode === "scale-accepted") {
-        await frame("scale-edit-1440");
-        await frame("scale-edit-390");
+      if (mode === "scale-accepted" || wiredScale) {
+        const prefix = wiredScale ? "wired-" : "";
+        await frame(prefix + "scale-edit-1440");
+        await frame(prefix + "scale-edit-390");
       }
       if (mode === "scale-conflict") {
         refresh().click();
@@ -202,7 +277,8 @@ try {
         check(latest.join(" ") === (mode === "scale-conflict" ? "12 9 9 6 3" : "14 9 9 6 3"),
           "Readiness was conflated with the requested replica count");
         check(workerRequests === (["scale-conflict", "scale-refresh-failed"].includes(mode) ? 3 : 2), "Result was not refreshed exactly once");
-        check(has("AX-SCALE-0042") === (mode !== "scale-conflict"), "Operation receipt was lost or fabricated");
+        check(has(wiredScale ? scaleOperationId : "AX-SCALE-0042") === (mode !== "scale-conflict"),
+          "Operation receipt was lost or fabricated");
       }
       await frame((mode === "scale-refresh-failed" ? "scale-refresh-recovered" : mode) + "-390");
     } else if (mode === "denied") {
@@ -236,7 +312,7 @@ const layout = `(() => {
 })()`;
 
 it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable", "multiple",
-  "scale-accepted", "scale-conflict", "scale-unconfirmed", "scale-denied", "scale-refresh-failed"])(
+  "scale-accepted", "scale-conflict", "scale-unconfirmed", "scale-denied", "scale-refresh-failed", "wired-scale"])(
   "limits AX Worker status to authorized system readers and renders real capacity facts (%s)",
   async (mode) => {
     const bundle = await esbuild.build({
@@ -251,9 +327,54 @@ it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable", "multiple
     let resolveReceipt!: (value: unknown) => void;
     const receipt = new Promise((resolve) => { resolveReceipt = resolve; });
     let origin = "";
+    const ax = mode === "wired-scale" ? Fastify() : undefined;
+    const audit: Array<{ scope: Parameters<RecordWorkerPoolScale>[1]; result: Parameters<RecordWorkerPoolScale>[2] }> = [];
+    const scaleRoute = `${workerRoute}/sample/ax-main/scale`;
+    if (ax) {
+      const operator = scopedOperator(() => expect(audit.map(({ result }) => result)).toEqual(["requested"]));
+      const access = {
+        isSystemManager: (request: FastifyRequest) =>
+          request.headers["x-fixture-access"] === "manager",
+        hasProjectAccess: async (_request: unknown, projectId: number | string) => projectId === 42,
+      };
+      registerAxWorkerPoolRoutes(ax, access, operator);
+      registerAxWorkerPoolScaleRoute(ax, access, async (_request, scope, result) => { audit.push({ scope, result }); }, operator.scale);
+      expect((await ax.inject(workerRoute)).statusCode).toBe(403);
+      expect((await ax.inject({ url: scaleRoute, method: "PUT" })).statusCode).toBe(403);
+    }
     const server = createServer(async (request, response) => {
       const url = request.url ?? "/";
-      if (url === "/fixture.js") {
+      if (ax && (url === workerRoute || url === scaleRoute)) {
+        try {
+          const headers = { "x-fixture-access": "manager", "content-type": "application/json" };
+          let result;
+          if (url === workerRoute) {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(new Date(fixtureObservedAt));
+            result = await ax.inject({ url, headers });
+            expect(result.statusCode).toBe(200);
+            expect(result.json().observedAt).toBe(fixtureObservedAt);
+            expect(result.body).not.toContain(uid(44));
+          } else {
+            let payload = "";
+            for await (const chunk of request) payload += chunk;
+            expect(request.method).toBe("PUT");
+            result = await ax.inject({ method: "PUT", url, headers, payload });
+            expect(result.statusCode).toBe(202);
+            expect(audit.map(({ result }) => result)).toEqual(["requested", "accepted"]);
+            for (const { scope } of audit) {
+              expect(scope).toMatchObject({ poolUid: uid(1), currentReplicas: 12, targetReplicas: 14, operationId: result.json().operationId });
+            }
+          }
+          expect(result.headers["cache-control"]).toBe("no-store");
+          response.writeHead(result.statusCode, { "content-type": "application/json" }).end(result.body);
+        } catch (error) {
+          resolveReceipt({ error: String(error) });
+          response.writeHead(500).end();
+        } finally {
+          vi.useRealTimers();
+        }
+      } else if (url === "/fixture.js") {
         response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
       } else if (url === "/fixture.css") {
         response.writeHead(200, { "content-type": "text/css" }).end(css);
@@ -306,6 +427,7 @@ it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable", "multiple
       await closed.catch(() => undefined);
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await ax?.close();
       await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 25_000,
