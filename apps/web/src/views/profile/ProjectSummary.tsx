@@ -1,3 +1,4 @@
+import { ChevronDown, FolderGit2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -8,10 +9,43 @@ import { parentGroupPath, sourceLabel } from "../../components/RunPreferenceSect
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
 import { ROLE_LABEL } from "./model.ts";
 
-export function ProjectSummary({ profile, preferenceRevision }: { profile: ProjectProfileView; preferenceRevision: number }) {
+export function ProjectSummary({ profile, readinessOpen, onOpenReadiness }: {
+  profile: ProjectProfileView;
+  readinessOpen: boolean;
+  onOpenReadiness: () => void;
+}) {
+  const { hasConnectionRecord, projectId, projectPath, role } = profile;
+  const name = projectPath?.split("/").at(-1) ?? `项目 ${projectId}`;
+  return (
+    <header className="project-summary">
+      <div className="project-summary-identity">
+        <Link aria-label="返回项目" className="project-summary-icon" to="/projects"><FolderGit2 aria-hidden="true" size={19} /></Link>
+        <div>
+          <div className="project-tree-row"><h1>{name}</h1><ProjectStarButton projectId={projectId} name={name} /></div>
+          {projectPath && <p className="pp-note project-summary-path" title={projectPath}>{projectPath}</p>}
+        </div>
+      </div>
+      <dl className="project-summary-details">
+        <div>
+          <dt>接入状态</dt>
+          <dd><Link to={`/profile/${projectId}/connection`}>{hasConnectionRecord ? "已记录接入" : "待核实"}</Link></dd>
+        </div>
+        <div>
+          <dt>就绪</dt>
+          <dd><button className="project-readiness-toggle" type="button" aria-expanded={readinessOpen}
+            onClick={onOpenReadiness}>就绪清单<ChevronDown aria-hidden="true" size={14} /></button></dd>
+        </div>
+        <div><dt>我的权限</dt><dd>{ROLE_LABEL[role]}</dd></div>
+      </dl>
+    </header>
+  );
+}
+
+export function ProjectEffectiveRuntime({ profile, preferenceRevision }: {
+  profile: ProjectProfileView;
+  preferenceRevision: number;
+}) {
   const { projectId, projectPath, role } = profile;
-  const path = projectPath?.split("/");
-  const name = path?.at(-1) ?? `项目 ${projectId}`;
   const groupPath = parentGroupPath(projectPath);
   const [preferences, setPreferences] = useState<EffectivePreferenceView | null>();
   const canReadPreferences = role !== "reporter";
@@ -38,17 +72,9 @@ export function ProjectSummary({ profile, preferenceRevision }: { profile: Proje
     : preferences === undefined ? "正在读取…" : "暂时无法读取";
 
   return (
-    <header className="project-summary">
-      <div>
-        <div className="pp-crumb"><Link to="/projects">项目</Link> {groupPath ? <>› {groupPath}</> : null}</div>
-        <div className="project-tree-row"><h1>{name}</h1><ProjectStarButton projectId={projectId} name={name} /></div>
-        {projectPath ? <div className="pp-note"><code>{projectPath}</code></div> : null}
-      </div>
+    <section className="pp-card">
+      <div className="pp-card-head"><h2>当前生效的运行设置</h2></div>
       <dl className="project-summary-details">
-        <div>
-          <dt>我的权限</dt>
-          <dd>{ROLE_LABEL[role]}</dd>
-        </div>
         <div>
           <dt>默认 Agent</dt>
           <dd>{agent?.value ? AGENT_LABEL[agent.value] : groupUnknown ? "来源待确认" : preferences ? "未配置" : unavailable}</dd>
@@ -69,6 +95,6 @@ export function ProjectSummary({ profile, preferenceRevision }: { profile: Proje
           <Link to={`/profile/${projectId}/settings`}>项目设置</Link>
         </div>
       ) : null}
-    </header>
+    </section>
   );
 }
