@@ -84,8 +84,11 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
   const gitlab = new URL(gitlabBaseUrl);
   if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view hover");
   if (options.language === "go" && !goNetwork) throw new Error("Native Go hover requires active Go hover settings");
+  if (options.language === "vue" && !options.vueRegistry) throw new Error("Native Vue hover requires an explicit package registry");
   const { template, templateVersion, rules } = buildViewHoverActorTemplate({
-    atespace, ...options, repositoryOrigin: gitlab.origin, ...(options.language === "go" ? { goNetwork } : {}),
+    atespace, ...options, repositoryOrigin: gitlab.origin,
+    ...(options.language === "go" ? { goNetwork } : {}),
+    vueRegistry: options.language === "vue" ? options.vueRegistry : undefined,
   });
   return {
     repositoryOrigin: gitlab.origin,

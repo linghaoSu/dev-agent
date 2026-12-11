@@ -33,7 +33,21 @@ export interface GoHoverNetwork { goProxy: string; goSumDb: string; }
 export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOptions, "viewDiffOrigin"> & {
   viewHoverOrigin: string;
   goNetwork?: GoHoverNetwork;
+  vueRegistry?: string;
 }) {
+  if (options.vueRegistry !== undefined) {
+    const registry = URL.parse(options.vueRegistry);
+    if (!registry || registry.protocol !== "https:" || !/^[a-z0-9.-]+$/.test(registry.hostname)
+      || registry.username || registry.password || registry.search || registry.hash
+      || [origin(options.viewHoverOrigin).hostname, origin(options.repositoryOrigin).hostname].includes(registry.hostname)) {
+      throw new Error("Native Vue dependencies require a separate HTTPS package registry");
+    }
+    return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin }, {
+      name: "view-vue-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE,
+      extraEnv: [{ name: "CI_AGENT_VUE_REGISTRY", value: registry.href }],
+      networkRules: [{ https: { hostnames: [registry.hostname], ports: { numbers: [Number(registry.port || 443)] } } }],
+    });
+  }
   const go = options.goNetwork;
   if (!go) return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin },
     { name: "view-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE });

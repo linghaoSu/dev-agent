@@ -11,7 +11,7 @@ const retryable = new Set([4, 8, 10, 14]);
 
 interface DispatchDeps {
   project: { id: number; pathWithNamespace: string };
-  language?: "ts" | "go";
+  language?: "ts" | "go" | "vue";
   gitlabBaseUrl: string;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read">;
