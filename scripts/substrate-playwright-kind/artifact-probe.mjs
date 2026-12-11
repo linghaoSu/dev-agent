@@ -26,7 +26,7 @@ while (Date.now() < deadline && !png) {
 }
 assert.ok(png && png.length <= 1024 * 1024);
 const posted = await fetch(origin + "/browser-proof/artifact", { method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { authorization: "Bearer substrate-egress-placeholder", "content-type": "application/json" },
   body: JSON.stringify({ sha256: createHash("sha256").update(png).digest("hex"), png: png.toString("base64") }),
 });
 assert.equal(posted.status, 204);

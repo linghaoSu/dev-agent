@@ -30,7 +30,7 @@ try {
   await command("shot", "browser-proof");
   await command("end");
   const posted = await fetch(origin + "/browser-proof/commands", { method: "POST",
-    headers: { "content-type": "application/json" }, body: JSON.stringify({ title: expectedTitle, outsideOriginDenied: true }) });
+    headers: { authorization: "Bearer substrate-egress-placeholder", "content-type": "application/json" }, body: JSON.stringify({ title: expectedTitle, outsideOriginDenied: true }) });
   assert.equal(posted.status, 204);
 } finally {
   preview.close();
