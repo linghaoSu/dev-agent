@@ -1730,7 +1730,7 @@ export class SessionManager {
       return;
     }
     if (this.unconfirmedAxProcesses.has(process)) {
-      socket.close(1011, "AX Session transport is unconfirmed; reconnect");
+      socket.close(1011, "Session transport is unconfirmed; reconnect");
       return;
     }
     let fixedV2 = ax && options?.terminalProtocol === "ci-agent-terminal.v2" && !options.terminalResize;
@@ -2478,6 +2478,7 @@ export class SessionManager {
     process.on("close", () => {
       this.axHandles.delete(process);
       if (this.processes.get(taskId) !== process || (opening && !sameSessionOpening(this.localSessionOpenings.get(taskId), opening))) return;
+      if (this.substrateHandles.has(process)) this.closeTrackedSockets(taskId, 1000, "Session closed");
       this.cleanupRuntime(taskId);
       if (ax) {
         void this.trackAxOperation(async () => {
