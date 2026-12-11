@@ -6942,8 +6942,8 @@ export class Worker {
           fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
         })) : undefined;
       const readCodeImpact = buildNativeIndexes && found && codeImpactProvider
-        ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, commits =>
-          buildNativeIndexes(task, runOwner, found.review.headSha!, commits, signal))
+        ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, async commits =>
+          (await buildNativeIndexes(task, runOwner, found.review.headSha!, commits, signal)) ?? new Map())
         : withAxEvidence && found && codeImpactProvider
         ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, shas =>
           withAxEvidence(async (guest, taskRef) => (await import("./runtime/ax/review/ax-review-code-index.ts")).buildAxReviewCodeIndexes({
