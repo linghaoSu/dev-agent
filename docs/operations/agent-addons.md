@@ -169,3 +169,17 @@ Actor template images. Configure the verified `review-index` image through
 `review.indexImage` when enabling native incremental review with missing-index
 builds. Verify image availability from the actual Substrate WorkerPool, which
 uses the atelet Actor image cache.
+
+### Native Substrate Claude review image
+
+The independent native image uses `docker/substrate-claude-runner.Dockerfile`
+and the frozen Claude Code npm package. Its Runner uses the common checkout,
+cancellation, and exit-receipt protocol. The review process is limited to
+`Read`, `Grep`, and `Glob`. Its final answer is copied to the manager's
+expected location only after a single successful Claude result event and a
+zero exit status.
+
+A future review template can select the image by digest when the CI Agent
+application serves the dedicated `/internal/substrate/claude/v1/messages`
+route. Only the scoped gateway address and model configuration belong in the
+Actor template. Keep the provider credential on the CI Agent side.
