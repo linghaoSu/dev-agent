@@ -255,7 +255,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
   const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
   const vite = await createViteServer({
     root: webRoot,
-    server: { middlewareMode: true, hmr: false, watch: null },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: "custom",
   });
   const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
@@ -302,9 +302,10 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
       activeScenario = name;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-catalog-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
+      const fixtureRoute = `${route}?visual=${name}`;
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
         ...consoleVisualChromeArgs, `--window-size=${width},${height}`, `--user-data-dir=${profile}`,
-        `${origin}${route}?visual=${name}`], { stdio: "ignore" });
+        `${origin}${fixtureRoute}`], { stdio: "ignore" });
       const closed = once(child, "close");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -314,7 +315,8 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, ...(name.startsWith("project-") ? { check: directoryFits }
+          width, height, fixtureRoute, captureTimeoutMs: 12_000,
+          ...(name.startsWith("project-") ? { check: directoryFits }
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });

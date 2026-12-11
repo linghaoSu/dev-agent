@@ -273,7 +273,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
   const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
   const vite = await createViteServer({
     root: webRoot,
-    server: { middlewareMode: true, hmr: false, watch: null },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: "custom",
   });
   const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
