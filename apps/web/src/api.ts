@@ -1457,6 +1457,9 @@ export interface AxWorkerPool {
   freeWorkers: number | null;
   occupiedWorkers: number;
   workers: AxPoolWorker[];
+  capabilities?: { scale: boolean; stop: boolean };
+  maxReplicas?: number;
+  scaleResourceVersion?: string;
 }
 
 export interface AxWorkerPoolsOverview {
@@ -1470,6 +1473,40 @@ export async function fetchAxWorkerPools(signal: AbortSignal): Promise<AxWorkerP
     throw new ApiError(response.status, await errorMessage(response, "暂无法读取 AX Worker 池"));
   }
   return response.json() as Promise<AxWorkerPoolsOverview>;
+}
+
+type AxWorkerScaleResult =
+  | { state: "accepted"; operationId: string; desiredReplicas: number }
+  | { state: "unchanged"; desiredReplicas: number };
+
+export class AxWorkerScaleError extends ApiError {
+  constructor(status: number, code?: string, readonly operationId?: string) {
+    super(status, "无法确认扩容结果", code);
+  }
+}
+
+export async function increaseAxWorkerPool(
+  pool: Pick<AxWorkerPool, "id" | "namespace" | "name">,
+  scaleResourceVersion: string, targetReplicas: number, signal: AbortSignal,
+): Promise<AxWorkerScaleResult> {
+  const namespace = encodeURIComponent(pool.namespace);
+  const name = encodeURIComponent(pool.name);
+  const response = await fetch(`/api/system/ax/worker-pools/${namespace}/${name}/scale`, {
+    method: "PUT", credentials: "same-origin", signal,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ poolUid: pool.id, scaleResourceVersion, targetReplicas }),
+  });
+  const result = await response.json().catch(() => undefined) as
+    { state?: string; desiredReplicas?: number; operationId?: string; code?: string } | undefined;
+  if (result?.desiredReplicas === targetReplicas) {
+    if (response.status === 200 && result.state === "unchanged") {
+      return { state: "unchanged", desiredReplicas: targetReplicas };
+    }
+    if (response.status === 202 && result.state === "accepted" && typeof result.operationId === "string" && result.operationId) {
+      return { state: "accepted", operationId: result.operationId, desiredReplicas: targetReplicas };
+    }
+  }
+  throw new AxWorkerScaleError(response.status, result?.code, typeof result?.operationId === "string" ? result.operationId : undefined);
 }
 
 export async function fetchRunners(): Promise<RunnerStatusResponse> {

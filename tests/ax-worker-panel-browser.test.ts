@@ -22,8 +22,12 @@ import { App } from "./src/App.tsx";
 
 const mode = new URLSearchParams(location.search).get("mode");
 const manager = mode !== "member";
+const scaling = mode.startsWith("scale-");
 const networkFetch = window.fetch.bind(window);
 let workerRequests = 0;
+let scaleRequests = 0;
+let submittedScale;
+let desiredReplicas = 12;
 const observedAt = "2026-12-11T06:25:06.000Z";
 const worker = (number, assignments = []) => ({
   id: String(number), name: "ax-main-0" + number, state: "active",
@@ -45,7 +49,7 @@ if (mode === "multiple") {
   workers[1].assignmentCount += 1;
 }
 const pool = {
-  id: "main", name: "ax-main", namespace: "sample", desiredReplicas: 12, registeredWorkers: 9,
+  id: "40000000-0000-4000-8000-000000000001", name: "ax-main", namespace: "sample", desiredReplicas: 12, registeredWorkers: 9,
   readyReplicas: 9, schedulableWorkers: 8, freeWorkers: 6, occupiedWorkers: 3,
   workers, capabilities: { scale: false, stop: false },
 };
@@ -64,11 +68,28 @@ const mock = {
 };
 window.fetch = (input, options) => {
   const pathname = new URL(input, location.origin).pathname;
+  if (pathname === "/api/system/ax/worker-pools/sample/ax-main/scale") {
+    scaleRequests += 1;
+    submittedScale = { method: options.method, ...JSON.parse(options.body) };
+    if (mode === "scale-denied") return Promise.resolve(Response.json({ code: "forbidden" }, { status: 403 }));
+    if (mode === "scale-conflict") return Promise.resolve(Response.json({ code: "AX_WORKER_POOL_CHANGED" }, { status: 409 }));
+    desiredReplicas = 14;
+    if (mode === "scale-unconfirmed") return Promise.resolve(Response.json(
+      { code: "AX_WORKER_POOL_SCALE_UNCONFIRMED", operationId: "AX-SCALE-0042" }, { status: 503 },
+    ));
+    return Promise.resolve(Response.json(
+      { state: "accepted", operationId: "AX-SCALE-0042", desiredReplicas, scaleResourceVersion: "302" }, { status: 202 },
+    ));
+  }
   if (pathname === "/api/system/ax/worker-pools") {
     workerRequests += 1;
     if (mode === "denied" && workerRequests > 1) return Promise.resolve(new Response(null, { status: 403 }));
     if (mode === "unavailable" && workerRequests === 1) return Promise.resolve(new Response(null, { status: 503 }));
-    return Promise.resolve(Response.json({ observedAt, pools: mode === "unavailable" ? [] : [pool] }));
+    const snapshot = scaling ? {
+      ...pool, desiredReplicas, maxReplicas: 16, scaleResourceVersion: workerRequests === 1 ? "301" : "302",
+      capabilities: { scale: true, stop: false },
+    } : pool;
+    return Promise.resolve(Response.json({ observedAt, pools: mode === "unavailable" ? [] : [snapshot] }));
   }
   if (pathname.startsWith("/api/")) return Promise.resolve(
     pathname in mock ? Response.json(mock[pathname]) : new Response(null, { status: 404 }),
@@ -125,11 +146,59 @@ try {
       check(first.querySelector("th").rowSpan === 2 && second.querySelector(".ax-worker-start-cell").textContent.includes("13:25:00"),
         "Multiple assignments did not stay under the same Worker with independent start times");
     }
-    if (mode === "denied") {
+    if (scaling) {
+      const editor = () => panel().querySelector(".ax-worker-scale-editor");
+      const button = (text) => [...panel().querySelectorAll("button")].find((item) => item.textContent.trim() === text);
+      const action = button("扩容");
+      check(action && !action.disabled, "Enabled scope has no expansion entry");
+      action.click();
+      const input = editor().querySelector("input");
+      const enter = (value) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      enter("11");
+      await waitFor(() => button("提交扩容").disabled && editor().textContent.includes("13 至 16"), "Shrink was accepted");
+      enter("17");
+      check(button("提交扩容").disabled && scaleRequests === 0, "Pool ceiling was bypassed");
+      enter("14");
+      await waitFor(() => !button("提交扩容").disabled, "Valid expansion could not be submitted");
+      if (mode === "scale-accepted") {
+        await frame("scale-edit-1440");
+        await frame("scale-edit-390");
+      }
+      if (mode === "scale-conflict") {
+        refresh().click();
+        await waitFor(() => workerRequests === 2 && !refresh().disabled && !button("提交扩容").disabled,
+          "Refresh did not preserve the original edit");
+      }
+      button("提交扩容").click();
+      const denied = mode === "scale-denied";
+      const responseText = denied ? "当前账号无权查看" : mode === "scale-conflict" ? "Worker 池已更新"
+        : mode === "scale-unconfirmed" ? "暂无法确认扩容是否受理" : "扩容目标已受理";
+      await waitFor(() => !editor() && has(responseText) && (denied || !refresh().disabled),
+        "Expansion result did not settle");
+      check(scaleRequests === 1 && JSON.stringify(submittedScale) === JSON.stringify({
+        method: "PUT", poolUid: pool.id, scaleResourceVersion: "301", targetReplicas: 14,
+      }), "Expansion did not retain the initially observed identity and version");
+      if (denied) {
+        check(!panel().querySelector(".ax-worker-table") && !button("扩容") && workerRequests === 1,
+          "Denied write did not immediately clear topology");
+      } else {
+        const latest = [...panel().querySelectorAll(".ax-worker-metrics dd")].map((element) => element.textContent.trim());
+        check(latest.join(" ") === (mode === "scale-conflict" ? "12 9 9 6 3" : "14 9 9 6 3"),
+          "Readiness was conflated with the requested replica count");
+        check(workerRequests === (mode === "scale-conflict" ? 3 : 2), "Result was not refreshed exactly once");
+        check(has("AX-SCALE-0042") === (mode !== "scale-conflict"), "Operation receipt was lost or fabricated");
+      }
+      await frame(mode + "-390");
+    } else if (mode === "denied") {
       refresh().click();
       await waitFor(() => has("当前账号无权查看"), "Access removal did not show the denial");
       check(!panel().querySelector(".ax-worker-table") && !refresh(), "Previously visible worker data lingered after 403");
     } else {
+      check(![...panel().querySelectorAll("button")].some((button) => button.textContent.trim() === "扩容"),
+        "Read-only pool displayed a write action");
       const details = first.querySelector("details");
       check(!details.open, "Full identifiers were expanded by default");
       await frame(mode === "multiple" ? "multiple-1440" : "overview-1440");
@@ -153,7 +222,8 @@ const layout = `(() => {
     && document.documentElement.scrollWidth <= innerWidth;
 })()`;
 
-it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable", "multiple"])(
+it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable", "multiple",
+  "scale-accepted", "scale-conflict", "scale-unconfirmed", "scale-denied"])(
   "limits AX Worker status to authorized system readers and renders real capacity facts (%s)",
   async (mode) => {
     const bundle = await esbuild.build({
