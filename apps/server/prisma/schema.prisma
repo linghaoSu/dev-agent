@@ -98,6 +98,8 @@ model Task {
   lastReportError String?
   runOwner         String?
   runClaimUntil    DateTime?
+  substrateReviewRunId String?
+  substrateReviewReceipts SubstrateReviewReceipt[]
   workerPhase      String?
   reportableGeneration Int?
   reportableHeadSha String?
@@ -796,6 +798,17 @@ model SubstrateActorRun {
   updatedAt       DateTime               @updatedAt
 
   @@unique([atespace, actorName])
+  @@index([taskId])
+}
+
+model SubstrateReviewReceipt {
+  runId     String @id
+  taskId    String
+  targetSha String
+  input     Json
+  result    Json?
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
   @@index([taskId])
 }
 /// A registered skill package (prompt-skill-separation-plan §2.3d). The package

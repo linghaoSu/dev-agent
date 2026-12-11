@@ -24,6 +24,7 @@ import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/revi
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
+import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
 import type { DiffSnapshot, Task } from "../packages/shared/src/index.ts";
@@ -47,7 +48,7 @@ const describePrisma = testDatabaseUrl ? describe : describe.skip;
 const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js";
 
 type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0]
-  & Parameters<typeof createSubstrateActorSweep>[0] & {
+  & Parameters<typeof createSubstrateActorSweep>[0] & ConstructorParameters<typeof SubstrateReviewReceipts>[0] & {
   $disconnect(): Promise<void>;
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -155,6 +156,41 @@ describePrisma("Substrate Actor run reservations", () => {
     expect((await runs.get("other-space"))?.progress.state).toBe("creating");
     expect((await runs.get("planned"))?.progress.state).toBe("released");
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describePrisma("Substrate review intake receipts", () => {
+  it("binds one exact input and idempotent result to the active task run and Actor UID", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const sha = "b".repeat(40);
+    const task = await tasks.createTask({ trigger: "SLASH_REVIEW", agent: "codex", headSha: sha,
+      project: { id: 1, pathWithNamespace: "sample/project" }, payload: {} });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const input = { targetSha: sha, prompt: "Review the change", repositoryUrl: "https://git.example.test/group/project.git" };
+    const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
+    const runId = "review-run";
+    await expect(receipts.stageInput(task.id, "prior-owner", runId, input)).resolves.toBe(false);
+    await expect(receipts.stageInput(task.id, "owner", runId, input)).resolves.toBe(true);
+    await expect(receipts.stageInput(task.id, "owner", runId, { ...input, prompt: "Changed" })).resolves.toBe(false);
+    await expect(receipts.stageInput(task.id, "owner", "other-run", input)).resolves.toBe(false);
+    await runs.reserve({ actor, runId, taskId: task.id, targetSha: sha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(runId, 0, { state: "starting", actorUid: actor.uid });
+    expect(await receipts.input(runId, { ...actor, uid: randomUUID() })).toBeUndefined();
+    expect(await receipts.input(runId, actor)).toEqual(input);
+
+    const result = { targetSha: sha, status: "completed" as const, review: { comments: [] } };
+    expect(await receipts.recordResult(runId, actor, { ...result, targetSha: "a".repeat(40) })).toBe("missing");
+    await expect(Promise.all([receipts.recordResult(runId, actor, result), receipts.recordResult(runId, actor, result)]))
+      .resolves.toEqual(["accepted", "accepted"]);
+    expect(await receipts.recordResult(runId, actor, { ...result, review: { comments: [], changeSummary: "Changed" } })).toBe("conflict");
+    expect(await receipts.input(runId, actor)).toBeUndefined();
+    expect(await receipts.result(task.id, runId)).toEqual(result);
+    await tasks.updateTask(task.id, { status: "SUPERSEDED" });
+    expect(await receipts.recordResult(runId, actor, result)).toBe("missing");
   });
 });
 

@@ -1,0 +1,89 @@
+import { isDeepStrictEqual } from "node:util";
+import { Prisma, type PrismaClient } from "@prisma/client";
+import { z } from "zod";
+
+export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+const text = z.string().min(1).max(64 * 1024);
+const reviewInput = z.object({
+  targetSha: sha, prompt: z.string().min(1).max(2 * 1024 * 1024),
+  repositoryUrl: z.string().max(2048).refine(value => {
+    const url = URL.parse(value);
+    return !!url && url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
+  }),
+}).strict();
+
+export const substrateReviewResult = z.discriminatedUnion("status", [
+  z.object({ targetSha: sha, status: z.literal("completed"), review: z.object({
+    changeSummary: text.optional(),
+    comments: z.array(z.object({
+      title: text.optional(), body: text, category: text.optional(), severity: text.optional(),
+      path: text.optional(), line: z.number().int().positive().optional(),
+    }).strict()).max(200),
+  }).strict() }).strict(),
+  z.object({ targetSha: sha, status: z.literal("failed"), exitCode: z.number().int().min(1).max(255).optional() }).strict(),
+]);
+
+export type SubstrateReviewInput = z.infer<typeof reviewInput>;
+export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
+export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; }
+type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
+
+function matchingReceipt(runId: string, actor: SubstrateActorIdentity) {
+  return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
+    JOIN "Task" AS task ON task.id = receipt."taskId" AND task."substrateReviewRunId" = receipt."runId"
+    JOIN "SubstrateActorRun" AS run ON run."runId" = receipt."runId"
+      AND run."taskId" = task.id AND run."targetSha" = receipt."targetSha"
+    WHERE receipt."runId" = ${runId} AND run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
+      AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
+      AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"`;
+}
+
+export class SubstrateReviewReceipts {
+  constructor(private readonly db: ReceiptDb) {}
+
+  stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
+    const input = reviewInput.parse(value);
+    return this.db.$transaction(async tx => {
+      const [task] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT id FROM "Task" WHERE id = ${taskId} AND "headSha" = ${input.targetSha}
+          AND status = 'RUNNING' AND "runOwner" = ${runOwner}
+          AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+          AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)}) FOR UPDATE
+      `);
+      if (!task) return false;
+      const existing = await tx.substrateReviewReceipt.findUnique({ where: { runId } });
+      if (existing && (existing.taskId !== taskId || !isDeepStrictEqual(existing.input, input))) return false;
+      if (!existing) await tx.substrateReviewReceipt.create({ data: { runId, taskId, input, targetSha: input.targetSha } });
+      await tx.task.update({ where: { id: taskId }, data: { substrateReviewRunId: runId } });
+      return true;
+    });
+  }
+
+  async input(runId: string, actor: SubstrateActorIdentity): Promise<SubstrateReviewInput | undefined> {
+    const [row] = await this.db.$queryRaw<{ input: SubstrateReviewInput }[]>(Prisma.sql`
+      SELECT receipt.input ${matchingReceipt(runId, actor)} AND receipt.result IS NULL
+    `);
+    return row?.input;
+  }
+
+  recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult): Promise<"accepted" | "conflict" | "missing"> {
+    return this.db.$transaction(async tx => {
+      const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null }[]>(Prisma.sql`
+        SELECT receipt.result ${matchingReceipt(runId, actor)} AND receipt."targetSha" = ${result.targetSha}
+        FOR UPDATE OF task, run, receipt
+      `);
+      if (!row) return "missing";
+      if (row.result !== null) return isDeepStrictEqual(row.result, result) ? "accepted" : "conflict";
+      await tx.substrateReviewReceipt.update({ where: { runId }, data: { result } });
+      return "accepted";
+    });
+  }
+
+  async result(taskId: string, runId: string): Promise<SubstrateReviewResult | undefined> {
+    const row = await this.db.substrateReviewReceipt.findUnique({ where: { runId }, select: { result: true, taskId: true } });
+    if (row?.taskId !== taskId) return undefined;
+    const value = substrateReviewResult.safeParse(row.result);
+    return value.success ? value.data : undefined;
+  }
+}

@@ -210,6 +210,7 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `STORE_RETENTION_WORKSPACE_DELETES_PER_SWEEP` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS` | kernel.workspace |
 | `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` | kernel.runner |
+| `SUBSTRATE_ACTOR_JWT_ISSUER` | kernel.runner |
 | `TASK_CONTROL_CODEX_MODEL` | kernel.task |
 | `TASK_CONTROL_ENABLED` | kernel.task |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |
@@ -230,6 +231,8 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` optionally points to a private JSON file for recovery of Actor runs already persisted by this server. The file contains `address` (`host:port`), `atespace`, and absolute paths to a bearer `tokenFile` or a matching `certFile` and `keyFile`. Set `caFile` to use a private root CA. The Control API connection uses TLS. Use the same control plane and atespace that created the recorded runs. The identity needs permission to get and delete Actors in that atespace.
 
 When omitted, the server leaves the Substrate recovery client closed. This option enables startup and periodic recovery of terminal or orphaned Actors. Task routing is configured separately.
+
+`SUBSTRATE_ACTOR_JWT_ISSUER` enables the internal review input and result routes. Set it to the HTTPS origin configured on the Substrate v1.0.1 identity provider. The server fetches signing keys from `/openid/v1/jwks` on that origin. Configure the review Actor egress gateway to inject a bearer Actor JWT with audience `dev-agent-substrate-run-v1`. The server authenticates the Actor UID and its exact task run before providing inputs or storing a result.
 
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.

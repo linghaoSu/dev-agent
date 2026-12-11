@@ -84,6 +84,9 @@ importers:
       ioredis:
         specifier: ^5.4.1
         version: 5.10.1
+      jose:
+        specifier: 6.2.10
+        version: 6.2.10
       marked:
         specifier: 17.0.6
         version: 17.0.6
