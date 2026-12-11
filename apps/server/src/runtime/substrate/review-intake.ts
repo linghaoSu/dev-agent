@@ -4,7 +4,7 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
-  substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
+  substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
   type SubstrateReviewResult,
 } from "./review-receipt.ts";
 
@@ -58,7 +58,8 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
   } };
 }
 
-export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">,
+export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate">>,
   verify: ReturnType<typeof substrateActorVerifier>): void {
   async function authenticate(authorization: string | undefined) {
     const token = authorization && /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(authorization)?.[1];
@@ -95,6 +96,21 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const disposition = await receipts.bindManagerKey(runId.data, identity.actor, key);
       return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409 : 404).send();
     });
+    const recordCandidate = receipts.recordGitCandidate?.bind(receipts);
+    if (recordCandidate) route.put<{ Params: { runId: string } }>(`${ROUTE}/git-candidate`,
+      { bodyLimit: substrateGitCandidateBodyLimit }, async (request, reply) => {
+        const identity = await authenticate(request.headers.authorization);
+        if (!identity) return reply.code(401).send();
+        const runId = substrateRunId.safeParse(request.params.runId);
+        if (!runId.success) return reply.code(404).send();
+        const signature = request.headers["x-dev-agent-manager-signature"];
+        if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+        const value = substrateGitCandidateReceipt.safeParse(jsonBody(request.body));
+        if (!value.success) return reply.code(400).send();
+        const disposition = await recordCandidate(runId.data, identity.actor, value.data, { rawBody: request.body, signature });
+        return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409
+          : disposition === "invalid" ? 400 : disposition === "unverified" ? 403 : 404).send();
+      });
     route.put<{ Params: { runId: string } }>(`${ROUTE}/result`, { bodyLimit: 512 * 1024 }, async (request, reply) => {
       const identity = await authenticate(request.headers.authorization);
       if (!identity) return reply.code(401).send();
