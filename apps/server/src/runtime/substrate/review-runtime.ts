@@ -1,6 +1,6 @@
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
-import type { Task } from "@ci-agent/shared";
+import { REVIEW_INDEX_AUDIENCE, type Task } from "@ci-agent/shared";
 import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
@@ -9,9 +9,11 @@ import { SubstrateActorService } from "./actor-service.ts";
 import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
-import { buildDependencyScanActorTemplate } from "./dependency-scan-template.ts";
+import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
 import { SubstrateReviewDispatcher } from "./review-dispatch.ts";
 import { SubstrateReviewReceipts } from "./review-receipt.ts";
+import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
+import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
@@ -95,10 +97,25 @@ export async function loadSubstrateRuntime(input: {
     if ((review?.allowMrFixPlan || review?.allowIssuePlan) && review.model.provider !== "codex-native-oauth") {
       throw new Error("Substrate plans require native Codex OAuth");
     }
+    const index = review?.allowUpdatedReview && review.indexImage ? buildReadOnlyActorTemplate({
+      atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
+      scanOrigin: review.reviewOrigin, repositoryOrigin: new URL(input.gitlabBaseUrl).origin,
+      gitlabReadCredentialUri: review.gitlabCredentialUri,
+    }, { name: "review-index", originKey: "CI_AGENT_REVIEW_INDEX", audience: REVIEW_INDEX_AUDIENCE }) : undefined;
+    const reviewIndexReceipts = index && new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin);
+    const reviewIndexes = index && reviewIndexReceipts && review && new SubstrateReviewIndexDispatcher({
+      project: review.project, gitlabBaseUrl: input.gitlabBaseUrl, runs, actors, receipts: reviewIndexReceipts,
+      plan: async (prior, signal) => {
+        if (prior && prior.templateVersion !== index.templateVersion) throw new Error("Substrate review index template changed");
+        await ensureActorTemplate(control, index.template, signal);
+        return { atespace, actorTemplate: index.template.metadata, templateVersion: index.templateVersion, rules: index.rules };
+      },
+    });
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
       modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
       allowUpdatedReview: review.allowUpdatedReview,
+      buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
@@ -111,6 +128,7 @@ export async function loadSubstrateRuntime(input: {
       dispatcher,
       dependencyGoScan,
       scanReceipts,
+      reviewIndexReceipts,
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
       reap: reaper.reap,
       close: async () => { try { await reaper.close(); } finally { control.close(); } },
