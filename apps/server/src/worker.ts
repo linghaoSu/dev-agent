@@ -1380,8 +1380,8 @@ export class Worker {
     }, signal);
     if (result.status === "failed") return result.exitCode ?? 1;
     await this.ensureTaskRunnableForCompletion(task, runOwner);
-    const { substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
-    const message = substrateReviewLog(result.review, task.id);
+    const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
+    const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id) : substrateReviewLog(result.review, task.id);
     if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
       await this.store.addLog(task.id, "stdout", message);
     }
@@ -5006,7 +5006,8 @@ export class Worker {
     // AX recovery can resume after publication but before Task finalization.
     // Reuse even a superseded artifact so an older task cannot publish again
     // and supersede the current approval target.
-    const existing = this.axFor(task) ? await this.store.getMergeRequestPlanArtifactForTask(task.id) : undefined;
+    const existing = this.axFor(task) || isPinnedSubstrateReview(task)
+      ? await this.store.getMergeRequestPlanArtifactForTask(task.id) : undefined;
     if (existing) {
       if ((existing.plannotatorJson as { pending?: boolean } | undefined)?.pending) {
         await this.store.updateMergeRequestPlanArtifactAnnotation({ artifactId: existing.id,

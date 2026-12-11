@@ -29,6 +29,9 @@ import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.t
 import { providerResolvedFromTask } from "../apps/server/src/provider-config.ts";
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
 import { changeNoticeDir } from "../apps/server/src/modules/project-profile/change-notice.ts";
 import type { AgentTaskHandler, TaskPrecheck } from "../apps/server/src/ports/task-handler.ts";
@@ -2317,6 +2320,78 @@ describe("Worker", () => {
     const reportedLogs = reportSuccess.mock.calls[0]?.[1] as AgentLog[] | undefined;
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 0");
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
+  });
+
+  it("routes an opt-in native MR fix plan through OAuth and archives it before any approval", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-plan-"));
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40);
+    const task = await store.createTask({
+      ...createStatusInput(), trigger: "MR_FIX_PLAN", command: { kind: "fix", instruction: "Handle an empty task list" },
+      mergeRequest: { iid: 29, title: "Fix empty task list", sourceBranch: "feature", targetBranch: "main" }, headSha, generation: 1,
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+    });
+    await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+      generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });
+    const executePrompt = vi.fn();
+    const prepareMergeRequest = vi.fn();
+    const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
+    const reporter = { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter;
+    let staged: SubstrateReviewInput | undefined;
+    const markdown = "# MR Fix Plan: Empty list\n\n## Atomic tasks\n\nHandle the empty task list and verify the default filter.";
+    const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
+      staged = input;
+      return true;
+    });
+    const start = vi.fn();
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: task.project, gitlabOrigin: "https://gitlab.example", allowMrFixPlan: true, modelProvider: "codex-native-oauth",
+      gitlab: {
+        getProject: async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace }),
+        getMergeRequest: async () => ({ state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
+          sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } }),
+      },
+      receipts: { stageInput, stagedInput: async () => staged,
+        result: async () => start.mock.calls.length ? { status: "planned", targetSha: headSha, markdown } : undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
+    });
+    const worker = await createEnforceWorker(store, {
+      ...createConfig(), publicBaseUrl: "https://ci-agent.example", plannotatorArtifactDir: tempDir,
+      plannotatorExecutable: "plannotator", plannotatorMode: "local",
+    }, { executePrompt } as unknown as DockerAgentRunner, reporter, {
+      substrateReview: dispatcher,
+      plannotatorProxy: {
+        startAnnotation: vi.fn(async ({ artifactId }: { artifactId: string }) => ({
+          url: `https://ci-agent.example/web/plannotator/${artifactId}/`, json: { mode: "local-proxy" },
+        })),
+      } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
+      workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(),
+        discardIssueWorkspace: vi.fn() },
+    });
+    try {
+      await worker.processTask(task.id);
+      const stored = await store.getTask(task.id);
+      expect(stored?.status).toBe("COMPLETED");
+      expect(stored && isPinnedSubstrateReview(stored)).toBe(true);
+      expect(stageInput).toHaveBeenCalledWith(task.id, expect.any(String), task.id, expect.objectContaining({
+        outputKind: "mr-fix-plan", targetSha: headSha, prompt: expect.stringContaining("write a repair plan"),
+      }));
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({
+        runId: task.id, taskId: task.id, targetSha: headSha, actorTemplate: { atespace: "ci", name: "codex" },
+      }), expect.any(AbortSignal));
+      const artifact = await store.getMergeRequestPlanArtifactForTask(task.id);
+      expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha, taskId: task.id });
+      expect(artifact?.implementationTaskId).toBeUndefined();
+      expect(await readFile(artifact!.sourcePath, "utf8")).toContain("Handle the empty task list and verify the default filter.");
+      expect(reportSuccess).toHaveBeenCalledTimes(1);
+      expect(await store.listProjectTasksByTrigger(task.project.id, "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("waits for late runner stdout before publishing MR plan artifacts", async () => {
