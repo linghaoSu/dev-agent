@@ -69,14 +69,14 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
       AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
       AND (task.trigger = 'MR_UPDATED_REVIEW') = COALESCE(receipt.input->>'reviewMode' = 'updated', FALSE)
-      AND (task.trigger = 'MR_FIX_PLAN') = COALESCE(receipt.input->>'outputKind' = 'mr-fix-plan', FALSE)
+      AND (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')) = COALESCE(receipt.input->>'outputKind' = 'mr-fix-plan', FALSE)
       AND (task.trigger = 'PROFILE_CHANGE_NOTICE') = COALESCE(receipt.input->>'workspaceKind' = 'project-reference', FALSE)
       AND CASE WHEN task.trigger = 'PROFILE_CHANGE_NOTICE' THEN task."projectDefaultBranch" = receipt.input->>'targetBranch'
         AND task."projectId"::text = receipt.input#>>'{changeNotice,projectId}'
         AND task."projectPath" = receipt.input#>>'{changeNotice,projectPath}'
         AND task."payloadJson"#>>'{changeNotice,mergeRequestIid}' = receipt.input#>>'{changeNotice,mergeRequestIid}'
         WHEN receipt.input->>'outputKind' = 'issue-plan'
-        THEN task.trigger = 'ISSUE_ASSIGNED_PLAN' AND task."issueIid"::text = receipt.input->>'issueIid'
+        THEN task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND task."issueIid"::text = receipt.input->>'issueIid'
           AND task."payloadJson"->>'substrateIssueBranch' = receipt.input->>'targetBranch'
         ELSE task."targetBranch" = receipt.input->>'targetBranch' END
       ${runId === undefined ? Prisma.empty : Prisma.sql`AND receipt."runId" = ${runId}`}`;
@@ -94,8 +94,8 @@ export class SubstrateReviewReceipts {
       ? Prisma.sql`task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`
       : Prisma.sql`(
         task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE')
-        OR (task.trigger = 'MR_FIX_PLAN' AND receipt.input->>'outputKind' = 'mr-fix-plan')
-        OR (task.trigger = 'ISSUE_ASSIGNED_PLAN' AND receipt.input->>'outputKind' = 'issue-plan')
+        OR (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED') AND receipt.input->>'outputKind' = 'mr-fix-plan')
+        OR (task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND receipt.input->>'outputKind' = 'issue-plan')
       )`;
     const [row] = await this.db.$queryRaw<SubstrateReviewModelBinding[]>(Prisma.sql`
       SELECT receipt."runId", task.id AS "taskId", task."payloadJson"#>>'{providerResolved,model}' AS model,
@@ -123,10 +123,10 @@ export class SubstrateReviewReceipts {
       AND "projectId" = ${notice.projectId} AND "projectPath" = ${notice.projectPath}
       AND "payloadJson"#>>'{changeNotice,mergeRequestIid}' = ${String(notice.mergeRequestIid)}`
       : input.outputKind === "issue-plan"
-      ? Prisma.sql`trigger = 'ISSUE_ASSIGNED_PLAN' AND "issueIid" = ${input.issueIid!}
+      ? Prisma.sql`trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND "issueIid" = ${input.issueIid!}
         AND "payloadJson"->>'substrateIssueBranch' = ${input.targetBranch}`
       : Prisma.sql`"targetBranch" = ${input.targetBranch}
-        AND ${input.outputKind ? Prisma.sql`trigger = 'MR_FIX_PLAN'`
+        AND ${input.outputKind ? Prisma.sql`trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')`
           : input.reviewMode === "updated" ? Prisma.sql`trigger = 'MR_UPDATED_REVIEW'`
             : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}`;
     return this.db.$transaction(async tx => {
@@ -186,7 +186,7 @@ export class SubstrateReviewReceipts {
       const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string }[]>(Prisma.sql`
         SELECT receipt.result, receipt."managerKey", receipt.input->>'outputKind' AS "outputKind", task.trigger
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
-        AND (task.trigger NOT IN ('MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'PROFILE_CHANGE_NOTICE')
+        AND (task.trigger NOT IN ('MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE')
           OR task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         FOR UPDATE OF task, run, receipt
       `);

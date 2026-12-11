@@ -29,7 +29,31 @@ interface ReviewDispatchDependencies {
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "issue" | "payload" | "containerId" | "runnerExecution">;
+export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "issue" | "payload" | "command" | "headSha" | "generation" | "containerId" | "runnerExecution">;
+
+export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewInput["outputKind"] {
+  if (task.trigger === "ISSUE_ASSIGNED_PLAN" || task.trigger === "ISSUE_PLAN_REVISED") return "issue-plan";
+  if (task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED") return "mr-fix-plan";
+}
+
+function supportsTaskContext(task: SubstrateReviewScope, reuse: ReturnType<typeof runnerContextReuseFromPayload>): boolean {
+  const issue = task.trigger === "ISSUE_PLAN_REVISED";
+  if (task.trigger !== "MR_FIX_PLAN_REVISED" && !issue) {
+    // The first /fix sets inheritance by default without a previous context.
+    return !reuse?.inheritContext || (task.trigger === "MR_FIX_PLAN" && reuse.target === "mr_fix_plan" && !reuse.previous);
+  }
+  if (task.command?.kind !== "plan" || task.command.action !== "revise"
+    || reuse?.target !== (issue ? "issue_plan" : "mr_fix_plan")) return false;
+  const previous = reuse.previous;
+  if (!reuse.inheritContext) return true;
+  if (!previous) return false;
+  return previous.source === "plan_artifact" && !previous.sessionId && !previous.staleLifecycleReference
+    && Boolean(previous.artifactId && previous.planHash && previous.taskId)
+    && String(previous.projectId) === String(task.project.id)
+    && (issue ? previous.issueIid === task.issue?.iid
+      : previous.mergeRequestIid === task.mergeRequest?.iid && previous.headSha === task.headSha
+        && previous.generation === (task.generation ?? 1));
+}
 
 export function substrateAssistantLog(text: string, runId: string): string {
   return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text } });
@@ -40,6 +64,17 @@ export function substrateReviewLog(review: Extract<SubstrateReviewResult, { stat
   const text = JSON.stringify(review);
   return agent === "claude" ? JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text })
     : substrateAssistantLog(text, runId);
+}
+
+export class SubstratePlanPrerequisiteError extends Error {
+  constructor(readonly reason: "provider" | "context" | "integration") {
+    super({
+      provider: "Native Substrate plan requires its selected Codex OAuth provider",
+      context: "Native Substrate plan context or fixed target is unsupported",
+      integration: "Native Substrate plan cannot supply this task's integration environment",
+    }[reason]);
+    this.name = "SubstratePlanPrerequisiteError";
+  }
 }
 
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
@@ -54,7 +89,7 @@ export class SubstrateReviewDispatcher {
   }
 
   supports(task: Task): boolean {
-    return (task.trigger === "ISSUE_ASSIGNED_PLAN" || Boolean(task.headSha && sha.test(task.headSha))) && this.supportsScope(task);
+    return (substratePlanKind(task) === "issue-plan" || Boolean(task.headSha && sha.test(task.headSha))) && this.supportsScope(task);
   }
 
   requiresUpdatedReview(task: SubstrateReviewScope): boolean {
@@ -69,25 +104,40 @@ export class SubstrateReviewDispatcher {
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
+  requiresPlan(task: SubstrateReviewScope): boolean {
+    const kind = substratePlanKind(task);
+    return task.agent === "codex" && this.modelProvider === "codex-native-oauth"
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
+      && ((kind === "mr-fix-plan" && this.deps.allowMrFixPlan === true)
+        || (kind === "issue-plan" && this.deps.allowIssuePlan === true));
+  }
+
+  assertPlanPrerequisites(task: Task, hasIntegrationEnvironment: boolean): void {
+    if (!this.requiresPlan(task)) return;
+    if ((task.payload as Record<string, unknown> | undefined)?.providerRequest) {
+      throw new SubstratePlanPrerequisiteError("provider");
+    }
+    if (!this.supports(task)) throw new SubstratePlanPrerequisiteError("context");
+    if (hasIntegrationEnvironment) throw new SubstratePlanPrerequisiteError("integration");
+  }
+
   supportsScope(task: SubstrateReviewScope): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
-    // A first /fix requests inheritance by default, even when there is no previous context to bring.
-    const requiresPreviousContext = reuse?.inheritContext &&
-      !(task.trigger === "MR_FIX_PLAN" && reuse.target === "mr_fix_plan" && !reuse.previous);
-    const issuePlan = task.trigger === "ISSUE_ASSIGNED_PLAN" && Boolean(task.issue && !task.mergeRequest
+    const planKind = substratePlanKind(task);
+    const issuePlan = planKind === "issue-plan" && Boolean(task.issue && !task.mergeRequest
       && this.deps.allowIssuePlan && this.modelProvider === "codex-native-oauth"
       && this.deps.gitlab.getIssue && this.deps.gitlab.getBranchHeadSha);
     const mergeRequest = Boolean(task.mergeRequest)
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task)
-        || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
+        || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
     const supportedAgentTask = task.agent === "codex"
       ? issuePlan || mergeRequest || this.requiresProjectChangeNotice(task)
       : task.agent === "claude" && this.deps.claudeEnabled === true && Boolean(task.mergeRequest)
         && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && supportedAgentTask
-      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !requiresPreviousContext && !reuse?.nativeResume;
+      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume && supportsTaskContext(task, reuse);
   }
 
   async resolveIssueHead(task: Task, signal: AbortSignal): Promise<{ targetBranch: string; targetSha: string }> {
@@ -104,8 +154,8 @@ export class SubstrateReviewDispatcher {
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
     const { receipts, runs, actors } = this.deps;
     const runId = task.id;
-    const issuePlan = task.trigger === "ISSUE_ASSIGNED_PLAN";
-    const outputKind = issuePlan ? "issue-plan" as const : task.trigger === "MR_FIX_PLAN" ? "mr-fix-plan" as const : undefined;
+    const outputKind = substratePlanKind(task);
+    const issuePlan = outputKind === "issue-plan";
     const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
     await assertClaim();
     const profileProject = notice ? await this.verifyProject(task, signal) : undefined;

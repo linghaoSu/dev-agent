@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
@@ -309,7 +310,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice" | "requiresPlan" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -937,7 +938,7 @@ export class Worker {
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview;
     const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
-      && (agentHandler ? nativeReview?.requiresProjectChangeNotice?.(task) : (nativeReview?.requiresUpdatedReview?.(task)
+      && (agentHandler ? nativeReview?.requiresProjectChangeNotice?.(task) : (nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
       ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
@@ -1228,7 +1229,7 @@ export class Worker {
     let projectReferenceInput: ProjectReferenceInput | undefined;
     if (admitted.substrateReview) {
       preparedTask = runningTask;
-      if (runningTask.trigger === "ISSUE_ASSIGNED_PLAN"
+      if (isIssuePlanTask(runningTask)
         && !(runningTask.payload as Record<string, unknown> | undefined)?.substrateIssueBranch) {
         if (!admitted.substrateReview.resolveIssueHead) throw new Error("Substrate Issue target resolver is unavailable");
         const target = await admitted.substrateReview.resolveIssueHead(runningTask, runnerAbortController.signal);
@@ -1324,7 +1325,7 @@ export class Worker {
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
-    const substrateIssuePlan = admitted.substrateReview && runnableTask.trigger === "ISSUE_ASSIGNED_PLAN";
+    const substrateIssuePlan = admitted.substrateReview && isIssuePlanTask(runnableTask);
     const savedIssueContext = substrateIssuePlan ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
     const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined
       : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
@@ -1376,6 +1377,9 @@ export class Worker {
     const { runOwner, substrateReview, credentialScopeOutcome } = admitted;
     let task = prepared.executionTask;
     const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
+    const isNativePlan = substrateReview?.requiresPlan?.(task);
+    const hasIntegrationEnvironment = Object.keys(this.config.integrationParams ?? {}).length > 0;
+    substrateReview?.assertPlanPrerequisites?.(task, hasIntegrationEnvironment);
     const gateway = substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
     const needsCredential = gateway === "codex-native-oauth" || gateway === "claude-apikey";
     if (needsCredential) {
@@ -1384,6 +1388,8 @@ export class Worker {
     } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
     }
+    const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
+    const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       const resolved = await this.refreshSkills(task);
       if (resolved?.packages.length || resolved?.roleSkill || this.unavailableRoleSkills.has(task.id)
@@ -1393,10 +1399,11 @@ export class Worker {
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
+      const contextReuse = reuse && { ...reuse, previous: await this.resolvePlanRevisionContext(reuse, task, true) };
       const updated = task.trigger === "MR_UPDATED_REVIEW";
       const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, undefined, true) : undefined;
       const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
-      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
+      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
         incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
@@ -1411,7 +1418,20 @@ export class Worker {
       return current;
     }, signal, prepared.projectReferenceInput);
     if (result.status === "failed") return result.exitCode ?? 1;
-    await this.ensureTaskRunnableForCompletion(task, runOwner);
+    const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
+    if (isNativePlan) {
+      if (!substrateReview?.requiresPlan?.(current) || current.headSha !== task.headSha
+        || current.issue?.iid !== task.issue?.iid || current.mergeRequest?.iid !== task.mergeRequest?.iid
+        || current.generation !== task.generation) throw new Error("Native Substrate plan target changed before completion");
+      substrateReview.assertPlanPrerequisites?.(current, hasIntegrationEnvironment);
+      if (!isDeepStrictEqual(providerResolvedFromTask(task), providerResolvedFromTask(current))) {
+        throw new Error("Native Substrate plan model binding changed before completion");
+      }
+      if (isRevision && !isDeepStrictEqual(reuse, runnerContextReuseFromPayload(current.payload))) {
+        throw new Error("Native Substrate plan revision source changed before completion");
+      }
+      if (reuse?.inheritContext) await this.resolvePlanRevisionContext(reuse, current, true);
+    }
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
     const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id)
       : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id, task.agent);
@@ -3924,13 +3944,17 @@ export class Worker {
   private async resolvePlanRevisionContext(
     reuse: RunnerContextReuse,
     task: Task,
+    substrateTextOnly = false,
   ): Promise<ResolvedPlanRevisionContext | undefined> {
     const previous = reuse.previous;
     if (!previous) {
       return undefined;
     }
-    if (this.axFor(task)) {
+    if (substrateTextOnly || this.axFor(task)) {
       if (!reuse.inheritContext) return undefined;
+      if (substrateTextOnly && (previous.source !== "plan_artifact" || previous.sessionId || previous.staleLifecycleReference)) {
+        throw new Error("Substrate plan revision requires its pinned persisted source");
+      }
       if (!reuse.nativeResume && isAxIssuePlanText(task, reuse)) {
         return resolveAxIssuePlanText(this.store, task, previous, this.persistRedactorFor([]));
       }
@@ -3938,6 +3962,7 @@ export class Worker {
       if (task.trigger !== "MR_FIX_PLAN_REVISED" || reuse.target !== "mr_fix_plan" || previous.source !== "plan_artifact" || reuse.nativeResume) {
         throw new Error("AX plan revision requires a pinned MR plan artifact without native resume");
       }
+      const backend = substrateTextOnly ? "Substrate" : "AX";
       const artifact = previous.artifactId ? await this.store.getMergeRequestPlanArtifact(previous.artifactId) : undefined;
       const revision = (task.payload as { mrFixPlan?: { previousArtifactId?: string; previousPlanHash?: string; previousTaskId?: string; previousContextSource?: string } } | undefined)?.mrFixPlan;
       if (!artifact || artifact.id !== previous.artifactId || artifact.taskId !== previous.taskId ||
@@ -3948,12 +3973,12 @@ export class Worker {
           (revision?.previousPlanHash !== undefined && revision.previousPlanHash !== artifact.planHash) ||
           (revision?.previousTaskId !== undefined && revision.previousTaskId !== artifact.taskId) ||
           (revision?.previousContextSource !== undefined && revision.previousContextSource !== previous.source)) {
-        throw new Error("AX previous MR plan artifact does not match its pinned reference");
+        throw new Error(`${backend} previous MR plan artifact does not match its pinned reference`);
       }
       const markdown = await readFile(artifact.sourcePath, "utf8").catch(() => {
-        throw new Error("AX previous MR plan source is unavailable");
+        throw new Error(`${backend} previous MR plan source is unavailable`);
       });
-      if (planHash(markdown) !== artifact.planHash) throw new Error("AX previous MR plan source hash does not match its pinned reference");
+      if (planHash(markdown) !== artifact.planHash) throw new Error(`${backend} previous MR plan source hash does not match its pinned reference`);
       return { ...previous, sessionId: undefined, contextSnapshotId: undefined, contextFetchedAt: undefined,
         staleLifecycleReference: artifact.generation !== (task.generation ?? 1), planMarkdown: this.persistRedactorFor([]).redact(markdown) };
     }
