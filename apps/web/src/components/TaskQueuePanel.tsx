@@ -1,7 +1,8 @@
-import { Crosshair, X } from "lucide-react";
-import { useId, useState } from "react";
+import { ChevronRight, ChevronUp, Crosshair, X } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
-import type { ApprovalItem } from "../api.ts";
+import type { ApprovalItem, GitLabAuthorizationWait } from "../api.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
 import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
@@ -23,6 +24,7 @@ export interface QueueProjectScope {
 
 export function TaskQueuePanel({
   attention,
+  authorizationWaits,
   expanded,
   filter,
   groups,
@@ -45,6 +47,7 @@ export function TaskQueuePanel({
   onSelectTask,
 }: {
   attention: ApprovalItem[];
+  authorizationWaits: GitLabAuthorizationWait[];
   expanded: ReadonlySet<string>;
   filter: Filter;
   groups: TaskGroup[];
@@ -68,8 +71,63 @@ export function TaskQueuePanel({
   onSelectTask: (taskId: string) => void;
 }) {
   const [attentionOpen, setAttentionOpen] = useState(false);
+  const [showAllAttention, setShowAllAttention] = useState(false);
   const attentionId = useId();
+  const attentionToggle = useRef<HTMLButtonElement>(null);
   const known = state === "ready" || groups.length > 0;
+  const plans = showAllAttention ? attention : attention.filter((item) => item.needsYourReview);
+  const attentionCount = plans.length + authorizationWaits.length;
+  function closeAttention() {
+    setAttentionOpen(false);
+    attentionToggle.current?.focus();
+  }
+  const drawer = attentionOpen ? (
+    <section aria-label="待我处理" className="queue-attention" id={attentionId} onKeyDown={(event) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      closeAttention();
+    }}>
+      <div className="queue-attention-header">
+        <button className="queue-attention-close" onClick={closeAttention} type="button" aria-label="收起待我处理">
+          <ChevronUp aria-hidden="true" size={15} /><strong>待我处理</strong><span>{attentionCount}</span>
+        </button>
+        <div className="segmented" role="group" aria-label="待处理事项范围">
+          <button aria-pressed={!showAllAttention} className={!showAllAttention ? "selected" : ""}
+            onClick={() => setShowAllAttention(false)} type="button">与我有关</button>
+          <button aria-pressed={showAllAttention} className={showAllAttention ? "selected" : ""}
+            onClick={() => setShowAllAttention(true)} type="button">全部人</button>
+        </div>
+      </div>
+      {plans.length ? <section className="queue-attention-group">
+        <h3>计划审批 <span>{plans.length}</span></h3>
+        <ul>{plans.map((item) => (
+          <li key={item.id}>
+            <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
+              <span className="queue-attention-entry">
+                <strong>{approvalPlanTypeLabel(item.type)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
+                <small>{item.project.pathWithNamespace}</small>
+              </span>
+              <ChevronRight aria-hidden="true" size={14} />
+            </a>
+          </li>
+        ))}</ul>
+      </section> : null}
+      {authorizationWaits.length ? <section className="queue-attention-group">
+        <h3>认证阻塞的任务 <span>{authorizationWaits.length}</span></h3>
+        <ul>{authorizationWaits.map((item) => {
+          const params = new URLSearchParams({ task: item.taskId });
+          if (!projectScope) params.set("project", String(item.project.id));
+          const taskLink = `/tasks?${params}`;
+          return <li className="queue-attention-auth" key={item.taskId}>
+            <Link to={taskLink}><span className="queue-attention-entry"><strong>{item.title ?? "等待授权的任务"}</strong>
+              <small>{item.project.pathWithNamespace}</small></span></Link>
+            <a href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(taskLink)}`}>重新授权</a>
+          </li>;
+        })}</ul>
+      </section> : null}
+      {attentionCount === 0 ? <p>没有可以处理的事项。</p> : null}
+    </section>
+  ) : undefined;
   return (
     <div className="queue-panel">
       <div className="panel-head queue-panel-head">
@@ -78,8 +136,8 @@ export function TaskQueuePanel({
           <span className="cnt" title="已加载对象数与当前筛选的运行总数">
             {known ? groups.length : "—"} 个对象 · {totalCount ?? "—"} 次运行
           </span>
-          <button aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
-            onClick={() => setAttentionOpen((open) => !open)} type="button">待我处理 <strong>{attention.length}</strong></button>
+          <button aria-controls={attentionOpen ? attentionId : undefined} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
+            onClick={() => setAttentionOpen((open) => !open)} ref={attentionToggle} type="button">待我处理 <strong>{attentionCount}</strong></button>
         </div>
         {projectScope ? <div className="segmented" role="group" aria-label="任务项目范围">
           <button aria-pressed={projectScope.starredOnly} className={projectScope.starredOnly ? "selected" : ""}
@@ -96,20 +154,6 @@ export function TaskQueuePanel({
           ))}
         </div>
       </div>
-
-      <section aria-label="待我处理" className="queue-attention" hidden={!attentionOpen} id={attentionId}>
-        {attention.length ? <>
-          <h3>计划审批</h3>
-          <ul>{attention.map((item) => (
-            <li key={item.id}>
-              <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
-                <strong>{approvalPlanTypeLabel(item.type)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
-                <span>{item.project.pathWithNamespace}</span>
-              </a>
-            </li>
-          ))}</ul>
-        </> : <p>没有需要你处理的计划审批。</p>}
-      </section>
 
       {locatedNotice ? (
         <div className="located-notice" role="status">
@@ -130,6 +174,7 @@ export function TaskQueuePanel({
         loadingMore={loadingMore}
         loadMoreFailed={loadMoreFailed}
         matchingCount={totalCount ?? undefined}
+        preface={drawer}
         rowsByKey={rowsByKey}
         selectedId={selectedId}
         selectedRowTaskId={selectedRowTaskId}

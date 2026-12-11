@@ -1,7 +1,7 @@
 import { Activity, Bell, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
-import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
+import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type ApprovalList, type AuthSession, type GitLabAuthorizationWait, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
 import { isTaskDetailStable } from "./components/shared.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
 import { useTheme, usePolling } from "./hooks.ts";
@@ -141,6 +141,7 @@ export function App() {
   /** The queue hook is created after the 401 handler it needs; this lets the handler reach its reset. */
   const resetQueueRef = useRef<() => void>(() => undefined);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  const [authorizationWaits, setAuthorizationWaits] = useState<GitLabAuthorizationWait[]>([]);
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [approvalNotificationsEnabled, setApprovalNotificationsEnabled] = useState(() =>
     window.localStorage.getItem(APPROVAL_NOTIFICATION_KEY) === "true",
@@ -253,6 +254,7 @@ export function App() {
     setAuth(null);
     resetQueueRef.current();
     setApprovals([]);
+    setAuthorizationWaits([]);
     setDetail(null);
     setDetailError(null);
     setTasksError(null);
@@ -266,6 +268,7 @@ export function App() {
     setAuth(null);
     resetQueueRef.current();
     setApprovals([]);
+    setAuthorizationWaits([]);
     setDetail(null);
   }, []);
 
@@ -322,8 +325,9 @@ export function App() {
   );
 
   const applyApprovals = useCallback(
-    (next: ApprovalItem[]) => {
+    ({ approvals: next, authorizationWaits }: ApprovalList) => {
       setApprovals(next);
+      setAuthorizationWaits(authorizationWaits ?? []);
       notifyNewApprovals(next);
       setApprovalsError(null);
     },
@@ -756,7 +760,8 @@ export function App() {
               path="/tasks"
               element={
                 <TasksView
-                  attention={approvals.filter((item) => item.needsYourReview && (projectId === undefined || item.project.id === projectId))}
+                  attention={approvals.filter((item) => item.canReview && (projectId === undefined || item.project.id === projectId))}
+                  authorizationWaits={authorizationWaits.filter((item) => projectId === undefined || item.project.id === projectId)}
                   detail={visibleDetail}
                   filter={filter}
                   logs={visibleDetail?.logs ?? []}

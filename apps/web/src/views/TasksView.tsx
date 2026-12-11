@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import { TaskDetail } from "../components/TaskDetail.tsx";
 import { TaskQueuePanel, type QueueProjectScope } from "../components/TaskQueuePanel.tsx";
-import type { AgentLog, ApprovalItem, Task, TaskDetail as TaskDetailData } from "../api.ts";
+import type { AgentLog, ApprovalItem, GitLabAuthorizationWait, Task, TaskDetail as TaskDetailData } from "../api.ts";
 import { isExpandableGroup } from "../task-groups.ts";
 import type { Filter } from "../task-status.ts";
 import type { TaskGroupQueue } from "../use-task-groups.ts";
@@ -11,6 +11,7 @@ import type { TaskGroupQueue } from "../use-task-groups.ts";
 export interface TasksViewProps {
   detail: TaskDetailData | null;
   attention: ApprovalItem[];
+  authorizationWaits: GitLabAuthorizationWait[];
   filter: Filter;
   logs: AgentLog[];
   projectId?: number;
@@ -31,6 +32,7 @@ export interface TasksViewProps {
 export function TasksView({
   detail,
   attention,
+  authorizationWaits,
   filter,
   logs,
   projectId,
@@ -66,6 +68,7 @@ export function TasksView({
       <div className={`tasks-body${mobileDetail ? " mobile-detail-open" : ""}`}>
         <TaskQueuePanel
           attention={attention}
+          authorizationWaits={authorizationWaits}
           expanded={queue.expanded}
           projectScope={projectScope}
           filter={filter}
