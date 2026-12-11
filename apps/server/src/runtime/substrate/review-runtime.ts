@@ -1,17 +1,51 @@
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
 import type { Task } from "@ci-agent/shared";
-import { SubstrateControlClient, SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
+import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateReviewOptions } from "./review-config.ts";
+import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions } from "./review-config.ts";
+import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
+import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
+import { buildDependencyScanActorTemplate } from "./dependency-scan-template.ts";
 import { SubstrateReviewDispatcher } from "./review-dispatch.ts";
 import { SubstrateReviewReceipts } from "./review-receipt.ts";
 import { buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
+
+async function ensureActorTemplate(control: Control, template: SubstrateActorTemplateSpec, signal: AbortSignal) {
+  let actual = await control.getActorTemplate(template.metadata, signal);
+  if (!actual) {
+    try { actual = await control.createActorTemplate(template, signal); }
+    catch (error) {
+      if (!(error instanceof SubstrateControlError) || error.code !== 6) throw error;
+      actual = await control.getActorTemplate(template.metadata, signal);
+    }
+  }
+  if (!actual || !matchesReviewActorTemplate(actual, template)) {
+    throw new Error("Substrate Actor template does not match its pinned configuration");
+  }
+}
+
+export function dependencyScanActorPlan(control: Control, atespace: string, scan: SubstrateDependencyScanOptions,
+  gitlabBaseUrl: string) {
+  const gitlab = new URL(gitlabBaseUrl);
+  if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for dependency scan");
+  const { template, templateVersion, rules } = buildDependencyScanActorTemplate({ atespace, ...scan, repositoryOrigin: gitlab.origin });
+  return {
+    repositoryOrigin: gitlab.origin,
+    plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (prior && prior.templateVersion !== templateVersion) {
+        throw new Error("Substrate dependency scan cannot resume startup on a different template version");
+      }
+      await ensureActorTemplate(control, template, signal);
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules };
+    },
+  };
+}
 
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string) {
@@ -31,17 +65,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       if (prior && prior.templateVersion !== templateVersion) {
         throw new Error("Substrate review cannot resume startup on a different template version");
       }
-      let actual = await control.getActorTemplate(template.metadata, signal);
-      if (!actual) {
-        try { actual = await control.createActorTemplate(template, signal); }
-        catch (error) {
-          if (!(error instanceof SubstrateControlError) || error.code !== 6) throw error;
-          actual = await control.getActorTemplate(template.metadata, signal);
-        }
-      }
-      if (!actual || !matchesReviewActorTemplate(actual, template)) {
-        throw new Error("Substrate review template does not match its pinned configuration");
-      }
+      await ensureActorTemplate(control, template, signal);
       return { atespace, actorTemplate: template.metadata, templateVersion, rules };
     },
   };
@@ -52,11 +76,12 @@ export async function loadSubstrateRuntime(input: {
   gitlabBaseUrl: string;
   issuer?: string;
   db: PrismaClient;
-  gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
+  gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha">;
   onCleanupError(runId: string): void;
 }) {
-  const { cleanup: { atespace, ...connection }, review } = await readSubstrateDeploymentConfig(input.configFile);
+  const { cleanup: { atespace, ...connection }, review, dependencyScan } = await readSubstrateDeploymentConfig(input.configFile);
   if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
+  if (dependencyScan && !input.issuer) throw new Error("Substrate dependency scan requires an Actor JWT issuer");
   let control: SubstrateControlClient;
   try { control = new SubstrateControlClient(connection); }
   catch { throw new Error("Could not initialize Substrate runtime control client"); }
@@ -69,8 +94,16 @@ export async function loadSubstrateRuntime(input: {
       modelProvider: review.model.provider,
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;
+    const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
+    const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);
+    const dependencyGoScan = dependencyScan && scanPlan && scanReceipts && new SubstrateDependencyScanDispatcher({
+      project: dependencyScan.project, gitlabBaseUrl: input.gitlabBaseUrl, gitlab: input.gitlab, runs, actors,
+      receipts: scanReceipts, plan: scanPlan.plan,
+    });
     return {
       dispatcher,
+      dependencyGoScan,
+      scanReceipts,
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
       reap: reaper.reap,
       close: async () => { try { await reaper.close(); } finally { control.close(); } },

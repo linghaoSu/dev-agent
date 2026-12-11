@@ -259,3 +259,7 @@ The active template identity includes image digests and runtime configuration. L
 
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
+
+### Substrate Go symbol scan trial
+
+The same private JSON file can include a `dependencyScan` object with an exact `project` (`id` and `pathWithNamespace`), `scanOrigin`, digest-pinned `image`, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`) and `gitlabReadCredentialUri`. Supply a project-scoped GitLab `read_repository` credential and set `SUBSTRATE_ACTOR_JWT_ISSUER`. The scan has its own Actor JWT audience and ensures its pinned template via the same Control API identity. Removing `dependencyScan` stops new Go Actor admissions while the cleanup sweep remains available. See [Go dependency symbol scan](../development/substrate-dependency-scan) for the request and result contract.
