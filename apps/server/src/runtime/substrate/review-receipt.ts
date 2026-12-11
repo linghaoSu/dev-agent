@@ -85,25 +85,32 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
 export class SubstrateReviewReceipts {
   constructor(private readonly db: ReceiptDb) {}
 
-  async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string }): Promise<SubstrateReviewModelBinding | undefined> {
+  async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
+    gateway: "codex-native-oauth" | "claude-apikey" = "codex-native-oauth"): Promise<SubstrateReviewModelBinding | undefined> {
+    const claude = gateway === "claude-apikey";
+    const agent = claude ? "claude" : "codex";
+    const method = claude ? "apikey" : "oauth";
+    const triggerScope = claude
+      ? Prisma.sql`task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`
+      : Prisma.sql`(
+        task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE')
+        OR (task.trigger = 'MR_FIX_PLAN' AND receipt.input->>'outputKind' = 'mr-fix-plan')
+        OR (task.trigger = 'ISSUE_ASSIGNED_PLAN' AND receipt.input->>'outputKind' = 'issue-plan')
+      )`;
     const [row] = await this.db.$queryRaw<SubstrateReviewModelBinding[]>(Prisma.sql`
       SELECT receipt."runId", task.id AS "taskId", task."payloadJson"#>>'{providerResolved,model}' AS model,
         task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId"
       ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."managerKey" IS NOT NULL
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         AND task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}
-        AND task.agent = 'codex' AND (
-          task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE')
-          OR (task.trigger = 'MR_FIX_PLAN' AND receipt.input->>'outputKind' = 'mr-fix-plan')
-          OR (task.trigger = 'ISSUE_ASSIGNED_PLAN' AND receipt.input->>'outputKind' = 'issue-plan')
-        )
+        AND task.agent::text = ${agent} AND ${triggerScope}
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
-        AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
+        AND task."payloadJson"#>>'{providerResolved,gateway}' = ${gateway}
         AND task."payloadJson"#>>'{providerResolved,model}' <> ''
         AND EXISTS (
           SELECT 1 FROM "AgentCredential" AS credential
           WHERE credential.id = task."payloadJson"#>>'{providerResolved,credentialId}'
-            AND credential.agent = 'codex' AND credential.method = 'oauth' AND credential."disabledReason" IS NULL
+            AND credential.agent = ${agent} AND credential.method = ${method} AND credential."disabledReason" IS NULL
         )
     `);
     return row;

@@ -25,6 +25,7 @@ import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/revi
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { holdSubstrateSessionTeardown } from "../apps/server/src/runtime/substrate/session-teardown.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
 import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
@@ -210,6 +211,35 @@ describePrisma("Substrate Actor run reservations", () => {
     expect((await runs.get("session-new-owner"))?.progress.state).toBe("running");
   });
 
+  it("gives the exact close owner time to stop the PTY and save the original Actor before reaping", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const task = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW",
+      project: { id: 11, pathWithNamespace: "fixture/teardown" }, payload: {} });
+    await tasks.updateTask(task.id, { status: "COMPLETED" });
+    const opening = await tasks.createSession(task.id, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    await db.agentSession.update({ where: { id: opening.id }, data: { gitlabUserId: 17 } });
+    const actorUid = randomUUID();
+    const run = await runs.reserve({ ...intent, taskId: task.id, sessionId: opening.id });
+    await runs.compareAndSet(run.runId, run.revision, { state: "running", actorUid });
+    const bound = { taskId: task.id, sessionId: opening.id, openedAt: opening.createdAt, actorUid, gitlabUserId: 17 };
+    await expect(holdSubstrateSessionTeardown(db, { ...bound, actorUid: randomUUID() })).resolves.toBe(false);
+    await expect(holdSubstrateSessionTeardown(db, bound)).resolves.toBe(true);
+    await tasks.closeSession(task.id, opening.id, 17);
+    const cleanup = vi.fn(async (runId: string) => runs.get(runId));
+    const onError = vi.fn();
+    const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", onError);
+    const signal = new AbortController().signal;
+    await sweep(signal);
+    expect(cleanup).not.toHaveBeenCalled();
+    await expect(holdSubstrateSessionTeardown(db, bound)).resolves.toBe(false);
+    await db.substrateActorRun.update({ where: { runId: run.runId }, data: { sessionTeardownUntil: new Date(0) } });
+    await sweep(signal);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect((await runs.get(run.runId))?.progress).toEqual({ state: "cleanup", actorUid });
+  });
+
   it("retains the cleanup intent when a closed opening's native Actor name reports another UID", async () => {
     const db = await freshPrismaClient();
     const runs = new PrismaActorRunStore(db);
@@ -283,6 +313,42 @@ describePrisma("Substrate review intake receipts", () => {
     await tasks.updateTask(task.id, { payload: { changeNotice: { mergeRequestIid: 17, manual: true } } });
     expect(await receipts.recordResult(task.id, actor, draft, transport(draft))).toBe("accepted");
     expect(await receipts.result(task.id, task.id)).toEqual(draft);
+  });
+
+  it.each([
+    { agent: "codex", method: "oauth", gateway: "codex-native-oauth", trigger: "MR_UPDATED_REVIEW", allowed: true },
+    { agent: "claude", method: "apikey", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: true },
+    { agent: "claude", method: "apikey", gateway: "claude-apikey", trigger: "MR_UPDATED_REVIEW", allowed: false },
+  ] as const)("binds the $gateway lease only on admitted $trigger", async ({ agent, method, gateway, trigger, allowed }) => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const sha = "f".repeat(40);
+    const credential = await tasks.createCredential({ agent, method, label: "native-model-fixture",
+      ownerGitlabUserId: 1, ownerUsername: "tester" });
+    const model = agent === "claude" ? "claude-sonnet-4-6" : "gpt-5.4";
+    const task = await tasks.createTask({ trigger, agent, project, headSha: sha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      payload: { providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const reviewMode = trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {};
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...reviewMode, targetSha: sha,
+      baseSha: "a".repeat(40), targetBranch: "main", prompt: "Review the change",
+      repositoryUrl: "https://git.example.test/sample/project.git" })).toBe(true);
+    const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: sha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    const { publicKey } = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    expect(await receipts.modelBinding(actor, project, gateway))
+      .toEqual(allowed ? { runId: task.id, model, credentialId: credential.id } : undefined);
+    const differentGateway = gateway === "claude-apikey" ? "codex-native-oauth" : "claude-apikey";
+    expect(await receipts.modelBinding(actor, project, differentGateway)).toBeUndefined();
+    await tasks.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
+    expect(await receipts.modelBinding(actor, project, gateway)).toBeUndefined();
   });
 
   it.each(["SLASH_REVIEW", "MR_UPDATED_REVIEW"] as const)(

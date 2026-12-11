@@ -547,16 +547,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
         return reply.code(403).send({ error: "Model is outside the review binding" });
       }
       if (!await entry.lease.isActive()) return reply.code(403).send({ error: "Review model lease ended" });
-      const stream = new AbortController();
-      const stop = () => stream.abort();
-      reply.raw.once("close", stop);
-      reply.raw.once("finish", stop);
-      void (async () => {
-        while (!stream.signal.aborted) {
-          await delay(2000, undefined, { signal: stream.signal, ref: false });
-          if (!await entry.lease.isActive()) stop();
-        }
-      })().catch(stop);
+      const signal = reviewLeaseSignal(reply, entry.lease);
       const { authorization, recordUsage } = entry.lease;
       const observeUpstream: GatewayFetcher = async (url, init) => {
         const response = await fetcher(url, init);
@@ -571,9 +562,79 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       };
       return forwardCodexResponses(request, reply, observeUpstream, {
         bearer: authorization.bearer, presented: entry.presented, nativeOAuth: authorization,
-      }, new Uint8Array(Buffer.from(JSON.stringify({ ...body, store: false }))), stream.signal);
+      }, new Uint8Array(Buffer.from(JSON.stringify({ ...body, store: false }))), signal);
     });
   });
+}
+
+interface SubstrateClaudeLease {
+  model: string;
+  apiKey: string;
+  isActive(): Promise<boolean>;
+}
+
+export const SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH = "/internal/substrate/claude/v1";
+
+export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, deps: {
+  authorize(token: string): Promise<SubstrateClaudeLease | undefined>;
+  modelUpstream: Pick<ModelUpstream, "fetch">;
+}): Promise<void> {
+  const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateClaudeLease }>();
+  const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
+  await fastify.register(async scope => {
+    registerRawBodyParser(scope);
+    scope.setErrorHandler((error, _request, reply) => {
+      const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
+      return reply.code(status).send({ error: "Substrate model request failed" });
+    });
+    for (const path of ["/messages", "/messages/count_tokens"]) {
+      scope.post(SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH + path, {
+        onRequest: async (request, reply) => {
+          const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
+          const lease = token && await deps.authorize(token);
+          if (!token || !lease) return reply.code(401).send({ error: "Invalid gateway credential" });
+          authenticated.set(request, { presented: token, lease });
+        },
+      }, async (request, reply) => {
+        const entry = authenticated.get(request);
+        if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
+        const bytes = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
+        let body: unknown;
+        try { body = JSON.parse(bytes.toString("utf8")); }
+        catch { return reply.code(400).send({ error: "Invalid Anthropic request" }); }
+        if (!body || typeof body !== "object" || Array.isArray(body) || (body as { model?: unknown }).model !== entry.lease.model) {
+          return reply.code(403).send({ error: "Model is outside the review binding" });
+        }
+        if (!await entry.lease.isActive()) return reply.code(403).send({ error: "Review model lease ended" });
+        const { apiKey } = entry.lease;
+        const headers: Record<string, string> = { "x-api-key": apiKey, "content-type": "application/json",
+          "anthropic-version": "2023-06-01" };
+        for (const name of ANTHROPIC_PASSTHROUGH_REQUEST_HEADERS) {
+          const value = headerValue(request.headers[name]);
+          if (value) headers[name] = value;
+        }
+        const beta = (request.query as Record<string, unknown> | undefined)?.beta;
+        const suffix = beta === "true" ? "?beta=true" : "";
+        return forwardPassthrough(reply, fetcher, "https://api.anthropic.com/v1" + path + suffix, headers,
+          new Uint8Array(Buffer.from(JSON.stringify(body))), upstreamErrorRedactor(apiKey, entry.presented), "anthropic",
+          reviewLeaseSignal(reply, entry.lease));
+      });
+    }
+  });
+}
+
+function reviewLeaseSignal(reply: FastifyReply, lease: { isActive(): Promise<boolean> }): AbortSignal {
+  const stream = new AbortController();
+  const stop = () => stream.abort();
+  reply.raw.once("close", stop);
+  reply.raw.once("finish", stop);
+  void (async () => {
+    while (!stream.signal.aborted) {
+      await delay(2000, undefined, { signal: stream.signal, ref: false });
+      if (!await lease.isActive()) stop();
+    }
+  })().catch(stop);
+  return stream.signal;
 }
 
 /**
