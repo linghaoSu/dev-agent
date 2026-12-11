@@ -140,7 +140,12 @@ try {
   const origin = actorOrigin();
   const token = await provisionToken();
   const input = await discoverReview(origin, signal);
-  if (input.reviewMode !== undefined && input.reviewMode !== "updated") throw new Error("Invalid review input");
+  if ((input.reviewMode !== undefined && input.reviewMode !== "updated")
+    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && input.outputKind !== "issue-plan")
+    || (input.outputKind !== undefined && input.reviewMode !== undefined)
+    || (input.outputKind === "issue-plan"
+      ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha
+      : input.issueIid !== undefined)) throw new Error("Invalid manager input");
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
