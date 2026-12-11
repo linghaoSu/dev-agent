@@ -28,6 +28,7 @@ export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
 const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
   scanOrigin: z.string(),
   image: z.string(),
+  index: z.object({ image: z.string(), resources: reviewOptions.shape.resources }).strict().optional(),
   gitlabReadCredentialUri: z.string().regex(/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/),
 });
 export type SubstrateDependencyScanOptions = z.infer<typeof dependencyScanOptions>;
