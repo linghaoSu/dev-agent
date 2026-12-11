@@ -333,12 +333,17 @@ describePrisma("Substrate review index receipts", () => {
     const result = { headSha, status: "completed", indexes: [{ sha: headSha, gzip: "Zml4dHVyZQ==" }] };
     await expect(receipts.recordResult(actor, input.runId, { ...result, headSha: previousHeadSha })).resolves.toBe("invalid");
     await store.updateTask(task.id, { runOwner: "second" });
+    await expect(receipts.abandon(claim, input.runId)).resolves.toBe(false);
+    expect((await actors.get(input.runId))?.progress.state).toBe("starting");
     await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("missing");
     const reclaimed = { ...claim, runOwner: "second" };
     await expect(receipts.stage(reclaimed, value)).resolves.toEqual(input);
     await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("accepted");
     await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("accepted");
     await expect(receipts.result(claim, input)).resolves.toBeUndefined();
+    await expect(receipts.result(reclaimed, input)).resolves.toEqual(result);
+    await expect(receipts.abandon(reclaimed, input.runId)).resolves.toBe(true);
+    expect((await actors.get(input.runId))?.progress).toEqual({ state: "cleanup", actorUid: actor.uid });
     await expect(receipts.result(reclaimed, input)).resolves.toEqual(result);
   });
 });

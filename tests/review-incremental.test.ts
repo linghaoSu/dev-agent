@@ -129,7 +129,7 @@ describe("§19.6.2 incremental re-review", () => {
       .mockImplementation(async (_claim, value) => ({ ...value, runId: indexRunId }));
     const indexBuilder = new SubstrateReviewIndexDispatcher({ project, gitlabBaseUrl: config.gitlabUrl,
       actors: { start: indexStart, cleanup: indexCleanup }, runs: { get: async () => undefined },
-      receipts: { stage: indexStage, result: async () => indexStart.mock.calls.length ? {
+      receipts: { stage: indexStage, abandon: vi.fn(), result: async () => indexStart.mock.calls.length ? {
         status: "completed", headSha: head, indexes: [{ sha: head, gzip: gzipSync(JSON.stringify(index.data)).toString("base64") }],
       } : undefined },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "index" }, templateVersion: "index-v1", rules: [] }),
@@ -206,6 +206,28 @@ describe("§19.6.2 incremental re-review", () => {
       expect(ensurePersistentContainer).not.toHaveBeenCalled();
       expect(executePrompt).not.toHaveBeenCalled();
     } finally { await app.close(); }
+  });
+
+  it.each([true, false])("releases an aborted index run only when its claim is still current (%s)", async ownsClaim => {
+    const project = { id: 7, pathWithNamespace: "fixture/review" };
+    const headSha = "a".repeat(40), previousHeadSha = "b".repeat(40);
+    const task = await new InMemoryStore().createTask({
+      project, mergeRequest: { iid: 11, sourceBranch: "topic", targetBranch: "main" },
+      trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha, payload: {},
+    });
+    const stopped = new AbortController();
+    const cleanup = vi.fn(), abandon = vi.fn(async () => ownsClaim);
+    const runId = "review-index-" + "d".repeat(40);
+    const dispatcher = new SubstrateReviewIndexDispatcher({ project, gitlabBaseUrl: "https://git.fixture",
+      actors: { start: vi.fn(async () => { stopped.abort(); throw stopped.signal.reason; }), cleanup },
+      runs: { get: async () => undefined },
+      receipts: { stage: async (_claim, value) => ({ ...value, runId }), result: async () => undefined, abandon },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "index" }, templateVersion: "v1", rules: [] }),
+    });
+    await expect(dispatcher.build(task, "owner", previousHeadSha, [headSha], stopped.signal)).rejects.toThrow();
+    expect(abandon).toHaveBeenCalledWith({ taskId: task.id, runOwner: "owner" }, runId);
+    if (ownsClaim) expect(cleanup).toHaveBeenCalledWith(runId, expect.any(AbortSignal));
+    else expect(cleanup).not.toHaveBeenCalled();
   });
 
   it("is off by default and configurable", () => {

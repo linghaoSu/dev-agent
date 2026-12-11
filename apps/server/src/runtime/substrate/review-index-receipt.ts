@@ -52,6 +52,26 @@ export class SubstrateReviewIndexReceipts {
     });
   }
 
+  /** Stop this auxiliary run without touching a reclaimed task or its primary review Actor. */
+  abandon(claim: IndexClaim, runId: string): Promise<boolean> {
+    return this.db.$transaction(async tx => {
+      const [owned] = await tx.$queryRaw<{ headSha: string }[]>(Prisma.sql`
+        SELECT receipt."headSha" ${indexTask} WHERE ${liveUpdate} AND task.id = ${claim.taskId}
+          AND task."runOwner" = ${claim.runOwner} AND receipt."runId" = ${runId}
+        FOR UPDATE OF task, receipt
+      `);
+      if (!owned) return false;
+      const updated = await tx.$executeRaw(Prisma.sql`
+        UPDATE "SubstrateActorRun"
+          SET state = (CASE WHEN state = 'planned' THEN 'released' ELSE 'cleanup' END)::"SubstrateActorRunState",
+            revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP
+          WHERE "runId" = ${runId} AND "taskId" = ${claim.taskId} AND "targetSha" = ${owned.headSha}
+            AND "sessionId" IS NULL AND state NOT IN ('released', 'cleanup')
+      `);
+      return updated === 1;
+    });
+  }
+
   async input(actor: SubstrateActorIdentity): Promise<SubstrateReviewIndexInput | undefined> {
     const [row] = await this.db.$queryRaw<{ input: unknown }[]>(Prisma.sql`
       SELECT receipt.input ${actorClaim(actor)} AND receipt.result IS NULL
