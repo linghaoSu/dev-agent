@@ -35,6 +35,7 @@ import { SubstrateSessionCheckoutStore } from "../apps/server/src/runtime/substr
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
 import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
+import { SubstrateViewPrewarmReceipts } from "../apps/server/src/runtime/substrate/view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts } from "../apps/server/src/runtime/substrate/view-hover-receipt.ts";
 import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import { SubstrateReviewReceipts, substrateViewRoundRunId } from "../apps/server/src/runtime/substrate/review-receipt.ts";
@@ -67,7 +68,8 @@ const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js"
 
 type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0]
   & Parameters<typeof createSubstrateActorSweep>[0] & ConstructorParameters<typeof SubstrateReviewReceipts>[0]
-  & Parameters<typeof writeReviewModelUsage>[0] & {
+  & Parameters<typeof writeReviewModelUsage>[0]
+  & ConstructorParameters<typeof SubstrateViewPrewarmReceipts>[0] & {
   $disconnect(): Promise<void>;
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -3636,3 +3638,49 @@ describePrisma("Substrate review-view generation rounds", () => {
   });
 });
 
+describePrisma("Substrate early view dependency prewarm", () => {
+  it("binds the pre-view receipt to the source review and exact live pin across claims", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const origin = "https://git.example.test";
+    const receipts = new SubstrateViewPrewarmReceipts(db, origin);
+    const project = { id: 111, pathWithNamespace: "sample/prewarm" };
+    const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+    const generation = 1;
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const source = await tasks.createTask({ project, mergeRequest, generation, agent: "codex", headSha,
+      trigger: "MR_ASSIGNED_REVIEW", payload: {} });
+    const task = await tasks.createTask({ project, mergeRequest, generation, agent: "codex", headSha,
+      trigger: "MR_REVIEW_VIEW_HOVER", payload: { reviewViewHover: { reviewTaskId: source.id, prewarm: { baseSha, startSha } } } });
+    await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+      status: "OPEN", headSha, containerId: "", workspacePath: "" });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const claim = { taskId: task.id, runOwner: "owner" };
+    const input = { language: "go" as const, headSha, baseSha, startSha, budgetMs: 30_000, repositoryUrl: `${origin}/sample/prewarm.git` };
+    await expect(receipts.stage({ ...claim, runOwner: "stale" }, input)).resolves.toBeUndefined();
+    await expect(receipts.stage(claim, { ...input, startSha: baseSha })).resolves.toBeUndefined();
+    const saved = (await receipts.stage(claim, input))!;
+    expect(saved).toMatchObject({ ...input, mode: "prewarm" });
+    await expect(receipts.stage(claim, { ...input, language: "vue" })).resolves.toBeUndefined();
+    const actor = { atespace: "ci", name: "warm", uid: randomUUID() };
+    await runs.reserve({ actor, runId: saved.runId, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "warm-template" } });
+    await runs.compareAndSet(saved.runId, 0, { state: "starting", actorUid: actor.uid });
+    await expect(receipts.input(actor)).resolves.toEqual(saved);
+    await expect(receipts.input({ ...actor, uid: randomUUID() })).resolves.toBeUndefined();
+    const outcome = { headSha, baseSha, startSha, status: "prewarmed", preparedRoots: 2 };
+    await tasks.updateTask(task.id, { runOwner: "reclaimed", runClaimUntil: "2100-01-01T00:00:00Z" });
+    await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("missing");
+    const reclaimed = { ...claim, runOwner: "reclaimed" };
+    await expect(receipts.stage(reclaimed, { ...input, budgetMs: 20_000 })).resolves.toEqual(saved);
+    await expect(receipts.record(actor, saved.runId, { ...outcome, startSha: baseSha })).resolves.toBe("invalid");
+    await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");
+    await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");
+    await expect(receipts.record(actor, saved.runId, { ...outcome, preparedRoots: 3 })).resolves.toBe("conflict");
+    await expect(receipts.read(reclaimed, saved.runId)).resolves.toEqual({ result: { status: "prewarmed", preparedRoots: 2 } });
+    await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+      status: "OPEN", headSha: "d".repeat(40), containerId: "", workspacePath: "" });
+    await expect(receipts.read(reclaimed, saved.runId)).resolves.toBeUndefined();
+  });
+});
