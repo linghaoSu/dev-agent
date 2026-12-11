@@ -352,7 +352,7 @@ describe("POST /api/gitlab/projects/connect", () => {
     gitlab.projects.set(1, project(1, "fe/alpha"));
     gitlab.projects.set(2, project(2, "fe/beta"));
     gitlab.failures.set("createProjectHook:2", new Error("webhook create failed with hook-secret in body"));
-    const { app, store, sessionCookie } = await signedInApp(() => gitlab);
+    const { app, store, sessionCookie, fetcher } = await signedInApp(() => gitlab);
     const origin = "https://ci.example";
     try {
       const bad = await app.inject({
@@ -386,6 +386,28 @@ describe("POST /api/gitlab/projects/connect", () => {
       expect(events.find((event) => event.projectId === 2)?.result).toContain("hook_error=webhook create failed with [redacted] in body");
       expect(JSON.stringify(events)).not.toContain("hook-secret");
       expect(JSON.stringify(events)).not.toContain("plain-access-token");
+
+      await store.createAuditEvent({
+        action: "repo_connect", source: "console", result: "ok member=added hook=created", projectId: 9, detail: "other/private",
+      });
+      const anonymous = await app.inject({ url: "/api/projects/connected" });
+      expect(anonymous.statusCode).toBe(401);
+      const membershipReads: URL[] = [];
+      vi.stubGlobal("fetch", (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/api/v4/projects") {
+          membershipReads.push(url);
+          return Promise.resolve(Response.json([...gitlab.projects.values()]));
+        }
+        return fetcher(input);
+      });
+      const callsBeforeDirectory = gitlab.calls.length;
+      const directory = await app.inject({ url: "/api/projects/connected", headers: { cookie: sessionCookie } });
+      expect(directory.statusCode).toBe(200);
+      expect(directory.json()).toEqual({ projects: [{ projectId: 1, path: "fe/alpha" }] });
+      expect(gitlab.calls.slice(callsBeforeDirectory)).toEqual([]);
+      expect(membershipReads.map((url) => url.searchParams.get("min_access_level"))).toEqual(["20"]);
+
     } finally {
       await app.close();
     }
