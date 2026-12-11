@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SubstrateControlClient,
   type SubstrateActor,
+  type SubstrateTag,
   loadSubstrateControlServiceDefinition,
 } from "../packages/runner/src/substrate/control.ts";
 
@@ -14,6 +15,12 @@ const metadata = {
   uid: "4d70ab11-c54e-4f20-ac06-72ef4e7f9fb8",
   version: "9007199254740993",
 };
+const templateUid = "e60a4128-4144-4e1a-9b21-7f0da5443f93";
+const tagRef = { atespace: "ci", name: "dependency-cache" };
+const tagMetadata = { ...tagRef, uid: "4610b31a-c42b-4b26-8c68-5d5c5bbfbc24", version: "37" };
+const tag: SubstrateTag = { metadata: tagMetadata, scope: 1, sourceActor: ref,
+  status: { actorTemplateUid: templateUid, snapshot: { uuid: tagMetadata.uid, generation: 1, owner: 2, fidelity: 1,
+    actorTemplateUid: templateUid, durableSnapshot: { state: 2 } } } };
 const actor = { metadata, actorTemplate };
 const pathPrefix = "/substrate.ateapi.v1.Control/";
 const policyRef = { atespace: "ci", name: "default" };
@@ -27,6 +34,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
   let client: SubstrateControlClient;
   let currentActor: (typeof actor & { status?: SubstrateActor["status"] }) | undefined;
   let currentPolicy: typeof policy | undefined;
+  let currentTag: SubstrateTag | undefined;
   let policyBlocked: boolean;
   let unconfirmedPolicy: boolean;
   const calls = vi.fn();
@@ -36,6 +44,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
   beforeEach(async () => {
     currentActor = undefined;
     currentPolicy = undefined;
+    currentTag = undefined;
     policyBlocked = false;
     unconfirmedPolicy = false;
     calls.mockReset();
@@ -79,6 +88,24 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
         ] } };
         done(null, { actor: currentActor });
       },
+      CreateTag: (call: grpc.ServerUnaryCall<unknown, SubstrateTag>, done: grpc.sendUnaryData<SubstrateTag>) => {
+        calls("create-tag", call.request);
+        currentTag = tag;
+        done(null, currentTag);
+      },
+      GetTag: (call: grpc.ServerUnaryCall<unknown, SubstrateTag>, done: grpc.sendUnaryData<SubstrateTag>) => {
+        calls("get-tag", call.request);
+        if (!currentTag) return done({ code: grpc.status.NOT_FOUND });
+        done(null, currentTag);
+      },
+      DeleteTag: (call: grpc.ServerUnaryCall<{ options: { uid: string; version: string } }, SubstrateTag>, done: grpc.sendUnaryData<SubstrateTag>) => {
+        calls("delete-tag", call.request);
+        if (call.request.options.uid !== tagMetadata.uid || call.request.options.version !== tagMetadata.version) {
+          return done({ code: grpc.status.ABORTED });
+        }
+        currentTag = undefined;
+        done(null, tag);
+      },
       DeleteActor: (
         call: grpc.ServerUnaryCall<{ actor: typeof ref; options: { uid?: string; version?: string } }, typeof actor>,
         done: grpc.sendUnaryData<typeof actor>,
@@ -108,7 +135,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
   it("uses the released request paths and DeleteOptions wire fields", () => {
     // substrate v1.0.1 DeleteActorRequest: actor=1; options=2 with version=1 and uid=2.
     const methods = Object.values(service);
-    for (const rpc of ["GetActor", "CreateActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "ResumeActor", "SuspendActor", "DeleteActor"]) {
+    for (const rpc of ["GetActor", "CreateActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "ResumeActor", "SuspendActor", "DeleteActor", "CreateTag", "GetTag", "DeleteTag"]) {
       expect(methods.some(method => method.path === `${pathPrefix}${rpc}`)).toBe(true);
     }
     const method = methods.find(method => method.path === `${pathPrefix}DeleteActor`)!;
@@ -171,6 +198,34 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
     await expect(client.checkpointActor({ ...metadata, uid: "fa6ed313-f5df-443e-9ce1-31b20d408bb3" }))
       .rejects.toThrow("identity changed before suspend");
     expect(calls.mock.calls.filter(([operation]) => operation === "suspend")).toHaveLength(1);
+  });
+
+  it("creates an atespace-only Tag from the original committed volume checkpoint and deletes it by UID/version", async () => {
+    const checkpoint = { uuid: "prepared", generation: 4, owner: 1, fidelity: 1, actorTemplateUid: templateUid,
+      durableSnapshot: { state: 2 } };
+    currentActor = { ...actor, status: { state: 4, assignedNode: "", lastAssignedGeneration: 4, snapshots: [checkpoint] } };
+    await expect(client.getTag(tagRef)).resolves.toBeUndefined();
+    await expect(client.createPrivateVolumeTag(tagRef, metadata, templateUid)).resolves.toMatchObject(tag);
+    expect(calls).toHaveBeenCalledWith("create-tag", { tag: expect.objectContaining({
+      metadata: expect.objectContaining(tagRef), sourceActor: ref, scope: 1,
+    }) });
+    await expect(client.getTag(tagRef)).resolves.toMatchObject(tag);
+    await expect(client.deleteTag({ ...tagMetadata, version: "36" })).rejects.toMatchObject({ code: grpc.status.ABORTED });
+    await expect(client.getTag(tagRef)).resolves.toMatchObject(tag);
+    await expect(client.deleteTag(tagMetadata)).resolves.toMatchObject(tag);
+    expect(calls).toHaveBeenCalledWith("delete-tag", { tag: tagRef, options: { uid: tagMetadata.uid, version: tagMetadata.version } });
+    await expect(client.getTag(tagRef)).resolves.toBeUndefined();
+  });
+
+  it("refuses to publish snapshots containing memory or a replacement Actor", async () => {
+    const checkpoint = { uuid: "mixed", generation: 4, owner: 1, fidelity: 3, actorTemplateUid: templateUid,
+      durableSnapshot: { state: 2 } };
+    currentActor = { ...actor, status: { state: 4, assignedNode: "", lastAssignedGeneration: 4, snapshots: [checkpoint] } };
+    await expect(client.createPrivateVolumeTag(tagRef, metadata, templateUid)).rejects.toThrow("original durable volume checkpoint");
+    currentActor = { ...currentActor, metadata: { ...metadata, uid: "fa6ed313-f5df-443e-9ce1-31b20d408bb3" },
+      status: { ...currentActor.status!, snapshots: [{ ...checkpoint, fidelity: 1 }] } };
+    await expect(client.createPrivateVolumeTag(tagRef, metadata, templateUid)).rejects.toThrow("original durable volume checkpoint");
+    expect(calls.mock.calls.some(([method]) => method === "create-tag")).toBe(false);
   });
 
   it("keeps both delete guards and propagates rejected preconditions without retrying", async () => {

@@ -15,12 +15,28 @@ interface ActorSpec {
   sourceTag?: SubstrateRef;
 }
 
+export interface SubstrateSnapshot {
+  uuid: string;
+  generation: number;
+  owner: number;
+  fidelity: number;
+  actorTemplateUid?: string;
+  durableSnapshot?: { state: number };
+}
+
+export interface SubstrateTag {
+  metadata: SubstrateMetadata;
+  sourceActor: SubstrateRef;
+  scope: number;
+  status?: { actorTemplateUid: string; snapshot?: SubstrateSnapshot };
+}
+
 export interface SubstrateActor extends ActorSpec {
   metadata: SubstrateMetadata;
   status: {
     state: number;
     assignedNode: string;
-    snapshots?: Array<{ uuid: string; generation: number; owner: number; fidelity: number; durableSnapshot?: { state: number } }>;
+    snapshots?: SubstrateSnapshot[];
     lastAssignedGeneration?: number;
     workerAssignment?: { workerPod: string; workerPodUid: string; workerPool: string; workerNamespace: string; worker?: SubstrateRef };
   };
@@ -95,6 +111,9 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const maxVersion = 9_223_372_036_854_775_807n;
 const defaultPolicy = "default";
 const actorRunning = 2;
+const privateTagScope = 1;
+const tagSnapshotOwner = 2;
+const volumeOnly = 1;
 const actorSuspended = 4;
 const durableSynchronously = 1;
 const ownSnapshot = 1;
@@ -217,6 +236,40 @@ export class SubstrateControlClient {
     const result = await this.resumeActor(identity, signal);
     if (result.actor.metadata.uid !== identity.uid) throw new Error("Substrate Actor identity changed during start");
     return result;
+  }
+
+  getTag(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateTag | undefined> {
+    return this.read("GetTag", { tag: objectRef(ref) }, signal);
+  }
+
+  /** The source's allocated name must remain reserved while the private copy is published. */
+  async createPrivateVolumeTag(ref: SubstrateRef, identity: SubstrateRef & { uid: string },
+    templateUid: string, signal?: AbortSignal): Promise<SubstrateTag> {
+    const metadata = objectRef(ref);
+    const sourceActor = objectRef(identity);
+    if (metadata.atespace !== sourceActor.atespace || !uuid.test(identity.uid) || !uuid.test(templateUid)) {
+      throw new Error("Invalid private Substrate Tag identity");
+    }
+    const actor = await this.getActor(identity, signal);
+    const checkpoint = actor?.status?.snapshots?.find(snapshot => snapshot.generation === actor.status.lastAssignedGeneration);
+    if (actor?.metadata?.uid !== identity.uid || actor.status?.state !== actorSuspended || actor.status.workerAssignment?.workerPodUid
+      || !checkpoint?.uuid || checkpoint.owner !== ownSnapshot || checkpoint.fidelity !== volumeOnly
+      || checkpoint.actorTemplateUid !== templateUid || checkpoint.durableSnapshot?.state !== durableCompleted) {
+      throw new Error("Private Tag requires the original durable volume checkpoint");
+    }
+    const tag = await this.call<SubstrateTag>("CreateTag", { tag: { metadata, sourceActor, scope: privateTagScope } }, signal);
+    const saved = tag?.status?.snapshot;
+    if (tag?.metadata?.atespace !== metadata.atespace || tag.metadata.name !== metadata.name || !uuid.test(tag.metadata.uid)
+      || tag.scope !== privateTagScope || tag.sourceActor?.name !== sourceActor.name || tag.sourceActor.atespace !== sourceActor.atespace
+      || tag.status?.actorTemplateUid !== templateUid || saved?.owner !== tagSnapshotOwner || saved.fidelity !== volumeOnly
+      || saved.actorTemplateUid !== templateUid || saved.durableSnapshot?.state !== durableCompleted) {
+      throw new Error("Private Substrate Tag copy was not confirmed");
+    }
+    return tag;
+  }
+
+  deleteTag(tag: SubstrateMetadata, signal?: AbortSignal): Promise<SubstrateTag> {
+    return this.call("DeleteTag", { tag: objectRef(tag), options: deletionOptions(tag) }, signal);
   }
 
   deleteActor(actor: SubstrateMetadata, signal?: AbortSignal): Promise<SubstrateActor> {
