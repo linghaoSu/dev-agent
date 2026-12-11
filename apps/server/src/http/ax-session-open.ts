@@ -5,7 +5,7 @@ import type { AuthenticatedGitLabUser } from "./gitlab-user-auth.ts";
 
 interface AxSessionOpenDeps {
   store: Pick<ServerAppDependencies["store"], "getMergeRequestLifecycle" | "getSession">;
-  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "open">;
+  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "open"> & Partial<Pick<NonNullable<ServerAppDependencies["sessions"]>, "acceptsSubstrateSession">>;
   gitlabUserClientFactory: NonNullable<ServerAppDependencies["gitlabUserClientFactory"]>;
 }
 
@@ -32,7 +32,7 @@ export async function openAxTaskSession(
   source?: "gitlab",
   beforeOpen?: () => Promise<void>,
 ) {
-  assertAxBusinessTaskSessionAllowed(task);
+  if (!sessions.acceptsSubstrateSession?.(task)) assertAxBusinessTaskSessionAllowed(task);
   if (task.mergeRequest) {
     const mergeRequest = await readAxSessionMergeRequest(gitlabUserClientFactory, user, task.project.id, task.mergeRequest.iid);
     if (mergeRequest.state !== "opened" || mergeRequest.iid !== task.mergeRequest.iid || String(mergeRequest.project_id) !== String(task.project.id) ||

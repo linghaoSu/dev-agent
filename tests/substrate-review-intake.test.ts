@@ -6,6 +6,11 @@ import {
   registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier,
 } from "../apps/server/src/runtime/substrate/review-intake.ts";
 
+import { registerSubstrateReviewIndexIntake } from "../apps/server/src/runtime/substrate/review-index-intake.ts";
+import { REVIEW_INDEX_AUDIENCE, REVIEW_INDEX_MAX_RESULT_BYTES } from "../packages/shared/src/substrate-review-index.ts";
+import { registerSubstrateDependencyScanIntake } from "../apps/server/src/runtime/substrate/dependency-scan-intake.ts";
+import { DEPENDENCY_SCAN_AUDIENCE, GO_SCAN_RESULT_MAX_BYTES } from "../packages/shared/src/dependency-go-refs.ts";
+
 const issuer = "https://idp.example.test";
 const identity = { atespace: "ci", name: "review-actor", uid: "049cf8ad-a19a-4a92-90d1-799affa6d161" };
 const runPath = "/internal/substrate/runs/review-run";
@@ -65,7 +70,13 @@ describe("authenticated Substrate review intake", () => {
       const publicKey = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
       expect((await app.inject({ method: "PUT", url: `${runPath}/manager-key`, headers, payload: { publicKey } })).statusCode).toBe(204);
       expect(bindManagerKey).toHaveBeenCalledWith("review-run", identity, publicKey);
-      const payload = { targetSha, status: "completed", review: { comments: [{ body: `Observed ${jwt}` }] } };
+      const payload = { targetSha, status: "completed", review: {
+        comments: [{ body: `Observed ${jwt}` }],
+        resolvedDiscussions: [
+          { discussionId: "fixed-thread", evidence: `Verified ${jwt}` },
+          { discussionId: `sk-${"a".repeat(24)}`, evidence: "Discard a sensitive identifier" },
+        ],
+      } };
       expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers, payload })).statusCode).toBe(403);
       expect(recordResult).not.toHaveBeenCalled();
       const raw = `${JSON.stringify(payload)}\n`;
@@ -73,11 +84,80 @@ describe("authenticated Substrate review intake", () => {
       const result = await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders, payload: raw });
       expect(result.statusCode).toBe(204);
       expect(recordResult).toHaveBeenCalledWith("review-run", identity,
-        { targetSha, status: "completed", review: { comments: [{ body: "Observed [REDACTED]" }] } },
+        { targetSha, status: "completed", review: { comments: [{ body: "Observed [REDACTED]" }],
+          resolvedDiscussions: [{ discussionId: "fixed-thread", evidence: "Verified [REDACTED]" }],
+        } },
         { rawBody: Buffer.from(raw), signature: "fixture-signature" });
       expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders,
         payload: { targetSha, status: "failed", output: jwt } })).statusCode).toBe(400);
       expect(recordResult).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+});
+
+
+describe("authenticated Substrate dependency scan intake", () => {
+  it("requires the scan audience and accepts only bounded typed results", async () => {
+    const app = Fastify();
+    const runId = "scan-run";
+    const staged = { runId, targetSha, repositoryUrl: "https://git.example.test/project.git", modules: ["example.test/api"] };
+    const input = vi.fn(async () => staged);
+    const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
+    registerSubstrateDependencyScanIntake(app, { input, recordResult }, issuer,
+      substrateActorVerifier(issuer, async () => signing.publicKey, DEPENDENCY_SCAN_AUDIENCE));
+    try {
+      const discovery = "/internal/substrate/scans/input";
+      const resultPath = `/internal/substrate/scans/${runId}/result`;
+      const reviewToken = { authorization: `Bearer ${await token()}` };
+      expect((await app.inject({ method: "GET", url: discovery, headers: reviewToken })).statusCode).toBe(401);
+      expect(input).not.toHaveBeenCalled();
+      const headers = { authorization: `Bearer ${await token({ aud: [DEPENDENCY_SCAN_AUDIENCE] })}` };
+      expect((await app.inject({ method: "GET", url: discovery, headers })).json()).toEqual(staged);
+      expect(input).toHaveBeenCalledWith(identity);
+      expect((await app.inject({ method: "PUT", url: resultPath, headers,
+        payload: { targetSha, status: "completed", files: { "client.go": [{}] } } })).statusCode).toBe(400);
+      expect((await app.inject({ method: "PUT", url: resultPath, headers: { ...headers, "content-type": "application/json" },
+        payload: " ".repeat(GO_SCAN_RESULT_MAX_BYTES + 1) })).statusCode).toBe(413);
+      expect(recordResult).not.toHaveBeenCalled();
+      const outcome = { targetSha, status: "completed", files: { "client.go": [
+        { spec: "example.test/api/v1", name: "List", line: 3 },
+      ] } };
+      expect((await app.inject({ method: "PUT", url: resultPath, headers, payload: outcome })).statusCode).toBe(204);
+      expect(recordResult).toHaveBeenCalledWith(identity, runId, outcome);
+    } finally { await app.close(); }
+  });
+});
+
+describe("authenticated Substrate review index intake", () => {
+  it("requires the independent Actor audience and bounds exact run callbacks", async () => {
+    const app = Fastify();
+    const runId = "review-index-" + "c".repeat(40);
+    const discovery = "/internal/substrate/review-index/input";
+    const resultPath = `/internal/substrate/review-index/${runId}/result`;
+    const staged = { runId, headSha: targetSha, previousHeadSha: "b".repeat(40),
+      commits: [targetSha], repositoryUrl: "https://git.example.test/project.git" };
+    const input = vi.fn(async () => staged);
+    const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
+    registerSubstrateReviewIndexIntake(app, { input, recordResult }, issuer,
+      substrateActorVerifier(issuer, async () => signing.publicKey, REVIEW_INDEX_AUDIENCE));
+    try {
+      const headers = { authorization: `Bearer ${await token({ aud: [REVIEW_INDEX_AUDIENCE] })}` };
+      expect((await app.inject({ method: "GET", url: discovery })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: discovery,
+        headers: { authorization: `Bearer ${await token()}` } })).statusCode).toBe(401);
+      expect(input).not.toHaveBeenCalled();
+      const discovered = await app.inject({ method: "GET", url: discovery, headers });
+      expect(discovered.json()).toEqual(staged);
+      expect(discovered.headers["cache-control"]).toBe("no-store");
+      expect(input).toHaveBeenCalledWith(identity);
+      expect((await app.inject({ method: "PUT", url: "/internal/substrate/review-index/another-run/result",
+        headers, payload: {} })).statusCode).toBe(404);
+      expect((await app.inject({ method: "PUT", url: resultPath, headers,
+        payload: { index: "x".repeat(REVIEW_INDEX_MAX_RESULT_BYTES) } })).statusCode).toBe(413);
+      expect(recordResult).not.toHaveBeenCalled();
+      const payload = { headSha: targetSha, status: "failed" };
+      expect((await app.inject({ method: "PUT", url: resultPath, headers, payload })).statusCode).toBe(204);
+      expect(recordResult).toHaveBeenCalledWith(identity, runId, payload);
     } finally { await app.close(); }
   });
 });

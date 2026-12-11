@@ -1,7 +1,7 @@
 import { shouldProcessSlashCommand, type GitLabMergeRequestDetails, type WebhookDecisionConfig } from "@ci-agent/gitlab";
 import type { AgentName, GitLabWebhookPayload } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
-import { savedRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 import { SessionActionError } from "../store.ts";
 import { hasWriteScope, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { openAxTaskSession, readAxSessionMergeRequest } from "./ax-session-open.ts";
@@ -16,8 +16,8 @@ type AxMrSessionInput = Parameters<typeof openAxTaskSession>[0] & {
   requestedAgent?: AgentName;
   webhookAuthenticated: boolean;
   webhookDecisionConfig: WebhookDecisionConfig;
-  store: Pick<ServerAppDependencies["store"], "findAxMergeRequestSessionSource" | "listOpenMergeRequestSessions" | "consumeAxMrSessionNote">;
-  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "axSessionsAvailable">;
+  store: Pick<ServerAppDependencies["store"], "findAxMergeRequestSessionSource" | "findSubstrateMergeRequestSessionSource" | "listOpenMergeRequestSessions" | "consumeAxMrSessionNote">;
+  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "axSessionsAvailable" | "substrateSessionsAvailable">;
   gitlabClient: ServerAppDependencies["gitlabClient"];
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId" | "hasProjectAccess">;
 };
@@ -118,7 +118,9 @@ export async function handleAxMrSessionCommand({
     await post(message);
     return { status: failureStatus, reason };
   };
-  if (!userAuth.enabled || (action === "open" && !sessions.axSessionsAvailable())) {
+  const native = sessions.substrateSessionsAvailable(projectId);
+  const runtime = native ? "Substrate" : "AX";
+  if (!userAuth.enabled || (action === "open" && !native && !sessions.axSessionsAvailable())) {
     return refuse("oauth_ax_required", "此部署未提供 AX GitLab 登录会话，请联系部署方。");
   }
   const userId = receipt?.authorId ?? payload.user?.id;
@@ -129,20 +131,22 @@ export async function handleAxMrSessionCommand({
     return refuse("gitlab_login_required", "请先在 CI Agent 控制台使用发表评论的同一 GitLab 账号登录，再重新执行命令。");
   }
   if (!hasWriteScope(user) || !(await userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS))) {
-    return refuse("insufficient_project_access", "操作 AX 交互会话需要 GitLab 写入授权及该项目的 Developer 或更高权限。");
+    return refuse("insufficient_project_access", `操作${runtime} 交互会话需要 GitLab 写入授权及该项目的 Developer 或更高权限。`);
   }
 
   if (action === "url") {
     const now = new Date().toISOString();
     const active = (await store.listOpenMergeRequestSessions(projectId, mergeRequestIid))
-      .filter(({ session, task }) => session.gitlabUserId === user.id && session.expiresAt > now && savedRunnerRoute(task) === "ax")
+      .filter(({ session, task }) => session.gitlabUserId === user.id && session.expiresAt > now &&
+        (savedRunnerRoute(task) === "ax" || isPinnedSubstrateReview(task)))
       .sort((left, right) => right.session.createdAt.localeCompare(left.session.createdAt))[0];
     if (!active) {
-      await post("当前 MR 没有属于你的 AX 会话。可用 `/session open` 或任务详情页开启。");
+      await post("当前 MR 没有属于你的会话。可用 `/session open` 或任务详情页开启。");
       return { status: "session_url_posted", active: false };
     }
     const webUrl = `${publicBaseUrl.replace(/\/$/, "")}/web/tasks/${encodeURIComponent(active.task.id)}/terminal`;
-    await post(`[打开 AX 终端](${webUrl})。此链接显示在 MR 评论中且不带 token，连接时须用发表评论的本人 GitLab 账号登录。`);
+    const activeRuntime = isPinnedSubstrateReview(active.task) ? "Substrate" : "AX";
+    await post(`[打开 ${activeRuntime} 终端](${webUrl})。此链接显示在 MR 评论中且不带 token，连接时须用发表评论的本人 GitLab 账号登录。`);
     return { status: "session_url_posted", taskId: active.task.id, webUrl };
   }
 
@@ -156,8 +160,10 @@ export async function handleAxMrSessionCommand({
         String(details.project_id) !== String(projectId) || lifecycle?.status === "CLOSED") {
       throw new SessionActionError("merge_request_changed", 409, "Merge request closed or head changed; refresh the task");
     }
-    const task = await store.findAxMergeRequestSessionSource(projectId, mergeRequestIid, headSha, lifecycle?.generation ?? 1);
-    if (!task) return refuse("no_resumable_context", "当前提交没有可恢复的 AX 任务，可先执行 `/review`。");
+    const task = native
+      ? await store.findSubstrateMergeRequestSessionSource(projectId, mergeRequestIid, headSha, lifecycle?.generation ?? 1)
+      : await store.findAxMergeRequestSessionSource(projectId, mergeRequestIid, headSha, lifecycle?.generation ?? 1);
+    if (!task) return refuse("no_resumable_context", native ? "当前提交没有已完成的评审，可先执行 `/review`。" : "当前提交没有可恢复的 AX 任务，可先执行 `/review`。");
     if (requestedAgent && requestedAgent !== task.agent) {
       return refuse("session_agent_mismatch", `最近一条可恢复的 MR 任务使用 ${task.agent}，请使用同一 Agent 打开会话。`);
     }
@@ -176,14 +182,14 @@ export async function handleAxMrSessionCommand({
       return { status: failureStatus, reason: error.reason };
     }
     if (error.reason === "task_not_resumable" || error.reason === "merge_request_changed") {
-      return refuse(error.reason, "当前 MR 的最新任务无法恢复 AX 会话，请确认 MR 仍开启并在当前提交执行 `/review`。");
+      return refuse(error.reason, native ? "请确认 MR 仍开启，并在当前提交完成一次评审。" : "当前 MR 的最新任务无法恢复 AX 会话，请确认 MR 仍开启并在当前提交执行 `/review`。");
     }
     if (error.reason === "session_owned_by_other_user") {
-      return refuse(error.reason, "此任务的 AX 会话归另一位 GitLab 用户，请由会话所有者关闭。");
+      return refuse(error.reason, `此任务的 ${runtime} 会话归另一位 GitLab 用户，请由会话所有者关闭。`);
     }
-    return refuse(error.reason, "暂时无法开启 AX 会话，请稍后重试或在控制台查看任务详情。");
+    return refuse(error.reason, `暂时无法开启 ${runtime} 会话，请稍后重试或在控制台查看任务详情。`);
   }
 
-  await post(`AX 交互会话已开启。[打开终端](${webUrl})。此链接显示在 MR 评论中且不带 token，连接时须用发表评论的本人 GitLab 账号登录。`);
+  await post(`${runtime} 交互会话已开启。[打开终端](${webUrl})。此链接显示在 MR 评论中且不带 token，连接时须用发表评论的本人 GitLab 账号登录。`);
   return { status: "session_opened", taskId, webUrl };
 }
