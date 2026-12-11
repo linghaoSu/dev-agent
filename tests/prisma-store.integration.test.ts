@@ -235,6 +235,56 @@ describePrisma("Substrate Actor run reservations", () => {
 });
 
 describePrisma("Substrate review intake receipts", () => {
+  it("only discovers a notice reference with the live Actor, project, branch and source MR", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const runs = new PrismaActorRunStore(db);
+    const targetSha = "c".repeat(40);
+    const project = { id: 71, pathWithNamespace: "sample/project", defaultBranch: "trunk" };
+    const task = await tasks.createTask({ trigger: "PROFILE_CHANGE_NOTICE", agent: "codex", project, headSha: targetSha,
+      payload: { changeNotice: { mergeRequestIid: 17, manual: true } } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const binding = { projectId: project.id, projectPath: project.pathWithNamespace, mergeRequestIid: 17,
+      inputJson: JSON.stringify({ mergeRequest: { iid: 17 }, changes: [] }) };
+    const input = { targetSha, baseSha: targetSha, targetBranch: "trunk", prompt: "Write the migration notice",
+      workspaceKind: "project-reference" as const, changeNotice: binding, repositoryUrl: "https://git.example.test/sample/project.git" };
+    expect(() => receipts.stageInput(task.id, "owner", task.id, { ...input, baseSha: "a".repeat(40) })).toThrow("Invalid project reference");
+    expect(() => receipts.stageInput(task.id, "owner", task.id, { ...input,
+      changeNotice: { ...binding, inputJson: '{"mergeRequest":{"iid":18},"changes":[]}' } })).toThrow("Invalid project reference");
+    for (const wrong of [{ ...input, targetBranch: "other" },
+      { ...input, changeNotice: { ...binding, projectId: 79 } },
+      { ...input, changeNotice: { ...binding, mergeRequestIid: 18, inputJson: '{"mergeRequest":{"iid":18},"changes":[]}' } }]) {
+      expect(await receipts.stageInput(task.id, "owner", task.id, wrong)).toBe(false);
+    }
+    expect(await receipts.stageInput(task.id, "former-owner", task.id, input)).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    const actor = { atespace: "ci", name: "project-reference", uid: randomUUID() };
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "project-reference-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "starting", actorUid: actor.uid });
+    expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
+    expect(await receipts.input(actor)).toEqual({ ...input, actorUid: actor.uid, runId: task.id });
+    const owner = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, owner.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const transport = (result: unknown) => {
+      const rawBody = Buffer.from(JSON.stringify(result));
+      const prefix = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+      const signature = sign(null, Buffer.concat([prefix, createHash("sha256").update(rawBody).digest()]),
+        owner.privateKey).toString("base64url");
+      return { rawBody, signature };
+    };
+    const draft = { targetSha, status: "profile-draft", draft: '{"summary":"Migration","items":[]}' } as const;
+    const review = { targetSha, status: "completed" as const, review: { comments: [] } };
+    expect(await receipts.recordResult(task.id, actor, review, transport(review))).toBe("conflict");
+    await tasks.updateTask(task.id, { payload: { changeNotice: { mergeRequestIid: 18, manual: true } } });
+    expect(await receipts.input(actor)).toBeUndefined();
+    expect(await receipts.recordResult(task.id, actor, draft, transport(draft))).toBe("missing");
+    await tasks.updateTask(task.id, { payload: { changeNotice: { mergeRequestIid: 17, manual: true } } });
+    expect(await receipts.recordResult(task.id, actor, draft, transport(draft))).toBe("accepted");
+    expect(await receipts.result(task.id, task.id)).toEqual(draft);
+  });
+
   it.each(["SLASH_REVIEW", "MR_UPDATED_REVIEW"] as const)(
     "binds the %s input and result to the active task run and Actor UID", async trigger => {
     const updated = trigger === "MR_UPDATED_REVIEW";
