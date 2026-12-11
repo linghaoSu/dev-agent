@@ -16,7 +16,9 @@ export async function prepareProjectNotice(input) {
   if (data?.mergeRequest?.iid !== notice.mergeRequestIid || !Array.isArray(data.changes)) throw new Error("Invalid profile evidence");
   const contents = JSON.stringify({ ...data, projectReference: { path: "/run/ci-agent-project-reference", headSha: input.targetSha } });
   const dir = await lstat(directory);
-  if (!dir.isDirectory() || dir.uid !== 0 || (dir.mode & 0o022)) throw new Error("Unprotected profile input volume");
+  if (!dir.isDirectory() || dir.uid !== 0) throw new Error("Unprotected profile input volume");
+  // Substrate starts durable directories at 0777. Only the Manager prepares the input before issuing a Runner start.
+  await chmod(directory, 0o700);
 
   const existing = await lstat(inputPath).catch(error => {
     if (error.code !== "ENOENT") throw error;
