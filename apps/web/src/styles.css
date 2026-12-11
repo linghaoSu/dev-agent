@@ -5547,7 +5547,9 @@ a.actor-badge:hover .actor-name {
 }
 
 .repo-picker { width: min(580px, calc(100vw - 20px)); max-width: calc(100% - 20px); }
-.repo-picker { --repo-inset: 18px; }
+.repo-picker {
+  --repo-inset: 18px;
+}
 .repo-picker > .skill-dialog-head { padding: 12px var(--repo-inset) 8px; border: 0; }
 .repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 18px; }
 .repo-picker-body { max-height: calc(100dvh - 128px); overflow-y: auto; }

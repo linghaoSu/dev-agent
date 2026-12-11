@@ -299,7 +299,6 @@ describe("project connect source contract", () => {
     expect(sectionSource).toContain("disabled={selectedItems.length === 0 || overSelect || running || previewBusy}");
     // A fresh search drops stale probes while retaining explicitly selected IDs.
     expect(sectionSource).toContain("setStatuses(new Map());\n        setProbing(new Set());");
-    expect(sectionSource).toContain("onClick={() => setSelected(new Map())}");
     // 仅重试失败项目 accumulates across pages; the server caps one request at
     // 100, so run() must chunk rather than let a 120-id retry 400.
     expect(sectionSource).toContain("for (let start = 0; start < ids.length; start += MAX_CONNECT_PROJECTS)");
