@@ -51,6 +51,10 @@ docker pull --platform linux/amd64 "$signed_stock"
 test "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$signed_stock")" = 0.174.0
 docker tag "$signed_stock" "$stock"
 docker build --build-arg "CODEX_BASE=$signed_stock" -t "$session" -f docker/substrate-codex-session.Dockerfile .
+base_layers=$(docker image inspect --format '{{json .RootFS.Layers}}' "$signed_stock")
+session_layers=$(docker image inspect --format '{{json .RootFS.Layers}}' "$session")
+jq -en --argjson base "$base_layers" --argjson session "$session_layers" \
+  '($base | length) > 0 and ($session | length) > ($base | length) and $session[:($base | length)] == $base' >/dev/null
 docker build -t "$checkout" -f docker/substrate-review-checkout.Dockerfile .
 docker build -t "$manager" -f docker/substrate-review-manager.Dockerfile .
 docker build -t "$receiver" -f "$fixture/receiver.Dockerfile" .
