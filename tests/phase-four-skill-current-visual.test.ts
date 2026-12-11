@@ -98,7 +98,7 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
     case "/api/projects/43/review-view": return { value: { ...inheritedReviewPreference, deploymentEnabled: true, operatorDisabled: false } };
     case "/api/projects/43/review-view/usage": return { value: {
       windowDays: 30, since: "2026-11-08", until: "2026-12-07", view: zeroSide, review: zeroSide,
-      viewParts: { build: zeroSide, autoCompare: zeroSide, manualCompare: zeroSide }, ratio: { total: null, uncached: null },
+      viewParts: { generate: zeroSide, autoCompare: zeroSide, manualCompare: zeroSide }, ratio: { total: null, uncached: null },
     } };
     case "/api/projects/43/prompt": return { value: { prompt: "", canEdit: true } };
     case "/api/projects/43/review-view/ignore-rules": return { value: {
