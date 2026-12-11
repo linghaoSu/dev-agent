@@ -84,6 +84,8 @@ export function SystemSettingsPage() {
         </span>
       </div>
 
+      {canManageAgentAuth && <AxWorkerPanel key={gitlabUserId} />}
+
       <section className="settings-section">
         <div className="settings-label">
           <h3>Runner 状态</h3>
@@ -92,8 +94,6 @@ export function SystemSettingsPage() {
         {overviewError ? <p className="runner-load-note" role="alert">凭证路由加载失败：{overviewError}</p> : null}
         <RunnerSection authSources={overview} error={runnersError} overview={runners} />
       </section>
-
-      {canManageAgentAuth && <AxWorkerPanel key={gitlabUserId} />}
 
       <RunnerCredentialRoutesSection
         canManage={canManageAgentAuth}

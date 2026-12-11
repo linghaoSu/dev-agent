@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, fetchAxWorkerPools, type AxPoolWorker, type AxWorkerAssignment, type AxWorkerPool, type AxWorkerPoolsOverview } from "../../api.ts";
-import { formatTimestamp } from "../../components/shared.ts";
+import { formatTimestamp, timeFormatter } from "../../components/shared.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
 
 const blank = "—";
@@ -126,7 +126,7 @@ export function AxWorkerPanel() {
       <div className="settings-label ax-worker-panel-head">
         <h3 id="ax-worker-heading">AX Worker</h3>
         <div>
-          {result && error !== "denied" && <span className="pp-note">观测时间 <time dateTime={result.observedAt}>{formatTimestamp(result.observedAt)}</time></span>}
+          {result && error !== "denied" && <span className="pp-note">观测时间 <time dateTime={result.observedAt} title={formatTimestamp(result.observedAt)}>{timeFormatter.format(new Date(result.observedAt))}</time></span>}
           {error !== "denied" && <button className="text-button" disabled={loading} onClick={() => setRevision((value) => value + 1)} type="button">
             <RefreshCw aria-hidden="true" size={14} />刷新
           </button>}

@@ -35,7 +35,8 @@ const workers = [
     createdAt: "2026-12-11T05:07:12.000Z",
     task: { id: "task-demo-205-0007", projectId: 42, projectPath: "sample/frontend", mergeRequestIid: 205, triggeredBy: "@alice", executionId: "exec-demo-205-b7f1" },
   }]),
-  worker(3, [{ actorId: "actor/demo/internal", createdAt: "2026-12-11T05:50:00.000Z", task: null }]),
+  { ...worker(3, [{ actorId: "actor/demo/internal", createdAt: "2026-12-11T05:50:00.000Z", task: null }]),
+    state: "draining", ready: false },
   { ...worker(4), available: false, assignmentCount: 1 },
   ...[5, 6, 7, 8, 9].map((number) => worker(number)),
 ];
@@ -105,12 +106,14 @@ try {
     const counts = [...panel().querySelectorAll(".ax-worker-metrics dd")].map(el => el.textContent.trim());
     check(counts.join(" ") === "12 9 9 6 3", "Capacity counters were conflated");
     check(has("3 个副本未就绪") && has("AX 可调度 8 个"), "Kubernetes readiness and scheduler capacity were conflated");
-    check(has("AX 内部占用") && has("部分占用详情不可见"), "Internal and inaccessible assignments were lost");
+    check(has("AX 内部占用") && has("停止接单") && has("部分占用详情不可见"),
+      "Draining, internal and inaccessible assignments were lost");
     const first = panel().querySelector(".ax-worker-table tbody tr");
     check(first.querySelector("th").textContent === "ax-main-02", "An idle worker preceded the in-use worker");
     const link = first.querySelector('a[href="/tasks?task=task-demo-205-0007"]');
     check(link?.textContent === "sample/frontend !205" && link.closest("tr") === first, "Authorized task link missing");
-    check(first.textContent.includes("约 1 小时 18 分钟"), "The occupied duration was not derived from the observation");
+    check(first.textContent.includes("13:07:12") && first.textContent.includes("约 1 小时 18 分钟"),
+      "The occupancy time and duration did not use the matching observation");
     if (mode === "denied") {
       refresh().click();
       await waitFor(() => has("当前账号无权查看"), "Access removal did not show the denial");
@@ -148,7 +151,9 @@ it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable"])(
       stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") },
     });
     const profile = await mkdtemp(path.join(os.tmpdir(), "ax-worker-panel-chromium-"));
-    const css = await readFile("apps/web/src/styles.css");
+    const [css, darkLogo, logo] = await Promise.all([
+      readFile("apps/web/src/styles.css"), readFile("apps/web/public/logo-dark.svg"), readFile("apps/web/public/logo.svg"),
+    ]);
     let resolveReceipt!: (value: unknown) => void;
     const receipt = new Promise((resolve) => { resolveReceipt = resolve; });
     let origin = "";
@@ -158,6 +163,8 @@ it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable"])(
         response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
       } else if (url === "/fixture.css") {
         response.writeHead(200, { "content-type": "text/css" }).end(css);
+      } else if (url === "/logo.svg" || url === "/logo-dark.svg") {
+        response.writeHead(200, { "content-type": "image/svg+xml" }).end(url === "/logo.svg" ? logo : darkLogo);
       } else if (url === "/receipt") {
         let body = "";
         for await (const chunk of request) body += chunk;
@@ -188,7 +195,9 @@ it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable"])(
     if (!address || typeof address === "string") throw new Error("No AX Worker fixture socket");
     origin = `http://127.0.0.1:${address.port}`;
     const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", ...consoleVisualChromeArgs,
-      `--user-data-dir=${profile}`, `${origin}/settings/system?mode=${mode}`], { stdio: "ignore" });
+      `--user-data-dir=${profile}`, `${origin}/settings/system?mode=${mode}`], {
+      stdio: "ignore", env: { ...process.env, TZ: "Asia/Shanghai" },
+    });
     const closed = once(child, "close");
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
