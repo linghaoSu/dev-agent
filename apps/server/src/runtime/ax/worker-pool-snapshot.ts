@@ -2,7 +2,7 @@ import { isNonZeroAxUuid } from "@ci-agent/runner/src/ax/client.ts";
 import type { SubstrateWorkerPoolReader, WorkerActorAssignment } from "@ci-agent/runner/src/ax/substrate-worker-pools.ts";
 
 export interface WorkerPoolRef { namespace: string; name: string }
-export interface ObservedWorkerPool extends WorkerPoolRef { uid: string; desiredReplicas: number | null }
+export interface ObservedWorkerPool extends WorkerPoolRef { uid: string; desiredReplicas: number | null; readyReplicas: number | null }
 export interface AssignmentTaskLink {
   id: string; projectId: number; mergeRequestIid: number | null; projectPath?: string; triggeredBy?: string; executionId?: string;
 }
@@ -66,7 +66,7 @@ export async function readAxWorkerPoolSnapshot(source: WorkerPoolSnapshotSource)
   for (const [index, pool] of [...pools.values()].entries()) {
     const observed = observedPools[index];
     if (!observed || observed.namespace !== pool.namespace || observed.name !== pool.name || !isNonZeroAxUuid(observed.uid) ||
-        (observed.desiredReplicas !== null && (!Number.isSafeInteger(observed.desiredReplicas) || observed.desiredReplicas < 0))) {
+        [observed.desiredReplicas, observed.readyReplicas].some(count => count !== null && (!Number.isSafeInteger(count) || count < 0))) {
       throw new Error("AX WorkerPool identity was unconfirmed");
     }
     const members = [];
@@ -75,7 +75,6 @@ export async function readAxWorkerPoolSnapshot(source: WorkerPoolSnapshotSource)
       const assignments = [];
       for (const item of items) {
         if (item.actor.atespace !== source.atespace) continue;
-        signal.throwIfAborted();
         const link = links.get(item.actorUid);
         assignments.push({ actorId: item.actorUid, createdAt: assignmentDate(item), task: link === "hidden" ? null : link ?? null,
           ...(link === "hidden" ? { taskAccess: "hidden" as const } : {}) });
@@ -86,8 +85,8 @@ export async function readAxWorkerPoolSnapshot(source: WorkerPoolSnapshotSource)
         available: ready === null ? null : ready && items.length === 0, assignmentCount: items.length, assignments });
     }
     const completeReadiness = members.every(member => member.ready !== null);
-    rows.push({ id: observed.uid, name: observed.name, namespace: observed.namespace, desiredReplicas: observed.desiredReplicas,
-      registeredWorkers: members.length, readyWorkers: completeReadiness ? members.filter(member => member.ready).length : null,
+    rows.push({ id: observed.uid, name: observed.name, namespace: observed.namespace, desiredReplicas: observed.desiredReplicas, readyReplicas: observed.readyReplicas,
+      registeredWorkers: members.length, schedulableWorkers: completeReadiness ? members.filter(member => member.ready).length : null,
       freeWorkers: completeReadiness ? members.filter(member => member.available).length : null,
       occupiedWorkers: members.filter(member => member.assignmentCount > 0).length,
       workers: members, capabilities: { scale: false, stop: false } });
