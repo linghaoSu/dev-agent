@@ -27,7 +27,9 @@ export class SubstrateSessionProcess extends EventEmitter implements Interactive
   private stopping?: Promise<void>;
   private readonly decoder = new StringDecoder("utf8");
   private offset = 0;
-  private warned = false;
+  private idleCloseAt: number | null = null;
+  private idleSequence = 0;
+  private inputRevision = 0;
   writeUserInput: NonNullable<InteractiveProcessHandle["writeUserInput"]>;
 
   constructor(private readonly options: NativeSessionProcessOptions) {
@@ -35,7 +37,14 @@ export class SubstrateSessionProcess extends EventEmitter implements Interactive
     const { store, channel, owner } = options;
     this.writeUserInput = createSubstrateSessionInput({
       queueLimitBytes: 64 * 1024,
-      acceptInput: () => store.acceptInput(owner),
+      acceptInput: async () => {
+        const revision = await store.acceptInput(owner);
+        if (revision !== undefined) {
+          this.inputRevision = revision;
+          this.setIdleWarning(null);
+        }
+        return revision;
+      },
       deliver: async (data, revision) => {
         await channel.input(revision, Buffer.from(data), this.lifetime.signal);
       },
@@ -68,23 +77,25 @@ export class SubstrateSessionProcess extends EventEmitter implements Interactive
     void this.stream().catch(lost);
     void monitorSubstrateSessionIdle({ store, owner, generation, signal,
       readActivity: pollSignal => channel.activity(pollSignal),
-      publish: (view: SessionIdleView) => this.publishIdle(view),
+      publish: (view: SessionIdleView, revision) => {
+        if (revision === undefined || revision >= this.inputRevision) {
+          this.setIdleWarning(view.phase === "warning" ? view.closeAt : null);
+        }
+      },
       prepareIdleClose: () => this.options.reserveTeardown(),
       finishIdleClose: () => this.terminate(),
     }).catch(lost);
   }
 
-  private publishIdle(view: SessionIdleView): void {
-    if (view.phase === "warning") {
-      this.warned = true;
-      const minutes = Math.max(0, Math.ceil((view.closeAt - Date.now()) / 60_000));
-      this.emit("data", minutes > 0
-        ? `\r\n终端已空闲 15 分钟，将在 ${minutes} 分钟内自动关闭。继续输入可保持会话。\r\n`
-        : "\r\n终端已达到空闲时限，正在确认是否关闭。继续输入可保持会话。\r\n");
-    } else if (this.warned) {
-      this.warned = false;
-      this.emit("data", "\r\n本次自动关闭已取消。\r\n");
-    }
+  getIdleWarning() {
+    return { generation: this.options.generation, sequence: this.idleSequence, closeAt: this.idleCloseAt };
+  }
+
+  private setIdleWarning(closeAt: number | null) {
+    if (this.idleCloseAt === closeAt) return;
+    this.idleCloseAt = closeAt;
+    this.idleSequence++;
+    this.emit("idleWarning");
   }
 
   private async stream(): Promise<void> {

@@ -271,7 +271,7 @@ export class SessionManager {
     sockets: Set<SocketLike>;
   }>();
   private authorizationValidator?: SessionAuthorizationValidator;
-  private readonly axSessionOAuthExpiries = new WeakMap<InteractiveProcessHandle, number>();
+  private readonly ownedSessionOAuthExpiries = new WeakMap<InteractiveProcessHandle, number>();
   private authorizationSweep?: Promise<void>;
   private expirySweep: ReturnType<typeof setInterval> | undefined;
   private axDraining = false;
@@ -1860,7 +1860,7 @@ export class SessionManager {
     const sendOutput = (data: string) => socket.send(options?.terminalProtocol
       ? JSON.stringify({ type: "data", data }) : data);
     const liveOAuth = () => {
-      const cutoff = this.axSessionOAuthExpiries.get(process);
+      const cutoff = this.ownedSessionOAuthExpiries.get(process);
       return cutoff === undefined || Math.min(cutoff, Date.parse(attachedSession.expiresAt)) > Date.now();
     };
     const onData = (chunk: string) => {
@@ -1869,6 +1869,18 @@ export class SessionManager {
       if (!liveOAuth()) { socket.close(4403, "Session authorization expired"); return; }
       sendOutput(redactor ? redactor.redact(chunk) : chunk);
     };
+    const sendIdleWarning = () => {
+      const warning = process.getIdleWarning?.();
+      if (!warning || !liveOAuth()) return;
+      const now = Date.now();
+      const minutes = warning.closeAt === null ? 0 : Math.ceil((warning.closeAt - now) / 60_000);
+      const data = warning.closeAt === null ? "\r\n本次自动关闭已取消。\r\n"
+        : minutes > 0 ? `\r\n终端已空闲 15 分钟，将在 ${minutes} 分钟内自动关闭。继续输入可保持会话。\r\n`
+        : "\r\n终端已达到空闲时限，正在确认是否关闭。\r\n";
+      socket.send(options?.terminalProtocol
+        ? JSON.stringify({ type: "data", data, idleWarning: { ...warning, now } }) : data);
+    };
+    if (process.getIdleWarning) process.on("idleWarning", sendIdleWarning);
     process.on("data", onData);
     let inputClosed = false;
     let selectingTurn = false;
@@ -1996,6 +2008,7 @@ export class SessionManager {
       if (this.terminalGeometryOwners.get(process) === socket) this.terminalGeometryOwners.delete(process);
       fixedSockets?.delete(socket);
       process.off("data", onData);
+      process.off("idleWarning", sendIdleWarning);
       if (!ax) process.off("close", onExit);
       this.authorizations.get(taskId)?.sockets.delete(socket);
     });
@@ -2007,6 +2020,8 @@ export class SessionManager {
       ...(canConfirmDockerTurn ? { selectCompletedTurn: true, confirmCompletedTurn: true } : {}),
     }));
     if (scrollback && liveOAuth()) sendOutput(scrollback);
+    const warning = process.getIdleWarning?.();
+    if (warning && warning.closeAt !== null) sendIdleWarning();
   }
 
   async createCliToken(taskId: string, user: AuthenticatedGitLabUser): Promise<SessionAttachDetails | undefined> {
@@ -2074,6 +2089,12 @@ export class SessionManager {
         await started.process.terminate();
         throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
       }
+      const oauthExpiry = Date.parse(user.accessTokenExpiresAt);
+      if (!(oauthExpiry > Date.now())) {
+        await started.process.terminate();
+        throw new SessionActionError("session_expired", 403, "Session authorization expired");
+      }
+      this.ownedSessionOAuthExpiries.set(started.process, oauthExpiry);
       this.registerProcess(taskId, started.process, started.redactor, false, session);
       this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt);
       return started.process;
@@ -2403,7 +2424,7 @@ export class SessionManager {
     }
     if (!this.axDraining) {
       const renewable = started.renewableOAuth ? { gitlabUserId: user.id, projectId: task.project.id } : undefined;
-      if (renewable) this.axSessionOAuthExpiries.set(started.process, Date.parse(user.accessTokenExpiresAt));
+      if (renewable) this.ownedSessionOAuthExpiries.set(started.process, Date.parse(user.accessTokenExpiresAt));
       this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt, renewable);
     }
     return started.process;
@@ -2439,14 +2460,14 @@ export class SessionManager {
           if (!stillCurrent()) return;
           const next = typeof refreshed === "string" ? Date.parse(refreshed) : NaN;
           if (typeof refreshed === "string" && next > Math.max(Date.now(), oauthExpiry)) {
-            this.axSessionOAuthExpiries.set(process, next);
+            this.ownedSessionOAuthExpiries.set(process, next);
             this.scheduleProcessExpiry(session, process, refreshed, renewable);
             return;
           }
         }
         await this.performClose(taskId, session);
       }).catch(() => {
-        if (naturalExpiry > oauthExpiry && this.axSessionTask(taskId) && stillCurrent()) {
+        if (naturalExpiry > oauthExpiry && (this.axSessionTask(taskId) || this.ownedSessionOAuthExpiries.has(process)) && stillCurrent()) {
           return process.terminate().catch(() => undefined);
         }
       });
