@@ -34,7 +34,7 @@ const responses = {
   "/api/approvals": { approvals: [] },
   "/api/project-stars": { projectIds: [] },
   "/api/task-groups": { groups: [] },
-  "/api/profile/integrated": { projects: [
+  "/api/projects/connected": { projects: [
     { projectId: 7, path: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" },
     { projectId: 9, path: "infra/platform/gateway" },
   ], all: manager, upstream: [], scope: { integrated: 2, upstream: 0, mirrors: 0, lastScannedAt: null } },
@@ -178,7 +178,7 @@ try {
     document.activeElement?.blur();
     await capture("desktop-projects-light");
     await capture("narrow-projects-light");
-    const projectSettings = document.querySelector('.project-directory-actions a[href="/settings/project"]');
+    const projectSettings = document.querySelector('.project-directory a[href="/settings/project"]');
     projectSettings.click();
     await waitFor(() => pathname() === "/settings/project" && document.querySelector('[aria-label="绑定范围类型"]'),
       "Project and group settings did not open from Projects");

@@ -132,7 +132,7 @@ Slots with no skill bound use the built-in generic methodology.
 
 ## Project profile
 
-Open **项目** (Projects) to browse repositories with task history by GitLab group. Filter by group or project path and open a repository’s project home. **依赖画像** (Dependencies) opens the existing dependency view. The project picker also opens repositories you can work on before they have task history.
+Open **项目** (Projects) to browse connected repositories by GitLab group. The directory includes newly connected projects with no task history. Use the latest run state, subgroup, project path or ID to filter the list. Select a repository to open its project home or use the star to include it in your default task queue. **依赖画像** (Dependencies) includes the picker for opening other repositories you can work on.
 
 The project header stays above the profile tabs. It shows the project path and your GitLab role. Developer and Maintainer users can also see the configured default Agent and model, with the scope supplying each value.
 
@@ -194,6 +194,8 @@ First choose a project or group under "Scope".
 - **GitLab repository onboarding**: search for a project by keyword, URL, numeric ID, full path, or a wildcard. Select results across pages and confirm; the bot adds itself as a Developer and creates / repairs the webhook. Only non-archived projects where you have Maintainer / Owner permission are listed; wildcards are only used for this one filter, and newly created repositories are not onboarded automatically. Failed entries can be retried individually.
 
 ### System
+
+System administrators can view **AX Worker** in **更多 → 系统管理**. The panel shows desired replicas and observed counts for registered, ready, available, and occupied workers. Open a visible assignment to reach its task. Expand the identifiers for the recorded actor and execution, or refresh to read a new snapshot. Missing values appear as a dash.
 
 Deployment-level information visible only to administrators: runner status (image, tool versions, default agent), auth sources, deployment default credentials and system-layer bindings, deployment variables, and the system-layer slot skills (editable by skill admins only). This content belongs to the [operations handbook](../operations/deploy.md).
 

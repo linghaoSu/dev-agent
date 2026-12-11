@@ -1,3 +1,4 @@
+import { AxWorkerPanel } from "./AxWorkerPanel.tsx";
 import { AdminCredentialsSection } from "../../components/AdminCredentialsSection.tsx";
 import { ConfigRow } from "../../components/ConfigRow.tsx";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
@@ -82,6 +83,8 @@ export function SystemSettingsPage() {
           写入服务端，对所有用户生效 · 需要 <span className="mono">AGENT_AUTH_MANAGER_USERS</span> 白名单 + write scope
         </span>
       </div>
+
+      {canManageAgentAuth && <AxWorkerPanel key={gitlabUserId} />}
 
       <section className="settings-section">
         <div className="settings-label">

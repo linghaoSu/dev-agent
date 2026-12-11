@@ -377,9 +377,11 @@ export function ProjectConnectSection({
   gitlabUserId,
   picker = false,
   onConnectingChange,
+  onConnected,
 }: {
   picker?: boolean;
   onConnectingChange?: (running: boolean) => void;
+  onConnected?: () => void;
   /** "已配置 N/M" for the group heading; empty until 扫描已接入 has run. */
   onSummary?: (text: string) => void;
   /** Scopes the 已接入 scan cache to the signed-in user; no cache without it. */
@@ -765,6 +767,7 @@ export function ProjectConnectSection({
         collected.push(...chunkResults);
         for (const [id, item] of applyConnectResults(chunkResults)) merged.set(id, item);
       }
+      if (collected.some((item) => item.status === "ok" && item.audit?.recorded)) onConnected?.();
       if (collected.length > 0) {
         // The summary describes the last run; carried-over failures from earlier
         // batches are counted separately so a green batch can't hide them.
@@ -1541,7 +1544,7 @@ function useModalDialog(initialFocus?: string) {
   return { dialogRef, cancelRef };
 }
 
-export function ProjectConnectPicker({ onClose }: { onClose: () => void }) {
+export function ProjectConnectPicker({ onClose, onConnected }: { onClose: () => void; onConnected: () => void }) {
   const { dialogRef, cancelRef } = useModalDialog("#repo-pattern");
   const [connecting, setConnecting] = useState(false);
   const close = () => { if (!connecting) onClose(); };
@@ -1557,7 +1560,7 @@ export function ProjectConnectPicker({ onClose }: { onClose: () => void }) {
         <button aria-label="关闭接入项目" className="skill-dialog-close" disabled={connecting} onClick={close} ref={cancelRef} type="button">×</button>
       </header>
       <div className="repo-picker-body">
-        <ProjectConnectSection picker onConnectingChange={setConnecting} />
+        <ProjectConnectSection picker onConnectingChange={setConnecting} onConnected={onConnected} />
       </div>
     </dialog>
   );

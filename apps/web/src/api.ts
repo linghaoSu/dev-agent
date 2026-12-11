@@ -1422,6 +1422,56 @@ export async function fetchSystemVersionInfo(): Promise<SystemVersionInfo> {
   return response.json() as Promise<SystemVersionInfo>;
 }
 
+export interface AxWorkerAssignment {
+  actorId: string;
+  createdAt: string | null;
+  taskAccess?: "hidden";
+  task: {
+    id: string;
+    projectId: number;
+    projectPath?: string | null;
+    mergeRequestIid: number | null;
+    triggeredBy?: string | null;
+    executionId?: string | null;
+  } | null;
+}
+
+export interface AxPoolWorker {
+  id: string;
+  name: string;
+  state: "active" | "draining" | null;
+  ready: boolean | null;
+  available: boolean | null;
+  assignmentCount: number;
+  assignments: AxWorkerAssignment[];
+}
+
+export interface AxWorkerPool {
+  id: string;
+  name: string;
+  namespace: string;
+  desiredReplicas: number | null;
+  registeredWorkers: number | null;
+  readyReplicas: number | null;
+  schedulableWorkers: number | null;
+  freeWorkers: number | null;
+  occupiedWorkers: number;
+  workers: AxPoolWorker[];
+}
+
+export interface AxWorkerPoolsOverview {
+  observedAt: string;
+  pools: AxWorkerPool[];
+}
+
+export async function fetchAxWorkerPools(signal: AbortSignal): Promise<AxWorkerPoolsOverview> {
+  const response = await fetch("/api/system/ax/worker-pools", { credentials: "same-origin", signal });
+  if (!response.ok) {
+    throw new ApiError(response.status, await errorMessage(response, "暂无法读取 AX Worker 池"));
+  }
+  return response.json() as Promise<AxWorkerPoolsOverview>;
+}
+
 export async function fetchRunners(): Promise<RunnerStatusResponse> {
   const response = await fetch("/api/runners", { credentials: "same-origin" });
   if (!response.ok) {
@@ -3302,10 +3352,12 @@ export const restoreProfileFilteredFinding = (projectId: string | number, taskId
 
 // ---- Project profile phase 3: dependencies, change notices (project-profile-design §2.5.11; views/profile/ProfileDependencies.tsx) ----
 
-import type { ChangeNoticeItem, ChangeNoticeRecord, IntegratedProjectDetail, IntegratedProjectsView, ProjectDependencyOverview } from "@ci-agent/shared";
+import type { ChangeNoticeItem, ChangeNoticeRecord, ConnectedProject, IntegratedProjectDetail, IntegratedProjectsView, ProjectDependencyOverview } from "@ci-agent/shared";
 
 export const fetchProfileDependencies = (projectId: string | number) =>
   profileJson<ProjectDependencyOverview>(`${profileBase(projectId)}/dependencies`, "无法读取依赖关系");
+
+export const fetchConnectedProjects = () => profileJson<{ projects: ConnectedProject[] }>("/api/projects/connected", "无法读取已接入项目");
 
 /** Project profile §2.7.5: the 依赖画像 page. */
 export const fetchIntegratedProjects = () => profileJson<IntegratedProjectsView>("/api/profile/integrated", "无法读取依赖画像");
