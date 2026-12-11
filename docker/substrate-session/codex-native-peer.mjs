@@ -8,10 +8,10 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer } from "ws";
 import { CodexSessionObserver } from "./codex-session-observer.ts";
+import { codexSessionCommands } from "./codex-commands.mjs";
 
 const codex = "/usr/local/bin/codex";
 const workspace = "/workspace";
-const fixedArgs = ["-C", workspace];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const lifecycle = new AbortController();
 const abort = () => lifecycle.abort();
@@ -142,10 +142,8 @@ async function run(resume) {
   const terminalPath = join(directory, "terminal.sock");
   let server, terminal, native, observer, closeFront, closeActivity;
   try {
-    // Pinned Codex uses the remote TUI's resolved permissions for thread/start.
-    const settings = ["-a", "never", "-c", 'sandbox_mode="workspace-write"',
-      "-c", "sandbox_workspace_write.network_access=true", ...modelSettings()];
-    server = child([...settings, "app-server", "--listen", `unix://${nativePath}`], "ignore");
+    const commands = codexSessionCommands(modelSettings(), nativePath, terminalPath, resume);
+    server = child(commands.server, "ignore");
     void server.result.then(abort);
     while (!(await stat(nativePath).then(entry => entry.isSocket(), () => false))) {
       await delay(50, undefined, { signal: startup });
@@ -163,8 +161,7 @@ async function run(resume) {
     closeActivity = ownActivity(observer);
     startup.throwIfAborted();
     launchPhase = "terminal";
-    terminal = child([...settings, "--remote", `unix://${terminalPath}`,
-      ...(resume ? ["resume", resume] : []), ...fixedArgs], "inherit");
+    terminal = child(commands.terminal, "inherit");
     const code = await Promise.race([terminal.result, once(lifecycle.signal, "abort").then(() => 1)]);
     if (!requestedStop && code !== 0) console.error("Private Codex terminal exited", code);
     return requestedStop ? 0 : code;
