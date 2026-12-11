@@ -21,6 +21,8 @@ interface ReviewDispatchDependencies {
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
+export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "payload" | "containerId" | "runnerExecution">;
+
 export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string): string {
   return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text: JSON.stringify(review) } });
 }
@@ -32,10 +34,14 @@ export class SubstrateReviewDispatcher {
   get modelProvider() { return this.deps.modelProvider; }
 
   supports(task: Task): boolean {
+    return Boolean(task.headSha && sha.test(task.headSha)) && this.supportsScope(task);
+  }
+
+  supportsScope(task: SubstrateReviewScope): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
-      && task.agent === "codex" && Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
+      && task.agent === "codex" && Boolean(task.mergeRequest)
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
   }
