@@ -49,7 +49,7 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
       workerUid: target.workerId, actorUid: target.actorId, workerPodUid: target.workerPodUid,
     }, verifyIncarnation: async () => {} };
     if (!matchesControlledOperatorStop(observed, selection)) return undefined;
-    if (observed.state === "ACKNOWLEDGED") return observed;
+    if (observed.state === "ACKNOWLEDGED") return { marker: observed };
   } else {
     const saved = task.runnerExecution as (typeof task.runnerExecution & { controlledRuntime?: Parameters<typeof canStopAxFailedAutoReview>[1] });
     if (task.privateReviewQuestion || providerResolvedFromTask(task)?.gateway !== "codex-native-oauth" ||
@@ -75,10 +75,11 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
   }
   const claimed = running ? undefined : await claimAxTerminalCleanup(db, task.id);
   const owner = running ? `${AX_WORKER_STOP_OWNER_PREFIX}${target.operationId}` : claimed?.runOwner;
-  if (!owner) return observed;
+  if (!owner) return observed ? { marker: observed } : undefined;
+  let followUpTaskId: string | undefined;
   try {
     if (!running) await createProxyTaskTokenService(store).revoke({ taskId: task.id }).catch(() => undefined);
-    await stopAxTerminalControlledBackend({ db, config, taskId: task.id, runOwner: owner, adapter, operator: selection });
+    followUpTaskId = await stopAxTerminalControlledBackend({ db, config, taskId: task.id, runOwner: owner, adapter, operator: selection });
   } catch {
     // A saved operation is still the only authority to read its original receipt.
   } finally {
@@ -87,5 +88,5 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
   const current = await store.getTask(task.id);
   const marker = current && await readControlledStopOperation(db, current, pool);
   if (!marker || !matchesControlledOperatorStop(marker, selection)) return undefined;
-  return marker;
+  return { marker, followUpTaskId };
 }

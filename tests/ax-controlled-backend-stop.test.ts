@@ -69,7 +69,7 @@ async function fixture(failedReview = false, workerOptIn?: string) {
       offsets: { stdout: 0, stderr: 0 }, controlledRuntime: record }, payloadJson: { providerResolved: { actual: provider, ...(failedReview ? { gateway: "codex-native-oauth" } : { nativeMethod: "oauth" }), credentialId, model: "synthetic" },
       runnerSandbox: { version: 1, backend: "ax", ...ref, image }, runnerControlledBackend: { version: 1, taskId, backend: "ax", kind: "dedicated-task-guest",
         state: "ready", ref, image, creationNonce, anchorCommand, ...(workerOptIn ? { workerOptIn } : {}), receipt: { ...receiptBody, hash: receiptHash } } } };
-  const bag = { row, control: undefined as any, sessions: 0, runtimes: 0, usage: 0, databaseSkewMs: 0,
+  const bag = { row, pending: null as typeof row | null, control: undefined as any, sessions: 0, runtimes: 0, usage: 0, databaseSkewMs: 0,
     proxyGrants: 1, lifecycle: { key: "synthetic-lifecycle", status: "OPEN", generation: 1, activeTaskId: taskId, activeHeadSha: row.headSha,
       pendingTaskId: null as string | null, pendingHeadSha: null as string | null },
     credential: { id: credentialId, ownerGitlabUserId: 7, agent: "codex", method: "oauth", storageDir: credentialId, fingerprint: credentialFingerprintForFiles("codex", new Map([["auth.json", source]])),
@@ -102,10 +102,15 @@ async function fixture(failedReview = false, workerOptIn?: string) {
       bag.control = { taskId, revision, epoch, mode, bindingHash, stateJson: JSON.parse(state) }; return 1;
     },
     mergeRequestLifecycle: { findUnique: async () => structuredClone(bag.lifecycle),
+      upsert: async ({ update }: any) => { Object.assign(bag.lifecycle, update); return structuredClone(bag.lifecycle); },
       updateMany: async ({ where, data }: any) => { if (!matches(bag.lifecycle, where)) return { count: 0 }; Object.assign(bag.lifecycle, data); return { count: 1 }; } },
     proxyTaskToken: { updateMany: async () => { const count = bag.proxyGrants; bag.proxyGrants = 0; return { count }; } },
-    task: { findUnique: async () => structuredClone(bag.row), findMany: async ({ where }: any) => matches(bag.row, where) ? [structuredClone(bag.row)] : [],
-      update: async ({ data }: any) => { Object.assign(bag.row, structuredClone(data)); return structuredClone(bag.row); },
+    task: { findUnique: async ({ where }: any) => structuredClone(where.id === bag.row.id ? bag.row : bag.pending?.id === where.id ? bag.pending : null),
+      findMany: async ({ where }: any) => [bag.row, bag.pending].filter(row => row && matches(row, where)).map(row => structuredClone(row)),
+      update: async ({ where, data }: any) => {
+        const updated = where.id === bag.row.id ? bag.row : bag.pending;
+        Object.assign(updated, structuredClone(data)); return structuredClone(updated);
+      },
       updateMany: async ({ where, data }: any) => { if (!matches(bag.row, where)) return { count: 0 }; Object.assign(bag.row, structuredClone(data)); return { count: 1 }; } },
     axCredentialReservation: { findMany: async ({ where }: any) => structuredClone(bag.rows.filter(row => matches(row, where))),
       count: async () => bag.rows.length,
@@ -377,6 +382,12 @@ describe("failed AX automatic review backend stop", () => {
     const f = await fixture(true);
     if (status === "RUNNING") Object.assign(f.bag.row, { status, runOwner: "initial-live-worker", completedAt: null });
     const app = Fastify();
+    const store = new PrismaTaskStore(f.db);
+    const enqueue = vi.fn(async (id: string) => {
+      const now = new Date().toISOString();
+      expect(f.bag.rows).toEqual([]);
+      expect((await store.claimProcessTask({ taskId: id, runOwner: "next-head-worker", now, claimUntil: now, workerPhase: "PREPARING" }))?.status).toBe("RUNNING");
+    });
     const worker = { metadata: { name: "synthetic-worker", uid: f.identity.workerUid },
       workerNamespace: f.operator.pool.namespace, workerPool: f.operator.pool.name, workerPodUid: randomUUID() };
     const substrate = { listWorkers: vi.fn(async () => [worker]),
@@ -389,7 +400,7 @@ describe("failed AX automatic review backend stop", () => {
         spec: { image: "synthetic", command: [] }, status: { phase: "Running", id: f.operator.pool.incarnation.id } }) },
       controlledStop: { db: f.db, adapter: f.adapter }, controlledStopPools: new Set(["synthetic/review"]),
       runningControlledStopPools: new Set(["synthetic/review"]),
-    });
+    }, enqueue);
     try {
       const url = "/api/system/ax/worker-pools/synthetic/review/controlled-stop";
       const operationId = f.operator.operationId;
@@ -403,6 +414,20 @@ describe("failed AX automatic review backend stop", () => {
       const lookup = `${url}/${operationId}?taskId=${f.taskId}`;
       expect((await app.inject(lookup)).json()).toEqual({ operationId, state: "pending" });
       expect(f.bag.rows).toHaveLength(2);
+      let followUpTaskId: string | undefined;
+      if (status === "RUNNING") {
+        const headSha = "b".repeat(40);
+        followUpTaskId = randomUUID();
+        f.bag.pending = { ...f.bag.row, id: followUpTaskId, headSha, status: "PENDING", runOwner: null, runnerExecutionJson: null };
+        f.bag.lifecycle.pendingTaskId = followUpTaskId;
+        f.bag.lifecycle.pendingHeadSha = headSha;
+        const task = taskFromRow(f.bag.row);
+        const reserved = await store.reserveMergeRequestReviewTask({ project: task.project, mergeRequest: task.mergeRequest!,
+          headSha, generation: 1, trigger: "MR_UPDATED_REVIEW", agent: "codex", payload: {} });
+        expect(reserved).toMatchObject({ status: "pending_latest_head", task: { id: followUpTaskId, status: "PENDING" } });
+        expect(f.bag.pending.status).toBe("PENDING");
+        expect(enqueue).not.toHaveBeenCalled();
+      }
       const marker = f.bag.row.payloadJson.runnerControlledBackendStop;
       vi.mocked(f.adapter.readReceipt).mockResolvedValue({ identity: marker.identity, completed: true });
       worker.workerPodUid = randomUUID();
@@ -410,6 +435,13 @@ describe("failed AX automatic review backend stop", () => {
       expect((await app.inject(lookup)).json()).toEqual({ operationId, state: "confirmed" });
       expect(f.adapter.terminate).toHaveBeenCalledOnce();
       expect(f.adapter.readReceipt).toHaveBeenCalledWith(f.ref, marker.identity);
+      if (followUpTaskId) {
+        expect(enqueue).toHaveBeenCalledOnce();
+        expect(enqueue).toHaveBeenCalledWith(followUpTaskId);
+        expect(f.bag.pending.status).toBe("RUNNING");
+        expect((await app.inject({ method: "POST", url, payload })).json()).toEqual({ operationId, state: "confirmed" });
+        expect(enqueue).toHaveBeenCalledOnce();
+      }
       expect(f.bag.rows).toEqual([]);
     } finally { await app.close(); }
   });
@@ -447,6 +479,24 @@ describe("failed AX automatic review backend stop", () => {
     expect(f.bag.lifecycle.activeTaskId).toBeNull();
     expect(await cleanupTaskAxNativeAgent(f.input)).toBe("no-reservation");
     expect(f.guest.stopProcess).not.toHaveBeenCalled();
+  });
+
+  it("withdraws an unsent running hold and allows a new owner to recover the same execution", async () => {
+    const f = await fixture(true);
+    const original = "initial-live-worker";
+    Object.assign(f.bag.row, { status: "RUNNING", runOwner: original, completedAt: null });
+    const operator = { ...f.operator, running: true as const, verifyIncarnation: async () => { throw new Error("AX Task changed"); } };
+    await expect(stopAxTerminalControlledBackend({ db: f.db, config: f.input.config, taskId: f.taskId,
+      runOwner: `${AX_WORKER_STOP_OWNER_PREFIX}${operator.operationId}`, adapter: f.adapter, operator })).rejects.toThrow("AX Task changed");
+    expect(f.bag.row).toMatchObject({ status: "RUNNING", runOwner: null, runClaimUntil: null });
+    expect(f.bag.row.payloadJson.runnerControlledBackendStop).toBeUndefined();
+    expect(f.adapter.terminate).not.toHaveBeenCalled();
+    expect(f.bag.rows).toHaveLength(2);
+    const store = new PrismaTaskStore(f.db);
+    const now = new Date().toISOString();
+    expect(await store.updateTaskIfStatusAndRunOwner(f.taskId, "RUNNING", original, { status: "COMPLETED" })).toBeUndefined();
+    expect(await store.claimProcessTask({ taskId: f.taskId, runOwner: "recovery-worker", now, claimUntil: now, workerPhase: "EXECUTING" }))
+      .toMatchObject({ status: "RUNNING", runOwner: "recovery-worker", runnerExecution: { execution: { executionId: operator.executionId } } });
   });
 
   it("does not create a replacement intent for an operation that is no longer recorded", async () => {

@@ -238,7 +238,7 @@ export function matchesControlledOperatorStop(marker: AxControlledBackendStop, o
 }
 /** A committed intent is a one-shot dispatch permit. Existing/unknown intents
  * only read the remote durable receipt. Unknown ACKs never release or re-send. */
-export async function stopAxTerminalControlledBackend(input: StopInput): Promise<void> {
+export async function stopAxTerminalControlledBackend(input: StopInput): Promise<string | undefined> {
   const candidateRow = await input.db.task.findUnique({ where: { id: input.taskId } });
   if (!candidateRow) fail();
   const candidate = taskFromRow(candidateRow);
@@ -313,7 +313,7 @@ export async function stopAxTerminalControlledBackend(input: StopInput): Promise
     }).catch(() => undefined);
     throw error;
   }
-  await input.db.$transaction(async tx => {
+  return input.db.$transaction(async tx => {
     const snapshot = await unchanged(tx, input, dispatch.marker);
     const { hash: _hash, ...body } = dispatch.marker;
     const authRefresh = "gateway" in body.credential ? "server_owned" : "discarded_without_writeback";
@@ -331,8 +331,9 @@ export async function stopAxTerminalControlledBackend(input: StopInput): Promise
         attemptId: row.attemptId, syncOperationToken: null, syncComplete: false } });
       if (deleted.count !== 1) fail();
     }
-    const cancelled = input.operator?.running ? await finishRunningOperatorStop(tx, snapshot.task) : {};
-    await tx.task.update({ where: { id: input.taskId }, data: { ...cancelled, payloadJson: { ...snapshot.task.payload as object, [AX_CONTROLLED_BACKEND_STOP_FIELD]: acknowledged } as unknown as Prisma.InputJsonValue } });
+    const cancelled = input.operator?.running ? await finishRunningOperatorStop(tx, snapshot.task) : undefined;
+    await tx.task.update({ where: { id: input.taskId }, data: { ...cancelled?.patch, payloadJson: { ...snapshot.task.payload as object, [AX_CONTROLLED_BACKEND_STOP_FIELD]: acknowledged } as unknown as Prisma.InputJsonValue } });
+    return cancelled?.followUpTaskId;
   }, input.operator?.running ? { isolationLevel: "Serializable" } : undefined);
 }
 
@@ -341,16 +342,19 @@ async function finishRunningOperatorStop(tx: Prisma.TransactionClient, task: Tas
   await tx.proxyTaskToken.updateMany({ where: { taskId: task.id, sessionId: null, revokedAt: null }, data: { revokedAt: now } });
   const where = { projectId_mergeRequestIid: { projectId: task.project.id, mergeRequestIid: task.mergeRequest!.iid } };
   const lifecycle = await tx.mergeRequestLifecycle.findUnique({ where });
+  let followUpTaskId: string | undefined;
   if (lifecycle?.status === "OPEN" && lifecycle.activeTaskId === task.id && lifecycle.generation === (task.generation ?? 1)) {
     const pending = lifecycle.pendingTaskId ? await tx.task.findUnique({ where: { id: lifecycle.pendingTaskId } }) : null;
     const followUp = pending?.status === "PENDING" && (pending.generation ?? 1) === lifecycle.generation ? pending : null;
     const head = followUp && (lifecycle.pendingHeadSha ?? followUp.headSha);
-    await tx.mergeRequestLifecycle.updateMany({ where: { key: lifecycle.key, status: "OPEN", generation: lifecycle.generation,
+    const updated = await tx.mergeRequestLifecycle.updateMany({ where: { key: lifecycle.key, status: "OPEN", generation: lifecycle.generation,
       activeTaskId: task.id, pendingTaskId: lifecycle.pendingTaskId }, data: { activeTaskId: followUp?.id ?? null, activeHeadSha: head || null,
       ...(head ? { headSha: head } : {}), pendingTaskId: null, pendingHeadSha: null } });
+    if (updated.count !== 1) fail();
+    followUpTaskId = followUp?.id;
   }
-  return { status: "CANCELLED" as const, runOwner: null, runClaimUntil: null, workerPhase: null, completedAt: now,
-    errorMessage: "Cancelled by a confirmed AX Worker stop", reportStatus: "SUPPRESSED" as const };
+  return { followUpTaskId, patch: { status: "CANCELLED" as const, runOwner: null, runClaimUntil: null, workerPhase: null, completedAt: now,
+    errorMessage: "Cancelled by a confirmed AX Worker stop", reportStatus: "SUPPRESSED" as const } };
 }
 
 /** Only the exact DISPATCHING intent this call committed and never sent. No
