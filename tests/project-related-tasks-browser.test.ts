@@ -116,6 +116,7 @@ import { ProjectRelatedTasks } from "./src/views/profile/ProjectRelatedTasks.tsx
 
 const requests = [];
 const attentionRequests = [];
+const pinRequests = [];
 let visualScenario = false;
 const networkFetch = window.fetch.bind(window);
 const projectData = { id: 123, pathWithNamespace: "sample/project" };
@@ -193,6 +194,13 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
     user: { id: 42, username: "alice" }, canWrite: true, skillRegistryEnabled: true, docsUrl: "https://example.com/docs",
   }));
+  if (url.pathname === "/api/skills/v1/binding-attention") {
+    const projectId = url.searchParams.get("projectId");
+    pinRequests.push(projectId);
+    return Promise.resolve(Response.json({ items: projectId === null ? [
+      { skill: "frontend:vue-review", scope: { kind: "group", ref: "sample" }, label: "sample", slot: "review", version: "1234567890abcdef", mine: false },
+    ] : [], truncated: false }));
+  }
   if (url.pathname === "/api/skills/v1/sources") return Promise.resolve(Response.json({
     sources: [
       { name: "own-skill-failure", scope: "personal", owner: "alice", status: "active", canManage: true, lastError: "sync failed" },
@@ -341,7 +349,8 @@ try {
   if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
   await waitFor(() => document.querySelector(".queue-attention-toggle strong").textContent === "2+", "Closed drawer did not mark the incomplete total");
   document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("Own plan") && link("Own rule"), "Personal plan and rule candidate did not appear");
+  await waitFor(() => link("Own plan") && link("Own rule") &&
+    document.querySelector(".queue-attention-toggle strong").textContent === "3", "Personal plan, rule candidate, or complete count did not appear");
   const ownRule = link("Own rule").getAttribute("href") === "/profile/123/rules/7" && !link("Shared notice") &&
     document.querySelector(".queue-attention-toggle strong").textContent === "3";
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
@@ -404,13 +413,14 @@ try {
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("修复计划") && link("表单校验计划") && link("重新授权") && link("金额一律用 Decimal") && link("@acme/ui") && link("own-skill-failure"),
     "The visual drawer did not load all five source categories");
-  const ownSkill = !link("shared-skill-failure") && link("own-skill-failure").getAttribute("href") === "/skills/own-skill-failure";
+  const ownSkill = !link("frontend:vue-review") && !link("shared-skill-failure") && link("own-skill-failure").getAttribute("href") === "/skills/own-skill-failure";
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
   [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
-  await waitFor(() => link("shared-skill-failure"), "Shared skill requiring a manager did not appear");
+  await waitFor(() => link("shared-skill-failure") && link("frontend:vue-review"), "Shared skill actions requiring a manager did not appear");
   const skillActions = ownSkill && !link("read-only-skill") && !link("delisted-skill") &&
-    link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure";
+    link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure" &&
+    link("frontend:vue-review").getAttribute("href") === "/settings/project?scope=group%3Asample&label=sample&slot=review#skill-binding";
   const globalWait = document.querySelector('.queue-attention a[href="/tasks?task=gallery-blocked"]');
   const globalReturn = new URL(link("重新授权").href).searchParams.get("returnTo");
   if (!globalWait || globalReturn !== globalWait.getAttribute("href")) throw new Error("Global wait target and OAuth return location disagree");
@@ -501,7 +511,7 @@ try {
     throw new Error("A failed request changed the project scope");
   }
   await send({ checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait,
-    emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved, ownRule, sharedNotice, skillActions, attentionRequests });
+    emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved, ownRule, sharedNotice, skillActions, attentionRequests, pinRequests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -572,6 +582,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       sharedNotice: true,
       skillActions: true,
       attentionRequests: ["123", null],
+      pinRequests: ["123", null],
       emptyStatus: true,
       empty: true,
       recoveredDetail: true,

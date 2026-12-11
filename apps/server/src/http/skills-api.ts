@@ -13,6 +13,7 @@ import {
   type PreviewIntegration,
 } from "../prompt-preview.ts";
 import { SKILL_ROLES } from "../skill-roles.ts";
+import { parseQualifiedSkill } from "../skills/package.ts";
 import {
   describeSkillBindings,
   ownsSkillSource,
@@ -27,6 +28,7 @@ import { skillBindingChainFrom } from "../skills/resolver.ts";
 import { lintBindingRoles } from "../skills/slot-text-lint.ts";
 import type { SkillStore } from "../skills/store.ts";
 import {
+  isSkillRef,
   marketplaceGroupKey,
   skillSourceScope,
   type SkillBindingInput,
@@ -36,6 +38,8 @@ import {
 } from "../skills/types.ts";
 import type { AuditAction, TaskStore } from "../store.ts";
 import { isUsernameInList } from "./credentials.ts";
+import type { CredentialTargetsGitLab } from "./credential-targets.ts";
+import type { ProjectConnectGitLab } from "./gitlab-project-connect.ts";
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { parseGroupPath, parseProjectId, SCOPE_SETTINGS_ACCESS } from "./scope-gate.ts";
 
@@ -52,6 +56,7 @@ export interface SkillRoutesDeps {
    */
   skillStore?: Pick<SkillStore, "readVersionManifest"> & Partial<Pick<SkillStore, "versionPath" | "hasVersion" | "readVersionSkillFile">>;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
+  gitlabUserClientFactory?: (token: string) => Pick<ProjectConnectGitLab, "listMemberProjects"> & Pick<CredentialTargetsGitLab, "listMemberGroups">;
   /**
    * The project's `path_with_namespace`, read with the signed-in user's own
    * GitLab token. The inherited view's group chain comes from here, never
@@ -264,6 +269,66 @@ export function registerSkillRoutes(fastify: FastifyInstance, deps: SkillRoutesD
   fastify.get("/api/skills/v1/me", handle(async (request) => {
     const actor = actorFor(request, { write: false });
     return { username: actor.username, isAdmin: actor.isAdmin };
+  }));
+
+  fastify.get("/api/skills/v1/binding-attention", handle(async (request) => {
+    const actor = actorFor(request, { write: true });
+    const user = oauthUserFromRequest(request)!;
+    const { projectId } = request.query as { projectId?: string };
+    const scopes: Array<SkillBindingScope & { label: string }> = [];
+    let truncated = false;
+    if (projectId !== undefined) {
+      const ref = parseProjectId(projectId);
+      const level = await userAuth.projectAccessLevel(user, ref);
+      if (level === "unavailable") throw new SkillRegistryError(503, "暂时无法向 GitLab 确认你的权限，请稍后重试", "access_check_unavailable");
+      if (level < SCOPE_SETTINGS_ACCESS) throw new SkillRegistryError(403, "需要该范围的 Developer 及以上权限", "forbidden");
+      scopes.push({ scopeKind: "project", scopeRef: ref, label: `项目 #${ref}` });
+    } else {
+      const gitlab = deps.gitlabUserClientFactory?.(user.accessToken);
+      if (!gitlab) throw new SkillRegistryError(503, "暂时无法读取可修改的技能绑定", "access_check_unavailable");
+      const options = { minAccessLevel: SCOPE_SETTINGS_ACCESS, maxPages: 5 };
+      const [projects, groups] = await Promise.all([
+        gitlab.listMemberProjects({ ...options, archived: false }),
+        gitlab.listMemberGroups(options),
+      ]).catch(() => {
+        throw new SkillRegistryError(503, "暂时无法读取可修改的技能绑定", "access_check_unavailable");
+      });
+      truncated = projects.truncated || groups.truncated;
+      for (const project of projects.items) {
+        scopes.push({ scopeKind: "project", scopeRef: String(project.id), label: project.path_with_namespace });
+      }
+      for (const group of groups.items) {
+        scopes.push({ scopeKind: "group", scopeRef: group.full_path, label: group.full_path });
+      }
+      if (actor.isAdmin) scopes.push({ scopeKind: "system", label: "系统" });
+    }
+
+    const scopeKey = ({ scopeKind, scopeRef }: SkillBindingScope) => `${scopeKind}:${scopeRef ?? ""}`;
+    const labels = new Map(scopes.map((scope) => [scopeKey(scope), scope.label]));
+    const bindings = await deps.store.listSkillBindings(scopes);
+    const sources = new Map<string, SkillSourceRecord | undefined>();
+    const items = [];
+    for (const binding of bindings) {
+      for (const { id: slot } of SKILL_ROLES) {
+        const ref = binding.roles[slot];
+        if (!isSkillRef(ref) || !ref.pinnedSha) continue;
+        const parsed = parseQualifiedSkill(ref.skill);
+        if (!parsed) continue;
+        if (!sources.has(parsed.packageName)) sources.set(parsed.packageName, await deps.store.getSkillSource(parsed.packageName));
+        const source = sources.get(parsed.packageName);
+        if (!source?.currentSha || source.currentSha === ref.pinnedSha || source.status === "delisted"
+          || (ref.incarnation !== undefined && ref.incarnation !== source.incarnation)
+          || !source.manifest?.skills.some((skill) => skill.name === parsed.skill)) continue;
+        const scope = binding.scopeKind === "system"
+          ? { kind: "system" as const }
+          : { kind: binding.scopeKind, ref: binding.scopeRef! };
+        items.push({
+          scope, label: labels.get(scopeKey(binding)), slot, skill: ref.skill,
+          version: source.currentSha, mine: binding.updatedByUserId === actor.userId,
+        });
+      }
+    }
+    return { items, truncated };
   }));
 
   /**

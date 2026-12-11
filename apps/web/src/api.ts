@@ -2484,6 +2484,20 @@ export async function fetchSkillPackages(scope?: SkillBindingScope): Promise<Ski
   return data.sources;
 }
 
+export interface SkillBindingAttention {
+  scope: SkillBindingScope;
+  label: string;
+  slot: string;
+  skill: string;
+  version: string;
+  mine: boolean;
+}
+
+export async function fetchSkillBindingAttention(projectId?: number): Promise<{ items: SkillBindingAttention[]; truncated: boolean }> {
+  const query = projectId === undefined ? "" : `?projectId=${projectId}`;
+  return skillRequest(`/api/skills/v1/binding-attention${query}`, {}, "无法读取技能版本待处理事项");
+}
+
 export async function searchSkills(query: string): Promise<SkillSearchHit[]> {
   const params = `q=${encodeURIComponent(query)}`;
   const data = await skillRequest<{ hits?: SkillSearchHit[] }>(`/api/skills/v1/search?${params}`, {}, "技能搜索失败");
