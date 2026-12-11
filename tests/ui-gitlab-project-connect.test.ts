@@ -442,9 +442,7 @@ describe("project connect source contract", () => {
     expect(projectPageSource).toContain("<h2>仓库接入</h2>");
     expect(projectPageSource).toContain("<h3>GitLab 仓库接入</h3>");
     expect(projectPageSource).toContain("<ProjectConnectSection onSummary={setRepoSummary} {...(gitlabUserId !== undefined ? { gitlabUserId } : {})} />");
-    const settingsNav = appComponentSource.slice(appComponentSource.indexOf("const settingsNavItems"));
-    expect(settingsNav.indexOf("个人设置")).toBeLessThan(settingsNav.indexOf("项目设置"));
-    expect(settingsNav.indexOf("项目设置")).toBeLessThan(settingsNav.indexOf("系统管理"));
+    expect(appComponentSource).toContain('path="project" element={<ProjectSettingsPage />}');
     for (const selector of [".repo-card", ".repo-table", ".st.connected", ".st.partial", ".st.unknown", ".repo-step", ".rc-list", ".sc-fold", ".repo-pager", ".repo-scan-progress"]) {
       expect(cssSource).toContain(selector);
     }

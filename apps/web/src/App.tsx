@@ -1,4 +1,4 @@
-import { Activity, Bell, ChevronDown, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
+import { Activity, Bell, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
@@ -34,14 +34,6 @@ const navItems = [
   { to: "/dashboard", label: "用量", icon: Activity, primary: true },
   { to: "/skills", label: "技能包", icon: Package, primary: true },
   { to: "/approvals", label: "待审批", icon: Bell },
-];
-
-/** Children of the settings navigation disclosure. */
-const settingsNavItems = [
-  { to: "/settings/personal", label: "个人设置", icon: UserRound },
-  { to: "/settings/credentials", label: "我的凭证", icon: KeyRound },
-  { to: "/settings/project", label: "项目设置", icon: FolderOpen },
-  { to: "/settings/system", label: "系统管理", icon: Server },
 ];
 
 const viewCopy: Record<View, { title: string }> = {
@@ -160,6 +152,7 @@ export function App() {
   const authRef = useRef<AuthSession | null | undefined>(undefined);
   const [rerunningTaskId, setRerunningTaskId] = useState<string | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [tokenUsageDashboard, setTokenUsageDashboard] = useState<TokenUsageDashboard | null>(null);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
@@ -179,13 +172,7 @@ export function App() {
     setMoreNavOpen(false);
     setAccountOpen(false);
   }, [location.key]);
-  // Expanded while a settings page is open; the user may fold it by hand and
-  // it re-opens on the next visit to /settings.
-  const [settingsNavOpen, setSettingsNavOpen] = useState(() => requestedView === "settings");
-  useEffect(() => {
-    if (requestedView === "settings") setSettingsNavOpen(true);
-  }, [requestedView]);
-  const activeView = (requestedView === "skills" && auth && !auth.skillRegistryEnabled)
+  const activeView = requestedView === "skills" && auth && !auth.skillRegistryEnabled
     ? "tasks"
     : requestedView;
   const selectedId = searchParams.get("task");
@@ -266,6 +253,7 @@ export function App() {
     resetQueueRef.current();
     setApprovals([]);
     setDetail(null);
+    setDetailError(null);
     setTasksError(null);
     setApprovalsError(null);
     setTokenUsageDashboard(null);
@@ -440,6 +428,8 @@ export function App() {
     }
     const next = await fetchTaskDetail(selectedId);
     if (projectId !== undefined && next.task.project.id !== projectId) throw new ApiError(404, "Task not found");
+    // A recovered response can match the previous snapshot and skip onData.
+    if (selectedIdRef.current === selectedId) setDetailError(null);
     return next;
   }, [projectId, selectedId]);
 
@@ -470,8 +460,8 @@ export function App() {
 
   const handleDetailError = useCallback(
     (loadError: unknown) => {
-      if (handleUnauthorized(loadError) || handleMissingTask(loadError, selectedId)) return;
-      setTasksError(loadError instanceof Error ? loadError.message : String(loadError));
+      if (selectedIdRef.current !== selectedId || handleUnauthorized(loadError) || handleMissingTask(loadError, selectedId)) return;
+      setDetailError(loadError instanceof Error ? loadError.message : String(loadError));
     },
     [handleMissingTask, handleUnauthorized, selectedId],
   );
@@ -483,7 +473,7 @@ export function App() {
       if (selectedIdRef.current === taskId) setDetail(next);
     } catch (loadError) {
       if (handleUnauthorized(loadError) || handleMissingTask(loadError, taskId) || selectedIdRef.current !== taskId) return;
-      setTasksError(loadError instanceof Error ? loadError.message : String(loadError));
+      setDetailError(loadError instanceof Error ? loadError.message : String(loadError));
       if (requireFreshState) throw loadError;
     }
   }, [handleMissingTask, handleUnauthorized, loadDetail, selectedId]);
@@ -502,6 +492,7 @@ export function App() {
 
   useEffect(() => {
     setDetail(null);
+    setDetailError(null);
   }, [selectedId]);
 
   usePolling({
@@ -562,7 +553,7 @@ export function App() {
       : activeView === "skills" || activeView === "profile"
         ? null
       // With nothing loaded the queue shows its own error and retry in the list.
-      : tasksError ?? (queue.groups.length ? queue.error : null);
+      : tasksError ?? (activeView === "tasks" ? detailError : null) ?? (queue.groups.length ? queue.error : null);
   const approvalCount = approvals.length;
 
   if (auth === undefined) {
@@ -631,37 +622,20 @@ export function App() {
             onClick={() => setMoreNavOpen((open) => !open)}
             ref={moreButton}
             type="button"
-          ><Ellipsis aria-hidden="true" size={18} /></button>
+          >
+            <Ellipsis aria-hidden="true" size={18} />
+            <span className="nav-more-label">更多</span>
+          </button>
           <div className="nav-extras" data-open={moreNavOpen} id="nav-extras">
             {visibleNav.filter((item) => !item.primary).map(renderNavItem)}
-            <div className="nav-group">
-              <button
-                aria-controls="nav-settings-sub"
-                aria-expanded={settingsNavOpen}
-                className={activeView === "settings" ? "nav-item nav-parent active-parent" : "nav-item nav-parent"}
-                onClick={() => setSettingsNavOpen((open) => !open)}
-                type="button"
-              >
-                <Settings size={15} />
-                <span>设置</span>
-                <ChevronDown aria-hidden="true" className="nav-chev" size={13} />
-              </button>
-              {settingsNavOpen ? (
-                <div aria-label="设置" className="nav-sub" id="nav-settings-sub" role="group">
-                  {settingsNavItems.map((item) => (
-                    <NavLink
-                      className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
-                      key={item.to}
-                      state={{ settingsReturn }}
-                      to={{ pathname: item.to, search: location.search }}
-                    >
-                      <item.icon size={13} />
-                      <span>{item.to === "/settings/system" && !auth.canManageAgentAuth ? "部署状态" : item.label}</span>
-                    </NavLink>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            <NavLink
+              className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
+              state={{ settingsReturn }}
+              to="/settings/system"
+            >
+              <Server aria-hidden="true" size={15} />
+              <span>{auth.canManageAgentAuth ? "系统管理" : "部署状态"}</span>
+            </NavLink>
             {auth.user.profileUrl ? (
               <a className="nav-item nav-profile" href={auth.user.profileUrl} target="_blank" rel="noreferrer">
                 <ExternalLink aria-hidden="true" size={15} />
@@ -670,10 +644,6 @@ export function App() {
             ) : null}
           </div>
         </nav>
-        <div className="sidebar-footer">
-          <span aria-hidden="true" className="sidebar-footer-dot" />
-          <span>机器人运行凭证已挂载</span>
-        </div>
       </aside>
 
       <section className="workspace">

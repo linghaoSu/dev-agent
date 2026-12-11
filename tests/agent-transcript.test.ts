@@ -1586,6 +1586,52 @@ function at(index: number): string {
   return new Date(Date.UTC(2026, 4, 27, 0, 0, index)).toISOString();
 }
 
+describe("controlled output in the run timeline", () => {
+  const event = (value: object, index: number) => log("stdout", JSON.stringify(value) + "\n", index);
+  const delta = (kind: "assistant" | "command", id: string, text: string, index: number) =>
+    event({ type: "controlled.output.delta", kind, item_id: id, text }, index);
+  const live = [
+    event({ type: "turn.started" }, 0),
+    event({ type: "item.started", item: { type: "agent_message", id: "assistant", text: "" } }, 1),
+    event({ type: "item.started", item: { type: "command_execution", id: "cmd", command: "echo test", status: "inProgress" } }, 2),
+    delta("assistant", "assistant", "Live", 3),
+    delta("command", "cmd", "one ", 4),
+    delta("assistant", "assistant", " answer", 5),
+    delta("command", "cmd", "two", 6),
+  ];
+
+  it("merges interleaved chunks into the same live items and keeps partial text out of reports", () => {
+    const [turn] = parseAgentTurns(live, { liveOutput: true });
+    expect(turn).toMatchObject({ status: "running", items: [
+      { kind: "command", id: "cmd", command: "echo test", output: "one two", status: "running" },
+      { kind: "assistant", id: "assistant", message: "Live answer" },
+    ] });
+    expect(parseAgentTranscript(live).map(item => item.kind)).toEqual(["event", "command"]);
+  });
+
+  it("uses final items on replay, retains real failures and scopes item IDs to each turn", () => {
+    const logs = [...live,
+      event({ type: "item.completed", item: { type: "command_execution", id: "cmd", command: "echo test", status: "completed", aggregated_output: "verified output", exit_code: 0 } }, 7),
+      event({ type: "item.completed", item: { type: "agent_message", id: "assistant", text: "Verified answer" } }, 8),
+      delta("assistant", "assistant", "late", 9),
+      event({ type: "turn.completed" }, 10),
+      event({ type: "turn.started" }, 11),
+      event({ type: "item.completed", item: { type: "command_execution", id: "cmd", command: "false", status: "failed", exit_code: 1 } }, 12),
+      event({ type: "turn.completed" }, 13),
+    ];
+    const turns = parseAgentTurns(logs, { liveOutput: true });
+    expect(turns).toMatchObject([
+      { status: "completed", items: [
+        { kind: "command", output: "verified output", status: "succeeded" },
+        { kind: "assistant", message: "Verified answer" },
+      ] },
+      { status: "failed", items: [{ kind: "command", command: "false", exitCode: 1, status: "failed" }] },
+    ]);
+    expect(parseAgentTranscript(logs).filter(item => item.kind === "assistant"))
+      .toMatchObject([{ message: "Verified answer" }]);
+  });
+});
+
 function log(stream: LogStream, message: string, index: number): AgentLog {
   return {
     id: `log-${index}`,
