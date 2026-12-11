@@ -776,6 +776,7 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
       color: [chartTheme.accent, chartTheme.warn],
       tooltip: {
         trigger: "axis",
+        ...(range ? { confine: true, className: "token-trend-range-tooltip" } : {}),
         valueFormatter: (value: unknown) => typeof value === "number" ? formatTokenCount(value) : String(value ?? "—"),
       },
       legend: { show: false },

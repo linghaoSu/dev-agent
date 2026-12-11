@@ -282,13 +282,18 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
               const page = document.scrollingElement;
               const width = page.scrollWidth;
               const viewport = page.clientWidth;
-              if (width === viewport) return { measurements: { scrollWidth: width, clientWidth: viewport, innerWidth } };
-              const overflow = [...document.querySelectorAll('body *')].map(element => {
-                const box = element.getBoundingClientRect();
-                return { tag: element.tagName, className: element.getAttribute('class'),
-                  right: Math.ceil(box.right), position: getComputedStyle(element).position };
-              }).filter(box => box.right > viewport).sort((left, right) => right.right - left.right).slice(0, 12);
-              return 'Long-range hover overflow ' + JSON.stringify({ width, viewport, innerWidth, overflow });
+              const plot = document.querySelector('.token-trend-panel canvas').getBoundingClientRect();
+              const tooltip = document.querySelector('.token-trend-range-tooltip');
+              const box = tooltip?.getBoundingClientRect();
+              const text = tooltip?.textContent ?? '';
+              const complete = text.includes('2026-06-30 至 2026-07-09') && text.includes('Token');
+              const contained = box && box.width > 0 && box.left >= plot.left - 1 && box.right <= plot.right + 1 &&
+                box.top >= plot.top - 1 && box.bottom <= plot.bottom + 1;
+              const measurements = { scrollWidth: width, clientWidth: viewport, innerWidth,
+                tooltipLeft: box?.left, tooltipRight: box?.right, tooltipTop: box?.top, tooltipBottom: box?.bottom,
+                plotLeft: plot.left, plotRight: plot.right, plotTop: plot.top, plotBottom: plot.bottom };
+              if (width === viewport && complete && contained) return { measurements };
+              return 'Long-range hover cut off trend information ' + JSON.stringify({ measurements, text });
             })()`,
           });
         }
