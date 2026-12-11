@@ -2061,20 +2061,18 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
-    const receipt: Prisma.SubstrateReviewReceiptWhereInput = {
-      targetSha: headSha, managerKey: { not: null }, result: { path: ["status"], equals: "completed" },
-    };
-    const rows = await this.prisma.task.findMany({
-      where: {
-        projectId, mergeRequestIid, headSha, status: "COMPLETED", agent: "codex", startedAt: { not: null },
-        ...(generation === 1 ? { OR: [{ generation: 1 }, { generation: null }] } : { generation }),
-        substrateReviewRunId: { not: null }, substrateReviewReceipts: { some: receipt },
-      },
-      include: { substrateReviewReceipts: { where: receipt, select: { runId: true } } },
-      orderBy: [{ startedAt: "desc" }, { id: "desc" }],
-    });
-    return rows.filter(row => row.substrateReviewReceipts.some(receipt => receipt.runId === row.substrateReviewRunId))
-      .map(taskFromRow).find(isSubstrateSessionSource);
+    const generationFilter = generation === 1
+      ? Prisma.sql`(task.generation = 1 OR task.generation IS NULL)`
+      : Prisma.sql`task.generation = ${generation}`;
+    const rows = await this.prisma.$queryRaw<PrismaTaskRow[]>(Prisma.sql`
+      SELECT task.* FROM "Task" task
+      WHERE task."projectId" = ${projectId} AND task."mergeRequestIid" = ${mergeRequestIid}
+        AND task."headSha" = ${headSha} AND task.status = 'COMPLETED' AND task.agent = 'codex'
+        AND task."startedAt" IS NOT NULL AND ${generationFilter}
+        AND EXISTS (${selectedCompletedReviewReceipt(Prisma.sql`task.id`, Prisma.sql`task."substrateReviewRunId"`, headSha)})
+      ORDER BY task."startedAt" DESC, task.id DESC
+    `);
+    return rows.map(taskFromRow).find(isSubstrateSessionSource);
   }
 
   async findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
@@ -2221,11 +2219,14 @@ export class PrismaTaskStore implements TaskStore {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`);
       const task = await tx.task.findUnique({ where: { id: taskId } });
       assertTaskSessionCreationAllowed(task ? taskFromRow(task) : undefined, context);
-      if (context.substrateSource && (!task?.substrateReviewRunId || !await tx.substrateReviewReceipt.findFirst({
-        where: { runId: task.substrateReviewRunId, taskId, targetSha: context.substrateSource.headSha,
-          managerKey: { not: null }, result: { path: ["status"], equals: "completed" } },
-        select: { runId: true },
-      }))) throw new SessionActionError("task_not_resumable", 409, "A confirmed Substrate review result is required");
+      if (context.substrateSource) {
+        const receipt = task?.substrateReviewRunId && await tx.$queryRaw<Array<{ runId: string }>>(
+          selectedCompletedReviewReceipt(Prisma.sql`${taskId}`, Prisma.sql`${task.substrateReviewRunId}`, context.substrateSource.headSha),
+        );
+        if (!receipt || !receipt.length) {
+          throw new SessionActionError("task_not_resumable", 409, "A confirmed Substrate review result is required");
+        }
+      }
       const freshIdentity = context.freshAxIdentity || Boolean(context.substrateSource);
       // Close/expiry writers also lock the Session row. Read OPEN/CLOSED
       // after that lock so a concurrent close cannot turn a reuse into an
@@ -6243,6 +6244,14 @@ function promptBlockFromRow(row: PrismaPromptBlockSnapshotRow): PromptBlockSnaps
     content: row.content,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+function selectedCompletedReviewReceipt(taskId: Prisma.Sql, runId: Prisma.Sql, headSha: string): Prisma.Sql {
+  return Prisma.sql`
+    SELECT receipt."runId" FROM "SubstrateReviewReceipt" receipt
+    WHERE receipt."taskId" = ${taskId} AND receipt."runId" = ${runId} AND receipt."targetSha" = ${headSha}
+      AND receipt."managerKey" IS NOT NULL AND receipt.result->>'status' = 'completed'
+  `;
 }
 
 export function taskFromRow(row: PrismaTaskRow): Task {
