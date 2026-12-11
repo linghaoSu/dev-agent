@@ -123,7 +123,7 @@ try {
     const common = ["run", "--rm", "--network", "host", "-e", `CI_AGENT_REVIEW_ORIGIN=https://127.0.0.1:${upstream.address().port}`,
       "-e", "NODE_EXTRA_CA_CERTS=/test/ca.crt", "-v", `${cert}:/test/ca.crt:ro`, "-v", `${checkout}:/run/ci-agent-checkout`];
     const outcomes = await Promise.allSettled([
-      exec("docker", [...common, "-v", `${workspace}:/workspace`, "-v", `${cert}:/etc/ssl/certs/ca-certificates.crt:ro`, "substrate-review-checkout"], { timeout: 40_000 }),
+      exec("docker", [...common, "-v", `${workspace}:/workspace`, "-e", "GIT_SSL_CAINFO=/test/ca.crt", "substrate-review-checkout"], { timeout: 40_000 }),
       exec("docker", [...common, "-v", `${output}:/run/ci-agent-output`, "-v", `${control}:/run/ci-agent-control`, "substrate-review-manager"], { timeout: 40_000 }),
     ]);
     if (test.error) throw test.error;
