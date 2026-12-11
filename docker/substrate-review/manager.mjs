@@ -106,6 +106,13 @@ async function runReview(input, token) {
     ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
+  if (input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
+    const plan = { targetSha, status: "planned", markdown: answer };
+    if (!answer || answer.length > 256 * 1024 || Buffer.byteLength(JSON.stringify(plan)) > 512 * 1024) {
+      throw new Error("Invalid plan result");
+    }
+    return plan;
+  }
   const json = answer.replace(/^```(?:json)?\s*\n([\s\S]+)\n```$/i, "$1");
   const review = parseReviewPayload(json);
   const raw = JSON.parse(json);
