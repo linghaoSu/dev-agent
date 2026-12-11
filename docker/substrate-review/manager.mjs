@@ -155,7 +155,11 @@ async function runReview(input, token) {
   if (saved.state !== "exited" || saved.exitCode !== 0) return { targetSha, status: "failed",
     ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
 
-  if (approvedImplementation(input)) return implementationCandidate(input, saved, terminal);
+  if (approvedImplementation(input)) {
+    const answer = (await readSmall(`${output}/answer/final.txt`, 128 * 1024)).trim();
+    if (!answer.startsWith("实施候选已准备:")) return { targetSha, status: "failed" };
+    return implementationCandidate(input, saved, terminal);
+  }
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
   if (input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
