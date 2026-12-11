@@ -49,7 +49,7 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
       AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
       AND CASE WHEN receipt.input->>'outputKind' = 'issue-plan'
-        THEN task.trigger = 'ISSUE_ASSIGNED_PLAN' AND task."issueIid"::text = receipt.input->>'issueIid'
+        THEN task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND task."issueIid"::text = receipt.input->>'issueIid'
           AND task."payloadJson"->>'substrateIssueBranch' = receipt.input->>'targetBranch'
         ELSE task."targetBranch" = receipt.input->>'targetBranch' END
       ${runId === undefined ? Prisma.empty : Prisma.sql`AND receipt."runId" = ${runId}`}`;
@@ -67,8 +67,8 @@ export class SubstrateReviewReceipts {
         AND task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}
         AND task.agent = 'codex' AND (
           task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
-          OR (task.trigger = 'MR_FIX_PLAN' AND receipt.input->>'outputKind' = 'mr-fix-plan')
-          OR (task.trigger = 'ISSUE_ASSIGNED_PLAN' AND receipt.input->>'outputKind' = 'issue-plan')
+          OR (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED') AND receipt.input->>'outputKind' = 'mr-fix-plan')
+          OR (task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND receipt.input->>'outputKind' = 'issue-plan')
         )
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
         AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
@@ -90,10 +90,10 @@ export class SubstrateReviewReceipts {
           AND status = 'RUNNING' AND "runOwner" = ${runOwner}
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND ${input.outputKind === "issue-plan"
-    ? Prisma.sql`trigger = 'ISSUE_ASSIGNED_PLAN' AND "issueIid" = ${input.issueIid!}
+    ? Prisma.sql`trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND "issueIid" = ${input.issueIid!}
       AND "payloadJson"->>'substrateIssueBranch' = ${input.targetBranch}`
     : Prisma.sql`"targetBranch" = ${input.targetBranch}
-      AND ${input.outputKind ? Prisma.sql`trigger = 'MR_FIX_PLAN'` : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}`}
+      AND ${input.outputKind ? Prisma.sql`trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')` : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}`}
           AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)}) FOR UPDATE
       `);
       if (!task) return false;

@@ -89,6 +89,25 @@ describe("native initial MR repair plan", () => {
     expect(native.supports({ ...initial, trigger: "CI_REBASE" })).toBe(false);
   });
 
+  it("admits only revision requests whose previous source can be handed over as pinned text", () => {
+    const dispatcher = fixture({ allowMrFixPlan: true, modelProvider: "codex-native-oauth" }).dispatcher;
+    const previous = { source: "plan_artifact", projectId: project.id, mergeRequestIid: 7,
+      headSha: head, generation: 1, planHash: "plan-hash", taskId: "previous-task", artifactId: "artifact" };
+    const command = { kind: "plan", action: "revise", feedback: "Include a rollout guard" } as const;
+    const revision = (pin: typeof previous & { sessionId?: string }) => ({
+      ...initial, trigger: "MR_FIX_PLAN_REVISED" as const, command,
+      payload: { runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", previous: pin } },
+    });
+    expect(dispatcher.supports(revision(previous))).toBe(true);
+    expect(dispatcher.supports(revision({ ...previous, headSha: base }))).toBe(false);
+    expect(dispatcher.supports(revision({ ...previous, projectId: 43 }))).toBe(false);
+    expect(dispatcher.supports(revision({ ...previous, sessionId: "previous-codex-session" }))).toBe(false);
+    const without = { ...revision(previous), payload: { runnerContextReuse: {
+      inheritContext: false, target: "mr_fix_plan", disabledReason: "no_inherit_context_flag",
+    } } };
+    expect(dispatcher.supports(without)).toBe(true);
+  });
+
   it("feeds signed text into the existing plan parser without wrapping it as review JSON", () => {
     const markdown = "# MR Fix Plan: Empty list\n\n## Atomic tasks\n\n- Handle the empty list.";
     expect(extractPlanOutput([{ stream: "stdout", message: substrateAssistantLog(markdown, initial.id),

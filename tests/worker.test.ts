@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
 import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
@@ -2394,14 +2395,32 @@ describe("Worker", () => {
     }
   });
 
-  it.each([false, true])("uses the saved Issue context and applies freshness before publishing (stale: %s)", async stale => {
+  it.each([
+    { stale: false, revised: false }, { stale: true, revised: false }, { stale: false, revised: true },
+  ])("uses the saved Issue context and applies freshness before publishing ($stale / revised: $revised)", async ({ stale, revised }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-issue-plan-"));
     const store = new InMemoryStore();
     const headSha = "a".repeat(40);
     const issue = { iid: 9, title: "Plan CSV export" };
+    const project = createStatusInput().project;
+    const previous = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project, issue, payload: {} });
+    const original = "# Original export plan\n\nNormal CSV with UTF-8 output.";
+    const sourcePath = path.join(tempDir, "previous.md");
+    await writeFile(sourcePath, original);
+    const artifact = await store.createIssuePlanArtifact({
+      id: "previous-artifact", taskId: previous.id, projectId: project.id, issueIid: issue.iid, planHash: planHash(original),
+      sourcePath, sourceTokenHash: "old-token-hash", publicSourceUrl: "https://ci-agent.example/source",
+      plannotatorUrl: "https://ci-agent.example/previous",
+    });
     const task = await store.createTask({
-      ...createStatusInput(), trigger: "ISSUE_ASSIGNED_PLAN", command: undefined, issue,
-      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+      ...createStatusInput(), trigger: revised ? "ISSUE_PLAN_REVISED" : "ISSUE_ASSIGNED_PLAN",
+      command: revised ? { kind: "plan", action: "revise", feedback: "Add a streaming variant" } : undefined, issue,
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+        ...(revised ? { runnerContextReuse: { inheritContext: true, target: "issue_plan", previous: {
+          source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
+          projectId: project.id, issueIid: issue.iid,
+        } } } : {}),
+      },
     });
     let staged: SubstrateReviewInput | undefined;
     const start = vi.fn();
@@ -2453,6 +2472,10 @@ describe("Worker", () => {
       expect(stored).toMatchObject({ status: "COMPLETED", headSha });
       expect(staged).toMatchObject({ outputKind: "issue-plan", issueIid: 9, targetSha: headSha,
         baseSha: headSha, targetBranch: "main", prompt: expect.stringContaining("Include headers in every download.") });
+      if (revised) {
+        expect(staged?.prompt).toContain("Original export plan");
+        expect(staged?.prompt).toContain("Add a streaming variant");
+      }
       expect(hasNewerRelevantIssueNote).toHaveBeenCalledWith(expect.objectContaining({ contextSnapshotId: "issue-fixture" }));
       expect(start).toHaveBeenCalledTimes(1);
       const artifact = await store.getIssuePlanArtifactForTask(task.id);

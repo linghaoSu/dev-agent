@@ -1224,7 +1224,7 @@ export class Worker {
     let projectInputs: PreparedProjectPlatformInputs | undefined;
     if (admitted.substrateReview) {
       preparedTask = runningTask;
-      if (runningTask.trigger === "ISSUE_ASSIGNED_PLAN"
+      if (isIssuePlanTask(runningTask)
         && !(runningTask.payload as Record<string, unknown> | undefined)?.substrateIssueBranch) {
         if (!admitted.substrateReview.resolveIssueHead) throw new Error("Substrate Issue target resolver is unavailable");
         const target = await admitted.substrateReview.resolveIssueHead(runningTask, runnerAbortController.signal);
@@ -1308,7 +1308,7 @@ export class Worker {
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
-    const substrateIssuePlan = admitted.substrateReview && runnableTask.trigger === "ISSUE_ASSIGNED_PLAN";
+    const substrateIssuePlan = admitted.substrateReview && isIssuePlanTask(runnableTask);
     const savedIssueContext = substrateIssuePlan ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
     const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined
       : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
@@ -1374,7 +1374,10 @@ export class Worker {
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
-      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
+      const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
+      const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
+      const contextReuse = reuse && { ...reuse, previous: await this.resolvePlanRevisionContext(reuse, task, true) };
+      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
@@ -3895,13 +3898,17 @@ export class Worker {
   private async resolvePlanRevisionContext(
     reuse: RunnerContextReuse,
     task: Task,
+    substrateTextOnly = false,
   ): Promise<ResolvedPlanRevisionContext | undefined> {
     const previous = reuse.previous;
     if (!previous) {
       return undefined;
     }
-    if (this.axFor(task)) {
+    if (substrateTextOnly || this.axFor(task)) {
       if (!reuse.inheritContext) return undefined;
+      if (substrateTextOnly && (previous.source !== "plan_artifact" || previous.sessionId || previous.staleLifecycleReference)) {
+        throw new Error("Substrate plan revision requires its pinned persisted source");
+      }
       if (!reuse.nativeResume && isAxIssuePlanText(task, reuse)) {
         return resolveAxIssuePlanText(this.store, task, previous, this.persistRedactorFor([]));
       }
@@ -3919,12 +3926,12 @@ export class Worker {
           (revision?.previousPlanHash !== undefined && revision.previousPlanHash !== artifact.planHash) ||
           (revision?.previousTaskId !== undefined && revision.previousTaskId !== artifact.taskId) ||
           (revision?.previousContextSource !== undefined && revision.previousContextSource !== previous.source)) {
-        throw new Error("AX previous MR plan artifact does not match its pinned reference");
+        throw new Error("Previous MR plan artifact does not match its pinned reference");
       }
       const markdown = await readFile(artifact.sourcePath, "utf8").catch(() => {
-        throw new Error("AX previous MR plan source is unavailable");
+        throw new Error("Previous MR plan source is unavailable");
       });
-      if (planHash(markdown) !== artifact.planHash) throw new Error("AX previous MR plan source hash does not match its pinned reference");
+      if (planHash(markdown) !== artifact.planHash) throw new Error("Previous MR plan source hash does not match its pinned reference");
       return { ...previous, sessionId: undefined, contextSnapshotId: undefined, contextFetchedAt: undefined,
         staleLifecycleReference: artifact.generation !== (task.generation ?? 1), planMarkdown: this.persistRedactorFor([]).redact(markdown) };
     }

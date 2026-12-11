@@ -23,6 +23,26 @@ interface ReviewDispatchDependencies {
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
+export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewInput["outputKind"] {
+  if (task.trigger === "ISSUE_ASSIGNED_PLAN" || task.trigger === "ISSUE_PLAN_REVISED") return "issue-plan";
+  if (task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED") return "mr-fix-plan";
+}
+
+function supportsTextPlanRevision(task: Task, reuse: ReturnType<typeof runnerContextReuseFromPayload>): boolean {
+  const issue = task.trigger === "ISSUE_PLAN_REVISED";
+  if (task.trigger !== "MR_FIX_PLAN_REVISED" && !issue) return !reuse?.inheritContext;
+  if (task.command?.kind !== "plan" || task.command.action !== "revise"
+    || reuse?.target !== (issue ? "issue_plan" : "mr_fix_plan")) return false;
+  const previous = reuse.previous;
+  if (!reuse.inheritContext || !previous) return true;
+  return previous.source === "plan_artifact" && !previous.sessionId && !previous.staleLifecycleReference
+    && Boolean(previous.artifactId && previous.planHash && previous.taskId)
+    && String(previous.projectId) === String(task.project.id)
+    && (issue ? previous.issueIid === task.issue?.iid
+      : previous.mergeRequestIid === task.mergeRequest?.iid && previous.headSha === task.headSha
+        && previous.generation === (task.generation ?? 1));
+}
+
 export function substrateAssistantLog(text: string, runId: string): string {
   return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text } });
 }
@@ -40,15 +60,16 @@ export class SubstrateReviewDispatcher {
   supports(task: Task): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
-    const issuePlan = task.trigger === "ISSUE_ASSIGNED_PLAN" && Boolean(task.issue && !task.mergeRequest
+    const planKind = substratePlanKind(task);
+    const issuePlan = planKind === "issue-plan" && Boolean(task.issue && !task.mergeRequest
       && this.deps.allowIssuePlan && this.modelProvider === "codex-native-oauth"
       && this.deps.gitlab.getIssue && this.deps.gitlab.getBranchHeadSha);
     const mergeRequest = Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW"
-        || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan && this.modelProvider === "codex-native-oauth"));
+        || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan && this.modelProvider === "codex-native-oauth"));
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && task.agent === "codex" && (issuePlan || mergeRequest)
-      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
+      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume && supportsTextPlanRevision(task, reuse);
   }
 
   async resolveIssueHead(task: Task, signal: AbortSignal): Promise<{ targetBranch: string; targetSha: string }> {
@@ -65,8 +86,8 @@ export class SubstrateReviewDispatcher {
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
     const { receipts, runs, actors } = this.deps;
     const runId = task.id;
-    const issuePlan = task.trigger === "ISSUE_ASSIGNED_PLAN";
-    const outputKind = issuePlan ? "issue-plan" as const : task.trigger === "MR_FIX_PLAN" ? "mr-fix-plan" as const : undefined;
+    const outputKind = substratePlanKind(task);
+    const issuePlan = outputKind === "issue-plan";
     await assertClaim();
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
     if (!staged) {
