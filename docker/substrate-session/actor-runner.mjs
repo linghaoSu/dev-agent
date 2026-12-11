@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { openPty } from "./pty.mjs";
+import { requestSessionBinding } from "./bootstrap.mjs";
 
 const path = "/run/ci-agent-session-control/binding.json";
 const home = "/run/ci-agent-session-home";
@@ -21,18 +22,21 @@ async function binding() {
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o777) !== 0o400 || stat.size > 4096) throw new Error("Invalid Session runner binding");
-    const input = JSON.parse(await file.readFile("utf8"));
-    const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = input;
-    const url = URL.parse(origin);
-    if (![actorUid, sessionId, generation].every(id => typeof id === "string" && uuid.test(id)) ||
-      typeof capability !== "string" || !capabilityPattern.test(capability) ||
-      typeof headSha !== "string" || !fingerprint.test(headSha) || !counter(inputRevision) ||
-      !url || url.protocol !== "https:" || url.origin !== origin ||
-      typeof model !== "string" || !modelPattern.test(model) ||
-      (effort !== undefined && (typeof effort !== "string" || !effortPattern.test(effort))) ||
-      (resume !== undefined && (typeof resume !== "string" || !uuid.test(resume)))) throw new Error("Invalid Session runner binding");
-    return { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision };
+    return JSON.parse(await file.readFile("utf8"));
   } finally { await file.close(); }
+}
+
+function verifyBinding(input) {
+  const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = input;
+  const url = URL.parse(origin);
+  if (![actorUid, sessionId, generation].every(id => typeof id === "string" && uuid.test(id)) ||
+    typeof capability !== "string" || !capabilityPattern.test(capability) ||
+    typeof headSha !== "string" || !fingerprint.test(headSha) || !counter(inputRevision) ||
+    !url || url.protocol !== "https:" || url.origin !== origin ||
+    typeof model !== "string" || !modelPattern.test(model) ||
+    (effort !== undefined && (typeof effort !== "string" || !effortPattern.test(effort))) ||
+    (resume !== undefined && (typeof resume !== "string" || !uuid.test(resume)))) throw new Error("Invalid Session runner binding");
+  return { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision };
 }
 
 async function json(request) {
@@ -56,12 +60,38 @@ async function waitForBinding() {
   }
 }
 
+async function waitForCheckout(sessionId, targetSha) {
+  const signal = AbortSignal.timeout(120_000);
+  for (;;) {
+    let receipt;
+    try {
+      const file = await open("/run/ci-agent-checkout/checkout.json", constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.uid !== 0 || stat.size > 8192 || (stat.mode & 0o777) !== 0o400) {
+          throw new Error("Invalid Session checkout receipt");
+        }
+        receipt = JSON.parse(await file.readFile("utf8"));
+      } finally { await file.close(); }
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (receipt) {
+      if (receipt.runId !== sessionId || receipt.targetSha !== targetSha || receipt.state !== "ready") {
+        throw new Error("Session checkout differs from the pinned workspace");
+      }
+      return;
+    }
+    await delay(500, undefined, { signal });
+  }
+}
+
 async function run() {
-  const fixed = await waitForBinding();
+  const bootstrapOrigin = process.env.CI_AGENT_SESSION_ORIGIN;
+  const fixed = verifyBinding(bootstrapOrigin ? await requestSessionBinding(bootstrapOrigin) : await waitForBinding());
   if (!(await lstat(home)).isDirectory()) throw new Error("Session home volume is unavailable");
   await chown(home, 1000, 1000);
   await chmod(home, 0o700);
   const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = fixed;
+  if (bootstrapOrigin) await waitForCheckout(sessionId, headSha);
   const { stdout } = await promisify(execFile)("/usr/bin/git", ["rev-parse", "--verify", "HEAD"], {
     cwd: "/workspace", uid: 1000, gid: 1000, timeout: 5000, env: { PATH: "/usr/bin:/bin", HOME: home },
   });
