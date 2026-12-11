@@ -12553,7 +12553,10 @@ a.pp-rid:hover { color: var(--accent-strong); }
 }
 .project-connect-button:hover { filter: brightness(1.12); }
 .project-table-wrap { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.project-tree { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+.project-tree {
+  --project-depth: 0;
+  width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px;
+}
 .project-tree :is(th, td) { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: start; }
 .project-tree thead { color: var(--text-muted); background: var(--surface-2); }
 .project-tree thead th { font-size: 12px; font-weight: 500; }
