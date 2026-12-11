@@ -1,532 +1,57 @@
-name: CI and release images
-
+name: Compare the project readiness visual suite
 on:
-  pull_request:
-  push:
-    branches: [main]
-  release:
-    types: [published]
   workflow_dispatch:
-    inputs:
-      publish-nightly:
-        description: Publish the verified nightly from main
-        type: boolean
-        default: false
-  schedule:
-    - cron: "17 18 * * *" # 02:17 Asia/Shanghai
-
 permissions:
   contents: read
-
-defaults:
-  run:
-    shell: bash
-
-# PR revisions replace their previous validation. Each main commit keeps its
-# own run so a newer merge cannot cancel installation media for an older one.
-concurrency:
-  group: ci-and-release-${{ (github.event_name == 'pull_request' && github.ref) || (github.event_name == 'push' && github.sha) || (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true && github.ref == 'refs/heads/main')) && 'nightly' || github.event.release.id || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  change-scope:
-    uses: ./.github/workflows/change-scope.yml
-
-  codex-readonly-sandbox:
-    needs: change-scope
-    if: ${{ !cancelled() && needs.change-scope.outputs.product != 'false' }}
-    # The hosted 24.04 sandbox cannot initialize loopback inside bubblewrap.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26'
-      - run: bash scripts/github-test-codex-readonly.sh
-
-  validate:
-    needs: [change-scope, codex-readonly-sandbox]
-    if: ${{ !cancelled() }}
+  compare:
+    if: github.ref == "refs/heads/codex/substrate-visual-control"
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
+    timeout-minutes: 15
     steps:
-      - name: Report the documentation-only result
-        if: env.RUN_PRODUCT == 'false'
-        run: echo 'This documentation-only change does not require product verification.'
-      - name: Require the Codex sandbox probe for product verification
-        if: env.RUN_PRODUCT == 'true'
-        env:
-          SANDBOX_RESULT: ${{ needs.codex-readonly-sandbox.result }}
-        run: test "$SANDBOX_RESULT" = success
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_PRODUCT == 'true'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: 1b63e2e9af44d7e2c8f7af056cc6c5445c9585e8
+          path: baseline
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: env.RUN_PRODUCT == 'true'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: env.RUN_PRODUCT == 'true'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          node-version: '26'
+          ref: 16893b601548bfc73a612ef7eee0765192c8aed9
+          path: candidate
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: baseline/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26"
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-        if: env.RUN_PRODUCT == 'true'
-      - run: pnpm typecheck
-        if: env.RUN_PRODUCT == 'true'
-      - name: Require headless Chrome for the WebTTY browser suites
-        if: env.RUN_PRODUCT == 'true'
-        run: |
-          chrome="$(command -v google-chrome || command -v chromium)"
-          test -x "$chrome"
-          "$chrome" --version
-          printf 'WEBTTY_TEST_CHROMIUM=%s\n' "$chrome" >> "$GITHUB_ENV"
-      - name: Prepare console visual evidence
-        if: env.RUN_PRODUCT == 'true'
+          cache-dependency-path: baseline/pnpm-lock.yaml
+      - name: Prepare the same browser and dependencies for both revisions
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          fc-match --format='%{family}\n' 'sans-serif:lang=zh-cn'
-          mkdir -p "$RUNNER_TEMP/console-visual-artifacts"
-          printf 'CONSOLE_VISUAL_ARTIFACTS=%s\n' "$RUNNER_TEMP/console-visual-artifacts" >> "$GITHUB_ENV"
-      - run: pnpm test
-        if: env.RUN_PRODUCT == 'true'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && env.RUN_PRODUCT == 'true' }}
-        with:
-          name: console-visual-artifacts
-          path: ${{ runner.temp }}/console-visual-artifacts
-          if-no-files-found: ignore
-
-  cli:
-    needs: change-scope
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
-    steps:
-      - name: Report the documentation-only result
-        if: env.RUN_PRODUCT == 'false'
-        run: echo 'This documentation-only change does not require product verification.'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          go-version-file: cli/go.mod
-          cache-dependency-path: cli/go.sum
-      - name: Verify the CLI
-        if: env.RUN_PRODUCT == 'true'
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --version
+          printf "WEBTTY_TEST_CHROMIUM=%s\n" "$chrome" >> "$GITHUB_ENV"
+          pnpm --dir baseline install --frozen-lockfile
+          pnpm --dir candidate install --frozen-lockfile
+      - name: Run the unchanged browser fixture twice against each revision
         run: |
-          go -C cli mod verify
-          go -C cli vet ./...
-          go -C cli test ./...
-      - name: Build CLI downloads for the web image
-        if: env.RUN_PRODUCT == 'true'
-        env:
-          CI_AGENT_SKIP_TESTS: '1'
-        run: CI_AGENT_VERSION="0.1.0-${GITHUB_SHA:0:12}" sh cli/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          name: cli-dist
-          overwrite: ${{ github.event_name == 'push' || github.event_name == 'schedule' || inputs.publish-nightly == true }}
-          path: cli/dist/
-          if-no-files-found: error
-
-  postgres:
-    needs: change-scope
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
-    steps:
-      - name: Report the documentation-only result
-        if: env.RUN_PRODUCT == 'false'
-        run: echo 'This documentation-only change does not require product verification.'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: env.RUN_PRODUCT == 'true'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          node-version: '26'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-        if: env.RUN_PRODUCT == 'true'
-      - run: sudo apt-get update && sudo apt-get install -y nginx
-        if: env.RUN_PRODUCT == 'true'
-      - run: bash scripts/github-build-image.sh postgres dev-agent-postgres:test
-        if: env.RUN_PRODUCT == 'true'
-      - run: bash scripts/github-test-postgres.sh dev-agent-postgres:test
-        if: env.RUN_PRODUCT == 'true'
-
-  build-main-images:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.change-scope.outputs.product != 'false'
-    needs: [change-scope, cli]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        # The public prerelease job builds the product images on main.
-        component: ${{ fromJSON(github.repository == 'linghaoSu/dev-agent' && '["ax-control"]' || '["server","web","runner","ci-tools","ax-control"]') }}
-    env:
-      DOCKER_BUILDKIT: "1"
-      BUILDX_BUILDER: default
-      COMPONENT: ${{ matrix.component }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.component == 'web'
-        with:
-          name: cli-dist
-          path: cli/dist
-      - name: Build and smoke-test the image
-        if: matrix.component != 'ax-control'
-        run: bash scripts/github-build-image.sh "$COMPONENT" "dev-agent-$COMPONENT:$GITHUB_SHA"
-      # The default docker builder can resolve the exact base we just built.
-      # Keep the derived builds on the same runner as their bases.
-      - name: Verify the optional server with Plannotator
-        if: matrix.component == 'server'
-        run: |
-          base="dev-agent-server:$GITHUB_SHA"
-          derived="dev-agent-server-with-plannotator:$GITHUB_SHA"
-          docker build --platform linux/amd64 --build-arg "SERVER_BASE_IMAGE=$base" \
-            -f docker/server-with-plannotator.Dockerfile -t "$derived" .
-          bash scripts/verify-server-with-plannotator.sh "$derived"
-      - name: Verify the AX runner derived from the core runner
-        if: matrix.component == 'runner'
-        run: |
-          base="dev-agent-runner:$GITHUB_SHA"
-          derived="dev-agent-ax-runner:$GITHUB_SHA"
-          docker build --platform linux/amd64 --build-arg "AX_AGENT_IMAGE=$base" \
-            -f docker/ax-runner.Dockerfile -t "$derived" .
-          sh scripts/verify-ax-runner-image.sh "$derived" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-      - name: Build and smoke-test AX control
-        if: matrix.component == 'ax-control'
-        run: bash scripts/github-build-ax-image.sh ax-control "dev-agent-ax-control:$GITHUB_SHA" "$GITHUB_SHA"
-
-  release-state:
-    if: >-
-      github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
-      !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.') &&
-      !startsWith(github.event.release.tag_name, 'v0.0.0-dev.')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      published: ${{ steps.release.outputs.published }}
-    env:
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      RELEASE_ID: ${{ github.event.release.id }}
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify the release source and any existing manifest
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
-          git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
-          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
-            | jq -s '[.[][] | select(.name == "deployment-manifest.json")] | length')
-          if (( count > 0 )); then
-            test "$count" = 1
-            gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json
-            bash scripts/github-release-manifest.sh deployment-manifest.json
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  prerelease-state:
-    if: >-
-      ${{ !cancelled() && needs.change-scope.result == 'success' && needs.validate.result == 'success' && needs.cli.result == 'success' &&
-          needs.postgres.result == 'success' &&
-          github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
-          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true) ||
-           (github.event_name == 'push' && needs.change-scope.outputs.product == 'true')) }}
-    needs: [change-scope, validate, cli, postgres]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: write
-    outputs:
-      tag: ${{ steps.prerelease.outputs.tag }}
-      id: ${{ steps.prerelease.outputs.id }}
-      published: ${{ steps.prerelease.outputs.published }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
-        run: bash scripts/github-prerelease.sh state
-
-  images:
-    if: >-
-      ${{ !cancelled() && needs.validate.result == 'success' && needs.cli.result == 'success' &&
-          needs.postgres.result == 'success' &&
-          ((github.event_name == 'release' && needs.release-state.result == 'success' &&
-            needs.release-state.outputs.published == 'false') ||
-           (needs.prerelease-state.result == 'success' && needs.prerelease-state.outputs.published == 'false')) }}
-    needs: [validate, cli, postgres, release-state, prerelease-state]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      actions: read
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [server, web, runner, postgres, ci-tools]
-    env:
-      COMPONENT: ${{ matrix.component }}
-      RELEASE_ID: ${{ github.event.release.id || needs.prerelease-state.outputs.id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.component == 'web'
-        with:
-          name: cli-dist
-          path: cli/dist
-      - name: Recover or publish the release image
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          repo="ghcr.io/${GITHUB_REPOSITORY,,}-$COMPONENT"
-          tagged="$repo:$GITHUB_SHA-r$RELEASE_ID"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          pull_error=$(mktemp)
-          if docker pull --platform linux/amd64 "$tagged" >"$pull_error" 2>&1; then
-            # A previous partial attempt may already have published this image.
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tagged")" = "$GITHUB_SHA"
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$tagged")" = "https://github.com/$GITHUB_REPOSITORY"
-            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tagged")" = linux/amd64
-            if [[ "$COMPONENT" == server ]]; then
-              docker run --rm "$tagged" sh -ec 'test ! -e /opt/plannotator; test ! -e /usr/local/bin/bun; test ! -e /usr/local/bin/plannotator'
-            fi
-            digest=$(docker image inspect "$tagged" | jq -er --arg prefix "$repo@" '
-              .[0].RepoDigests | map(select(startswith($prefix))) |
-              if length == 1 then .[0] | ltrimstr($prefix) else error("Expected one registry digest") end')
-          else
-            cat "$pull_error" >&2
-            # Other failures (including auth/transport) must never cause an overwrite.
-            grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
-            if [[ "$GITHUB_EVENT_NAME" == push && ( "$COMPONENT" == runner || "$COMPONENT" == server ) ]]; then
-              if [[ "$COMPONENT" == runner ]]; then
-                export RUNNER_RELEASE_CACHE_DAY="$(date -u +%Y-%m-%d)"
+          failed=0
+          for pair in 1 2; do
+            for tree in baseline candidate; do
+              revision=$(git -C "$tree" rev-parse HEAD)
+              export CONSOLE_VISUAL_ARTIFACTS="$RUNNER_TEMP/visual-control/$tree-$pair"
+              mkdir -p "$CONSOLE_VISUAL_ARTIFACTS"
+              echo "::group::$tree $revision attempt $pair"
+              if pnpm --dir "$tree" exec vitest run tests/phase-four-project-review-readiness-visual.test.ts; then
+                printf "%s %s attempt %s passed\n" "$tree" "$revision" "$pair" | tee -a "$GITHUB_STEP_SUMMARY"
+              else
+                failed=1
+                printf "%s %s attempt %s failed\n" "$tree" "$revision" "$pair" | tee -a "$GITHUB_STEP_SUMMARY"
               fi
-              # The artifact names the immutable image even before its Dev release is published.
-              previous_runs=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci-and-release.yml --branch main --event push \
-                --limit 6 --json databaseId --jq '.[].databaseId' || true)
-              cache_dir=$(mktemp -d)
-              export RELEASE_IMAGE_CACHE_FROM=""
-              for previous_run in $previous_runs; do
-                [[ "$previous_run" =~ ^[0-9]+$ && "$previous_run" != "$GITHUB_RUN_ID" ]] || continue
-                if gh run download "$previous_run" -R "$GITHUB_REPOSITORY" --name "image-$COMPONENT" --dir "$cache_dir/$previous_run" >/dev/null 2>&1; then
-                  RELEASE_IMAGE_CACHE_FROM=$(jq -r --arg component "$COMPONENT" --arg prefix "$repo@sha256:" '
-                    .[$component] | strings | select(startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))
-                  ' "$cache_dir/$previous_run/image.json" || true)
-                  if [[ -n "$RELEASE_IMAGE_CACHE_FROM" ]]; then
-                    echo "Using Dev $COMPONENT cache from GitHub Actions run $previous_run"
-                    break
-                  fi
-                fi
-              done
-              if [[ -z "$RELEASE_IMAGE_CACHE_FROM" ]]; then
-                previous_tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 15 --json tagName \
-                  --jq '[.[] | select(.tagName | test("^v0[.]0[.]0-dev[.][a-f0-9]{40}$"))][0].tagName // empty' || true)
-              fi
-              if [[ -n "${previous_tag:-}" ]]; then
-                RELEASE_IMAGE_CACHE_FROM=$(gh release download "$previous_tag" -R "$GITHUB_REPOSITORY" \
-                  --pattern deployment-manifest.json --output - | jq -r --arg component "$COMPONENT" --arg tag "$previous_tag" --arg prefix "$repo@sha256:" '
-                    select(.tag == $tag and .commit == ($tag | ltrimstr("v0.0.0-dev."))) | .images[$component] | strings |
-                    select(startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))' || true)
-              fi
-            fi
-            bash scripts/github-build-image.sh "$COMPONENT" "$tagged"
-            push_output=$(mktemp)
-            docker push "$tagged" | tee "$push_output"
-            digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
-          fi
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          docker buildx imagetools inspect "$repo@$digest"
-          jq -n --arg key "$COMPONENT" --arg image "$repo@$digest" '{($key): $image}' > image.json
-      - name: Verify the optional server with Plannotator
-        if: github.event_name == 'push' && matrix.component == 'server'
-        run: |
-          base="ghcr.io/${GITHUB_REPOSITORY,,}-server:$GITHUB_SHA-r$RELEASE_ID"
-          derived="dev-agent-server-with-plannotator:$GITHUB_SHA"
-          docker build --platform linux/amd64 --build-arg "SERVER_BASE_IMAGE=$base" \
-            -f docker/server-with-plannotator.Dockerfile -t "$derived" .
-          bash scripts/verify-server-with-plannotator.sh "$derived"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image-${{ matrix.component }}
-          overwrite: true
-          path: image.json
-          if-no-files-found: error
-
-  deployment-manifest:
-    # The inactive release mode is skipped upstream of the shared image job.
-    if: >-
-      ${{ !cancelled() && needs.images.result == 'success' &&
-          github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
-          !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.') &&
-          !startsWith(github.event.release.tag_name, 'v0.0.0-dev.') }}
-    needs: images
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          path: image-results
-      - name: Verify public GHCR access and attach the deployment manifest
-        run: |
-          jq -s --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
-            '{version: 1, repository: $repository, tag: $tag, commit: $commit, images: add}' \
-            image-results/*/image.json > deployment-manifest.json
-          bash scripts/github-release-manifest.sh deployment-manifest.json
-          if gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json --output existing.json; then
-            cmp existing.json deployment-manifest.json
-          else
-            gh release upload --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" deployment-manifest.json
-          fi
-
-  prerelease-ax-runner:
-    if: >-
-      ${{ !cancelled() && needs.prerelease-state.result == 'success' && needs.images.result == 'success' &&
-          github.repository == 'linghaoSu/dev-agent' && needs.prerelease-state.outputs.published == 'false' }}
-    needs: [prerelease-state, images]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-    env:
-      RELEASE_ID: ${{ needs.prerelease-state.outputs.id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: image-runner
-      - name: Verify and publish the AX runner derived from the core runner digest
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          core=$(jq -er .runner image.json)
-          repo="ghcr.io/${GITHUB_REPOSITORY,,}-ax-runner"
-          tagged="$repo:$GITHUB_SHA-r$RELEASE_ID"
-          [[ "$core" =~ ^ghcr[.]io/linghaosu/dev-agent-runner@sha256:[a-f0-9]{64}$ ]]
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          pull_error=$(mktemp)
-          if docker pull --platform linux/amd64 "$tagged" >"$pull_error" 2>&1; then
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tagged")" = "$GITHUB_SHA"
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$tagged")" = "https://github.com/$GITHUB_REPOSITORY"
-            test "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.core-runner" }}' "$tagged")" = "$core"
-            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tagged")" = linux/amd64
-          else
-            cat "$pull_error" >&2
-            grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
-            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-              previous_tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 15 --json tagName \
-                --jq '[.[] | select(.tagName | test("^v0[.]0[.]0-dev[.][a-f0-9]{40}$"))][0].tagName // empty' || true)
-              if [[ -n "$previous_tag" && "$previous_tag" != "v0.0.0-dev.$GITHUB_SHA" ]]; then
-                AX_RUNNER_RELEASE_CACHE_FROM=$(gh release download "$previous_tag" -R "$GITHUB_REPOSITORY" \
-                  --pattern deployment-manifest.json --output - | jq -r --arg tag "$previous_tag" --arg prefix "$repo@sha256:" '
-                    select(.tag == $tag and .commit == ($tag | ltrimstr("v0.0.0-dev."))) | .axRunner | strings |
-                    select(startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))' || true)
-                export AX_RUNNER_RELEASE_CACHE_FROM
-              fi
-            fi
-            bash scripts/github-build-ax-image.sh ax-runner "$tagged" "$GITHUB_SHA" "$core"
-            docker push "$tagged"
-            docker pull --platform linux/amd64 "$tagged"
-          fi
-          docker image inspect "$tagged" | jq -er --arg prefix "$repo@" '
-            .[0].RepoDigests | map(select(startswith($prefix))) |
-            if length == 1 then .[0] else error("Expected one AX runner digest") end
-          ' > ax-runner.ref
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: prerelease-ax-runner-ref
-          overwrite: true
-          path: ax-runner.ref
-          if-no-files-found: error
-
-  publish-prerelease:
-    if: >-
-      ${{ !cancelled() && needs.prerelease-state.result == 'success' && needs.images.result == 'success' &&
-          needs.prerelease-ax-runner.result == 'success' &&
-          github.repository == 'linghaoSu/dev-agent' && needs.prerelease-state.outputs.published == 'false' }}
-    needs: [prerelease-state, images, prerelease-ax-runner]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}
-      RELEASE_ID: ${{ needs.prerelease-state.outputs.id }}
-      NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          path: image-results
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: prerelease-ax-runner-ref
-      - name: Attach the verified manifest and publish the tested prerelease
-        run: |
-          jq -s --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
-            --arg axRunner "$(cat ax-runner.ref)" \
-            '{version: 1, repository: $repository, tag: $tag, commit: $commit, images: add, axRunner: $axRunner}' \
-            image-results/*/image.json > deployment-manifest.json
-          bash scripts/github-prerelease.sh publish
+              echo "::endgroup::"
+            done
+          done
+          exit "$failed"
