@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
@@ -54,7 +55,24 @@ writeFileSync(file + '.tmp', ${JSON.stringify(checkoutReceipt)}, { mode: 0o444 }
 renameSync(file + '.tmp', file);
 setInterval(() => {}, 30_000);`;
 template.containers = template.containers.map(container => {
-  if (container.name === "management") return container;
+  if (container.name === "management") {
+    const probe = `const fetchOrig = globalThis.fetch;
+globalThis.fetch = async (url, options) => {
+  const host = new URL(url).host;
+  try {
+    const response = await fetchOrig(url, options);
+    console.error("fixture-fetch", host, options?.method ?? "GET", response.status);
+    return response;
+  } catch (error) {
+    console.error("fixture-fetch", host, options?.method ?? "GET", error.cause?.code ?? error.name);
+    throw error;
+  }
+};`;
+    const diagnostics = Buffer.from(probe).toString("base64");
+    return { ...container, env: [...(container.env ?? []), {
+      name: "NODE_OPTIONS", value: "--import=data:text/javascript;base64," + diagnostics,
+    }] };
+  }
   const runner = container.name === "coding-agent";
   return {
     ...container, command: ["/usr/local/bin/node", "--input-type=module", "-e"],
@@ -99,6 +117,17 @@ try {
     },
   });
   console.log(JSON.stringify({ event: "gvisor-manager-signed-result", managerImage: process.env.SMOKE_MANAGER, ...evidence }));
+} catch (error) {
+  if (uid && process.env.SMOKE_ATE) {
+    for (const container of ["management", "gitlab-checkout", "coding-agent"]) {
+      try {
+        execFileSync(process.env.SMOKE_ATE, [
+          "--token-file", process.env.SMOKE_TOKEN!, "logs", "actor", name, "--atespace", atespace, "--container", container,
+        ], { timeout: 10_000, stdio: "inherit" });
+      } catch { console.error("Synthetic Actor logs unavailable", container); }
+    }
+  }
+  throw error;
 } finally {
   try {
     const current = uid && await api.getActor(ref);

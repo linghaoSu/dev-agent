@@ -16,7 +16,8 @@ kubectl get clustertrustbundle -l 'podcert.ate.dev/canarying=live' \
   -o jsonpath='{range .items[?(@.spec.signerName=="servicedns.podcert.ate.dev/identity")]}{.spec.trustBundle}{"\n"}{end}' > "$SMOKE_CA"
 grep -q 'BEGIN CERTIFICATE' "$SMOKE_CA"
 kubectl -n ate-system create token ate-client --audience api.ate-system.svc > "$SMOKE_TOKEN"
-ate="$RUNNER_TEMP/kubectl-ate"
+export SMOKE_ATE="$RUNNER_TEMP/kubectl-ate"
+ate="$SMOKE_ATE"
 "$ate" --token-file "$SMOKE_TOKEN" create atespace ci-agent-smoke
 kubectl apply -f - <<'YAML'
 apiVersion: ate.dev/v1

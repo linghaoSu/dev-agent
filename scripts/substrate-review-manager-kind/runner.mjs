@@ -34,7 +34,9 @@ async function respond(request, response) {
     await mkdir(`${output}/answer`, { recursive: true, mode: 0o755 });
     await writeFile(`${output}/answer/final.txt`, JSON.stringify({ changeSummary: stdout.trim(), comments: [] }));
     result = { ...binding, state: "exited", exitCode: 0 };
-  } catch {
+  } catch (error) {
+    // This fixture only processes generated inputs and never prints authentication data.
+    console.error("Synthetic peer failed", error.code ?? error.name, error.stderr ?? "");
     result = { ...binding, state: "failed", exitCode: 1 };
   }
   await writeFile(`${output}/result.json`, JSON.stringify(result));

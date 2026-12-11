@@ -35,6 +35,12 @@ registerSubstrateReviewIntake(app, {
     return "accepted";
   },
 }, substrateActorVerifier("https://idp.ate-system.svc"));
+app.addHook("onResponse", async (request, reply) => {
+  const route = request.routeOptions.url;
+  if (route?.startsWith("/internal/substrate/")) {
+    console.info("fixture-receipt", request.method, route, reply.statusCode);
+  }
+});
 app.get("/health", () => ({ ready: true }));
 app.put<{ Body: NonNullable<typeof binding> }>(fixture, async (request, reply) => {
   if (binding) return reply.code(409).send();
