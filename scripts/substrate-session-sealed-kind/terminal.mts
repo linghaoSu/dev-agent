@@ -30,6 +30,11 @@ export class ProofTerminal {
     this.revision = revision;
   }
 
+  paste(text: string, signal: AbortSignal) {
+    const input = this.emulator.modes.bracketedPasteMode ? `\x1b[200~${text}\x1b[201~` : text;
+    return this.input(input, signal);
+  }
+
   async poll(signal: AbortSignal) {
     const page = await this.channel.output(this.offset, signal);
     this.offset = page.offset;

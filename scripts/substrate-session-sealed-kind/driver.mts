@@ -27,7 +27,7 @@ const signal = AbortSignal.timeout(360_000);
 
 type ProofState = { targetSha: string; modelCalls: number; childSeen?: boolean; actorUid?: string; sessionId?: string;
   generation?: string; gitlabUserId?: number; checkoutStatus?: number;
-  gitAdvertisementStatus?: number; gitPackStatus?: number };
+  gitAdvertisementStatus?: number; gitPackStatus?: number; modelRouteRequests?: number; modelRouteStatus?: number };
 
 function fixture(method: "GET" | "PUT" | "POST", body?: object): Promise<{ status?: number; evidence?: ProofState }> {
   return new Promise((resolve, reject) => {
@@ -154,7 +154,15 @@ try {
   assert.deepEqual(await channel.resize(133, 45, signal), { cols: 133, rows: 45 });
   terminal.resize(133, 45);
   assert.equal((await channel.activity(signal)).inputRevision, terminal.acceptedRevision);
-  await terminal.input("Session proof message", signal);
+  stage = "terminal-draft";
+  const message = "Session proof message";
+  await terminal.paste(message, signal);
+  await until(async () => {
+    const page = await terminal!.poll(signal);
+    if (page.exited) throw new Error("Stock Codex exited before rendering the synthetic draft");
+    if (page.visible.includes(message)) return true;
+  }, 30_000);
+  stage = "model-response";
   await terminal.input("\r", signal);
   await readReply(terminal);
   stage = "child-census";
@@ -214,7 +222,8 @@ try {
   console.error("Sealed Session proof stage", { stage, terminalFailure, exited: output?.exited, sawFolderConsent, sawLoginChoice,
     bytesRead: terminal?.bytesRead, terminalReports: terminal?.reportCount, main: state?.main, descendants: state?.descendants, modelCalls: evidence?.modelCalls,
     actorState: actor?.status.state, checkoutStatus: evidence?.checkoutStatus,
-    gitAdvertisementStatus: evidence?.gitAdvertisementStatus, gitPackStatus: evidence?.gitPackStatus, router: diagnostics });
+    gitAdvertisementStatus: evidence?.gitAdvertisementStatus, gitPackStatus: evidence?.gitPackStatus,
+    modelRouteRequests: evidence?.modelRouteRequests, modelRouteStatus: evidence?.modelRouteStatus, router: diagnostics });
   if (actorUid && process.env.SMOKE_ATE) {
     for (const container of ["coding-agent", "gitlab-checkout"]) {
       try {
