@@ -29,7 +29,15 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
     control.close();
     finish(Number.isInteger(code) && code === 0 && !signal);
   }
-  program.on("error", ended).on("exit", ended);
+  program.once("error", error => {
+    const code = ["EACCES", "ENOENT", "EAGAIN", "EPERM"].includes(error.code) ? error.code : "unknown";
+    console.error("Substrate Session PTY allocation failed", code);
+    ended();
+  });
+  program.once("exit", (code, signal) => {
+    if (code !== 0 && !signal) console.error("Substrate Session PTY exited", code);
+    ended(code, signal);
+  });
   program.stdin.on("error", () => { inputUnknown = true; });
   program.stdout.on("data", chunk => {
     const next = Buffer.concat([tail, chunk]);

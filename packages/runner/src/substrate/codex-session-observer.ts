@@ -36,9 +36,16 @@ export class CodexSessionObserver {
   private rootThreadId?: string;
   private readonly reads = new Map<string, ReadRequest>();
 
-  constructor(private readonly workspace: string,
-    private readonly sendNative: (line: string) => Promise<void>,
-    private readonly onMainTurn?: (receipt: CodexMainTurnReceipt) => void) {}
+  private readonly workspace: string;
+  private readonly sendNative: (line: string) => Promise<void>;
+  private readonly onMainTurn?: (receipt: CodexMainTurnReceipt) => void;
+
+  constructor(workspace: string, sendNative: (line: string) => Promise<void>,
+    onMainTurn?: (receipt: CodexMainTurnReceipt) => void) {
+    this.workspace = workspace;
+    this.sendNative = sendNative;
+    this.onMainTurn = onMainTurn;
+  }
 
   tuiFrame(value: unknown): boolean {
     const request = record(value);

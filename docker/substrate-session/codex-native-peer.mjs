@@ -21,6 +21,7 @@ const childEnv = { ...process.env };
 delete childEnv.CI_AGENT_SUBSTRATE_PEER_CONTROL_FD;
 delete childEnv.CI_AGENT_SUBSTRATE_PEER_REQUEST_FD;
 let requestedStop = false;
+let launchPhase = "binding";
 for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(name, () => { requestedStop = true; abort(); });
 
 function child(args, stdio) {
@@ -134,6 +135,7 @@ function modelSettings() {
 }
 
 async function run(resume) {
+  launchPhase = "app-server";
   const directory = await mkdtemp("/tmp/ci-agent-native-codex-");
   const startup = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(15_000)]);
   const nativePath = join(directory, "native.sock");
@@ -155,13 +157,16 @@ async function run(resume) {
     await once(native, "open", { signal: startup });
     // The native socket must never have a path during a coding-agent turn.
     await unlink(nativePath);
+    launchPhase = "terminal-relay";
     observer = new CodexSessionObserver(workspace, data => send(native, data));
     closeFront = await openPeer(terminalPath, native, observer, startup);
     closeActivity = ownActivity(observer);
     startup.throwIfAborted();
+    launchPhase = "terminal";
     terminal = child([...settings, "--remote", `unix://${terminalPath}`,
       ...(resume ? ["resume", resume] : []), ...fixedArgs], "inherit");
     const code = await Promise.race([terminal.result, once(lifecycle.signal, "abort").then(() => 1)]);
+    if (!requestedStop && code !== 0) console.error("Private Codex terminal exited", code);
     return requestedStop ? 0 : code;
   } finally {
     observer?.disconnect();
@@ -179,6 +184,6 @@ try {
       !Number.isSafeInteger(inwardFd) || outwardFd < 3 || inwardFd < 3 || unexpected.length || (resume !== undefined && !uuid.test(resume))) throw new Error("Invalid Codex session binding");
   process.exitCode = await run(resume);
 } catch {
-  console.error("Could not run the private Codex terminal peer");
+  console.error("Could not run the private Codex terminal peer", launchPhase);
   process.exitCode = 1;
 }
