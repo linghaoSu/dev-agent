@@ -33,8 +33,13 @@ export class CodexSessionCensus {
   private children = new Map<string, ChildState>();
   private owned = new Set<string>();
 
-  constructor(private readonly root: { threadId: string; sessionId: string }, private readonly request: CodexCensusRequest) {
+  private readonly root: { threadId: string; sessionId: string };
+  private readonly request: CodexCensusRequest;
+
+  constructor(root: { threadId: string; sessionId: string }, request: CodexCensusRequest) {
     if (!id(root.threadId) || !id(root.sessionId)) throw new Error("Invalid Codex session thread binding");
+    this.root = root;
+    this.request = request;
   }
 
   disconnect(): void {
