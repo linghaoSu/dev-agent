@@ -89,5 +89,9 @@ for (( attempt=1; attempt<=220; attempt++ )); do
   if [[ -n "$(kubectl -n sub-smoke get pod normal-session -o jsonpath='{.status.containerStatuses[?(@.name=="app")].state.terminated.exitCode}')" ]]; then break; fi
   sleep 2
 done
+if [[ ! -s "$result" ]]; then
+  echo "The isolated Session receiver stopped before writing an acceptance result."
+  exit 1
+fi
 jq -e '.normalOpening and .signedAlias and .foreignDenied and .terminal and .model.childSeen and .proxyPing and
   .confirmedIdleWarning and .warningResetByAcceptedInput and .ownerClosed' "$result"

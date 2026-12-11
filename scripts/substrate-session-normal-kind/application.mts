@@ -8,7 +8,8 @@ type Dependencies = ServerAppDependencies & { sessions: NonNullable<ServerAppDep
 type App = Awaited<ReturnType<typeof createServerApp>>;
 
 /** A hosted fixture supplies synthetic GitLab and model clients through the ordinary app ports. */
-export async function startNormalSessionProof(deps: Dependencies, config: Config) {
+export async function startNormalSessionProof(deps: Dependencies, config: Config, stage: (name: string) => void) {
+  stage("load-native-runtime");
   const runtime = await loadSubstrateRuntime({ ...config, store: deps.store });
   let closing: Promise<void> | undefined;
   const close = () => closing ??= runtime.close();
@@ -17,10 +18,13 @@ export async function startNormalSessionProof(deps: Dependencies, config: Config
     assert.ok(session, "The fixture must opt into the normal native Session installer");
     assert.ok(deps.userAuth?.enabled, "The proof must exercise the OAuth Session owner gate");
     deps.sessions.installSubstrateSessions(session.sessions);
+    stage("create-server-app");
     const app = await createServerApp({ ...deps, substrateSessionIssuer: session.issuer });
     app.addHook("onClose", close);
     try {
+      stage("register-native-routes");
       session.register(app);
+      stage("ready-server-app");
       await app.ready();
       return app;
     } catch (error) { await app.close(); throw error; }

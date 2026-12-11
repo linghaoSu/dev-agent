@@ -17,6 +17,25 @@ const origin = "https://proof.intake.session.ci.example.invalid";
 const issuer = "https://idp.ate-system.svc";
 const boundRecipe = "/run/session-proof-config/runtime.json";
 
+const startupReasons = new Set([
+  "Could not load Substrate deployment configuration", "Substrate Session router credentials could not be loaded",
+  "Could not initialize Substrate runtime control client", "Substrate review requires distinct digest-pinned images",
+  "Substrate Session requires durable GitLab model authorization", "Substrate Session requires the owned Task Store",
+  "Could not seed the completed synthetic review", "The Session proof requires its isolated database and TLS origin",
+]);
+
+function failureDetails(error: unknown) {
+  if (!(error instanceof Error)) return {};
+  const errorCode = (error as Error & { code?: string }).code;
+  const frames = Array.from(error.stack?.matchAll(/\/source\/(?:apps\/server\/src|scripts\/substrate-session-normal-kind)\/[\w./-]+\.[cm]?ts:\d+/gu) ?? [], found => found[0]);
+  return {
+    reason: startupReasons.has(error.message) ? error.message : undefined,
+    errorType: /^[A-Z]\w{1,60}$/u.test(error.name) ? error.name : "unknown",
+    errorCode: typeof errorCode === "string" && /^[A-Z][A-Z0-9_]{1,30}$/u.test(errorCode) ? errorCode : undefined,
+    frames: frames.slice(0, 5),
+  };
+}
+
 async function prove() {
   const maxRuntime = AbortSignal.timeout(230_000);
   assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -43,7 +62,8 @@ async function prove() {
     await fake.listen({ host: "0.0.0.0", port: 7070 });
     stage = "normal-application";
     services = await startFixtureServices({ config, configFile: boundRecipe, credentials, issuer, targetSha,
-      modelFetch: bearer => model.boundFetch(bearer) });
+      modelFetch: bearer => model.boundFetch(bearer), stage: name => { stage = name; } });
+    stage = "listen-server-app";
     await services.app.listen({ host: "0.0.0.0", port: 8787 });
     stage = "normal-opening-and-owner-gate";
     const opening = await verifyNormalSessionOpening(services.openingEvidence);
@@ -76,7 +96,7 @@ async function prove() {
   } catch (error) {
     // The fixture never logs terminal bytes, HTTP bodies, or credential-bearing request headers.
     console.error("Normal Session proof failed", { stage, model: model.evidence, closed: terminal?.closed, pings: terminal?.pings,
-      assertion: error instanceof assert.AssertionError, timeout: maxRuntime.aborted });
+      assertion: error instanceof assert.AssertionError, timeout: maxRuntime.aborted, ...failureDetails(error) });
     process.exitCode = 1;
   } finally {
     terminal?.dispose();

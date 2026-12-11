@@ -21,6 +21,7 @@ interface FixtureServices {
   issuer: string;
   targetSha: string;
   modelFetch(bearer: string): ModelUpstream["fetch"];
+  stage(name: string): void;
 }
 
 export async function startFixtureServices(input: FixtureServices) {
@@ -30,6 +31,7 @@ export async function startFixtureServices(input: FixtureServices) {
       new URL(input.config.publicBaseUrl).origin !== "https://proof.intake.session.ci.example.invalid") {
     throw new Error("The Session proof requires its isolated database and TLS origin");
   }
+  input.stage("open-fixture-persistence");
   const credentialsRoot = await mkdtemp("/tmp/substrate-session-proof-");
   const { prisma, store } = await createTaskPersistence(input.config);
   const queue = createTaskQueue(undefined);
@@ -38,9 +40,12 @@ export async function startFixtureServices(input: FixtureServices) {
     queue.close(), prisma.$disconnect(), rm(credentialsRoot, { recursive: true, force: true }),
   ]).then(() => undefined);
   try {
+    input.stage("seed-gitlab-oauth");
     const login = await seedFixtureGitLabAuth(store, { ...input.config, credentialsRoot, credentialsRootHost: credentialsRoot }, input.credentials);
     const { config, userAuth } = login;
+    input.stage("seed-native-review-and-credential");
     const seeded = await seedNormalSessionReview({ store, db: prisma, credentialsRoot, targetSha: input.targetSha, gitlabOrigin: config.gitlabUrl });
+    input.stage("assemble-session-services");
     const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
     const runner = Object.assign(createAgentRunner("docker"), {
       async startInteractive() { throw new Error("Native Session escaped to the legacy runner"); },
@@ -54,7 +59,7 @@ export async function startFixtureServices(input: FixtureServices) {
     const app = await startNormalSessionProof({ config, store, queue, runner, sessions, userAuth, gitlabClient: gitlab,
       nativeCodexRefreshDb: prisma, modelUpstream: { fetch: input.modelFetch(seeded.bearer), redactionSecrets: [seeded.bearer] },
     }, { configFile: input.configFile, issuer: input.issuer, gitlabBaseUrl: config.gitlabUrl, db: prisma, gitlab,
-      onCleanupError() { console.error("Synthetic Session Actor cleanup failed"); } });
+      onCleanupError() { console.error("Synthetic Session Actor cleanup failed"); } }, input.stage);
     return { app, prisma, store, task: seeded.task, close: async () => {
       try { await app.close(); } finally { await closePersistence(); }
     }, openingEvidence: {
