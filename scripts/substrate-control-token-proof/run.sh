@@ -52,7 +52,7 @@ if kubectl --as "$issuing_user" -n "$namespace" create token unrelated --audienc
   exit 1
 fi
 token() {
-  kubectl --as "$issuing_user" -n "$namespace" create token client --audience "$1" --duration=4m
+  kubectl --as "$issuing_user" -n "$namespace" create token client --audience "$1" --duration=10m
 }
 token "$audience" > "$PROOF_TOKEN"
 token incompatible-audience > "$PROOF_BAD_TOKEN"
