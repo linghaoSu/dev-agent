@@ -152,6 +152,7 @@ export function registerGitLabProjectConnectRoutes(fastify: FastifyInstance, {
               ...(result.hook.error ? [`hook_error=${result.hook.error}`] : []),
             ].join(" "),
             projectId: result.id,
+            ...(result.status === "ok" && result.pathWithNamespace ? { detail: result.pathWithNamespace } : {}),
           });
           request.log.info(
             { projectId: result.id, status: result.status, member: result.member.action, hook: result.hook.action, actor: user.username },

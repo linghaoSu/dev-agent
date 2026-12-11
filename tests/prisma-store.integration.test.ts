@@ -78,6 +78,39 @@ afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
 });
 
+describePrisma("connected project directory", () => {
+  it("includes zero-task receipts and public history, excluding removed projects and private activity", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    await store.createAuditEvent({
+      action: "repo_connect", source: "console", projectId: 10, detail: "sample/zero-tasks", result: "ok member=added hook=created",
+    });
+    await store.createAuditEvent({
+      action: "repo_connect", source: "console", projectId: 12, result: "ok member=added hook=updated",
+    });
+    await store.createAuditEvent({
+      action: "repo_disconnect", source: "console", projectId: 13,
+      result: "partial member=failed hook=removed member_error=synthetic",
+    });
+    const visible = await store.createTask({
+      trigger: "SLASH_REVIEW", agent: "codex", project: { id: 11, pathWithNamespace: "sample/first-task" }, payload: {},
+    });
+    await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 13, pathWithNamespace: "sample/disconnected" }, payload: {} });
+    await store.createTask({ trigger: "PROFILE_DEPENDENCY_SCAN", agent: "codex", project: { id: 14, pathWithNamespace: "sample/dependency-only" }, payload: {} });
+    const privateTask = await store.createTask({
+      trigger: "SESSION_ASK", agent: "codex", project: { id: 15, pathWithNamespace: "sample/private-question" }, payload: {},
+    });
+    await db.$executeRawUnsafe('UPDATE "Task" SET "privateReviewQuestion" = TRUE WHERE id = $1', privateTask.id);
+    expect(await store.listConnectedProjects()).toEqual([
+      { projectId: 10, path: "sample/zero-tasks" },
+      { projectId: 11, path: "sample/first-task", lastTask: { status: visible.status, createdAt: visible.createdAt } },
+      { projectId: 12 },
+    ]);
+    expect(await store.listConnectedProjects([10, 13])).toEqual([{ projectId: 10, path: "sample/zero-tasks" }]);
+    expect(await store.listConnectedProjects([])).toEqual([]);
+  });
+});
+
 describePrisma("Cursor enum removal migration", () => {
   it("rolls back on a stale preference and preserves existing supported tasks and sessions", async () => {
     const db = await freshPrismaClient();

@@ -37,7 +37,7 @@ export type IntegratedStore = Pick<
 >;
 
 export interface ProfileIntegratedRoutesDeps {
-  store: IntegratedStore;
+  store: IntegratedStore & Pick<TaskQueueStore, "listConnectedProjects">;
   config: Pick<AppConfig, "agentAuthManagerUsers">;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel">;
   /** The viewer's Reporter+ projects (their own token, cached): the list filter and rule A's member half. */
@@ -234,6 +234,12 @@ export function registerProfileIntegratedRoutes(fastify: FastifyInstance, deps: 
     });
     return { viewer: { all: false, memberIds: access.memberIds, external: access.external }, user };
   };
+
+  fastify.get("/api/projects/connected", async (request, reply) =>
+    guard(reply, async () => {
+      const { viewer } = await viewerOf(request);
+      return { projects: await store.listConnectedProjects(viewer.all ? undefined : [...viewer.memberIds]) };
+    }));
 
   fastify.get("/api/profile/integrated", async (request, reply) =>
     guard(reply, async () => integratedProjectsView(store, (await viewerOf(request)).viewer)));
