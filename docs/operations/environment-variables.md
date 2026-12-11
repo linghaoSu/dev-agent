@@ -268,5 +268,13 @@ files. Only the CI Agent client's SPIFFE identity needs Actor ingress access.
 `capabilityKeyFile` points to a stable 32-byte secret shared by CI Agent replicas.
 Leave the `session` object absent until those files and both images are ready.
 
+For the opted-in native Session runtime, the CI Agent ingress forwards the three
+exact paths `/internal/substrate/session/bootstrap`, `/internal/substrate/session/checkout`
+and `/internal/substrate/session/model/v1/responses`. The last path streams model
+output with buffering disabled. Fastify validates the Session Actor JWT before
+supplying the sealed bootstrap or allowing model access. Browser attachments
+continue to use the authenticated task terminal WebSocket. The CI Agent server
+connects to the internal Substrate Actor router using mTLS.
+
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
