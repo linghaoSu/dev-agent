@@ -2447,7 +2447,9 @@ describe("Worker", () => {
       const artifact = await store.getMergeRequestPlanArtifactForTask(task.id);
       expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha, taskId: task.id });
       expect(artifact?.implementationTaskId).toBeUndefined();
-      expect(await readFile(artifact!.sourcePath, "utf8")).toContain("Handle the empty task list and verify the default filter.");
+      const archivedMarkdown = await readFile(artifact!.sourcePath, "utf8");
+      expect(archivedMarkdown).toContain("Handle the empty task list and verify the default filter.");
+      expect(planHash(archivedMarkdown)).toBe(artifact!.planHash);
       expect(reportSuccess).toHaveBeenCalledTimes(1);
       expect(await store.listProjectTasksByTrigger(task.project.id, "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
       expect(prepareMergeRequest).not.toHaveBeenCalled();
@@ -2560,7 +2562,15 @@ describe("Worker", () => {
       expect(start).toHaveBeenCalledTimes(1);
       const artifact = await store.getIssuePlanArtifactForTask(task.id);
       if (stale) expect(artifact).toBeUndefined();
-      else expect(artifact).toMatchObject({ taskId: task.id, issueIid: 9, approvalStatus: "PENDING" });
+      else {
+        expect(artifact).toMatchObject({ taskId: task.id, issueIid: 9, approvalStatus: "PENDING" });
+        expect(artifact?.implementationTaskId).toBeUndefined();
+        expect(artifact?.draftMergeRequestIid).toBeUndefined();
+        const markdown = await readFile(artifact!.sourcePath, "utf8");
+        expect(markdown).toContain("Implement a CSV download and verify validation.");
+        expect(planHash(markdown)).toBe(artifact!.planHash);
+      }
+      expect(await store.listProjectTasksByTrigger(task.project.id, "ISSUE_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
       expect(reportSuccess).toHaveBeenCalledTimes(1);
       expect(executePrompt).not.toHaveBeenCalled();
       expect(prepareIssue).not.toHaveBeenCalled();
