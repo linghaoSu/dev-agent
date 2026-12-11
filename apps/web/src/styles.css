@@ -5545,6 +5545,26 @@ a.actor-badge:hover .actor-name {
   text-decoration: none;
 }
 
+.project-first-review { align-items: center; gap: 6px 12px; }
+.project-readiness-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.project-readiness-items { display: grid; gap: 6px; margin: 0; }
+.project-readiness-items > div { position: relative; display: grid; gap: 4px; padding: 8px 0 8px 26px; border-bottom: 1px solid var(--border); }
+.project-readiness-items dt { font-weight: 600; }
+.project-readiness-items dt svg { position: absolute; left: 0; top: 9px; color: var(--text-muted); }
+.project-readiness-items .confirmed dt svg { color: var(--ok-fg); }
+.project-readiness-items .invalid dt svg { color: var(--warn-fg); }
+.project-readiness-items dd { margin: 0; }
+.project-review-readiness .pp-card-foot { margin-top: 12px; }
 .repo-picker { width: min(580px, calc(100vw - 20px)); max-width: calc(100% - 20px); }
 .repo-picker {
   --repo-inset: 18px;
