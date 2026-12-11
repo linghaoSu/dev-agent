@@ -24,6 +24,12 @@ case "$COMPONENT" in
     image_version=$RELEASE_TAG
     build_args=()
     ;;
+  playwright)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/runner.Dockerfile
+    image_version=$RELEASE_TAG
+    build_args=(--target substrate-playwright)
+    ;;
   profile-checkout)
     [[ -z "$CODEX_VERSION" ]]
     recipe=docker/substrate-project-reference.Dockerfile

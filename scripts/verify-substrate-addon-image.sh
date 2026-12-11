@@ -17,7 +17,7 @@ prefix="ghcr.io/linghaosu/dev-agent-substrate-$component@sha256:"
 [[ "$release_commit" =~ ^[a-f0-9]{40}$ && "$recipe_commit" =~ ^[a-f0-9]{40}$ ]]
 case "$component" in
   codex) [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
-  manager|checkout|review-index|profile-checkout) [[ "$image_version" == "$release_tag" ]] ;;
+  manager|checkout|review-index|playwright|profile-checkout) [[ "$image_version" == "$release_tag" ]] ;;
   *) exit 2 ;;
 esac
 [[ "$approved_image" == "$prefix"* && "${approved_image#"$prefix"}" =~ ^[a-f0-9]{64}$ ]]
