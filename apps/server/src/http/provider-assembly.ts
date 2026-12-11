@@ -118,8 +118,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     await registerSubstrateSessionModelGateway(fastify, { issuer: substrateSessionIssuer,
       sessions: new SubstrateSessionModelStore(nativeCodexRefreshDb), credentials: store,
       getAuthorization: nativeCodexAuthorization, modelUpstream: modelUpstream ?? { fetch },
-      // The native Session model store verifies the exact Actor, boot, and signed review source.
-      authorizeOwner: authorizeChatGptSessionModel(store, userAuth, () => true),
+      authorizeOwner: authorizeChatGptSessionModel(store, userAuth, "substrate"),
     });
   }
   await registerCodexApiKeyGateway(fastify, {
