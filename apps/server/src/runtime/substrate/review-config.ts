@@ -96,10 +96,12 @@ const viewDiffOptions = dependencyScanOptions.pick({
   project: true, workerSelector: true, resources: true, image: true, gitlabReadCredentialUri: true,
 }).extend({ viewDiffOrigin: z.string() });
 export type SubstrateViewDiffOptions = z.infer<typeof viewDiffOptions>;
+const viewHoverOptions = viewDiffOptions.omit({ viewDiffOrigin: true }).extend({ viewHoverOrigin: z.string() });
+export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
 
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
-  const { review, session, dependencyScan, viewDiff, ...cleanup } = value as Record<string, unknown>;
+  const { review, session, dependencyScan, viewDiff, viewHover, ...cleanup } = value as Record<string, unknown>;
   const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
   if ((selectedReview?.approvedMrImplementation || selectedReview?.approvedIssueImplementation)
     && selectedReview.model.provider !== "codex-native-oauth") {
@@ -118,6 +120,7 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
     ...(selectedSession ? { session: selectedSession } : {}),
     ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),
     ...(viewDiff === undefined ? {} : { viewDiff: viewDiffOptions.parse(viewDiff) }),
+    ...(viewHover === undefined ? {} : { viewHover: viewHoverOptions.parse(viewHover) }),
   };
 }
 

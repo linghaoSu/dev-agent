@@ -10,6 +10,8 @@
  * 画像模块（P2-5 起）在 capabilityModules 里排在审查视图之后；它的调度器与启动对账仍经 startModuleSchedulers、
  * interruptModuleBackfills 由 index.ts 在原来的时机调用。
  */
+import type { NativeHoverProtocol, NativeViewHoverPort } from "../ports/review-view-hover.ts";
+import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult } from "./review-view/hover-workload-contract.ts";
 import type { ModuleSettingsResolver } from "../http/settings-effective.ts";
 import { reviewViewEffectiveSettings, type ReviewViewSettingsRoutesDeps } from "./review-view/http/settings.ts";
 import { createReviewViewModule, type ReviewViewModuleDeps } from "./review-view/index.ts";
@@ -64,6 +66,11 @@ import { closeReviewViewsOfLifecycle, isReviewViewReaderPost } from "./review-vi
 import { isReviewViewQuestionReaderPost } from "./review-view/http/questions.ts";
 import { preemptStaleReviewViews } from "./review-view/task.ts";
 import { reviewViewConsoleHooks, type ReviewViewConsoleDeps } from "./review-view/console.ts";
+
+export const moduleNativeHoverProtocol: NativeHoverProtocol = {
+  parseInput: parseSubstrateViewHoverInput,
+  parseResult: parseSubstrateViewHoverResult,
+};
 
 export { composePrivateReviewQuestions as modulePrivateReviewQuestions } from "./review-view/private-question-composition.ts";
 
@@ -213,6 +220,7 @@ export interface ModuleTaskHandlerDeps {
   prepareDefaultBranchCheckout: ProfileDependencyScanDeps["prepareCheckout"];
   projectGoScan?: ProjectGoScanPort;
   nativeViewDiff?: NativeViewDiffPort;
+  nativeViewHover?: NativeViewHoverPort;
   /** 依赖扫描的告警日志（生产上是 app.log.warn）。 */
   log: (message: string) => void;
   /** 机器人 GitLab 客户端（审查视图生成读 MR、关联 issue、diffs）。 */
@@ -256,6 +264,7 @@ export function moduleTaskHandlers(deps: ModuleTaskHandlerDeps): TaskHandler[] {
       config,
       hoverDiffs,
       ...(deps.nativeViewDiff ? { nativeViewDiff: deps.nativeViewDiff } : {}),
+      ...(deps.nativeViewHover ? { nativeViewHover: deps.nativeViewHover } : {}),
       ...(testHooks?.computeHover ? { computeHover: testHooks.computeHover } : {}),
       ...(testHooks?.prewarmHover ? { prewarmHover: testHooks.prewarmHover } : {}),
     }),

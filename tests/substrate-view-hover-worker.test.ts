@@ -1,0 +1,44 @@
+import { describe, expect, it, vi } from "vitest";
+import { loadConfig } from "../apps/server/src/config.ts";
+import { reviewViewHoverLaneHandler } from "../apps/server/src/modules/review-view/hover-lane.ts";
+import { planHoverTargets } from "../apps/server/src/modules/review-view/hover-index.ts";
+import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
+import type { DiffSnapshot } from "../packages/shared/src/index.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+
+describe("Substrate bundled hover lane", () => {
+  it("passes the saved TypeScript targets to native extraction and consumes the existing typed result without a snapshot job", async () => {
+    const store = new InMemoryStore();
+    const project = { id: 8, pathWithNamespace: "sample/project" };
+    const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), generation = 1;
+    const diff: DiffSnapshot = { headSha, baseSha, startSha: baseSha, truncated: false, files: [{
+      fileId: "f1", oldPath: null, newPath: "source.ts", change: "added", binary: false, generated: false,
+      additions: 1, deletions: 0, oldLineCount: null, newLineCount: 1, truncated: false,
+      hunks: [{ hunkId: "f1.h1", oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, header: "",
+        lines: [{ kind: "add", newLine: 1, text: "export const x = 1;" }] }],
+    }] };
+    const { view } = await store.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+      reviewTaskId: "review", status: "GENERATING", headSha, startSha: baseSha, baseSha });
+    await store.updateReviewView(view.id, { status: "READY", diff, viewTaskId: "generator" });
+    const task = await store.createTask({ trigger: "MR_REVIEW_VIEW_HOVER", project, mergeRequest, generation, headSha, agent: "codex",
+      payload: { reviewViewHover: { viewId: view.id, reviewTaskId: "review", viewTaskId: "generator", handoff: "published" } },
+    });
+    const run = vi.fn(async () => ({ status: "ready" as const,
+      result: { typescript: { from: "bundled", version: "5.9.3" }, head: { files: {}, diagnostics: [], unindexed: [] } } }));
+    const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+    const snapshotWorkspace = vi.fn();
+    const markExecuting = vi.fn();
+    const { targets } = planHoverTargets(diff);
+    const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting, snapshotWorkspace };
+    let result: unknown;
+    const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover: { run, supports: () => true },
+      computeHover: () => async (_input, deps) => { result = await deps.scopedExtract?.(targets, 30_000); } });
+    const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+    expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED" });
+    expect(run).toHaveBeenCalledWith(ctx, expect.objectContaining({ diff, targets, budgetMs: 30_000 }));
+    expect(result).toMatchObject({ head: { bundledWithoutProjectDependencies: true } });
+    expect(markExecuting).toHaveBeenCalledOnce();
+    expect(snapshotWorkspace).not.toHaveBeenCalled();
+  });
+});

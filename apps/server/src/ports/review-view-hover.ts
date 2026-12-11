@@ -30,3 +30,14 @@ export interface NativeHoverProtocol {
   parseInput(value: unknown, gitlabOrigin: string): SubstrateViewHoverInput | undefined;
   parseResult(value: unknown, input: SubstrateViewHoverInput): NativeHoverOutcome | undefined;
 }
+
+export interface NativeViewHoverPort {
+  supports(task: import("@ci-agent/shared").Task): boolean;
+  run(context: import("./task-handler.ts").TaskExecutionContext, input: {
+    diff: import("@ci-agent/shared").DiffSnapshot;
+    targets: readonly NativeHoverTarget[];
+    maxTokensPerFile: number;
+    fullFileMaxLines: number;
+    budgetMs: number;
+  }): Promise<NativeHoverOutcome>;
+}

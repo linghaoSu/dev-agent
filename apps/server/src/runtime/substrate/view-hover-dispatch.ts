@@ -1,0 +1,70 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { GitLabClient } from "@ci-agent/gitlab";
+import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
+import type { Task } from "@ci-agent/shared";
+import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
+import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
+import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
+import type { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
+
+const retryable = new Set([4, 8, 10, 14]);
+
+interface DispatchDeps {
+  project: { id: number; pathWithNamespace: string };
+  gitlabBaseUrl: string;
+  gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
+  receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read">;
+  actors: Pick<SubstrateActorService, "start">;
+  runs: Pick<ActorRunStore, "get">;
+  plan(prior: ActorRun | undefined, signal: AbortSignal): Promise<Omit<ActorRunPlan, "taskId" | "runId" | "targetSha">>;
+}
+
+export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
+  constructor(private readonly deps: DispatchDeps) {}
+
+  supports(task: Task): boolean {
+    const { project } = this.deps;
+    return task.trigger === "MR_REVIEW_VIEW_HOVER" && Boolean(task.mergeRequest)
+      && (!task.mergeRequest?.sourceProject || task.mergeRequest.sourceProject.id === project.id)
+      && task.project.id === project.id && task.project.pathWithNamespace === project.pathWithNamespace;
+  }
+
+  async run(...[context, input]: Parameters<NativeViewHoverPort["run"]>): ReturnType<NativeViewHoverPort["run"]> {
+    const { task, runOwner } = context;
+    const claim = { taskId: task.id, runOwner };
+    const { receipts, gitlab, project, actors, runs } = this.deps;
+    const { diff, targets, budgetMs, ...options } = input;
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(budgetMs)]);
+    if (!this.supports(task) || !task.mergeRequest || task.headSha !== diff.headSha) throw new Error("Hover task is outside native scope");
+    const [mergeRequest, current] = await Promise.all([
+      gitlab.getMergeRequest(project.id, task.mergeRequest.iid, signal), gitlab.getProject(project.id, signal),
+    ]);
+    if (mergeRequest.state !== "opened" || mergeRequest.project_id !== project.id || mergeRequest.source_project_id !== project.id
+      || mergeRequest.iid !== task.mergeRequest.iid || (mergeRequest.sha ?? mergeRequest.diff_refs?.head_sha) !== diff.headSha
+      || current.id !== project.id || current.path_with_namespace !== project.pathWithNamespace) {
+      throw new Error("Hover source commit or GitLab project changed");
+    }
+    const pathname = project.pathWithNamespace.split("/").map(encodeURIComponent).join("/");
+    const repositoryUrl = `${this.deps.gitlabBaseUrl.replace(/\/$/, "")}/${pathname}.git`;
+    const staged = await receipts.stage(claim, { ...options, targets: [...targets], budgetMs,
+      repositoryUrl, headSha: diff.headSha, baseSha: diff.baseSha }, diff);
+    if (!staged) throw new Error("Hover claim or published diff changed");
+    const { runId } = staged;
+    let plan: ActorRunPlan | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      const current = await receipts.read(claim, runId);
+      if (!current) throw new Error("Hover claim or published diff changed");
+      if (current.result) return current.result;
+      const prior = await runs.get(runId);
+      if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Hover Actor released without a result");
+      if (prior?.progress.state !== "running") {
+        plan ??= { ...await this.deps.plan(prior, signal), taskId: claim.taskId, runId, targetSha: diff.headSha };
+        if (!await receipts.read(claim, runId)) throw new Error("Hover claim or published diff changed");
+        try { await actors.start(plan, signal); }
+        catch (error) { if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error; }
+      }
+      await delay(1000, undefined, { signal });
+    }
+  }
+}

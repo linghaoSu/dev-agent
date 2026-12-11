@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SubstrateActorTemplateSpec, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
+import { VIEW_HOVER_AUDIENCE } from "../../ports/review-view-hover.ts";
 import { VIEW_DIFF_AUDIENCE } from "./view-diff-contract.ts";
 
 export interface ViewDiffTemplateOptions {
@@ -24,6 +25,15 @@ function origin(value: string) {
 }
 
 export function buildViewDiffActorTemplate(options: ViewDiffTemplateOptions) {
+  return buildViewToolTemplate(options, { name: "view-diff", env: "CI_AGENT_VIEW_DIFF", audience: VIEW_DIFF_AUDIENCE });
+}
+
+export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOptions, "viewDiffOrigin"> & { viewHoverOrigin: string }) {
+  return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin },
+    { name: "view-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE });
+}
+
+function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: { name: string; env: string; audience: string }) {
   const { atespace, workerSelector, resources: { cpuMillicores, memoryBytes }, image, gitlabReadCredentialUri } = options;
   const viewDiff = origin(options.viewDiffOrigin);
   const repository = origin(options.repositoryOrigin);
@@ -41,12 +51,12 @@ export function buildViewDiffActorTemplate(options: ViewDiffTemplateOptions) {
       trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" },
     }] } }],
     containers: [{
-      name: "view-diff", image, securityContext: { capabilities: { drop: ["ALL"] } },
+      name: tool.name, image, securityContext: { capabilities: { drop: ["ALL"] } },
       env: [
         { name: "NODE_EXTRA_CA_CERTS", value: `${trust}/roots.pem` },
         { name: "GIT_SSL_CAINFO", value: `${trust}/roots.pem` },
-        { name: "CI_AGENT_VIEW_DIFF_ORIGIN", value: viewDiff.origin },
-        { name: "CI_AGENT_VIEW_DIFF_REPOSITORY_ORIGIN", value: repository.origin },
+        { name: tool.env + "_ORIGIN", value: viewDiff.origin },
+        { name: tool.env + "_REPOSITORY_ORIGIN", value: repository.origin },
       ],
       volumeMounts: [{ name: "trust", mountPath: trust }],
     }],
@@ -56,12 +66,12 @@ export function buildViewDiffActorTemplate(options: ViewDiffTemplateOptions) {
     { https: {
       hostnames: [viewDiff.hostname], ports: { numbers: [Number(viewDiff.port || 443)] },
       effects: { replaceHeaders: [{ header: "Authorization", prefix: "Bearer ",
-        actorJwt: { audiences: [VIEW_DIFF_AUDIENCE], expirationSeconds: "300" } }] },
+        actorJwt: { audiences: [tool.audience], expirationSeconds: "300" } }] },
     } },
     { https: {
       hostnames: [repository.hostname], ports: { numbers: [Number(repository.port || 443)] },
       effects: { replaceHeaders: [{ header: "Authorization", prefix: "Basic ", credentialUri: gitlabReadCredentialUri }] },
     } },
   ];
-  return { template: { ...template, metadata: { atespace, name: `ci-view-diff-${templateVersion}` } }, templateVersion, rules };
+  return { template: { ...template, metadata: { atespace, name: `ci-${tool.name}-${templateVersion}` } }, templateVersion, rules };
 }
