@@ -48,30 +48,36 @@ describe("public release workflow", () => {
     expect(smoke.permissions).toEqual({ contents: "read" });
   });
 
-  it("publishes an index receipt only for the approved recipe, release and digest", () => {
+  it.each([
+    { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile", cliVersion: undefined },
+    { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
+    { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
+  ])("publishes a $component receipt only for the approved recipe, release and digest", ({ component, recipe, cliVersion }) => {
     const addon = yaml.load(read(".github/workflows/substrate-addon-image.yml"));
-    expect(addon.on.workflow_dispatch.inputs.component.options).toContain("review-index");
+    expect(addon.on.workflow_dispatch.inputs.component.options).toContain(component);
     expect(addon.jobs.publish.if).toContain("github.ref == 'refs/heads/main'");
-    expect(read("scripts/publish-substrate-addon-image.sh")).toMatch(/review-index\)[\s\S]*recipe=docker\/substrate-review-index\.Dockerfile/);
+    const roleSource = read("scripts/publish-substrate-addon-image.sh").split(`  ${component})`)[1]?.split(";;")[0];
+    expect(roleSource).toContain(`recipe=${recipe}`);
 
-    const directory = mkdtempSync(join(tmpdir(), "substrate-index-receipt-"));
+    const directory = mkdtempSync(join(tmpdir(), "substrate-addon-receipt-"));
     const receipt = join(directory, "receipt.json");
     const releaseTag = "v0.0.0-dev.fixture";
     const releaseCommit = "a".repeat(40);
     const recipeCommit = "b".repeat(40);
-    const image = `ghcr.io/linghaosu/dev-agent-substrate-review-index@sha256:${"c".repeat(64)}`;
-    const document = { version: 1, platform: "linux/amd64", component: "review-index", repository: "linghaoSu/dev-agent",
-      releaseTag, releaseCommit, recipeCommit, imageVersion: releaseTag, image };
+    const image = `ghcr.io/linghaosu/dev-agent-substrate-${component}@sha256:${"c".repeat(64)}`;
+    const imageVersion = cliVersion ?? releaseTag;
+    const document = { version: 1, platform: "linux/amd64", component, repository: "linghaoSu/dev-agent",
+      releaseTag, releaseCommit, recipeCommit, imageVersion, image };
     const verifier = fileURLToPath(new URL("../scripts/verify-substrate-addon-image.sh", import.meta.url));
     const verify = (version: string) => spawnSync("bash", [
-      verifier, "--schema-only", receipt, "review-index", releaseTag, releaseCommit, recipeCommit, version, image,
+      verifier, "--schema-only", receipt, component, releaseTag, releaseCommit, recipeCommit, version, image,
     ], { encoding: "utf8" });
     try {
       writeFileSync(receipt, JSON.stringify(document));
-      expect(verify(releaseTag).stdout).toBe(`${image}\n`);
-      expect(verify("1.0.0").status).not.toBe(0);
+      expect(verify(imageVersion).stdout).toBe(`${image}\n`);
+      expect(verify(cliVersion ? releaseTag : "1.0.0").status).not.toBe(0);
       writeFileSync(receipt, JSON.stringify({ ...document, recipeCommit: "d".repeat(40) }));
-      expect(verify(releaseTag).status).not.toBe(0);
+      expect(verify(imageVersion).status).not.toBe(0);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

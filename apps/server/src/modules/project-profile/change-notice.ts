@@ -223,7 +223,7 @@ async function prepareInDir(deps: ChangeNoticeRunDeps, task: Task, payload: Chan
     })),
   };
   writer ??= hostProjectPlatformInputWriter(dir, CHANGE_NOTICE_INPUT_FILE);
-  await writer.writeInput(input);
+  await writer.writeInput(input, { mergeRequestIid: payload.mergeRequestIid });
   return { dir, needsAgent: true, input, inputPath: writer.path, changeSetId: set.id, impact: { projects: totals.projects, references: totals.references } };
 }
 
