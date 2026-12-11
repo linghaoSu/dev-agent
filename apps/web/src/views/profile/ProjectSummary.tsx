@@ -9,9 +9,10 @@ import { parentGroupPath, sourceLabel } from "../../components/RunPreferenceSect
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
 import { ROLE_LABEL } from "./model.ts";
 
-export function ProjectSummary({ profile, readinessOpen, onOpenReadiness }: {
+export function ProjectSummary({ profile, readinessOpen, readinessCount, onOpenReadiness }: {
   profile: ProjectProfileView;
   readinessOpen: boolean;
+  readinessCount?: number;
   onOpenReadiness: () => void;
 }) {
   const { hasConnectionRecord, projectId, projectPath, role } = profile;
@@ -34,7 +35,9 @@ export function ProjectSummary({ profile, readinessOpen, onOpenReadiness }: {
         <div>
           <dt>就绪</dt>
           <dd><button className="project-readiness-toggle" type="button" aria-expanded={readinessOpen}
-            onClick={onOpenReadiness}>就绪清单<ChevronDown aria-hidden="true" size={14} /></button></dd>
+            onClick={onOpenReadiness} aria-label={readinessCount === undefined ? "就绪清单" : `就绪清单，已确认 ${readinessCount} 项`}>
+            {readinessCount === undefined ? "就绪清单" : <span className="project-summary-readiness-count">{readinessCount}/4</span>}
+            <ChevronDown aria-hidden="true" size={14} /></button></dd>
         </div>
         <div><dt>我的权限</dt><dd title={ROLE_LABEL[role]}>{roleName}</dd></div>
       </dl>

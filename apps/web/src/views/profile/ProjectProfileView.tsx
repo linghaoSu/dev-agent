@@ -67,6 +67,7 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [readinessChoice, setReadinessChoice] = useState<boolean>();
+  const [readinessCount, setReadinessCount] = useState<number>();
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionPages.some(([page]) => page === activeTab);
   const [preferenceRevision, setPreferenceRevision] = useState(0);
@@ -170,14 +171,18 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
     <Routes>
       <Route index element={<>
         <div className="project-overview-readiness" id="project-overview-readiness" hidden={!readinessOpen}>
-          {readinessOpen && <OverviewReadiness projectId={profile.projectId} canCheckConnection={profile.role === "maintainer"} />}
+          {readinessOpen && <OverviewReadiness projectId={profile.projectId} hasReportedReview={profile.hasRetainedReportedReview}
+            canCheckConnection={profile.role === "maintainer"} onConfirmed={setReadinessCount} />}
         </div>
         <ProjectEffectiveRuntime profile={profile} preferenceRevision={preferenceRevision} />
         <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
         <OverviewPage context={context} />
       </>} />
       <Route path="settings" element={<>
-        <ProjectRunnerSettings profile={profile} onSaved={() => setPreferenceRevision((value) => value + 1)} />
+        <ProjectRunnerSettings profile={profile} onSaved={() => {
+          setPreferenceRevision((value) => value + 1);
+          setReadinessCount(undefined);
+        }} />
         <SettingsCard context={context} />
       </>} />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
@@ -199,7 +204,8 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   return (
     <div className="pp-page">
       <div className="pp-head">
-        <ProjectSummary profile={profile} readinessOpen={!activeTab && readinessOpen} onOpenReadiness={() => {
+        <ProjectSummary profile={profile} readinessOpen={!activeTab && readinessOpen}
+          readinessCount={!activeTab ? readinessCount : undefined} onOpenReadiness={() => {
           if (!activeTab) setReadinessChoice(!readinessOpen);
           else {
             setReadinessChoice(true);
@@ -226,7 +232,12 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   );
 }
 
-function OverviewReadiness({ projectId, canCheckConnection }: { projectId: number; canCheckConnection: boolean }) {
+function OverviewReadiness({ projectId, canCheckConnection, hasReportedReview, onConfirmed }: {
+  projectId: number;
+  canCheckConnection: boolean;
+  hasReportedReview?: boolean;
+  onConfirmed: (count: number) => void;
+}) {
   const [connection, setConnection] = useState<ProjectConnectPreviewItem | null>();
   useEffect(() => {
     if (!canCheckConnection) return;
@@ -237,7 +248,8 @@ function OverviewReadiness({ projectId, canCheckConnection }: { projectId: numbe
     );
     return () => { current = false; };
   }, [canCheckConnection, projectId]);
-  return <ProjectReviewReadiness projectId={projectId} connection={canCheckConnection ? connection : null} overview />;
+  return <ProjectReviewReadiness projectId={projectId} connection={canCheckConnection ? connection : null}
+    hasReportedReview={hasReportedReview} onConfirmed={onConfirmed} overview />;
 }
 
 function OverviewPage({ context }: { context: ProfileContext }) {

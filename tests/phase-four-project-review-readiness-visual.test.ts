@@ -155,7 +155,7 @@ async function finish() {
       const summary = find(".project-summary");
       const tabs = find('nav[aria-label="项目主页"]');
       const checklist = () => find(".project-overview-readiness .project-review-readiness");
-      const toggle = () => byText(".project-summary button", "就绪清单");
+      const toggle = () => find('.project-summary button[aria-label^="就绪清单"]');
       if (!byText(".project-summary", "已记录接入") || !byText(".project-summary", "Maintainer")
         || tabs.querySelectorAll("a").length !== 5 || !find(".project-summary .project-star")) {
         throw new Error("Project identity, access or navigation missing");
@@ -164,10 +164,19 @@ async function finish() {
       if (Boolean(checklist()) === reported || toggle().getAttribute("aria-expanded") !== String(!reported)) {
         throw new Error("Checklist initial disclosure did not match retained GitLab writeback");
       }
+      if (reported && find(".project-summary-readiness-count")) throw new Error("Collapsed readiness guessed an unobserved count");
       if (reported) toggle().click();
       await waitFor(() => checklist() && byText(".project-review-readiness", "上次验证通过")
+        && byText(".project-summary-readiness-count", "4/4")
         && byText(".project-review-readiness code", "fixture-bot")
         && byText(".project-review-readiness code", "/review"), "Overview readiness facts missing");
+      if (find(".project-overview-readiness .project-first-review") ||
+        !byText(".project-readiness-copy a", "查看 GitLab 合并请求")) {
+        throw new Error("Overview did not keep the GitLab entry secondary within the trigger");
+      }
+      if (!reported && !byText(".project-overview-readiness .pp-card-head", "尚未确认有成功回写的评审")) {
+        throw new Error("The readiness title did not explain why the checklist starts open");
+      }
       if (reported) {
         let copied;
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
@@ -184,6 +193,7 @@ async function finish() {
         await waitFor(() => location.pathname === "/profile/43" && checklist(), "Header did not reopen overview readiness");
         toggle().click();
         await waitFor(() => !checklist() && toggle().getAttribute("aria-expanded") === "false"
+          && byText(".project-summary-readiness-count", "4/4")
           && byText(".pp-card", "当前生效的运行设置"), "Checklist did not collapse");
       }
       await finish();

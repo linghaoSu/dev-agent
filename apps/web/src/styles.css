@@ -11691,7 +11691,9 @@ a.actor-badge:hover .actor-name {
 }
 .project-summary-path { margin: 3px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-overview-readiness .project-review-readiness { margin: 0; }
-.project-readiness-copy { display: flex; align-items: center; gap: 8px; }
+.project-overview-readiness .pp-card-head { justify-content: flex-start; gap: 8px; flex-wrap: wrap; }
+.project-summary-readiness-count { font-variant-numeric: tabular-nums; }
+.project-readiness-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 
 .project-summary h1 {
   margin: 0;

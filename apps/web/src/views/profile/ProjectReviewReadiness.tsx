@@ -50,10 +50,12 @@ function ReadinessRow({ label, status, children }: {
   return <div className={status}><dt><Icon aria-hidden="true" size={16} />{label}</dt>{children}</div>;
 }
 
-export function ProjectReviewReadiness({ projectId, connection, overview = false }: {
+export function ProjectReviewReadiness({ projectId, connection, overview = false, hasReportedReview, onConfirmed }: {
   projectId: number;
   connection: ProjectConnectPreviewItem | null | undefined;
   overview?: boolean;
+  hasReportedReview?: boolean;
+  onConfirmed?: (count: number) => void;
 }) {
   const [open, setOpen] = useState(true);
   const [copyFeedback, setCopyFeedback] = useState("");
@@ -129,6 +131,11 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
   const confirmed = checks.filter(Boolean).length;
   const allConfirmed = confirmed === checks.length;
   const ToggleIcon = open ? ChevronDown : ChevronRight;
+  const canOpenMergeRequests = Boolean(reviewUrl) && !credentialMissing && !credentialInvalid;
+  const observedChecks = readiness !== undefined && connection !== undefined;
+  useEffect(() => {
+    if (observedChecks) onConfirmed?.(confirmed);
+  }, [confirmed, observedChecks, onConfirmed]);
 
   return (
     <section className="pp-card project-review-readiness" aria-label="首评审就绪">
@@ -139,6 +146,7 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
         </button>}</h2>
         {readiness && <span className={allConfirmed ? "pp-count" : "pp-count warn"}
           aria-label={`已确认 ${confirmed} 项，共 ${checks.length} 项`}>{confirmed}/{checks.length}</span>}
+        {overview && <span className="pp-note">{hasReportedReview ? "已有成功回写的评审" : "尚未确认有成功回写的评审"}</span>}
       </div>
       <div id={detailId} hidden={!open}>
         <dl className="project-readiness-items">
@@ -166,11 +174,12 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
             {overview && botUsername && <dd className="project-readiness-copy">
               <button className="text-button" type="button" onClick={async () =>
                 setCopyFeedback(await copyText(botUsername) ? "已复制" : "复制失败")}>复制账号名</button>
+              {canOpenMergeRequests && <a href={reviewUrl} rel="noreferrer" target="_blank">查看 GitLab 合并请求</a>}
               <span role="status">{copyFeedback}</span>
             </dd>}
           </ReadinessRow>
         </dl>
-        {readiness && reviewUrl && !credentialMissing && !credentialInvalid && (
+        {!overview && readiness && canOpenMergeRequests && (
           <div className={credentialReady ? "pp-card-foot project-first-review" : "pp-card-foot project-readiness-gitlab"}>
             <a className={credentialReady ? "text-button primary-button" : "text-button"} href={reviewUrl} rel="noreferrer" target="_blank">
               {credentialReady ? "前往 GitLab 合并请求" : "查看 GitLab 合并请求"}
