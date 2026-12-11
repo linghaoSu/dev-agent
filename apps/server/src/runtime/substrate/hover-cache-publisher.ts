@@ -25,8 +25,7 @@ export class SubstrateHoverCachePublisher {
     await this.assertClaim(input, signal);
     const intent = await this.cache.reserve({ key, sourceRunId: producer.runId, atespace: identity.atespace,
       sourceActorName: identity.name, sourceActorUid: identity.uid, templateUid, expiresAt });
-    if (!intent) return undefined;
-    if (intent.state === "ready") return this.cache.get(key, templateUid);
+    if (!intent || intent.state === "ready") return this.cache.get(key, templateUid);
 
     await this.assertClaim(input, signal);
     const stopped = await this.control.checkpointActor(identity, signal);

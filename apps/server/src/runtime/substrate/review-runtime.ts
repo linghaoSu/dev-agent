@@ -26,6 +26,8 @@ import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorT
 import type { NativeHoverProtocol } from "../../ports/review-view-hover.ts";
 import { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
+import { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
+import { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
 import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
 
@@ -43,6 +45,7 @@ async function ensureActorTemplate(control: Control, template: SubstrateActorTem
   if (!actual || !matchesReviewActorTemplate(actual, template)) {
     throw new Error("Substrate Actor template does not match its pinned configuration");
   }
+  return actual;
 }
 
 export function dependencyScanActorPlan(control: Control, atespace: string, scan: SubstrateDependencyScanOptions,
@@ -88,11 +91,12 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
   if (options.language === "vue" && !options.vueRegistry) throw new Error("Native Vue hover requires an explicit package registry");
   const { template, templateVersion, rules } = buildViewHoverActorTemplate({
     atespace, ...options, repositoryOrigin: gitlab.origin,
-    ...(options.language === "go" ? { goNetwork } : {}),
+    ...(options.language === "go" ? { goNetwork, durableGoCache: Boolean(options.durableGoCache) } : {}),
     vueRegistry: options.language === "vue" ? options.vueRegistry : undefined,
   });
   return {
     repositoryOrigin: gitlab.origin,
+    identity: async (signal: AbortSignal) => (await ensureActorTemplate(control, template, signal)).metadata.uid,
     plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
       if (prior && prior.templateVersion !== templateVersion) throw new Error("View hover cannot resume a different template version");
       await ensureActorTemplate(control, template, signal);
@@ -289,9 +293,16 @@ export async function loadSubstrateRuntime(input: {
     const viewHoverReceipts = hoverPlan && input.hoverProtocol && new SubstrateViewHoverReceipts(input.db, hoverPlan.repositoryOrigin, input.hoverProtocol);
     const viewPrewarmReceipts = viewHover && hoverPlan && (viewHover.language === "go" || viewHover.language === "vue")
       ? new SubstrateViewPrewarmReceipts(input.db, hoverPlan.repositoryOrigin) : undefined;
+    const goCacheNetwork = viewHover?.durableGoCache && hoverPlan && input.goHoverNetwork;
     const nativeViewHover = viewHover && hoverPlan && viewHoverReceipts && new SubstrateViewHoverDispatcher({
       project: viewHover.project, language: viewHover.language, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
       receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan: hoverPlan.plan,
+      ...(goCacheNetwork && viewHover.durableGoCache && { preparedCache: {
+        publisher: new SubstrateHoverCachePublisher(new SubstrateHoverPreparedCache(input.db), control),
+        templateUid: hoverPlan.identity, imageDigest: viewHover.image.split("@sha256:")[1]!,
+        preparerDigest: viewHover.durableGoCache.preparerDigest,
+        networkDigest: createHash("sha256").update(JSON.stringify([goCacheNetwork.goProxy, goCacheNetwork.goSumDb])).digest("hex"),
+      } }),
     });
     return {
       dispatcher,
