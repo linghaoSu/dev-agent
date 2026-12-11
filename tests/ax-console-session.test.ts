@@ -144,9 +144,14 @@ describe("Substrate task console and GitLab Session alias", () => {
       await f.sessions.attach(f.task.id, user(2, "bob"), unauthorized);
       expect(unauthorized.close).toHaveBeenCalledWith(4403, "Session belongs to another GitLab user");
       expect(f.start).not.toHaveBeenCalled();
-      await f.sessions.attach(f.task.id, user(), new Socket());
+      const terminal = new Socket();
+      await f.sessions.attach(f.task.id, user(), terminal);
       expect(f.start).toHaveBeenCalledTimes(1);
       expect(f.runner.startInteractive).not.toHaveBeenCalled();
+
+      f.process.emit("close");
+      expect(terminal.close).toHaveBeenCalledWith(1000, "Session closed");
+      await vi.waitFor(async () => expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED"));
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
   });
   it("keeps native close, status and URL private after rollout is disabled", async () => {
