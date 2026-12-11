@@ -78,7 +78,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     containers: [
       {
         name: "coding-agent", image: codex,
-        env: [...env, ...modelEnv],
+        env: [...env, { name: "CODEX_CA_CERTIFICATE", value: caFile }, ...modelEnv],
         volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust],
         securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
       },
