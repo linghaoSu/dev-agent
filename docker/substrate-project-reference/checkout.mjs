@@ -14,7 +14,7 @@ async function makeReadOnly(path) {
   if (info.isDirectory()) {
     for (const name of await readdir(path)) await makeReadOnly(join(path, name));
   }
-  await chmod(path, info.mode & 0o555);
+  await chmod(path, info.isDirectory() || (info.mode & 0o111) ? 0o555 : 0o444);
 }
 
 async function checkout(input) {
