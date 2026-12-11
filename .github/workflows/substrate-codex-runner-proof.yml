@@ -1,0 +1,24 @@
+name: Substrate Codex Runner proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/substrate-codex-runner-proof.yml'
+      - 'docker/substrate-codex-runner.Dockerfile'
+      - 'docker/substrate-codex-runner/**'
+      - 'scripts/codex-runner-proof/**'
+
+permissions:
+  contents: read
+
+jobs:
+  process-supervision:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-codex-runner-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/codex-runner-proof/process.sh

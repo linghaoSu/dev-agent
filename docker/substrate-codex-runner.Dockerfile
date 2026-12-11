@@ -1,0 +1,21 @@
+ARG GO_IMAGE=docker.io/library/golang:1.27-bookworm
+ARG NODE_IMAGE=docker.io/library/node:26-bookworm-slim
+FROM ${GO_IMAGE} AS supervisor
+WORKDIR /src
+COPY docker/substrate-codex-runner/main.go .
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/ci-agent-runner main.go
+
+FROM ${NODE_IMAGE}
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ARG CODEX_CLI_VERSION=0.174.0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install --global --ignore-scripts --no-audit --no-fund \
+        --registry "${NPM_REGISTRY}" "@openai/codex@${CODEX_CLI_VERSION}" \
+    && codex --version \
+    && install -d -o node -g node /workspace
+LABEL io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"
+COPY --from=supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/ci-agent-runner"]
