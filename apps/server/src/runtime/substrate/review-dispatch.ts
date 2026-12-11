@@ -11,6 +11,7 @@ import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResu
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   project: { id: number; pathWithNamespace: string };
+  allowMrFixPlan?: boolean;
   allowUpdatedReview?: boolean;
   buildCodeIndexes?: SubstrateReviewIndexDispatcher["build"];
   gitlabOrigin: string;
@@ -26,8 +27,12 @@ const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "payload" | "containerId" | "runnerExecution">;
 
+export function substrateAssistantLog(text: string, runId: string): string {
+  return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text } });
+}
+
 export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string): string {
-  return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text: JSON.stringify(review) } });
+  return substrateAssistantLog(JSON.stringify(review), runId);
 }
 
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
@@ -52,7 +57,8 @@ export class SubstrateReviewDispatcher {
     const reuse = runnerContextReuseFromPayload(task.payload);
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && task.agent === "codex" && Boolean(task.mergeRequest)
-      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task))
+      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task)
+        || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"))
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
   }
 
@@ -62,6 +68,7 @@ export class SubstrateReviewDispatcher {
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
     const { receipts, runs, actors } = this.deps;
     const runId = task.id;
+    const outputKind = task.trigger === "MR_FIX_PLAN" ? "mr-fix-plan" as const : undefined;
     await assertClaim();
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
     if (!staged) {
@@ -73,10 +80,12 @@ export class SubstrateReviewDispatcher {
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
       staged = { baseSha, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
+        ...(outputKind ? { outputKind } : {}),
         ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}) };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
+    if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
     await this.verifyMergeRequest(task, signal, staged);
     let plan: ActorRunPlan | undefined;
     for (;;) {
@@ -86,6 +95,9 @@ export class SubstrateReviewDispatcher {
       const result = await receipts.result(task.id, runId);
       if (result) {
         if (result.targetSha !== staged.targetSha) throw new Error("Substrate review result targets a different GitLab commit");
+        if (result.status !== "failed" && (result.status === "planned") !== Boolean(outputKind)) {
+          throw new Error("Substrate task result does not match its pinned output kind");
+        }
         await this.verifyMergeRequest(task, signal, staged);
         await assertClaim();
         return result;
