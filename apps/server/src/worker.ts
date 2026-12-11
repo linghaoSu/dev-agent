@@ -309,7 +309,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -610,6 +610,7 @@ interface PreparedRun {
   /** H4: what the agent task handler's `prepare` returned (M8d-3: replaced by what its `runAgent` returned), handed to its `complete`. */
   moduleState?: unknown;
   projectInputPath?: string;
+  projectInputJson?: string;
 }
 
 /** A read-only authorization check may be retried without launching or writing anything. */
@@ -935,9 +936,9 @@ export class Worker {
     // (runner-route.ts). Without the list, or on an AX main backend, nothing below changes.
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview;
-    const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !agentHandler && !savedRunnerRoute(task)
-      && (nativeReview?.requiresUpdatedReview?.(task)
-        || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task))))
+    const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
+      && (agentHandler ? nativeReview?.requiresProjectChangeNotice?.(task) : (nativeReview?.requiresUpdatedReview?.(task)
+        || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
       ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
       await this.store.addLog(task.id, "system", "Substrate review requires its configured trial runtime");
@@ -1224,6 +1225,7 @@ export class Worker {
     // of a type still rejected on AX) keeps the original snapshot path below, unchanged.
     let axSnapshot: Awaited<ReturnType<Worker["prepareAxSnapshotTask"]>> | undefined;
     let projectInputs: PreparedProjectPlatformInputs | undefined;
+    let projectInputJson: string | undefined;
     if (admitted.substrateReview) {
       preparedTask = runningTask;
       if (runningTask.trigger === "ISSUE_ASSIGNED_PLAN"
@@ -1236,6 +1238,17 @@ export class Worker {
         });
         if (!pinned) throw new Error("Substrate Issue target lost its active task claim");
         preparedTask = pinned;
+      }
+      if (runningTask.trigger === "PROFILE_CHANGE_NOTICE") {
+        if (!agentHandler) throw new Error("Missing registered project change notice handler");
+        projectInputs = {
+          workspacePath: "/workspace",
+          writer: { path: "/run/ci-agent-project-input/change-notice.json", writeInput: async input => {
+            const json = JSON.stringify(input);
+            if (state.persistRedactor.redact(json) !== json) throw new Error("Project notice input contains credentials");
+            projectInputJson = json;
+          } },
+        };
       }
     } else if (snapshotRun && admitted.ax && agentHandler?.backendSupport("ax", runningTask.payload).status === "supported") {
       axSnapshot = await this.prepareAxSnapshotTask(runningTask, runOwner, admitted.ax, agentHandler, runnerAbortController.signal,
@@ -1354,6 +1367,7 @@ export class Worker {
       runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask, axAskRecovery,
       ...(agentHandler ? { moduleState } : {}),
       ...(projectInputPath ? { projectInputPath } : {}),
+      ...(projectInputJson ? { projectInputJson } : {}),
     };
   }
 
@@ -1380,7 +1394,7 @@ export class Worker {
       const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, undefined, true) : undefined;
       const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
-        incrementalReview, reviewAutoResolve,
+        incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
@@ -1394,11 +1408,12 @@ export class Worker {
         await this.assertCredentialResolutionStillUsable(task, selected);
       }
       return current;
-    }, signal);
+    }, signal, prepared.projectInputJson);
     if (result.status === "failed") return result.exitCode ?? 1;
     await this.ensureTaskRunnableForCompletion(task, runOwner);
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
-    const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id) : substrateReviewLog(result.review, task.id);
+    const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id)
+      : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id);
     if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
       await this.store.addLog(task.id, "stdout", message);
     }
