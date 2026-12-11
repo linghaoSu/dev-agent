@@ -137,6 +137,14 @@ async function proveIdleClose(channel: SessionActorChannel, completed: SessionId
     { generation: last.generation, inputRevision: last.inputRevision, observationSequence: last.sequence, warnedAt: warningAt });
 }
 
+function actorContainerMarkers(container: "coding-agent" | "gitlab-checkout"): string[] {
+  const logs = execFileSync(process.env.SMOKE_ATE!, ["--token-file", process.env.SMOKE_TOKEN!,
+    "logs", "actor", ref.name, "--atespace", atespace, "--source", "containers", "--container", container],
+  { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
+  const markers = logs.match(/Substrate Session (?:runner could not start (?:binding|home|workspace|terminal|listener)|PTY allocation failed (?:EACCES|ENOENT|EAGAIN|EPERM|unknown)|PTY exited [0-9]{1,3})|Review checkout failed|Synthetic Session census [a-z0-9 /:=-]{1,110}/gu);
+  return [...new Set(markers ?? [])];
+}
+
 let actorUid: string | undefined;
 let channel: SessionActorChannel | undefined;
 let stage = "launch";
@@ -215,21 +223,33 @@ try {
   await proveIdleClose(channel, completed);
   const modelCalls = (await fixture("GET")).evidence?.modelCalls;
   assert.ok(modelCalls && modelCalls >= 3);
-  stage = "suspend-and-restore";
+  stage = "checkpoint-owned-session";
+  await assert.rejects(channel.input(completed.inputRevision, Buffer.from("Rejected duplicate proof input"), signal));
   await channel.stop(signal);
   const suspended = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
   assert.equal(suspended.metadata.uid, actorUid);
+  stage = "resume-same-actor";
   const resumed = await api.resumeActor(ref, signal);
   assert.equal(resumed.actor.metadata.uid, actorUid);
   const second = await boot(first.generation);
   assert.equal(second.sessionId, first.sessionId);
+  stage = "reject-stale-boot";
   await assert.rejects(channel.activity(signal));
+  await assert.rejects(channel.input(completed.inputRevision + 1, Buffer.from("Rejected stale proof input"), signal));
   channel.close();
   channel = new SessionActorChannel({ endpoint, binding: channelBinding(second), assertAccess: async () => {} });
   terminal.dispose();
   terminal = new ProofTerminal(channel);
+  stage = "restored-owned-history";
   // The previous response must come from the restored native root thread.
   await readReply(terminal);
+  stage = "restored-permission-policy";
+  await until(async () => {
+    const markers = actorContainerMarkers("coding-agent");
+    assert.ok(!markers.some(marker => marker.endsWith("resume-owned-policy-unexpected")));
+    if (markers.some(marker => marker.endsWith("resume-owned-storage-verified"))
+      && markers.some(marker => marker.endsWith("resume-owned-policy-verified"))) return true;
+  }, 15_000);
   assert.equal((await fixture("GET")).evidence?.modelCalls, modelCalls);
   await channel.stop(signal);
   const final = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
@@ -237,7 +257,7 @@ try {
 
   writeFileSync(process.env.RUNNER_TEMP + "/substrate-session-sealed-kind.json", JSON.stringify({
     actorUid, inputRevision: completed.inputRevision, ownedTurnIdle: completed.main === "idle",
-    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, idleCloseGuardAfter15Plus5: true, modelCalls, sawFolderConsent, restoredTerminalReports: terminal.reportCount,
+    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, idleCloseGuardAfter15Plus5: true, restoredWorkspaceWriteNever: true, modelCalls, sawFolderConsent, restoredTerminalReports: terminal.reportCount,
     snapshotGeneration: suspended.status.lastAssignedGeneration,
   }, null, 2));
 } catch (error) {
@@ -255,20 +275,17 @@ try {
   ]) : undefined;
   const rawTerminalText = stripVTControlCharacters(Buffer.concat(output?.chunks ?? []).toString("utf8"));
   const terminalFailure = rawTerminalText.match(/Could not run the private Codex terminal peer (binding|app-server|terminal-relay|terminal)|Private Codex terminal exited (?:[0-9]{1,3})/u)?.[0];
-  console.error("Sealed Session proof stage", { stage, terminalFailure, exited: output?.exited, sawFolderConsent, sawLoginChoice,
+  const terminalResumeFailure = rawTerminalText.includes("Permission overrides are not supported when resuming a remote task.")
+    ? "remote-permission-override" : undefined;
+  console.error("Sealed Session proof stage", { stage, terminalFailure, terminalResumeFailure, exited: output?.exited, sawFolderConsent, sawLoginChoice,
     bytesRead: terminal?.bytesRead, terminalReports: terminal?.reportCount, main: state?.main, descendants: state?.descendants, modelCalls: evidence?.modelCalls,
     actorState: actor?.status.state, checkoutStatus: evidence?.checkoutStatus,
     gitAdvertisementStatus: evidence?.gitAdvertisementStatus, gitPackStatus: evidence?.gitPackStatus,
     modelRouteRequests: evidence?.modelRouteRequests, modelRouteStatus: evidence?.modelRouteStatus,
     titleCalls: evidence?.titleCalls, childSeen: evidence?.childSeen, childReleased: evidence?.childReleased, router: diagnostics });
   if (actorUid && process.env.SMOKE_ATE) {
-    for (const container of ["coding-agent", "gitlab-checkout"]) {
-      try {
-        const logs = execFileSync(process.env.SMOKE_ATE, ["--token-file", process.env.SMOKE_TOKEN!,
-          "logs", "actor", ref.name, "--atespace", atespace, "--source", "containers", "--container", container],
-        { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
-        const markers = logs.match(/Substrate Session (?:runner could not start (?:binding|home|workspace|terminal|listener)|PTY allocation failed (?:EACCES|ENOENT|EAGAIN|EPERM|unknown)|PTY exited [0-9]{1,3})|Review checkout failed|Synthetic Session census [a-z0-9 /:=-]{1,110}/gu);
-        console.error("Session container diagnostics", { container, markers: [...new Set(markers ?? [])] });
+    for (const container of ["coding-agent", "gitlab-checkout"] as const) {
+      try { console.error("Session container diagnostics", { container, markers: actorContainerMarkers(container) });
       } catch { console.error("Session container diagnostic receipt unavailable", container); }
     }
   }

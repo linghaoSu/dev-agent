@@ -31,6 +31,14 @@ patch("codex-session-observer.ts", [
       ? "start-ephemeral-with-bound-root" : params?.ephemeral === true ? "start-ephemeral-without-bound-root"
       : this.rootThreadId ? "start-durable-with-bound-root" : "start-root-request");
     if (request.method === "thread/fork") traceCensus("fork-root-request");`],
+  ['const thread = record(record(message.result)?.thread);', `const result = record(message.result);
+      const thread = record(result?.thread);
+      if (opening.threadId && thread?.id === opening.threadId && thread.parentThreadId === null &&
+        thread.cwd === this.workspace && !message.error) {
+        const sandbox = record(result?.sandbox);
+        traceCensus(result?.approvalPolicy === "never" && sandbox?.type === "workspaceWrite" && sandbox.networkAccess === true
+          ? "resume-owned-policy-verified" : "resume-owned-policy-unexpected");
+      }`],
   ['this.rootThreadId = root.threadId;', 'this.rootThreadId = root.threadId;\n    traceCensus("observer-root-bound");'],
   ['const activity = await census.snapshot(signal);', `traceCensus("observer-snapshot-start");
     const activity = await census.snapshot(signal);
@@ -79,6 +87,10 @@ patch("codex-native-peer.mjs", [
       const activity = await observer.snapshot(signal);
       traceCensus("probe-finish " + activity.main + "/" + activity.descendants);`],
 ], traceImport);
+patch("actor-runner.mjs", [
+  ['let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);',
+    'let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);\n  if (ownedRoot) console.error("Synthetic Session census resume-owned-storage-verified");'],
+]);
 patch("pty.mjs", [
   ['const waiter = waiters.get(receipt.id);',
     `if (peer && typeof receipt.fixtureCensus === "string" && /^[a-z0-9][a-z0-9 /:=-]{0,110}$/u.test(receipt.fixtureCensus)) {
