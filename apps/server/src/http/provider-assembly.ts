@@ -33,9 +33,10 @@ export interface ProviderAssemblyDeps {
   modelUpstream?: ModelUpstream;
   nativeCodexRefreshDb?: PrismaClient;
   substrateCodexModel?: { issuer: string; project: { id: number; pathWithNamespace: string } };
+  substrateSessionIssuer?: string;
 }
 
-export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel }: ProviderAssemblyDeps) {
+export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel, substrateSessionIssuer }: ProviderAssemblyDeps) {
   // The legacy proxy token is persisted next to the provider credentials only
   // when the deployment still accepts it.
   if (config.providerProxyLegacyToken !== false) {
@@ -108,6 +109,17 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     });
   }
   const authorizeChatGptSession = userAuth?.enabled ? authorizeChatGptSessionModel(store, userAuth) : undefined;
+  if (substrateSessionIssuer) {
+    if (!nativeCodexRefreshDb || !userAuth?.enabled) throw new Error("Substrate Session requires durable GitLab model authorization");
+    const { SubstrateSessionModelStore } = await import("../runtime/substrate/session-model-store.ts");
+    const { registerSubstrateSessionModelGateway } = await import("../runtime/substrate/session-model-gateway.ts");
+    await registerSubstrateSessionModelGateway(fastify, { issuer: substrateSessionIssuer,
+      sessions: new SubstrateSessionModelStore(nativeCodexRefreshDb), credentials: store,
+      getAuthorization: nativeCodexAuthorization, modelUpstream: modelUpstream ?? { fetch },
+      // The native Session model store verifies the exact Actor, boot, and signed review source.
+      authorizeOwner: authorizeChatGptSessionModel(store, userAuth, () => true),
+    });
+  }
   await registerCodexApiKeyGateway(fastify, {
     store,
     config,
