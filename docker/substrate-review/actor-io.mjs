@@ -48,7 +48,6 @@ export async function discoverReview(origin, signal) {
     || typeof input.targetSha !== "string" || !sha.test(input.targetSha)
     || typeof input.baseSha !== "string" || !sha.test(input.baseSha)
     || typeof input.targetBranch !== "string" || !input.targetBranch || input.targetBranch.length > 255
-    || (input.reviewMode !== undefined && input.reviewMode !== "updated")
     || typeof input.prompt !== "string" || !input.prompt || Buffer.byteLength(input.prompt) > 2 * 1024 * 1024
     || !repo || repo.protocol !== "https:" || repo.username || repo.password || repo.search || repo.hash) {
     throw new Error("Invalid review input");

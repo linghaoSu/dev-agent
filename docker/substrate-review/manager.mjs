@@ -133,6 +133,7 @@ try {
   const origin = actorOrigin();
   const token = await provisionToken();
   const input = await discoverReview(origin, signal);
+  if (input.reviewMode !== undefined && input.reviewMode !== "updated") throw new Error("Invalid review input");
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
