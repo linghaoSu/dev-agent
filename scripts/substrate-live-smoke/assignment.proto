@@ -1,0 +1,15 @@
+syntax = "proto3";
+package substrate.ateapi.v1;
+
+// v1.0.1 read-only projection used to independently observe worker release.
+service Control {
+  rpc ListWorkerActorAssignments(ListWorkerActorAssignmentsRequest) returns (ListWorkerActorAssignmentsResponse);
+}
+
+message ObjectRef { string atespace = 1; string name = 2; }
+message ActorAssignment { string actor_uid = 3; }
+message ListWorkerActorAssignmentsRequest { ObjectRef worker = 1; }
+message ListWorkerActorAssignmentsResponse {
+  repeated ActorAssignment actor_assignments = 1;
+  string next_page_token = 2;
+}
