@@ -290,7 +290,7 @@ try {
     "Starred queue, selected review or its nested comparison missing in visual state");
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
-  document.querySelector('[data-task-id="gallery-running"]').click();
+  parents()[0].click();
   await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
   await new Promise(resolve => requestAnimationFrame(resolve));
   const notice = () => document.querySelector(".topbar-notice")?.textContent;
