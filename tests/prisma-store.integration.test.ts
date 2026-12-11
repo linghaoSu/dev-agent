@@ -213,6 +213,8 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.recordResult(runId, actor, result, { ...proof(raw), rawBody: Buffer.concat([raw, Buffer.from(" ")]) }))
       .toBe("unverified");
     expect(await receipts.recordResult(runId, actor, result, proof(raw, manager.privateKey, randomUUID()))).toBe("unverified");
+    const taskPlan = { targetSha: sha, status: "planned" as const, markdown: "# Other task plan" };
+    expect(await receipts.recordResult(runId, actor, taskPlan, proof(Buffer.from(JSON.stringify(taskPlan))))).toBe("conflict");
     await expect(Promise.all([receipts.recordResult(runId, actor, result, proof(raw)), receipts.recordResult(runId, actor, result, proof(raw))]))
       .resolves.toEqual(["accepted", "accepted"]);
     const different = { ...result, review: { comments: [], changeSummary: "Changed" } };
@@ -221,6 +223,41 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.result(task.id, runId)).toEqual(result);
     await tasks.updateTask(task.id, { status: "SUPERSEDED" });
     expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("missing");
+  });
+  it("binds an initial MR plan to its typed signed output without approving it", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const headSha = "b".repeat(40);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const task = await tasks.createTask({ trigger: "MR_FIX_PLAN", agent: "codex", project, headSha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" }, payload: {} });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const input = { targetSha: headSha, baseSha: "a".repeat(40), targetBranch: "main", prompt: "Write a repair plan",
+      repositoryUrl: "https://git.example.test/sample/project.git" };
+    const runId = task.id;
+    expect(await receipts.stageInput(task.id, "owner", runId, input)).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", runId, { ...input, outputKind: "mr-fix-plan" })).toBe(true);
+    const actor = { atespace: "ci", name: "plan-actor", uid: randomUUID() };
+    await runs.reserve({ actor, runId, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(runId, 0, { state: "starting", actorUid: actor.uid });
+    expect(await receipts.input(actor)).toMatchObject({ outputKind: "mr-fix-plan", runId, actorUid: actor.uid });
+    const manager = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${runId}\n${actor.uid}\n`);
+    const proof = (value: unknown) => {
+      const rawBody = Buffer.from(JSON.stringify(value));
+      return { rawBody, signature: sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
+        manager.privateKey).toString("base64url") };
+    };
+    const review = { targetSha: headSha, status: "completed" as const, review: { comments: [] } };
+    const plan = { targetSha: headSha, status: "planned" as const, markdown: "# MR Fix Plan: Empty list" };
+    expect(await receipts.recordResult(runId, actor, review, proof(review))).toBe("conflict");
+    expect(await receipts.recordResult(runId, actor, plan, proof(plan))).toBe("accepted");
+    expect(await receipts.result(task.id, runId)).toEqual(plan);
+    expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
   });
 });
 
