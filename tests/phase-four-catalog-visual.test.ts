@@ -16,6 +16,7 @@ const webRoot = path.resolve("apps/web");
 const scenarios = [
   { area: "project-directory", name: "project-list-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "project-directory", name: "project-list-narrow", route: "/projects", width: 390, height: 844 },
+  { area: "project-directory", name: "project-zero-task-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-default-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-search-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-confirm-desktop", route: "/projects", width: 1440, height: 900 },
@@ -48,26 +49,28 @@ const catalog = [
   [43, "ndx/frontend-engineering/vue-cli-plugins/cli-tools", "COMPLETED", 120],
   [44, "ndx/frontend-engineering/apps/internal/ops-dashboard", "COMPLETED", 60],
   [45, "ndx/frontend-engineering/apps/admin-console", "COMPLETED", 180],
-  [46, "ndx/frontend-engineering/design-system", null, 0],
-  [47, "infra/platform/observability-alert-router", "BLOCKED_AUTH", 2880],
+  [46, "ndx/frontend-engineering/design-system", "COMPLETED", 1440],
+  [47, "infra/platform/observability-alert-routing-and-escalation-service", "BLOCKED_AUTH", 2880],
   [48, "infra/platform/gateway", "BLOCKED_AUTH", 10],
 ].map(([projectId, path, status, minutes]) => ({
   projectId, path,
   ...(status ? { lastTask: { status, createdAt: new Date(Date.now() - Number(minutes) * 60_000).toISOString() } } : {}),
 }));
 
-function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
+function fixtureApi(url: URL, body: string, scenario: string): { status?: number; value: unknown } {
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return { value: actor };
-    case "/api/projects/connected": return { value: { projects: catalog } };
-    case "/api/project-stars/48": return { value: {} };
+    case "/api/projects/connected": return { value: { projects: scenario.startsWith("project-zero-task")
+      ? catalog.map((project) => project.projectId === 46 ? { projectId: project.projectId, path: project.path } : project)
+      : catalog } };
+    case "/api/project-stars/45": return { value: {} };
     case "/api/profile/integrated": return { value: {
       all: false, scope: { integrated: 3, upstream: 0, mirrors: 0, lastScannedAt: null }, upstream: [],
       projects: repositories.map((repo) => ({ projectId: repo.id, path: repo.pathWithNamespace })),
     } };
     case "/api/task-groups": return { value: { groups: [], total: 0 } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
-    case "/api/project-stars": return { value: { projectIds: [42] } };
+    case "/api/project-stars": return { value: { projectIds: [42, 45, 48] } };
     case "/api/credential-targets": return { value: { targets: repositories.map((repo) => ({
       kind: "project", ref: String(repo.id), label: repo.pathWithNamespace, accessLevel: 40, bindingCount: 0,
     })), truncated: false } };
@@ -149,8 +152,9 @@ const directoryFits = `(() => {
   const group = document.querySelector(".project-table-group button");
   const projectRow = table.querySelector("tbody th[scope=row]");
   const projectWidth = projectRow.getBoundingClientRect().width;
+  const bounds = projectRow.getBoundingClientRect();
   const rowEnd = projectRow.parentElement.lastElementChild.getBoundingClientRect().right;
-  return projectWidth > table.clientWidth * 0.48 && Math.abs(rowEnd - table.getBoundingClientRect().right) <= 2
+  return bounds.height >= 40 && bounds.height <= (innerWidth === 390 ? 48 : 44) && projectWidth > table.clientWidth * 0.48 && Math.abs(rowEnd - table.getBoundingClientRect().right) <= 2
     && page.scrollWidth <= page.clientWidth + 1 && wrap.scrollWidth <= wrap.clientWidth + 1
     && table.querySelectorAll("tbody th[scope=row]").length === 7 && heading.textContent === "已接入项目"
     && group.getAttribute("aria-expanded") === "true";
@@ -170,13 +174,16 @@ async function waitFor(check, description) {
 (async () => {
   try {
     await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
-    if (scenario.startsWith("project-list")) {
+    if (scenario.startsWith("project-")) {
       const row = (id) => find('.project-tree a[href="/profile/' + id + '"]');
       await waitFor(() => row(46) && row(48), "Catalog missed zero-task or blocked project");
-      if (!row(46).closest("tr").textContent.includes("暂无运行记录")) throw new Error("Empty project showed a fabricated status");
+      const zeroTasks = scenario.startsWith("project-zero-task");
+      if (row(46).closest("tr").textContent.includes("暂无运行记录") !== zeroTasks) {
+        throw new Error("Directory did not preserve the project's available run status");
+      }
       const filter = (label) => byText('.project-directory-actions button', label);
       filter("需要关注").click();
-      await waitFor(() => row(46) && row(48) && !row(42), "Needs attention filter lost recorded facts");
+      await waitFor(() => row(48) && !row(42) && Boolean(row(46)) === zeroTasks, "Needs attention filter lost recorded facts");
       filter("子群组").click();
       await waitFor(() => row(42) && !row(48), "Subgroup filter did not use the group path");
       filter("全部").click();
@@ -186,10 +193,12 @@ async function waitFor(check, description) {
       await waitFor(() => group().getAttribute("aria-expanded") === "false" && !row(42), "Group did not collapse");
       group().click();
       await waitFor(() => row(42) && row(48), "Group did not unfold");
-      const gatewayStar = () => row(48).closest("tr").querySelector(".project-star");
-      await waitFor(() => gatewayStar() && !gatewayStar().disabled, "Star control did not load");
-      gatewayStar().click();
-      await waitFor(() => gatewayStar().getAttribute("aria-pressed") === "true", "Star did not persist");
+      const star = () => row(45).closest("tr").querySelector(".project-star");
+      await waitFor(() => star()?.getAttribute("aria-pressed") === "true" && !star().disabled, "Star control did not load");
+      star().click();
+      await waitFor(() => star().getAttribute("aria-pressed") === "false" && !star().disabled, "Star removal did not persist");
+      star().click();
+      await waitFor(() => star().getAttribute("aria-pressed") === "true" && !star().disabled, "Star did not persist");
       document.activeElement?.blur();
     } else {
       byText("button", "接入项目").click();
@@ -253,12 +262,13 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
     .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
   let receive: ((value: unknown) => void) | undefined;
   let geometry: unknown;
+  let activeScenario = "";
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (url.pathname.startsWith("/api/")) {
       let body = "";
       for await (const chunk of request) body += chunk;
-      const fixture = fixtureApi(url, body);
+      const fixture = fixtureApi(url, body, activeScenario);
       if (url.pathname.endsWith("/connect-candidates") && url.searchParams.get("pattern") === "loading") {
         await new Promise((resolve) => setTimeout(resolve, 6_000));
       }
@@ -289,6 +299,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
   try {
     for (const { name, route, area, width, height } of scenarios) {
       geometry = undefined;
+      activeScenario = name;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-catalog-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
@@ -303,7 +314,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, ...(name.startsWith("project-list") ? { check: directoryFits }
+          width, height, ...(name.startsWith("project-") ? { check: directoryFits }
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
