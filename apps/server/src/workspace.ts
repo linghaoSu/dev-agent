@@ -76,6 +76,16 @@ export interface PublishVerifiedRebaseInput {
   auth: { token: string; username: string };
 }
 
+export interface VerifiedImplementationCommitInput {
+  workspacePath: string;
+  baseSha: string;
+  candidateTree: string;
+  approvedAt: string;
+  identity: Pick<GitIdentity, "name" | "email">;
+  subject: string;
+  body: string;
+}
+
 export interface CommitAndPushIssueBranchResult {
   branchName: string;
   headSha: string;
@@ -418,6 +428,39 @@ export class WorkspaceProvider {
       throw new Error("refusing to discard issue workspace outside workspace root");
     }
     await rm(target, { recursive: true, force: true });
+  }
+
+  /** Build an attributed commit from verified objects without checking out or executing project code. */
+  async createVerifiedImplementationCommit(input: VerifiedImplementationCommitInput): Promise<{ headSha: string }> {
+    const { workspacePath, baseSha, candidateTree, approvedAt, identity, subject, body } = input;
+    const sha = /^[a-f0-9]{40}$/;
+    const newline = /[\r\n\0]/;
+    if (!sha.test(baseSha) || !sha.test(candidateTree) || !Number.isFinite(Date.parse(approvedAt))
+      || !subject.trim() || newline.test(subject) || !identity.name.trim() || !identity.email.trim()
+      || newline.test(identity.name) || newline.test(identity.email)
+      || /^co[- ]?author(ed)?(-by)?\s*:/im.test(body)) {
+      throw new Error("Native implementation commit lacks an approved base, identity or commit message");
+    }
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const [base, originalTree, tree] = await Promise.all([
+      runGit(["rev-parse", "--verify", `${baseSha}^{commit}`], workspacePath, auth),
+      runGit(["rev-parse", "--verify", `${baseSha}^{tree}`], workspacePath, auth),
+      runGit(["rev-parse", "--verify", `${candidateTree}^{tree}`], workspacePath, auth),
+    ]);
+    if (base.trim() !== baseSha || tree.trim() !== candidateTree || originalTree.trim() === candidateTree) {
+      throw new Error("Native implementation requires a changed tree on the exact approved base");
+    }
+    const trailer = (this.config.gitCoAuthorPolicy ?? "required") === "required" && identity.email !== this.gitUserEmail()
+      ? `Co-authored-by: ${this.gitUserName()} <${this.gitUserEmail()}>` : undefined;
+    const message = [body.trim(), trailer].filter(Boolean).join("\n\n");
+    const timestamp = new Date(approvedAt).toISOString();
+    const headSha = (await runGit(["-c", "commit.gpgsign=false", "commit-tree", candidateTree, "-p", baseSha, "-m", subject,
+      ...(message ? ["-m", message] : [])], workspacePath, auth, {
+      GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_AUTHOR_DATE: timestamp,
+      GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email, GIT_COMMITTER_DATE: timestamp,
+    })).trim();
+    if (!sha.test(headSha)) throw new Error("Native implementation could not produce its attributed commit");
+    return { headSha };
   }
 
   /** Prepare only the server-pinned Git refs in a fresh bare candidate repository. */
