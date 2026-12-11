@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expireAxOwnedTerminalClaim } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -69,7 +70,7 @@ function axRuntime(config: AppConfig): WorkerAxRuntime {
   const sandboxes = new Map<string, AxTask>();
   return { prepareTaskFiles: prepareAxFilesForStage(config), finishWorkspaceWriter: remote.finish, cleanupTerminalExecution: remote.cleanup, guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
     db: { $queryRaw: async () => [{ now: new Date() }] }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
-    client: { ensureTask: vi.fn(async (task: AxTask) => {
+    client: { getTask: vi.fn(async (ref: AxTask["metadata"]) => sandboxes.get(ref.name)), ensureTask: vi.fn(async (task: AxTask) => {
       if (!sandboxes.has(task.metadata.name)) sandboxes.set(task.metadata.name, { ...task, status: { phase: "Suspended" } });
       return sandboxes.get(task.metadata.name)!;
     }), resumeTask: vi.fn(async (metadata: AxTask["metadata"]) => {
@@ -144,13 +145,14 @@ async function axReview(options: { payload?: Record<string, unknown>; checkpoint
   remote.providerRun.mockRejectedValue(new AxAgentExecutionPendingError(new Error("synthetic reply lost")));
   const tokens = createProxyTaskTokenService(store);
   const revoke = vi.spyOn(tokens, "revoke");
+  const ax = axRuntime(config);
   const worker = productionWorker(store, config, { executePrompt: vi.fn() } as unknown as DockerAgentRunner, {
-    axRollout: axRuntime(config), credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
+    axRollout: ax, credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
     resolveCredentialAttribution: async () => attribution,
     credentialScopeGate: async (): Promise<CredentialScopeGateOutcome> => ({ kind: "allowed", halt: false, attribution,
       resolution: { ...attribution, ok: true, bindingId: "binding-copilot", ownerGitlabUserId: 79, exclusions: [] } }),
   });
-  return { store, task, worker, revoke };
+  return { store, task, worker, revoke, ax };
 }
 
 const retentionOf = (payload: unknown) => (payload as Record<string, unknown> | undefined)?.axRecoveryRetention;
@@ -385,6 +387,43 @@ describe("a Docker deployment (D-72 MR-3)", () => {
 describe("a deterministic refusal (D-72 MR-4)", () => {
   const REFUSAL = "合成的拒绝说明。";
   const REFUSAL_LOG = "AX deterministic refusal; failing the task instead of retaining it for recovery";
+
+  it.each(["confirmed", "missing marker", "replacement sandbox", "replaced lease"] as const)(
+    "uses exact AX startup evidence before deciding whether to retain a worker task (%s)", async mode => {
+      const { store, task, worker, ax } = await axReview();
+      const name = `ci-agent-${createHash("sha256").update(task.id).digest("hex").slice(0, 40)}`;
+      const incarnation = { id: "original-startup", created: { seconds: "1796688000", nanos: 100 } };
+      await store.updateTask(task.id, { payload: { runnerSandbox: { version: 1, backend: "ax", name,
+        atespace: ax.atespace, image: ax.image, incarnation } } });
+      const ensure = vi.mocked(ax.client.ensureTask).mockImplementation(async requested => {
+        if (mode === "replaced lease") await store.updateTask(task.id, { runOwner: "replacement-owner" });
+        return { ...requested, metadata: { ...requested.metadata, creationTimestamp: { ...incarnation.created,
+          nanos: mode === "replacement sandbox" ? 101 : 100 } }, status: { phase: "Failed", id: incarnation.id, conditions: [
+          { type: "Ready", status: "False", reason: "ActorResumeFailed", message: "opaque upstream interruption" },
+          ...(mode === "missing marker" ? [] : [{ type: "ResumeFailureConfirmed", status: "True", reason: "OriginalActorReleased" }]),
+        ] } };
+      });
+      vi.mocked(ax.client.waitForReady).mockRejectedValue(new Error("AX sandbox is Failed"));
+      await worker.processTask(task.id);
+      const current = (await store.getTask(task.id))!;
+      expect(current.runnerExecution).toBeUndefined();
+      expect(ensure).toHaveBeenCalledOnce();
+      expect(ax.client.resumeTask).not.toHaveBeenCalled();
+      expect(remote.prepare).not.toHaveBeenCalled();
+      expect(remote.providerRun).not.toHaveBeenCalled();
+      if (mode === "confirmed") {
+        expect(current).toMatchObject({ status: "FAILED", errorMessage: expect.stringContaining("AX 控制面确认原工位启动失败") });
+        expect(retentionOf(current.payload)).toBeUndefined();
+        expect((await store.getLogs(task.id)).map(log => log.message)).toContain(REFUSAL_LOG);
+        await worker.processTask(task.id);
+        expect(ensure).toHaveBeenCalledOnce();
+      } else {
+        expect(current.status).toBe("RUNNING");
+        if (mode === "replaced lease") expect(current.runOwner).toBe("replacement-owner");
+        else expect(retentionOf(current.payload)).toMatchObject({ count: 1 });
+      }
+    },
+  );
 
   it("fails at once without counting when there is no AX execution yet, calling no cleanup but revoking tokens", async () => {
     const { store, task, worker, revoke } = await axReview();
