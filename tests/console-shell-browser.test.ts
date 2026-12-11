@@ -175,6 +175,7 @@ try {
     navLink("/projects").click();
     await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page" &&
       document.querySelector('.project-tree a[href="/profile/7"]'), "Projects did not open from primary navigation");
+    document.activeElement?.blur();
     await capture("desktop-projects-light");
     await capture("narrow-projects-light");
     const projectSettings = document.querySelector('.project-directory-actions a[href="/settings/project"]');
@@ -283,6 +284,12 @@ it.skipIf(!chrome).each([
           const style = getComputedStyle(scroller);
           const contentWidth = scroller.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
           const page = scroller.querySelector(".settings-view, .pp-page").getBoundingClientRect();
+          const title = scroller.querySelector(".project-directory-head h2");
+          if (${narrow} && title) {
+            const bounds = title.getBoundingClientRect();
+            const actions = scroller.querySelector(".project-directory-actions").getBoundingClientRect();
+            if (bounds.height > parseFloat(getComputedStyle(title).lineHeight) + 1 || actions.top < bounds.bottom) return false;
+          }
           return innerWidth === ${narrow ? 390 : 1440} && Math.abs(shell.width - viewport.clientWidth) < 2 &&
             shell.height + 1 >= innerHeight && viewport.scrollWidth <= viewport.clientWidth + 1 &&
             Math.abs(page.width - contentWidth) < 2;

@@ -76,7 +76,7 @@ export function ProjectsView() {
     <section className="pp-page" aria-label="项目">
       <OpenOtherProject />
       <div className="pp-card">
-        <div className="pp-card-head">
+        <div className="pp-card-head project-directory-head">
           <h2>已有任务的项目</h2>
           <div className="project-directory-actions">
             <Link className="text-button" state={{ settingsReturn: { pathname, search, hash } }} to="/settings/project">管理项目与群组</Link>
