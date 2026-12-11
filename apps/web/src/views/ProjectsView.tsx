@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import type { IntegratedProjectRow, IntegratedProjectsView } from "@ci-agent/shared";
 import { fetchIntegratedProjects } from "../api.ts";
+import { ProjectConnectPicker } from "../components/ProjectConnectSection.tsx";
 import { ProjectStarButton } from "../components/ProjectStarButton.tsx";
 import { InlineNotice } from "../components/ui/inline-notice.tsx";
 import { OpenOtherProject } from "./profile/ProfileIntegrated.tsx";
@@ -59,6 +60,7 @@ export function ProjectsView() {
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [connectOpen, setConnectOpen] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -81,6 +83,7 @@ export function ProjectsView() {
           <div className="project-directory-actions">
             <Link className="text-button" state={{ settingsReturn: { pathname, search, hash } }} to="/settings/project">管理项目与群组</Link>
             <Link className="text-button" to="/profile/integrated">依赖画像</Link>
+            <button className="btn btn-primary" onClick={() => setConnectOpen(true)} type="button">接入项目</button>
           </div>
         </div>
         {error ? (
@@ -102,6 +105,7 @@ export function ProjectsView() {
           </>
         )}
       </div>
+      {connectOpen && <ProjectConnectPicker onClose={() => setConnectOpen(false)} />}
     </section>
   );
 }
