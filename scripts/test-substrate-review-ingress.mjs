@@ -13,6 +13,8 @@ const model = "/internal/substrate/model/v1/responses";
 const sessionBoot = "/internal/substrate/session/bootstrap";
 const sessionCheckout = "/internal/substrate/session/checkout";
 const sessionModel = "/internal/substrate/session/model/v1/responses";
+const indexInput = "/internal/substrate/review-index/input";
+const indexResult = "/internal/substrate/review-index/review-index-" + "a".repeat(40) + "/result";
 const authorization = "Bearer synthetic.actor.jwt";
 const received = [];
 let finishModel;
@@ -68,7 +70,7 @@ http {
   assert.equal(denied?.status, 401);
   const headers = { authorization };
   for (const [url, method] of [[discovery, "GET"], [run + "/input", "GET"], [run + "/manager-key", "PUT"], [run + "/result", "PUT"],
-    [sessionBoot, "POST"], [sessionCheckout, "GET"]]) {
+    [sessionBoot, "POST"], [sessionCheckout, "GET"], [indexInput, "GET"], [indexResult, "PUT"]]) {
     assert.equal((await call(url, { method, headers })).status, 204);
     assert.deepEqual(received.at(-1), { url, method, authorization, bodyBytes: 0 });
   }
@@ -77,6 +79,9 @@ http {
   assert.equal((await call(sessionBoot, { method: "POST", headers, body: "a".repeat(4096) })).status, 204);
   assert.equal(received.at(-1)?.bodyBytes, 4096);
   assert.equal((await call(sessionBoot, { method: "POST", body: "{}" })).status, 401);
+  assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024) })).status, 204);
+  assert.equal(received.at(-1)?.bodyBytes, 10 * 1024 * 1024);
+  assert.equal((await call(indexInput)).status, 401);
   const calls = received.length;
   for (const url of ["/internal/substrate", "/internal/substrate/admin", run + "/secret", model + "/", sessionBoot + "/other", sessionModel + "/", "/internal/substrate/session",
     "/internal/substrate/session/input", run.replace("receipt-fixture", "r".repeat(129)) + "/input"]) {
@@ -84,6 +89,10 @@ http {
   }
   assert.equal((await call(run + "/result", { method: "PUT", headers, body: "a".repeat(512 * 1024 + 1) })).status, 413);
   assert.equal((await call(sessionBoot, { method: "POST", headers, body: "a".repeat(4097) })).status, 413);
+  assert.equal((await call(indexInput, { method: "POST", headers })).status, 404);
+  assert.equal((await call(indexResult, { headers })).status, 404);
+  assert.equal((await call(indexResult.replace("a".repeat(40), "b".repeat(41)), { method: "PUT", headers })).status, 404);
+  assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024 + 1) })).status, 413);
   assert.equal(received.length, calls);
   for (const url of [model, sessionModel]) {
     const stream = await call(url, { method: "POST", headers });

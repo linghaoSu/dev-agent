@@ -31,7 +31,7 @@ import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
 import { bindCanonicalDockerLiveQuestion } from "./docker-live-question-note.ts";
 import { readDockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
-import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
+import { decideRunnerRoute, isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 
 const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
 
@@ -548,11 +548,14 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           : decideRunnerRoute({ trigger: "SESSION_OPEN", project, payload: {}, containerId: lifecycle?.containerId }, launchRouteConfig(config), {
             forTrigger: () => undefined,
           }).route;
-        const ownerWithAxSession = command.action === "url" && route === "docker" && webhookAuthenticated &&
+        const nativeEnabled = sessions.substrateSessionsAvailable(project.id);
+        const nativeSessionRequested = nativeEnabled && (command.action === "open" ||
+          Boolean(openSession && isPinnedSubstrateReview(openSession.task)));
+        const ownerWithProtectedSession = command.action === "url" && route === "docker" && webhookAuthenticated &&
           (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>
-            session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id &&
-            session.expiresAt > now && savedRunnerRoute(task) === "ax");
-        if (route === "ax" || ownerWithAxSession) {
+            session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id && session.expiresAt > now &&
+            (savedRunnerRoute(task) === "ax" || (nativeEnabled && isPinnedSubstrateReview(task))));
+        if (route === "ax" || nativeSessionRequested || ownerWithProtectedSession) {
           const unsignedOpen = !webhookAuthenticated && command.action === "open";
           const release = unsignedOpen ? tryAdmitUnsignedAxMrSession() : undefined;
           if (unsignedOpen && !release) return commandReply.send({ status: "session_open_failed", reason: "session_note_rate_limited" });
