@@ -341,6 +341,42 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.result(task.id, task.id)).toEqual(draft);
   });
 
+  it.each([
+    { agent: "codex", method: "oauth", gateway: "codex-native-oauth", trigger: "MR_UPDATED_REVIEW", allowed: true },
+    { agent: "claude", method: "apikey", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: true },
+    { agent: "claude", method: "apikey", gateway: "claude-apikey", trigger: "MR_UPDATED_REVIEW", allowed: false },
+  ] as const)("binds the $gateway lease only on admitted $trigger", async ({ agent, method, gateway, trigger, allowed }) => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const sha = "f".repeat(40);
+    const credential = await tasks.createCredential({ agent, method, label: "native-model-fixture",
+      ownerGitlabUserId: 1, ownerUsername: "tester" });
+    const model = agent === "claude" ? "claude-sonnet-4-6" : "gpt-5.4";
+    const task = await tasks.createTask({ trigger, agent, project, headSha: sha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      payload: { providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const reviewMode = trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {};
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...reviewMode, targetSha: sha,
+      baseSha: "a".repeat(40), targetBranch: "main", prompt: "Review the change",
+      repositoryUrl: "https://git.example.test/sample/project.git" })).toBe(true);
+    const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: sha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    const { publicKey } = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    expect(await receipts.modelBinding(actor, project, gateway))
+      .toEqual(allowed ? { runId: task.id, model, credentialId: credential.id } : undefined);
+    const differentGateway = gateway === "claude-apikey" ? "codex-native-oauth" : "claude-apikey";
+    expect(await receipts.modelBinding(actor, project, differentGateway)).toBeUndefined();
+    await tasks.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
+    expect(await receipts.modelBinding(actor, project, gateway)).toBeUndefined();
+  });
+
   it.each(["SLASH_REVIEW", "MR_UPDATED_REVIEW"] as const)(
     "binds the %s input and result to the active task run and Actor UID", async trigger => {
     const updated = trigger === "MR_UPDATED_REVIEW";
