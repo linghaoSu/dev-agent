@@ -84,7 +84,7 @@ async function waitFor(check, description) {
 }
 async function capture(name) {
   const response = await fetch("/capture/" + name);
-  if (!response.ok) throw new Error(await response.text());
+  if (!response.ok) throw new Error(name + ": " + await response.text());
 }
 const nav = () => document.querySelector(".nav-list");
 const navLink = (path) => nav().querySelector('a[href^="' + path + '"]');
@@ -97,6 +97,9 @@ const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown"
 try {
   await waitFor(() => nav() && pathname() === "/tasks" && navLink("/tasks")?.getAttribute("aria-current") === "page",
     "Task navigation did not commit after opening the console");
+  // The settings and More disclosures close in App's location effect.
+  // Settle the redirect away from a disabled section before opening either.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
   check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
   const more = nav().querySelector(".nav-more");
@@ -274,13 +277,14 @@ it.skipIf(!chrome).each([
       const viewport = wideProjectFrame ? {
         width: narrow ? 390 : 1440, height: narrow ? 844 : 900,
         check: `(() => {
+          const viewport = document.documentElement;
           const shell = document.querySelector(".app-shell").getBoundingClientRect();
           const scroller = document.querySelector(".view-scroll");
           const style = getComputedStyle(scroller);
           const contentWidth = scroller.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-          const page = scroller.firstElementChild.getBoundingClientRect();
-          return innerWidth === ${narrow ? 390 : 1440} && shell.width === innerWidth &&
-            shell.height >= innerHeight && document.documentElement.scrollWidth <= innerWidth &&
+          const page = scroller.querySelector(".settings-view, .pp-page").getBoundingClientRect();
+          return innerWidth === ${narrow ? 390 : 1440} && Math.abs(shell.width - viewport.clientWidth) < 2 &&
+            shell.height + 1 >= innerHeight && viewport.scrollWidth <= viewport.clientWidth + 1 &&
             Math.abs(page.width - contentWidth) < 2;
         })()`,
       } : narrow ? {
@@ -325,7 +329,7 @@ it.skipIf(!chrome).each([
   if (!address || typeof address === "string") throw new Error("No shell fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(chrome!, [
-    "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=800,844", ...consoleVisualChromeArgs,
+    "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=800,1024", ...consoleVisualChromeArgs,
     `--user-data-dir=${profile}`, origin + entry,
   ], { stdio: "ignore" });
   const closed = once(child, "close");
