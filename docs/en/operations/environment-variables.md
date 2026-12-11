@@ -227,3 +227,5 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 ## Configuration
 
 See the Compose deployment guide and the example environment files.
+
+A configured `dependencyScan` may include an optional `index` object with a digest-pinned `image` and its own resource limits for native TypeScript and mixed symbol indexing for that project. Go-only scans still use the configured Go image and resources.

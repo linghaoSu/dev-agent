@@ -110,4 +110,21 @@ describe("Substrate Go dependency scan runtime composition", () => {
     await expect(configured.plan({ templateVersion: "old" }, signal)).rejects.toThrow("different template version");
     expect(createActorTemplate).toHaveBeenCalledTimes(1);
   });
+
+  it("uses a separately pinned image and resources for mixed symbols", async () => {
+    const getActorTemplate = vi.fn(async () => undefined);
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+      ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+    }));
+    const control = { getActorTemplate, createActorTemplate };
+    const git = "https://gitlab.example.invalid";
+    expect(() => dependencyScanActorPlan(control, cleanup.atespace, scan, git, "mixed")).toThrow("separately pinned image");
+    const index = { image: pin("index", "f"), resources: { cpuMillicores: 750, memoryBytes: 4_294_967_296 } };
+    const configured = { ...scan, index };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, dependencyScan: configured }).dependencyScan).toEqual(configured);
+    await dependencyScanActorPlan(control, cleanup.atespace, configured, git, "mixed").plan(undefined, new AbortController().signal);
+    const template = createActorTemplate.mock.calls[0]?.[0];
+    expect(template?.resources?.limits).toEqual({ cpuMillicores: "750", memoryBytes: "4294967296" });
+    expect(template?.containers[0]).toMatchObject({ image: index.image, name: "index-symbols" });
+  });
 });
