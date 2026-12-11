@@ -34,6 +34,7 @@ export async function captureConsoleVisual(
 
   const browser = new WebSocket(socketUrl);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let measurements: Record<string, number> | undefined;
   try {
     const png = await new Promise<string>((resolve, reject) => {
       timer = setTimeout(() => reject(new Error("Console screenshot capture timed out")), 5_000);
@@ -51,7 +52,9 @@ export async function captureConsoleVisual(
       }, { once: true });
       browser.addEventListener("message", (event) => {
         const message = JSON.parse(String(event.data)) as {
-          id?: number; result?: { data?: string; result?: { value?: boolean | string | { x: number; y: number } } }; error?: { message?: string };
+          id?: number; result?: { data?: string; result?: {
+            value?: boolean | string | { x: number; y: number } | { measurements: Record<string, number> };
+          } }; error?: { message?: string };
         };
         if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
         if (message.id === 2) return send(3, "Runtime.evaluate", {
@@ -67,7 +70,7 @@ export async function captureConsoleVisual(
         });
         if (message.id === 3 && viewport?.hover) {
           const point = message.result?.result?.value;
-          if (!point || typeof point !== "object") return reject(new Error("Console hover target was unavailable"));
+          if (!point || typeof point !== "object" || !("x" in point)) return reject(new Error("Console hover target was unavailable"));
           return send(4, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
         }
         if (message.id === 4) return send(5, "Runtime.evaluate", {
@@ -76,7 +79,11 @@ export async function captureConsoleVisual(
         });
         if (message.id === 3 || message.id === 5) {
           const result = message.result?.result?.value;
-          if (result !== true) return reject(new Error(typeof result === "string" ? result : "Console viewport layout assertion failed"));
+          if (result && typeof result === "object" && "measurements" in result) {
+            measurements = result.measurements;
+          } else if (result !== true) {
+            return reject(new Error(typeof result === "string" ? result : "Console viewport layout assertion failed"));
+          }
           return capture();
         }
         if (message.id !== 1) return;
@@ -87,6 +94,7 @@ export async function captureConsoleVisual(
     const directory = join(root, area);
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, screenshotName), Buffer.from(png, "base64"));
+    if (measurements) await writeFile(join(directory, screenshotName.replace(/\.png$/, ".json")), JSON.stringify(measurements));
   } finally {
     clearTimeout(timer);
     browser.close();

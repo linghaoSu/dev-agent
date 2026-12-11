@@ -282,7 +282,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
               const page = document.scrollingElement;
               const width = page.scrollWidth;
               const viewport = page.clientWidth;
-              if (width === viewport) return true;
+              if (width === viewport) return { measurements: { scrollWidth: width, clientWidth: viewport, innerWidth } };
               const overflow = [...document.querySelectorAll('body *')].map(element => {
                 const box = element.getBoundingClientRect();
                 return { tag: element.tagName, className: element.getAttribute('class'),
