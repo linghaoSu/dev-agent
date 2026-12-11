@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { request } from "node:https";
+import { setTimeout as delay } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
+import { SessionActorChannel } from "../../apps/server/src/runtime/substrate/session-actor-channel.ts";
+import { SubstrateControlClient } from "../../packages/runner/src/substrate/control.ts";
+
+import { sessionActorTemplate } from "../../apps/server/src/runtime/substrate/session-template.ts";
+import { SUBSTRATE_SESSION_AUDIENCE } from "../../apps/server/src/runtime/substrate/session-boot-intake.ts";
+import { deriveSessionIngressCapability } from "../../apps/server/src/runtime/substrate/session-boot-proof.ts";
+
+const host = "receipt.sub-smoke.svc";
+const origin = "https://" + host;
+const path = "/fixture/" + process.env.SMOKE_NONCE;
+const caFile = process.env.SMOKE_CA!;
+const ca = readFileSync(caFile);
+const cert = readFileSync(process.env.SMOKE_ROUTER_CLIENT!);
+const api = new SubstrateControlClient({ address: "127.0.0.1:18443", authority: "api.ate-system.svc",
+  caFile, tokenFile: process.env.SMOKE_TOKEN, rpcTimeoutMs: 90_000 });
+const atespace = "ci-agent-smoke";
+const ref = { atespace, name: "session-proof" };
+const signal = AbortSignal.timeout(360_000);
+
+type ProofState = { targetSha: string; modelCalls: number; actorUid?: string; sessionId?: string;
+  generation?: string; gitlabUserId?: number };
+
+function fixture(method: "GET" | "PUT", body?: object): Promise<{ status?: number; evidence?: ProofState }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ hostname: "127.0.0.1", servername: host, port: 17070, ca, path, method,
+      signal, headers: body ? { "content-type": "application/json" } : undefined }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", chunk => chunks.push(chunk)).on("error", reject).on("end", () => {
+        try {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          resolve({ status: res.statusCode, evidence: raw ? JSON.parse(raw) : undefined });
+        } catch (error) { reject(error); }
+      });
+    });
+    req.on("error", reject);
+    req.end(body ? JSON.stringify(body) : undefined);
+  });
+}
+
+async function until<T>(check: () => Promise<T | undefined>, timeoutMs = 50_000): Promise<T> {
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  for (;;) {
+    timeout.throwIfAborted();
+    const value = await check();
+    if (value !== undefined) return value;
+    await delay(400, undefined, { signal: timeout });
+  }
+}
+
+const { template } = sessionActorTemplate({
+  atespace, workerSelector: { "proof.ci-agent.dev/role": "review-manager" },
+  resources: { cpuMillicores: 2000, memoryBytes: 2147483648 },
+  sessionOrigin: origin, images: { session: process.env.SMOKE_RUNNER!, checkout: process.env.SMOKE_CHECKOUT! },
+});
+const endpoint = { origin: "https://atenet-router.ate-system.svc:19443", tls: { ca, cert, key: cert } };
+const secret = Buffer.from(process.env.SMOKE_SESSION_KEY!, "hex");
+function channelBinding(state: ProofState) {
+  assert.ok(state.actorUid && state.sessionId && state.generation && state.gitlabUserId);
+  const identity = { actorUid: state.actorUid, sessionId: state.sessionId, headSha: state.targetSha, gitlabUserId: state.gitlabUserId };
+  return { ...ref, actorName: ref.name, actorUid: state.actorUid, sessionId: state.sessionId, generation: state.generation,
+    capability: deriveSessionIngressCapability(secret, identity, state.generation) };
+}
+
+async function boot(prior?: string) {
+  return until(async () => {
+    const { evidence } = await fixture("GET");
+    if (evidence?.generation && evidence.generation !== prior) return evidence;
+  }, 90_000);
+}
+
+async function readReply(channel: SessionActorChannel): Promise<void> {
+  let offset = 0;
+  let terminal = "";
+  await until(async () => {
+    const page = await channel.output(offset, signal).catch(() => undefined);
+    if (!page) return;
+    offset = page.offset;
+    terminal += Buffer.concat(page.chunks).toString("utf8");
+    if (stripVTControlCharacters(terminal).includes("Session proof reply from synthetic upstream")) return true;
+  });
+}
+
+let actorUid: string | undefined;
+let channel: SessionActorChannel | undefined;
+try {
+  await api.createActorTemplate(template, signal);
+  const created = await api.createActor({ metadata: ref, actorTemplate: template.metadata }, signal);
+  actorUid = created.metadata.uid;
+  assert.equal((await fixture("PUT", { actorUid, actorName: ref.name, atespace, template: template.metadata.name })).status, 204);
+  await api.startActor(created.metadata, [{ https: { hostnames: [host, host + ".cluster.local"],
+    ports: { numbers: [443] }, effects: { replaceHeaders: [{ header: "Authorization", prefix: "Bearer ",
+      actorJwt: { audiences: [SUBSTRATE_SESSION_AUDIENCE], expirationSeconds: "300" } }] },
+  } }], signal);
+  const first = await boot();
+  const binding = channelBinding(first);
+  channel = new SessionActorChannel({ endpoint, binding, assertAccess: async () => {} });
+  await until(async () => {
+    const state = await channel!.activity(signal).catch(() => undefined);
+    if (state?.main === "idle" && state.descendants === "idle") return state;
+  }, 90_000);
+
+  const visitor = new SessionActorChannel({ endpoint, binding: { ...binding, capability: randomBytes(32).toString("base64url") },
+    assertAccess: async () => {} });
+  await assert.rejects(visitor.input(1, Buffer.from("Unexpected visitor message"), signal));
+  visitor.close();
+  assert.equal((await channel.input(1, Buffer.from("Session proof message"), signal)).inputRevision, 1);
+  assert.equal((await channel.input(2, Buffer.from("\r"), signal)).inputRevision, 2);
+  await readReply(channel);
+  const completed = await until(async () => {
+    const state = await channel!.activity(signal);
+    return state.main === "idle" && state.descendants === "idle" && state.inputRevision === 2 && !state.pendingInput
+      ? state : undefined;
+  });
+  assert.equal((await fixture("GET")).evidence?.modelCalls, 1);
+  await channel.stop(signal);
+  const suspended = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
+  assert.equal(suspended.metadata.uid, actorUid);
+  const resumed = await api.resumeActor(ref, signal);
+  assert.equal(resumed.actor.metadata.uid, actorUid);
+  const second = await boot(first.generation);
+  assert.equal(second.sessionId, first.sessionId);
+  await assert.rejects(channel.activity(signal));
+  channel.close();
+  channel = new SessionActorChannel({ endpoint, binding: channelBinding(second), assertAccess: async () => {} });
+  // The previous response must come from the restored native root thread.
+  await readReply(channel);
+  assert.equal((await fixture("GET")).evidence?.modelCalls, 1);
+  await channel.stop(signal);
+  const final = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
+  assert.equal(final.metadata.uid, actorUid);
+
+  writeFileSync(process.env.RUNNER_TEMP + "/substrate-session-sealed-kind.json", JSON.stringify({
+    actorUid, inputRevision: completed.inputRevision, ownedTurnIdle: completed.main === "idle",
+    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, modelCalls: 1,
+    snapshotGeneration: suspended.status.lastAssignedGeneration,
+  }, null, 2));
+} finally {
+  channel?.close();
+  const remaining = await api.getActor(ref, AbortSignal.timeout(8000));
+  if (remaining) {
+    assert.equal(remaining.metadata.uid, actorUid);
+    await api.deleteActor(remaining.metadata, AbortSignal.timeout(15000));
+    assert.equal(await api.getActor(ref, AbortSignal.timeout(8000)), undefined);
+  }
+  api.close();
+}
