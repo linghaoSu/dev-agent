@@ -234,5 +234,7 @@ When omitted, the server leaves the Substrate recovery client closed. This optio
 
 `SUBSTRATE_ACTOR_JWT_ISSUER` enables the internal review input and result routes. Set it to the HTTPS origin configured on the Substrate v1.0.1 identity provider. The server fetches signing keys from `/openid/v1/jwks` on that origin. Configure the review Actor egress gateway to inject a bearer Actor JWT with audience `dev-agent-substrate-run-v1`. Actors fetch their current run ID, fixed MR base and head, target branch, and prompt from `/internal/substrate/run/input`. The server verifies the Actor identity and current task claim before supplying inputs, and checks the Actor and head again before storing a result.
 
+The review manager registers its run-scoped Ed25519 public key before starting Codex. Keep its private key on the manager's unshared filesystem. Each result request carries `X-Dev-Agent-Manager-Signature`, covering the run ID, Actor UID, and the request body's exact bytes. CI Agent accepts the first key bound to the run and requires its signature for every result.
+
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
