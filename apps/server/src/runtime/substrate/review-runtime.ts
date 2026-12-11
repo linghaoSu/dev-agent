@@ -16,7 +16,15 @@ type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTem
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string) {
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(review, gitlabBaseUrl);
-  const baseTemplate = buildReviewActorTemplate({ atespace, ...review, reviewOrigin });
+  const { images, playwright } = review;
+  if (playwright && images.codex.split("@")[1] === playwright.codexImage.split("@")[1]) {
+    throw new Error("Substrate Playwright requires a separately pinned Codex image with the browser client");
+  }
+  const templateInput = {
+    atespace, ...review, reviewOrigin,
+    images: playwright ? { ...images, codex: playwright.codexImage } : images,
+  };
+  const baseTemplate = buildReviewActorTemplate(templateInput);
   return {
     gitlabOrigin,
     plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
@@ -26,7 +34,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error("Substrate review requires a saved Codex OAuth model binding");
       }
       const { template, templateVersion } = nativeOAuth && saved?.model
-        ? buildReviewActorTemplate({ atespace, ...review, reviewOrigin, modelGateway: { model: saved.model, effort: saved.modelEffort } })
+        ? buildReviewActorTemplate({ ...templateInput, modelGateway: { model: saved.model, effort: saved.modelEffort } })
         : baseTemplate;
       if (prior && prior.templateVersion !== templateVersion) {
         throw new Error("Substrate review cannot resume startup on a different template version");

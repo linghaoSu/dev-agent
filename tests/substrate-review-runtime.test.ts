@@ -42,6 +42,38 @@ describe("Substrate review runtime composition", () => {
     expect(() => reviewEgressSettings({ ...review, gitlabCredentialUri: "synthetic-raw-value" }, gitlab)).toThrow("secret reference");
   });
 
+  it("chooses browser images only for projects declaring the Playwright capability", async () => {
+    const playwright = { image: pin("playwright", "d"), codexImage: pin("codex-browser", "e"),
+      previewOrigin: "https://preview.example.invalid:8445" };
+    const settings = { ...review, playwright };
+    const configured = parseSubstrateDeploymentConfig({ ...cleanup, review: settings });
+    expect(configured.review?.playwright).toEqual(playwright);
+    const gitlab = "https://gitlab.example.invalid";
+    const { rules } = reviewEgressSettings(settings, gitlab);
+    expect(rules.at(-1)).toEqual({ tlsPassthrough: { hostnames: ["preview.example.invalid"], ports: { numbers: [8445] } } });
+    expect(reviewEgressSettings({ ...settings, playwright: { ...playwright, previewOrigin: "http://127.0.0.1:3000" } }, gitlab).rules)
+      .toEqual(reviewEgressSettings(review, gitlab).rules);
+    expect(() => reviewEgressSettings({ ...settings,
+      playwright: { ...playwright, previewOrigin: "https://gitlab.example.invalid:444" },
+    }, gitlab)).toThrow("separate");
+
+    const getActorTemplate = vi.fn(async () => undefined);
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+      ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+    }));
+    const control = { getActorTemplate, createActorTemplate };
+    const signal = new AbortController().signal;
+    const ordinary = await reviewActorPlan(control, cleanup.atespace, review, gitlab).plan(undefined, undefined, signal);
+    const browser = await reviewActorPlan(control, cleanup.atespace, settings, gitlab).plan(undefined, undefined, signal);
+    expect(browser.templateVersion).not.toBe(ordinary.templateVersion);
+    expect(createActorTemplate.mock.calls.map(([spec]) => spec.containers.map(container => container.image))).toEqual([
+      [review.images.codex, review.images.checkout, review.images.manager],
+      [playwright.codexImage, review.images.checkout, review.images.manager, playwright.image],
+    ]);
+    expect(() => reviewActorPlan(control, cleanup.atespace,
+      { ...settings, playwright: { ...playwright, codexImage: review.images.codex } }, gitlab)).toThrow("separately pinned");
+  });
+
   it("reads back a concurrently created matching template and refuses changed versions on restart", async () => {
     let posted: SubstrateActorTemplateSpec | undefined;
     const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => {
