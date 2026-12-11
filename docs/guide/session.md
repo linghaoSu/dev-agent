@@ -12,7 +12,10 @@ Claude Code interactive sessions use the normal permission prompts. The selected
 
 Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot creates a protected WebTTY link. It does not start the process immediately or publish a shareable CLI token in the comment. An open-mode Docker deployment without OAuth starts the process during `/session open` and posts token-bearing WebTTY and CLI details. Anyone with the token can attach until the session expires or closes, so keep those details private.
 
-In the task detail terminal, your current GitLab login connects both Docker and AX sessions.
+In the task detail terminal, your current GitLab login connects sessions. For a
+project with Substrate sessions enabled, opening Terminal from a completed
+review and commenting `/session open` on that MR open the same session. Both
+actions require GitLab Developer access, and only the session owner may attach.
 
 Docker checks the selected executable inside the actual container. AX checks for the selected Claude Code executable inside the session sandbox before starting it. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
 
@@ -62,6 +65,8 @@ CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robo
 The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` header, never in the URL; a self-managed reverse proxy must forward that header. The older `--token <one-time-token>` form still works (it wins when both are given), so previously copied commands keep connecting. The whole command line still goes into shell history; to keep the token out of it, paste it with `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` first and then run the command without it.
 
 `/session url` re-publishes the current OAuth WebTTY link. On AX this command requires a webhook secret. `/session close` terminates the process and closes a Docker session. To close an AX session, use the task’s Terminal tab as the session owner with current Developer access or higher.
+
+For a Substrate session, only the GitLab account that opened it can see its status, open its WebTTY link or close it. The owner can use `/session url` and `/session close` on deployments with signed GitLab webhooks, with GitLab write authorization and at least Developer project access. Turning off the Substrate rollout prevents new openings. Existing owners can still retrieve their link and close their session.
 
 AX may still be clearing remote resources after the session shows as closed. In the Terminal tab, refresh the session status to check whether cleanup has finished. The owner can also retry confirmation of the close. The task can reopen a session once cleanup is confirmed.
 
