@@ -5,7 +5,7 @@ WORKDIR /src
 COPY docker/substrate-codex-runner/ .
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/ci-agent-runner .
 
-FROM ${NODE_IMAGE}
+FROM ${NODE_IMAGE} AS codex-runtime
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ARG CODEX_CLI_VERSION=0.174.0
 RUN apt-get update \
@@ -19,3 +19,8 @@ LABEL io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"
 COPY --from=supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/ci-agent-runner"]
+
+FROM codex-runtime AS substrate-codex-playwright-client
+COPY --chmod=0755 docker/ci-agent-playwright.mjs /usr/local/bin/ci-agent-playwright
+
+FROM codex-runtime AS substrate-codex
