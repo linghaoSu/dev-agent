@@ -197,12 +197,20 @@ class SessionProxyTokenIssueError extends SessionCredentialDeniedError {
   }
 }
 
+export interface SubstrateSessionLaunchModel {
+  credentialId: string;
+  model: string;
+  effort?: string;
+}
+
 export interface SubstrateInteractiveSessions {
   acceptsProject(projectId: number): boolean;
-  start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal): Promise<{
+  start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal,
+    resolveModel: () => Promise<SubstrateSessionLaunchModel>): Promise<{
     process: InteractiveProcessHandle;
     redactor: SecretRedactor;
   }>;
+  prepareClose?(taskId: string, opening: SessionOpening): Promise<void>;
   close(taskId: string, opening: SessionOpening): Promise<void>;
 }
 
@@ -364,7 +372,7 @@ export class SessionManager {
     private readonly credentialDeliveries?: CredentialDeliveryRegistry,
     private readonly codexGatewayHistory?: Pick<CodexGatewayHistory, "prepare"> & Partial<Pick<CodexGatewayHistory, "homeForTask">>,
     private readonly ownDockerSessionCredential?: ReturnType<typeof createDockerSessionCredentialOwner>,
-    private readonly substrateSessions?: SubstrateInteractiveSessions,
+    private substrateSessions?: SubstrateInteractiveSessions,
   ) {}
 
   /**
@@ -376,6 +384,11 @@ export class SessionManager {
   }
 
   /** Console Sessions (http/task-session.ts) are available: the same process-wide condition. */
+  installSubstrateSessions(runtime: SubstrateInteractiveSessions): void {
+    if (this.substrateSessions) throw new Error("Substrate Session runtime already configured");
+    this.substrateSessions = runtime;
+  }
+
   substrateSessionsAvailable(projectId: number): boolean {
     return this.substrateSessions?.acceptsProject(projectId) === true;
   }
@@ -1507,10 +1520,14 @@ export class SessionManager {
       const current = await this.store.getSession(taskId);
       if (!current || current.id !== expectedSessionId) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
       if (current.gitlabUserId !== user.id) throw new SessionActionError("session_owned_by_other_user", 403, "Session belongs to another GitLab user");
+      if (native) await this.substrateSessions!.prepareClose?.(taskId, current);
       const closed = await this.store.closeSession(taskId, expectedSessionId, user.id);
       if (!closed) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
       try {
-        if (native) await this.substrateSessions!.close(taskId, closed);
+        const local = this.processes.get(taskId);
+        if (native && (!local || !sameSessionOpening(this.processSessionOpenings.get(local), closed))) {
+          await this.substrateSessions!.close(taskId, closed);
+        }
         if (current.status === "CLOSED") await this.forgetReconciledAxProcess(taskId, closed.id);
         try { await this.performCloseProcess(taskId, closed); }
         catch (error) {
@@ -2041,7 +2058,14 @@ export class SessionManager {
     const task = this.pendingTasks.get(taskId) ?? await this.store.getTask(taskId);
     if (task && this.acceptsSubstrateSession(task)) {
       await this.assertAxSessionLifecycle(task);
-      const started = await this.substrateSessions!.start(task, opening, user, signal);
+      const started = await this.substrateSessions!.start(task, opening, user, signal, async () => {
+        const launchTask = { ...task, approvalActor: undefined, triggerActor: actorIdentityFromOAuth(user, this.config.gitlabUrl) };
+        const credential = await this.resolveSessionCredential(launchTask, true);
+        const model = providerResolvedFromTask(task);
+        if (credential.outcome.kind !== "allowed" || credential.oauthGateway !== "codex-native-oauth" ||
+          model?.gateway !== "codex-native-oauth" || !model.model) throw new SessionProxyTokenIssueError("custom");
+        return { credentialId: credential.outcome.resolution.credentialId, model: model.model, effort: model.modelEffort };
+      });
       const session = await this.store.getSession(taskId);
       if (signal.aborted || !session || session.status !== "OPEN" || session.gitlabUserId !== user.id || !sameSessionOpening(session, opening)) {
         await started.process.terminate();
