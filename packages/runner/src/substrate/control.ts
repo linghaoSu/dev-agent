@@ -27,7 +27,10 @@ export interface SubstrateActor extends ActorSpec {
 interface ActorTemplateSpec {
   metadata: SubstrateRef;
   workerSelector?: Selector;
-  containers: Array<{ name: string; image: string; command?: string[]; args?: string[]; env?: Array<{ name: string; value: string }> }>;
+  containers: Array<{
+    name: string; image: string; command?: string[]; args?: string[]; env?: Array<{ name: string; value: string }>;
+    securityContext?: { capabilities: { add?: string[]; drop?: string[] } };
+  }>;
   resources?: { limits: { cpuMillicores?: string; memoryBytes?: string } };
 }
 

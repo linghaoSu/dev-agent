@@ -1,0 +1,87 @@
+name: Substrate Codex Runner proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/substrate-codex-runner-proof.yml'
+      - 'docker/substrate-codex-runner.Dockerfile'
+      - 'docker/substrate-codex-runner/**'
+      - 'scripts/codex-runner-proof/**'
+      - 'scripts/verify-substrate-codex-image.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  process-supervision:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-codex-runner-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: docker/substrate-codex-runner/go.mod
+          cache: false
+      - name: Verify the standalone supervisor library
+        working-directory: docker/substrate-codex-runner
+        run: sudo -n "$(command -v go)" test ./supervisor
+      - run: bash scripts/codex-runner-proof/process.sh
+  receipt-schema:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-codex-runner-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/codex-runner-proof/receipt.sh
+  gvisor-workspace-sandbox:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-codex-runner-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: agent-substrate/substrate
+          ref: 20778a6dbb01f13024642851bb592bf67c9fec05
+          path: .substrate-upstream
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .substrate-upstream/go.mod
+          cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile
+      - name: Start an isolated gVisor cluster
+        working-directory: .substrate-upstream
+        run: |
+          echo "KUBECONFIG=$RUNNER_TEMP/substrate-smoke.kubeconfig" >> "$GITHUB_ENV"
+          export KUBECONFIG="$RUNNER_TEMP/substrate-smoke.kubeconfig"
+          KIND_CLUSTER_NAME=ci-agent-smoke hack/create-kind-cluster.sh
+          go run ./cmd/ate-setup deploy ate-system --kind --kind-cluster-name ci-agent-smoke \
+            --sandbox-classes=gvisor --image-repo ghcr.io/agent-substrate/substrate --image-tag v1.0.1 \
+            --credential-provider='{"enabled":false}' --rollout-timeout=4m
+      - name: Prove the actual Codex workspace sandbox in an Actor
+        run: bash scripts/codex-runner-proof/gvisor.sh
+      - name: Collect synthetic environment diagnostics
+        if: failure()
+        run: |
+          if [ -s "$KUBECONFIG" ]; then
+            kubectl --context kind-ci-agent-smoke get pods -A -o wide
+            kubectl --context kind-ci-agent-smoke get events -A --sort-by=.metadata.creationTimestamp
+            kubectl --context kind-ci-agent-smoke -n sub-smoke logs deployment/receipt || true
+          fi
+      - name: Delete the ephemeral cluster
+        if: always()
+        working-directory: .substrate-upstream
+        run: bash hack/kind.sh delete cluster --name ci-agent-smoke
