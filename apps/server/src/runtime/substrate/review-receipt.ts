@@ -11,16 +11,22 @@ const reviewInput = z.object({
   targetSha: sha, baseSha: sha, targetBranch: z.string().min(1).max(255),
   prompt: z.string().min(1).max(runnerRequestBytes),
   outputKind: z.literal("mr-fix-plan").optional(),
+  reviewMode: z.literal("updated").optional(),
   repositoryUrl: z.string().max(2048).refine(value => {
     const url = URL.parse(value);
     return !!url && url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
   }),
-}).strict().refine(({ targetSha, prompt }) =>
+}).strict().refine(({ reviewMode, outputKind }) => !reviewMode || !outputKind, "Plans cannot use updated review mode")
+  .refine(({ targetSha, prompt }) =>
   Buffer.byteLength(JSON.stringify({ targetSha, prompt })) <= runnerRequestBytes, "Input exceeds the Coding Runner request limit");
 
 export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("completed"), review: z.object({
     changeSummary: text.optional(),
+    resolvedDiscussions: z.array(z.object({
+      discussionId: z.string().trim().min(1).max(128),
+      evidence: z.string().trim().min(1).max(2000),
+    }).strict()).max(30).optional(),
     comments: z.array(z.object({
       title: text.optional(), body: text, category: text.optional(), severity: text.optional(),
       path: text.optional(), line: z.number().int().positive().optional(),
@@ -45,6 +51,8 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
     WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
       AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
+      AND (task.trigger = 'MR_UPDATED_REVIEW') = COALESCE(receipt.input->>'reviewMode' = 'updated', FALSE)
+      AND (task.trigger = 'MR_FIX_PLAN') = COALESCE(receipt.input->>'outputKind' = 'mr-fix-plan', FALSE)
       AND task."targetBranch" = (receipt.input->>'targetBranch')
       ${runId === undefined ? Prisma.empty : Prisma.sql`AND receipt."runId" = ${runId}`}`;
 }
@@ -60,7 +68,7 @@ export class SubstrateReviewReceipts {
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         AND task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}
         AND task.agent = 'codex' AND (
-          task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
+          task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')
           OR (task.trigger = 'MR_FIX_PLAN' AND receipt.input->>'outputKind' = 'mr-fix-plan')
         )
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
@@ -82,7 +90,9 @@ export class SubstrateReviewReceipts {
         SELECT id FROM "Task" WHERE id = ${taskId} AND "headSha" = ${input.targetSha} AND "targetBranch" = ${input.targetBranch}
           AND status = 'RUNNING' AND "runOwner" = ${runOwner}
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
-          AND ${input.outputKind ? Prisma.sql`trigger = 'MR_FIX_PLAN'` : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}
+          AND ${input.outputKind ? Prisma.sql`trigger = 'MR_FIX_PLAN'`
+            : input.reviewMode === "updated" ? Prisma.sql`trigger = 'MR_UPDATED_REVIEW'`
+              : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}
           AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)}) FOR UPDATE
       `);
       if (!task) return false;
@@ -131,13 +141,17 @@ export class SubstrateReviewReceipts {
   recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult,
     proof: ManagerProof): Promise<"accepted" | "conflict" | "missing" | "unverified"> {
     return this.db.$transaction(async tx => {
-      const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null }[]>(Prisma.sql`
-        SELECT receipt.result, receipt."managerKey", receipt.input->>'outputKind' AS "outputKind" ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
+      const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string }[]>(Prisma.sql`
+        SELECT receipt.result, receipt."managerKey", receipt.input->>'outputKind' AS "outputKind", task.trigger
+        ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
+        AND (task.trigger <> 'MR_UPDATED_REVIEW' OR task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
       if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
       if (result.status !== "failed" && (result.status === "planned") !== (row.outputKind === "mr-fix-plan")) return "conflict";
+      if (result.status === "completed" && result.review.resolvedDiscussions?.length
+        && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";
       if (row.result !== null) return isDeepStrictEqual(row.result, result) ? "accepted" : "conflict";
       await tx.substrateReviewReceipt.update({ where: { runId }, data: { result } });
       return "accepted";

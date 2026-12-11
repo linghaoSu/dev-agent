@@ -11,6 +11,7 @@ interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   project: { id: number; pathWithNamespace: string };
   allowMrFixPlan?: boolean;
+  allowUpdatedReview?: boolean;
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject">;
   actors: Pick<SubstrateActorService, "start">;
@@ -42,12 +43,18 @@ export class SubstrateReviewDispatcher {
     return Boolean(task.headSha && sha.test(task.headSha)) && this.supportsScope(task);
   }
 
+  requiresUpdatedReview(task: SubstrateReviewScope): boolean {
+    return this.deps.allowUpdatedReview === true && this.modelProvider === "codex-native-oauth"
+      && task.trigger === "MR_UPDATED_REVIEW" && task.agent === "codex"
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+  }
+
   supportsScope(task: SubstrateReviewScope): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && task.agent === "codex" && Boolean(task.mergeRequest)
-      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW"
+      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task)
         || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"))
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
   }
@@ -70,7 +77,8 @@ export class SubstrateReviewDispatcher {
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
       staged = { baseSha, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
-        ...(outputKind ? { outputKind } : {}) };
+        ...(outputKind ? { outputKind } : {}),
+        ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}) };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
@@ -110,6 +118,7 @@ export class SubstrateReviewDispatcher {
     const targetBranch = details.target_branch;
     if (details.state !== "opened" || details.iid !== task.mergeRequest!.iid || details.project_id !== task.project.id
       || details.source_project_id !== task.project.id || details.diff_refs?.head_sha !== task.headSha
+      || (task.trigger === "MR_UPDATED_REVIEW" && details.source_branch !== task.mergeRequest!.sourceBranch)
       || (details.sha && details.sha !== task.headSha) || !targetBranch || targetBranch !== task.mergeRequest!.targetBranch
       || !baseSha || !sha.test(baseSha) || (staged && (staged.baseSha !== baseSha || staged.targetBranch !== targetBranch))) {
       throw new Error("GitLab merge request no longer matches the pinned Substrate review");

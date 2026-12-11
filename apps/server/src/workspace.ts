@@ -374,6 +374,7 @@ export class WorkspaceProvider {
     project: ProjectRef,
     mergeRequest: MergeRequestRef,
     shas: string[],
+    signal?: AbortSignal,
   ): Promise<void> {
     const networkAuth = this.preparationGitAuth(true);
     const sourceProject = mergeRequest.sourceProject ?? project;
@@ -384,9 +385,13 @@ export class WorkspaceProvider {
     let lastError: unknown;
     for (const url of urls) {
       try {
-        await withWorkspaceGitRetry("fetch review commits", () => runGit(["fetch", "-q", "--no-tags", url, ...shas], repoPath, networkAuth));
+        await withWorkspaceGitRetry("fetch review commits", () => {
+          signal?.throwIfAborted();
+          return runGit(["fetch", "-q", "--no-tags", url, ...shas], repoPath, networkAuth, {}, signal);
+        });
         return;
       } catch (error) {
+        signal?.throwIfAborted();
         lastError = error;
       }
     }
@@ -1313,6 +1318,7 @@ async function runGit(
   cwd?: string,
   auth?: GitAuth,
   extraEnv: NodeJS.ProcessEnv = {},
+  signal?: AbortSignal,
 ): Promise<string> {
   const authEnvironment = await createGitAuthEnvironment(auth);
   const gitArgs = auth?.hardenPreparation
@@ -1328,8 +1334,9 @@ async function runGit(
       PREPARATION_GIT_ENV.test(key) || (Boolean(auth.token) && PREPARATION_NETWORK_ENV.test(key))))
     : process.env;
   try {
+    signal?.throwIfAborted();
     const child = spawn("git", gitArgs, {
-      cwd,
+      cwd, signal,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...inheritedEnvironment,

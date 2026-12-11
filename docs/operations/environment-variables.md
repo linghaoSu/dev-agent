@@ -250,14 +250,23 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 | `gitlabCredentialUri` | `ate-secret://` reference to the base64-encoded `username:token` for Git HTTPS Basic authentication. Use a token with `read_repository` scoped to the selected project |
 | `model.provider` | `codex-native-oauth` resolves the task's existing scoped Codex OAuth credential and effective model. `openai-api-key-fixture` is available for isolated tests |
 | `model.credentialUri` | `ate-secret://` reference to an isolated test key, required only for `openai-api-key-fixture` |
+| `allowUpdatedReview` | Optional. Routes new Codex MR update reviews in the configured project to Substrate. Requires `codex-native-oauth` and a manager image that signs updated-review discussion verdicts |
 
 The native OAuth mode requires a scoped Codex OAuth credential from the task admission gate and a resolved effective model. It allows HTTPS to the CI Agent intake and GitLab origins. CI Agent streams Responses requests at `/internal/substrate/model/v1/responses` after validating the Actor identity, live task claim, registered manager key, and frozen model binding. CI Agent holds and refreshes the OAuth credential. The Actor sees a placeholder header and the configured model and effort. The fixture mode adds a direct `api.openai.com` rule and refuses tasks with an existing model credential binding.
 
 Configure `reviewOrigin` as the trusted HTTPS origin in front of the web service. Its Nginx configuration forwards only the Substrate discovery, run input, manager-key, result, and fixed Responses paths to the server. If a separate ingress terminates TLS, leave response buffering disabled for Responses and forward the Actor's Authorization header intact.
 
-Pilot enablement requires a verified manager image with manager-key result authorization and a verified Codex image configured for Substrate gVisor and the Responses gateway. CI Agent retains GitLab publication. The trial accepts assigned and slash-triggered Codex reviews for direct same-project MRs when the task needs no retained agent context or unsupported integrations.
+Pilot enablement requires a verified manager image with manager-key result authorization and a verified Codex image configured for Substrate gVisor and the Responses gateway. CI Agent retains GitLab publication. The trial accepts assigned and slash-triggered Codex reviews for direct same-project MRs when the task needs no retained agent context or unsupported integrations. With `allowUpdatedReview`, the same project can run new-head updates. When incremental review is enabled, CI Agent uses the most recent successful review, exact Git commits, and saved code indexes from both heads. If that evidence is unavailable, it performs a full review on Substrate.
 
 The active template identity includes image digests and runtime configuration. Let already started Actors return their results before changing the trial. A pending start whose configured template version changed fails explicitly and can be rerun on a new task. Malformed review settings or a missing issuer fail startup. A task with an existing Substrate route requires its trial runtime to recover.
+
+For the opted-in native Session runtime, the CI Agent ingress forwards the three
+exact paths `/internal/substrate/session/bootstrap`, `/internal/substrate/session/checkout`
+and `/internal/substrate/session/model/v1/responses`. The last path streams model
+output with buffering disabled. Fastify validates the Session Actor JWT before
+supplying the sealed bootstrap or allowing model access. Browser attachments
+continue to use the authenticated task terminal WebSocket. The CI Agent server
+connects to the internal Substrate Actor router using mTLS.
 
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.

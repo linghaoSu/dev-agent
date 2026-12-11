@@ -228,24 +228,28 @@ describePrisma("Substrate Actor run reservations", () => {
 });
 
 describePrisma("Substrate review intake receipts", () => {
-  it("binds one exact input and idempotent result to the active task run and Actor UID", async () => {
+  it.each(["SLASH_REVIEW", "MR_UPDATED_REVIEW"] as const)(
+    "binds the %s input and result to the active task run and Actor UID", async trigger => {
+    const updated = trigger === "MR_UPDATED_REVIEW";
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const runs = new PrismaActorRunStore(db);
     const receipts = new SubstrateReviewReceipts(db);
     const sha = "b".repeat(40);
-    const task = await tasks.createTask({ trigger: "SLASH_REVIEW", agent: "codex", headSha: sha,
+    const task = await tasks.createTask({ trigger, agent: "codex", headSha: sha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
       project: { id: 1, pathWithNamespace: "sample/project" }, payload: {} });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
-    const input = { targetSha: sha, baseSha: "a".repeat(40), targetBranch: "main", prompt: "Review the change",
+    const common = { targetSha: sha, baseSha: "a".repeat(40), targetBranch: "main", prompt: "Review the change",
       repositoryUrl: "https://git.example.test/group/project.git" };
+    const input = updated ? { ...common, reviewMode: "updated" as const } : common;
     const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
     const runId = "review-run";
     await expect(receipts.stageInput(task.id, "prior-owner", runId, input)).resolves.toBe(false);
     await expect(receipts.stageInput(task.id, "owner", runId, { ...input, targetBranch: "other" })).resolves.toBe(false);
     expect(() => receipts.stageInput(task.id, "owner", runId, { ...input, prompt: '"'.repeat(600_000) }))
       .toThrow("Input exceeds the Coding Runner request limit");
+    await expect(receipts.stageInput(task.id, "owner", runId, updated ? common : { ...common, reviewMode: "updated" })).resolves.toBe(false);
     await expect(receipts.stageInput(task.id, "owner", runId, input)).resolves.toBe(true);
     await expect(receipts.stageInput(task.id, "owner", runId, { ...input, baseSha: "c".repeat(40) })).resolves.toBe(false);
     await expect(receipts.stageInput(task.id, "owner", "other-run", input)).resolves.toBe(false);
@@ -259,6 +263,8 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.input(actor)).toEqual({ ...input, runId, actorUid: actor.uid });
 
     const result = { targetSha: sha, status: "completed" as const, review: { comments: [] } };
+    const verdict = { ...result, review: { comments: [], resolvedDiscussions: [{ discussionId: "review-thread", evidence: "The new head fixes it" }] } };
+    const acceptedResult = updated ? verdict : result;
     const manager = generateKeyPairSync("ed25519");
     const impostor = generateKeyPairSync("ed25519");
     const key = manager.publicKey.export({ format: "jwk" }).x!;
@@ -276,6 +282,12 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.bindManagerKey(runId, actor, falseKey)).toBe("conflict");
     await tasks.updateTask(task.id, { runClaimUntil: "2020-01-01T00:00:00.000Z" });
     expect(await receipts.input(actor)).toBeUndefined();
+    if (updated) {
+      expect(await receipts.recordResult(runId, actor, verdict, proof(Buffer.from(JSON.stringify(verdict))))).toBe("missing");
+      await tasks.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    } else {
+      expect(await receipts.recordResult(runId, actor, verdict, proof(Buffer.from(JSON.stringify(verdict))))).toBe("conflict");
+    }
     expect(await receipts.recordResult(runId, actor, { ...result, targetSha: "a".repeat(40) }, proof(raw))).toBe("missing");
     expect(await receipts.recordResult(runId, actor, result, proof(raw, impostor.privateKey))).toBe("unverified");
     expect(await receipts.recordResult(runId, actor, result, { ...proof(raw), rawBody: Buffer.concat([raw, Buffer.from(" ")]) }))
@@ -283,12 +295,13 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.recordResult(runId, actor, result, proof(raw, manager.privateKey, randomUUID()))).toBe("unverified");
     const taskPlan = { targetSha: sha, status: "planned" as const, markdown: "# Other task plan" };
     expect(await receipts.recordResult(runId, actor, taskPlan, proof(Buffer.from(JSON.stringify(taskPlan))))).toBe("conflict");
-    await expect(Promise.all([receipts.recordResult(runId, actor, result, proof(raw)), receipts.recordResult(runId, actor, result, proof(raw))]))
+    const acceptedRaw = Buffer.from(JSON.stringify(acceptedResult));
+    await expect(Promise.all([receipts.recordResult(runId, actor, acceptedResult, proof(acceptedRaw)), receipts.recordResult(runId, actor, acceptedResult, proof(acceptedRaw))]))
       .resolves.toEqual(["accepted", "accepted"]);
     const different = { ...result, review: { comments: [], changeSummary: "Changed" } };
     expect(await receipts.recordResult(runId, actor, different, proof(Buffer.from(JSON.stringify(different))))).toBe("conflict");
     expect(await receipts.input(actor)).toBeUndefined();
-    expect(await receipts.result(task.id, runId)).toEqual(result);
+    expect(await receipts.result(task.id, runId)).toEqual(acceptedResult);
     await tasks.updateTask(task.id, { status: "SUPERSEDED" });
     expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("missing");
   });
