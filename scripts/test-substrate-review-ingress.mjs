@@ -14,6 +14,7 @@ const authorization = "Bearer synthetic.actor.jwt";
 const received = [];
 let finishModel;
 const upstream = createServer((request, response) => {
+  request.resume();
   const { url, method, headers } = request;
   received.push({ url, method, authorization: headers.authorization });
   if (headers.authorization !== authorization) return response.writeHead(401).end();
@@ -64,6 +65,7 @@ http {
     assert.equal((await call(url, { method, headers })).status, 204);
     assert.deepEqual(received.at(-1), { url, method, authorization });
   }
+  assert.equal((await call(run + "/result", { method: "PUT", headers, body: "a".repeat(512 * 1024) })).status, 204);
   const calls = received.length;
   for (const url of ["/internal/substrate", "/internal/substrate/admin", run + "/secret", model + "/", run.replace("receipt-fixture", "r".repeat(129)) + "/input"]) {
     assert.equal((await call(url, { headers })).status, 404);
