@@ -48,7 +48,12 @@ export async function discoverReview(origin, signal) {
     || typeof input.targetSha !== "string" || !sha.test(input.targetSha)
     || typeof input.baseSha !== "string" || !sha.test(input.baseSha)
     || typeof input.targetBranch !== "string" || !input.targetBranch || input.targetBranch.length > 255
-    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && input.outputKind !== "issue-plan")
+    || (input.outputKind !== undefined && !["mr-fix-plan", "issue-plan", "rebase"].includes(input.outputKind))
+    || (input.outputKind === "rebase"
+      ? typeof input.sourceBranch !== "string" || !input.sourceBranch || input.sourceBranch.length > 255
+        || !/^[a-f0-9]{40}$/.test(input.targetSha) || !/^[a-f0-9]{40}$/.test(input.baseSha)
+        || !validGitIdentity(input.gitIdentity)
+      : input.sourceBranch !== undefined || input.gitIdentity !== undefined)
     || (input.outputKind === "issue-plan"
       ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha
       : input.issueIid !== undefined)
@@ -59,15 +64,28 @@ export async function discoverReview(origin, signal) {
   return input;
 }
 
+function validGitIdentity(value) {
+  return value && [value.name, value.email].every(part => typeof part === "string" && /^[^\x00-\x1f\x7f]{1,256}$/.test(part));
+}
+
 export async function readSmall(file, limit) {
+  return (await readSmallBytes(file, limit)).toString("utf8");
+}
+
+export async function readSmallBytes(file, limit) {
   const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await fd.stat();
     if (!info.isFile() || info.size > limit) throw new Error("Invalid actor handoff file");
     const bytes = Buffer.alloc(info.size + 1);
-    const { bytesRead } = await fd.read(bytes);
+    let bytesRead = 0;
+    while (bytesRead < bytes.length) {
+      const read = await fd.read(bytes, bytesRead, bytes.length - bytesRead, bytesRead);
+      if (!read.bytesRead) break;
+      bytesRead += read.bytesRead;
+    }
     if (bytesRead !== info.size) throw new Error("Actor handoff file changed during read");
-    return bytes.subarray(0, bytesRead).toString("utf8");
+    return bytes.subarray(0, bytesRead);
   } finally { await fd.close(); }
 }
 
