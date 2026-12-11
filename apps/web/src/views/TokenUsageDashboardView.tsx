@@ -873,25 +873,27 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
                 </span>
               ) : null}
             </div>
-            <table className="sr-only-table">
-              <caption>{rangeLabel ?? `近 ${rangeDays} 天`} Token 消耗</caption>
-              <thead>
-                <tr><th scope="col">日期</th><th scope="col">Token</th>
-                  <th scope="col">{points[0]?.endDate ? "日任务数合计" : "任务数"}</th><th scope="col">预估成本</th></tr>
-              </thead>
-              <tbody>
-                {points.map((point) => (
-                  <tr key={point.date}>
-                    <th scope="row">{trendPointLabel(point)}</th>
-                    <td>{formatTokenCount(point.total.totalTokens)}</td>
-                    <td>{point.taskCount}</td>
-                    <td>{range ? costLabel(point.estimatedCostUsd, point.unpricedTokens)
-                      ?? (point.total.totalTokens > 0 ? "无法估算" : "—")
-                      : point.estimatedCostUsd !== undefined ? formatCostUsd(point.estimatedCostUsd) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="sr-only-table">
+              <table>
+                <caption>{rangeLabel ?? `近 ${rangeDays} 天`} Token 消耗</caption>
+                <thead>
+                  <tr><th scope="col">日期</th><th scope="col">Token</th>
+                    <th scope="col">{points[0]?.endDate ? "日任务数合计" : "任务数"}</th><th scope="col">预估成本</th></tr>
+                </thead>
+                <tbody>
+                  {points.map((point) => (
+                    <tr key={point.date}>
+                      <th scope="row">{trendPointLabel(point)}</th>
+                      <td>{formatTokenCount(point.total.totalTokens)}</td>
+                      <td>{point.taskCount}</td>
+                      <td>{range ? costLabel(point.estimatedCostUsd, point.unpricedTokens)
+                        ?? (point.total.totalTokens > 0 ? "无法估算" : "—")
+                        : point.estimatedCostUsd !== undefined ? formatCostUsd(point.estimatedCostUsd) : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )
         : <div className="token-period-empty">{rangeLabel ?? `近 ${rangeDays} 天`}暂无 Token 消耗</div>}
