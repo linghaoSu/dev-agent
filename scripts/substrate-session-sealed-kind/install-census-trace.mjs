@@ -21,13 +21,15 @@ patch("codex-session-observer.ts", [
     }`],
   ['this.sendNative(JSON.stringify({ id, method, params })).catch(pending.reject)',
     '(traceCensus("rpc " + method), this.sendNative(JSON.stringify({ id, method, params }))).catch(pending.reject)'],
-  ['if (!this.connected || !census || signal.aborted) return unknown;',
-    'if (!this.connected || !census || signal.aborted) { traceCensus(!this.connected ? "observer-disconnected" : !census ? "observer-root-unavailable" : "observer-signal-aborted"); return unknown; }'],
+  ['if (!this.connected || !census || this.temporaryStarts.size > 0 || signal.aborted) return unknown;',
+    'if (!this.connected || !census || this.temporaryStarts.size > 0 || signal.aborted) { traceCensus(!this.connected ? "observer-disconnected" : !census ? "observer-root-unavailable" : this.temporaryStarts.size > 0 ? "observer-ephemeral-start-pending" : "observer-signal-aborted"); return unknown; }'],
   ['const params = record(request.params);', `const params = record(request.params);
     if (request.method === "thread/unsubscribe") traceCensus(params?.threadId === this.rootThreadId ? "unsubscribe-root"
       : isUuid(params?.threadId) ? "unsubscribe-other-valid" : "unsubscribe-other-invalid");
     if (request.method === "thread/resume") traceCensus(params?.threadId === this.rootThreadId ? "resume-root" : "resume-other");
-    if (request.method === "thread/start") traceCensus("start-root-request");
+    if (request.method === "thread/start") traceCensus(params?.ephemeral === true && this.rootThreadId
+      ? "start-ephemeral-with-bound-root" : params?.ephemeral === true ? "start-ephemeral-without-bound-root"
+      : this.rootThreadId ? "start-durable-with-bound-root" : "start-root-request");
     if (request.method === "thread/fork") traceCensus("fork-root-request");`],
   ['this.rootThreadId = root.threadId;', 'this.rootThreadId = root.threadId;\n    traceCensus("observer-root-bound");'],
   ['const activity = await census.snapshot(signal);', `traceCensus("observer-snapshot-start");

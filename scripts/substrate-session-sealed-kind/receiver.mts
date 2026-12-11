@@ -30,6 +30,8 @@ const gitlabUserId = 7;
 const syntheticCredential = { id: "synthetic-session-credential", agent: "codex", method: "oauth" } as AgentCredentialRecord;
 let binding: { actorUid: string; actorName: string; atespace: string; template: string; taskId: string; sessionId: string; openedAt: string } | undefined;
 let modelCalls = 0;
+let titleCalls = 0;
+let mainStarted = false;
 let modelRouteRequests = 0;
 let modelRouteStatus: number | undefined;
 const modelRoute = "/internal/substrate/session/model/v1/responses";
@@ -73,6 +75,12 @@ await registerSubstrateSessionModelGateway(app, {
     if (!Array.isArray(body.input)) return new Response(null, { status: 400 });
     modelCalls++;
     const stream = (content: string) => new Response(content, { headers: { "content-type": "text/event-stream" } });
+    const textFormat = body.text?.format;
+    if (textFormat?.type === "json_schema" && textFormat.name === "codex_output_schema"
+      && textFormat.schema?.properties?.title?.type === "string" && textFormat.schema.required?.includes("title")) {
+      titleCalls++;
+      return stream(responseStream(JSON.stringify({ title: "Verify native session" }), model, "title"));
+    }
     const isChild = body.input.some((item: { role?: string; content?: unknown }) =>
       item.role === "user" && JSON.stringify(item.content).includes(childPrompt));
     if (isChild) {
@@ -89,7 +97,9 @@ await registerSubstrateSessionModelGateway(app, {
       item.type === "function_call_output" && item.call_id === "call_fixture_child")) {
       return stream(responseStream("Session proof reply from synthetic upstream", model, "main"));
     }
-    if (modelCalls !== 1 || !JSON.stringify(body.input).includes("Session proof message")) return new Response(null, { status: 400 });
+    if (mainStarted || !body.input.some((item: { role?: string; content?: unknown }) =>
+      item.role === "user" && JSON.stringify(item.content).includes("Session proof message"))) return new Response(null, { status: 400 });
+    mainStarted = true;
     return stream(spawnProofChild(model));
   } },
 });
@@ -127,7 +137,7 @@ app.post(fixture + "/release-child", (_request, reply) => {
 });
 app.get(fixture, async () => {
   const current = binding && await boot.current(binding.taskId, binding.sessionId, binding.actorUid);
-  return { targetSha, modelCalls, childSeen, childReleased, checkoutStatus, gitAdvertisementStatus, gitPackStatus,
+  return { targetSha, modelCalls, titleCalls, childSeen, childReleased, checkoutStatus, gitAdvertisementStatus, gitPackStatus,
     modelRouteRequests, modelRouteStatus, actorUid: binding?.actorUid, sessionId: binding?.sessionId,
     ...(current ? { generation: current.bootId, gitlabUserId: current.gitlabUserId } : {}) };
 });

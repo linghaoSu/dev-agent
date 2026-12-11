@@ -25,7 +25,7 @@ const atespace = "ci-agent-smoke";
 const ref = { atespace, name: "session-proof" };
 const signal = AbortSignal.timeout(360_000);
 
-type ProofState = { targetSha: string; modelCalls: number; childSeen?: boolean; childReleased?: boolean; actorUid?: string; sessionId?: string;
+type ProofState = { targetSha: string; modelCalls: number; titleCalls?: number; childSeen?: boolean; childReleased?: boolean; actorUid?: string; sessionId?: string;
   generation?: string; gitlabUserId?: number; checkoutStatus?: number;
   gitAdvertisementStatus?: number; gitPackStatus?: number; modelRouteRequests?: number; modelRouteStatus?: number };
 
@@ -168,8 +168,9 @@ try {
   stage = "child-census";
   await until(async () => {
     const state = await channel!.activity(signal);
-    const childSeen = (await fixture("GET")).evidence?.childSeen;
-    if (childSeen && state.main === "idle" && state.descendants === "active") return true;
+    const evidence = (await fixture("GET")).evidence;
+    if (evidence?.childSeen && !evidence.childReleased && evidence.titleCalls
+      && state.main === "idle" && state.descendants === "active") return true;
   });
   assert.equal((await fixture("POST")).status, 204);
   const completed = await until(async () => {
@@ -224,7 +225,7 @@ try {
     actorState: actor?.status.state, checkoutStatus: evidence?.checkoutStatus,
     gitAdvertisementStatus: evidence?.gitAdvertisementStatus, gitPackStatus: evidence?.gitPackStatus,
     modelRouteRequests: evidence?.modelRouteRequests, modelRouteStatus: evidence?.modelRouteStatus,
-    childSeen: evidence?.childSeen, childReleased: evidence?.childReleased, router: diagnostics });
+    titleCalls: evidence?.titleCalls, childSeen: evidence?.childSeen, childReleased: evidence?.childReleased, router: diagnostics });
   if (actorUid && process.env.SMOKE_ATE) {
     for (const container of ["coding-agent", "gitlab-checkout"]) {
       try {
