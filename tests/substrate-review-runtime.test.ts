@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Task } from "@ci-agent/shared";
+import type { Task } from "../packages/shared/src/index.ts";
 import { parseSubstrateDeploymentConfig, reviewEgressSettings } from "../apps/server/src/runtime/substrate/review-config.ts";
 import { reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
 import { SubstrateControlError, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
