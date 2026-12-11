@@ -159,8 +159,9 @@ try {
   summary().querySelector('a[href="/projects"]').click();
   const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
   await waitFor(() => catalogLink(), "Grouped project directory did not load");
-  const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
-  const catalogRow = catalogLink().closest("li");
+  const catalogRow = catalogLink().closest("tr");
+  const group = catalogRow.previousElementSibling?.querySelector('button[title="sample/frontend"]');
+  const catalog = group?.getAttribute("aria-expanded") === "true" && group.textContent.includes("frontend");
   const catalogSharedStar = pressed(catalogRow) === "true";
   await waitFor(() => !document.querySelector(".target-picker [aria-busy='true']"), "Project picker did not settle");
   if (document.body.textContent.includes("Fixture endpoint unavailable")) throw new Error("Catalog contains a fixture-only error");
