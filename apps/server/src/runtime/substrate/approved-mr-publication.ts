@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
+import { approvedPlanPayload } from "../../worker-support/issue-plan.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { TaskStore } from "../../store.ts";
 import type { PublishVerifiedRebaseInput, WorkspaceProvider } from "../../workspace.ts";
@@ -16,6 +17,15 @@ interface ApprovedMrPublisherDeps {
   workspace: Pick<WorkspaceProvider, "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit">;
   authorize(task: Task): Promise<Auth | undefined>;
   readSource(task: Task, auth: Auth, signal: AbortSignal): Promise<string>;
+}
+
+export function readPublishedSubstrateApprovedMr(task: Task) {
+  const intent = (task.payload as Record<string, unknown> | undefined)?.[key] as Record<string, unknown> | undefined;
+  if (!intent || intent.published !== true || typeof intent.headSha !== "string" || !sha.test(intent.headSha)
+    || intent.baseSha !== task.headSha || intent.sourceBranch !== task.mergeRequest?.sourceBranch || !task.generation) return undefined;
+  const approval = approvedPlanPayload(task);
+  if (approval.artifactId !== intent.artifactId || approval.planHash !== intent.planHash) return undefined;
+  return { headSha: intent.headSha, generation: task.generation };
 }
 
 export async function publishSubstrateApprovedMrCandidate(

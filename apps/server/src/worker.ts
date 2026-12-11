@@ -127,6 +127,8 @@ import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, typ
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
+import { loadSubstrateApprovedImplementation } from "./runtime/substrate/approved-implementation.ts";
+import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr } from "./runtime/substrate/approved-mr-publication.ts";
 import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from "./runtime/substrate/rebase-publication.ts";
 import { readPinnedIssuePlanMarkdown, requireApprovedIssuePlanArtifact, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
@@ -155,6 +157,7 @@ type WorkerWorkspaceProvider =
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
     | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase"
+    | "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit"
   >>;
 
 function canUseRetainedDockerReviewTranscript(task: Task): boolean {
@@ -1307,7 +1310,7 @@ export class Worker {
     // §18.8.5 pre-warm: the hover types' dependencies install beside the review, not after it. After
     // prepare: a /review is queued without a head and only gets one when its workspace is checked out.
     if (claimCategory === "automaticReview" || claimCategory === "review") this.reviewHooksStarted(runnableTask);
-    if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
+    if (isApprovedMergeRequestPlanImplementationTask(runnableTask) && !admitted.substrateReview) {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
     const substrateIssuePlan = admitted.substrateReview && isIssuePlanTask(runnableTask);
@@ -1376,6 +1379,8 @@ export class Worker {
         || Object.keys(this.config.integrationParams ?? {}).length) {
         throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
       }
+      const approvedPlan = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"
+        ? await loadSubstrateApprovedImplementation(this.store, task.id, runOwner) : undefined;
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
@@ -1387,6 +1392,7 @@ export class Worker {
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
         axRebaseCandidate: task.trigger === "CI_REBASE",
+        nativeApprovedPlanMarkdown: approvedPlan?.markdown,
       });
       if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
       await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
@@ -1402,7 +1408,11 @@ export class Worker {
     await this.ensureTaskRunnableForCompletion(task, runOwner);
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
     let message: string;
-    if (result.status === "git-candidate") {
+    if (result.status === "git-candidate" && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+      if (result.targetSha !== task.headSha) throw new Error("Native implementation candidate targets another task");
+      const headSha = await this.publishNativeApprovedMr(task, runOwner, result.candidate, state, signal);
+      message = substrateAssistantLog(`已修复: 已发布并确认提交 ${headSha}`, task.id);
+    } else if (result.status === "git-candidate") {
       const workspace = this.preparation.workspaceProvider;
       if (!task.mergeRequest || !workspace?.prepareVerifiedRebaseReferences || !workspace.publishVerifiedRebase) {
         throw new Error("Native rebase publisher is unavailable");
@@ -1430,6 +1440,37 @@ export class Worker {
       await this.store.addLog(task.id, "stdout", message);
     }
     return 0;
+  }
+
+  private async publishNativeApprovedMr(task: Task, owner: string,
+    candidate: import("./runtime/substrate/git-candidate.ts").SubstrateGitCandidate, state: TaskRunState, signal: AbortSignal) {
+    const workspace = this.preparation.workspaceProvider;
+    if (!task.mergeRequest || !workspace?.prepareVerifiedImplementationReference ||
+      !workspace.createVerifiedImplementationCommit || !workspace.publishVerifiedImplementationCommit) {
+      throw new Error("Native approved MR publisher is unavailable");
+    }
+    const { headSha } = await publishSubstrateApprovedMrCandidate(task, owner, candidate, {
+      store: this.store,
+      workspace: { prepareVerifiedImplementationReference: workspace.prepareVerifiedImplementationReference.bind(workspace),
+        createVerifiedImplementationCommit: workspace.createVerifiedImplementationCommit.bind(workspace),
+        publishVerifiedImplementationCommit: workspace.publishVerifiedImplementationCommit.bind(workspace) },
+      authorize: async current => {
+        const auth = await this.resolveFinalActorWriteAuthForTask(current);
+        if (!auth.ok) return undefined;
+        state.actorTokensForRedaction.push(auth.token);
+        state.rebuildPersistRedactor();
+        return { token: auth.token, username: "oauth2", name: auth.name, email: auth.email };
+      },
+      readSource: (current, auth, proofSignal) => this.readAuthorizedDirectMrSource(current, auth.token, proofSignal),
+    }, signal);
+    return headSha;
+  }
+
+  private async readAuthorizedDirectMrSource(task: Task, token: string, signal?: AbortSignal) {
+    const mr = task.mergeRequest;
+    if (!mr) throw new Error("Native publication requires the direct merge request");
+    return this.readRebaseSource(task, { sourceProject: task.project, targetProject: task.project,
+      sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch }, token, signal);
   }
 
   private async pinSubstrateReviewModel(task: Task, runOwner: string, selected?: CredentialAttributionWithMethod): Promise<Task> {
@@ -6594,7 +6635,8 @@ export class Worker {
     }, { isolationLevel: "Serializable" });
   }
 
-  private async readRebaseSource(task: Task, scope: RebaseProjects, token: string, signal?: AbortSignal) {
+  private async readRebaseSource(task: Task, scope: Pick<RebaseProjects, "sourceProject" | "targetProject" | "sourceBranch" | "targetBranch">,
+    token: string, signal?: AbortSignal) {
     const { iid } = task.mergeRequest!;
     const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
     const mr = await gitlab.getMergeRequest(scope.targetProject.id, iid, signal);
@@ -6718,6 +6760,13 @@ export class Worker {
       if (!publication?.published) throw new Error("Rebase cannot complete before GitLab confirms its candidate");
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.candidateSha;
+    }
+    if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && input.status === "COMPLETED" && isPinnedSubstrateReview(task)) {
+      const latest = await this.store.getTask(task.id);
+      const publication = latest && readPublishedSubstrateApprovedMr(latest);
+      if (!publication) throw new Error("Native implementation cannot complete before confirming its published commit");
+      patch.reportableGeneration = publication.generation;
+      patch.reportableHeadSha = publication.headSha;
     }
     const controlled = current && await this.controlledMrWriterState(current);
     if (controlled && input.status === "COMPLETED") {
@@ -8186,6 +8235,23 @@ export class Worker {
       } catch (error) {
         if (classifyGitLabReportError(error).retryable) throw error;
         return "AX rebase source is no longer available";
+      }
+      return undefined;
+    }
+    if (task.status === "COMPLETED" && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isPinnedSubstrateReview(task)) {
+      const published = readPublishedSubstrateApprovedMr(task);
+      if (!published || task.reportableHeadSha !== published.headSha || task.reportableGeneration !== published.generation ||
+        lifecycle?.status !== "OPEN" || lifecycle.generation !== published.generation) {
+        return "Native implementation publication no longer matches the open merge request";
+      }
+      const resolver = this.preparation.userAuth;
+      const auth = resolver && await resolveActorWriteAuth(task, resolver, resolver.hasWriteScope, this.config.gitlabUrl);
+      if (!auth?.ok) return "Native implementation approval authorization is unavailable";
+      try {
+        if (await this.readAuthorizedDirectMrSource(task, auth.token) !== published.headSha) return "Native implementation branch advanced before reporting";
+      } catch (error) {
+        if (classifyGitLabReportError(error).retryable) throw error;
+        return "Native implementation branch is no longer available";
       }
       return undefined;
     }
