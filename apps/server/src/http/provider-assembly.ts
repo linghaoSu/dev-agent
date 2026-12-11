@@ -15,7 +15,7 @@ import { legacyCopilotProxyToken, providerResolvedFromTask } from "../provider-c
 import { createCredentialDeliveryAudit, type CredentialDelivery } from "../credential-delivery.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
-import { registerCodexApiKeyGateway, registerGatewayProxy } from "./gateway-proxy.ts";
+import { registerCodexApiKeyGateway, registerGatewayProxy, registerSubstrateCodexGateway } from "./gateway-proxy.ts";
 import type { GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { registerProviderProxy } from "./provider-proxy.ts";
 import { authorizeChatGptSessionModel } from "./route-access.ts";
@@ -32,9 +32,10 @@ export interface ProviderAssemblyDeps {
   /** 2.8 N1：模型上游出站（outbound-http.ts）；不传时用全局 fetch，与以前相同。 */
   modelUpstream?: ModelUpstream;
   nativeCodexRefreshDb?: PrismaClient;
+  substrateCodexModel?: { issuer: string; project: { id: number; pathWithNamespace: string } };
 }
 
-export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb }: ProviderAssemblyDeps) {
+export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel }: ProviderAssemblyDeps) {
   // The legacy proxy token is persisted next to the provider credentials only
   // when the deployment still accepts it.
   if (config.providerProxyLegacyToken !== false) {
@@ -93,6 +94,21 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
 
   const nativeCodexAuthorization = createNativeCodexModelAuthorization({ config, store, db: nativeCodexRefreshDb,
     fetcher: modelUpstream?.fetch ?? fetch });
+  if (substrateCodexModel) {
+    if (!nativeCodexRefreshDb) throw new Error("Substrate review model gateway requires durable run authority");
+    const { substrateActorVerifier } = await import("../runtime/substrate/review-intake.ts");
+    const { SubstrateReviewReceipts } = await import("../runtime/substrate/review-receipt.ts");
+    const { authorizeSubstrateCodexModel } = await import("../runtime/substrate/review-model-binding.ts");
+    const { writeReviewModelUsage } = await import("../runtime/substrate/review-usage.ts");
+    await registerSubstrateCodexGateway(fastify, {
+      modelUpstream: modelUpstream ?? { fetch },
+      authorize: authorizeSubstrateCodexModel({
+        project: substrateCodexModel.project, store, receipts: new SubstrateReviewReceipts(nativeCodexRefreshDb),
+        verify: substrateActorVerifier(substrateCodexModel.issuer), getAuthorization: nativeCodexAuthorization,
+        recordUsage: (binding, usage) => writeReviewModelUsage(nativeCodexRefreshDb, { ...binding, project: substrateCodexModel.project }, usage),
+      }),
+    });
+  }
   const authorizeChatGptSession = userAuth?.enabled ? authorizeChatGptSessionModel(store, userAuth) : undefined;
   await registerCodexApiKeyGateway(fastify, {
     store,

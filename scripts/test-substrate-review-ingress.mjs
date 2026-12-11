@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const discovery = "/internal/substrate/run/input";
+const run = "/internal/substrate/runs/receipt-fixture";
+const model = "/internal/substrate/model/v1/responses";
+const claude = "/internal/substrate/claude/v1/messages";
+const sessionBoot = "/internal/substrate/session/bootstrap";
+const sessionCheckout = "/internal/substrate/session/checkout";
+const sessionModel = "/internal/substrate/session/model/v1/responses";
+const indexInput = "/internal/substrate/review-index/input";
+const indexResult = "/internal/substrate/review-index/review-index-" + "a".repeat(40) + "/result";
+const authorization = "Bearer synthetic.actor.jwt";
+const received = [];
+let finishModel;
+const upstream = createServer((request, response) => {
+  let bodyBytes = 0;
+  request.on("data", chunk => { bodyBytes += chunk.length; });
+  request.once("end", () => {
+    const { url, method, headers } = request;
+    received.push({ url, method, authorization: headers.authorization, bodyBytes });
+    if (headers.authorization !== authorization) return response.writeHead(401).end();
+    if (url === model || url === sessionModel || url === claude) {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("data: first\n\n");
+      finishModel = () => response.end("data: final\n\n");
+    } else response.writeHead(204).end();
+  });
+});
+const root = await mkdtemp(path.join(tmpdir(), "substrate-nginx-"));
+const probe = createServer();
+let nginx;
+let stopped;
+try {
+  upstream.listen(0, "127.0.0.1");
+  probe.listen(0, "127.0.0.1");
+  await Promise.all([once(upstream, "listening"), once(probe, "listening")]);
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const config = await readFile(new URL("../apps/web/nginx.conf", import.meta.url), "utf8");
+  await writeFile(path.join(root, "nginx.conf"), `error_log stderr;
+pid nginx.pid;
+master_process off;
+events {}
+http {
+  access_log off;
+  client_body_temp_path client_body;
+  proxy_temp_path proxy_body;
+  fastcgi_temp_path fastcgi_body;
+  uwsgi_temp_path uwsgi_body;
+  scgi_temp_path scgi_body;
+  ${config.replace("listen 80;", `listen 127.0.0.1:${port};`)
+    .replaceAll("http://server:8787", `http://127.0.0.1:${upstream.address().port}`)}
+}
+`);
+  nginx = spawn("nginx", ["-p", root + "/", "-c", "nginx.conf", "-g", "daemon off;"], { stdio: "inherit" });
+  stopped = once(nginx, "close");
+  const call = (url, init) => fetch(`http://127.0.0.1:${port}${url}`, { signal: AbortSignal.timeout(5000), ...init });
+  let denied;
+  for (let attempt = 0; attempt < 30 && nginx.exitCode === null; attempt++) {
+    denied = await call(discovery, { signal: AbortSignal.timeout(500) }).catch(() => undefined);
+    if (denied) break;
+    await delay(100);
+  }
+  assert.equal(denied?.status, 401);
+  const headers = { authorization };
+  for (const [url, method] of [[discovery, "GET"], [run + "/input", "GET"], [run + "/manager-key", "PUT"], [run + "/result", "PUT"],
+    [sessionBoot, "POST"], [sessionCheckout, "GET"], [indexInput, "GET"], [indexResult, "PUT"], [claude + "/count_tokens", "POST"]]) {
+    assert.equal((await call(url, { method, headers })).status, 204);
+    assert.deepEqual(received.at(-1), { url, method, authorization, bodyBytes: 0 });
+  }
+  assert.equal((await call(run + "/result", { method: "PUT", headers, body: "a".repeat(512 * 1024) })).status, 204);
+  assert.equal(received.at(-1)?.bodyBytes, 512 * 1024);
+  assert.equal((await call(sessionBoot, { method: "POST", headers, body: "a".repeat(4096) })).status, 204);
+  assert.equal(received.at(-1)?.bodyBytes, 4096);
+  assert.equal((await call(sessionBoot, { method: "POST", body: "{}" })).status, 401);
+  assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024) })).status, 204);
+  assert.equal(received.at(-1)?.bodyBytes, 10 * 1024 * 1024);
+  assert.equal((await call(indexInput)).status, 401);
+  const calls = received.length;
+  for (const url of ["/internal/substrate", "/internal/substrate/admin", run + "/secret", model + "/", claude, claude + "/", claude + "/list", sessionBoot + "/other", sessionModel + "/", "/internal/substrate/session",
+    "/internal/substrate/session/input", run.replace("receipt-fixture", "r".repeat(129)) + "/input"]) {
+    assert.equal((await call(url, { headers })).status, 404);
+  }
+  assert.equal((await call(run + "/result", { method: "PUT", headers, body: "a".repeat(512 * 1024 + 1) })).status, 413);
+  assert.equal((await call(sessionBoot, { method: "POST", headers, body: "a".repeat(4097) })).status, 413);
+  assert.equal((await call(indexInput, { method: "POST", headers })).status, 404);
+  assert.equal((await call(indexResult, { headers })).status, 404);
+  assert.equal((await call(indexResult.replace("a".repeat(40), "b".repeat(41)), { method: "PUT", headers })).status, 404);
+  assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024 + 1) })).status, 413);
+  assert.equal(received.length, calls);
+  for (const url of [model, sessionModel, claude]) {
+    const stream = await call(url, { method: "POST", headers });
+    assert.equal(stream.status, 200);
+    const reader = stream.body.getReader();
+    const decoder = new TextDecoder();
+    assert.equal(decoder.decode((await reader.read()).value), "data: first\n\n");
+    finishModel();
+    assert.equal(decoder.decode((await reader.read()).value), "data: final\n\n");
+    assert.equal((await reader.read()).done, true);
+  }
+} finally {
+  finishModel?.();
+  nginx?.kill();
+  await stopped;
+  upstream.closeAllConnections();
+  await new Promise(resolve => upstream.close(resolve));
+  await rm(root, { recursive: true, force: true });
+}

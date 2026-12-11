@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
 import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
@@ -29,6 +30,9 @@ import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.t
 import { providerResolvedFromTask } from "../apps/server/src/provider-config.ts";
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
 import { changeNoticeDir } from "../apps/server/src/modules/project-profile/change-notice.ts";
 import type { AgentTaskHandler, TaskPrecheck } from "../apps/server/src/ports/task-handler.ts";
@@ -637,8 +641,10 @@ describe("Worker", () => {
       expect(settledRuns.size).toBe(0);
     });
 
-    it("runs the agent in the scratch directory and stores its draft when the merged MR has downstream impact (H5b, !559 review)", async () => {
+    it.each([false, true])("stores a workspace notice draft from a merged MR's downstream impact (native: %s)", async native => {
       const store = new InMemoryStore();
+      const model = "native-profile-fixture-model";
+      if (native) await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { codex: { model } } });
       await store.replaceProjectManifest(123, {
         scan: {
           projectId: 123, pathWithNamespace: "group/project", scopeGroup: "group", visibility: "internal", repositoryAccess: "enabled", forkedFromId: null,
@@ -657,6 +663,7 @@ describe("Worker", () => {
       const task = await store.createTask({
         ...createStatusInput(),
         trigger: "PROFILE_CHANGE_NOTICE",
+        ...(native ? { headSha: "d".repeat(40), command: undefined } : {}),
         payload: { changeNotice: { mergeRequestIid: 7, manual: false } },
       });
       const draft = { summary: "User.email 删除，改用 contacts", items: [{ changeId: "api:p1", wire: "部署后响应里不再有 email", upgrade: "升级后读 contacts", examples: { ts: "user.contacts[0].value" } }] };
@@ -669,13 +676,36 @@ describe("Worker", () => {
           return 0;
         }),
       } as unknown as DockerAgentRunner;
+      const gitlab = {
+        getProject: vi.fn(async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace, default_branch: "main" })),
+        getMergeRequest: vi.fn(async () => ({ state: "merged", title: "feat(user)!: 邮箱改为多联系方式", description: "email 改用 contacts", diff_refs: { head_sha: "h", base_sha: "b" } })),
+      };
+      let staged: SubstrateReviewInput | undefined;
+      const startActor = vi.fn();
+      const substrateReview = native ? new SubstrateReviewDispatcher({
+        project: task.project, gitlabOrigin: "https://gitlab.example", modelProvider: "codex-native-oauth",
+        allowProjectChangeNotice: true, gitlab, actors: { start: startActor }, runs: { get: async () => undefined },
+        receipts: {
+          stageInput: async (_taskId, _owner, _runId, input) => { staged = input; return true; },
+          stagedInput: async () => staged,
+          result: async () => startActor.mock.calls.length ? { targetSha: task.headSha!, status: "profile-draft", draft: JSON.stringify(draft) } : undefined,
+        },
+        plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "profile" }, templateVersion: "v1", rules: [] }),
+      }) : undefined;
       const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
-        gitlabClient: { getMergeRequest: vi.fn(async () => ({ state: "merged", title: "feat(user)!: 邮箱改为多联系方式", description: "email 改用 contacts", diff_refs: { head_sha: "h", base_sha: "b" } })) } as never,
+        gitlabClient: gitlab as never, substrateReview,
       });
 
       await worker.processTask(task.id);
 
-      expect(workspaces).toEqual([changeNoticeDir("/tmp/ci-agent", task.id)]);
+      if (native) {
+        expect(workspaces).toEqual([]);
+        expect(startActor).toHaveBeenCalledTimes(1);
+        expect(staged).toMatchObject({ targetSha: task.headSha, baseSha: task.headSha, targetBranch: "main",
+          workspaceKind: "project-reference", prompt: expect.stringContaining("/run/ci-agent-project-input/change-notice.json") });
+        expect(JSON.parse(staged!.changeNotice!.inputJson)).toMatchObject({ mergeRequest: { iid: 7 },
+          changes: [expect.objectContaining({ changeId: "api:p1" })] });
+      } else expect(workspaces).toEqual([changeNoticeDir("/tmp/ci-agent", task.id)]);
       expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
       const logs = (await store.getLogs(task.id)).map((log) => log.message);
       expect(logs).toContain("变更须知草稿已生成：1 项，待 Maintainer 确认");
@@ -2317,6 +2347,285 @@ describe("Worker", () => {
     const reportedLogs = reportSuccess.mock.calls[0]?.[1] as AgentLog[] | undefined;
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 0");
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
+  });
+
+  it.each(["initial", "revised", "changed archive"] as const)("routes the native %s MR fix plan through OAuth before any approval", async mode => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-plan-"));
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40);
+    const request = createStatusInput();
+    const mergeRequest = { iid: 29, title: "Fix empty task list", sourceBranch: "feature", targetBranch: "main" };
+    const previousSource = path.join(tempDir, "original-mr-plan.md");
+    const previousMarkdown = "# Existing MR plan\n\nKeep the selected list filter.";
+    let previousPlan;
+    if (mode !== "initial") {
+      const previous = await store.createTask({ ...request, mergeRequest, headSha, generation: 1, trigger: "MR_FIX_PLAN" });
+      await store.updateTask(previous.id, { status: "COMPLETED" });
+      await writeFile(previousSource, previousMarkdown);
+      const artifact = await store.createMergeRequestPlanArtifact({
+        taskId: previous.id, projectId: request.project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1,
+        sourceBranch: mergeRequest.sourceBranch, targetBranch: mergeRequest.targetBranch, planHash: planHash(previousMarkdown),
+        sourcePath: previousSource, sourceTokenHash: "fixture-source", publicSourceUrl: "https://ci-agent.example/previous/source",
+        plannotatorUrl: "https://ci-agent.example/previous",
+      });
+      previousPlan = { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
+        projectId: request.project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1 };
+    }
+    const task = await store.createTask({
+      ...request, mergeRequest, headSha, generation: 1,
+      trigger: previousPlan ? "MR_FIX_PLAN_REVISED" : "MR_FIX_PLAN",
+      command: previousPlan ? { kind: "plan", action: "revise", feedback: "Keep empty groups visible" }
+        : { kind: "fix", instruction: "Handle an empty task list" },
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+        runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", ...(previousPlan ? { previous: previousPlan } : {}) } },
+    });
+    await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+      generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });
+    const executePrompt = vi.fn();
+    const prepareMergeRequest = vi.fn();
+    const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
+    const reporter = { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter;
+    let staged: SubstrateReviewInput | undefined;
+    const markdown = "# MR Fix Plan: Empty list\n\n## Atomic tasks\n\nHandle the empty task list and verify the default filter.";
+    const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
+      staged = input;
+      return true;
+    });
+    const start = vi.fn();
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: task.project, gitlabOrigin: "https://gitlab.example", allowMrFixPlan: true, modelProvider: "codex-native-oauth",
+      gitlab: {
+        getProject: async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace }),
+        getMergeRequest: async () => ({ state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
+          sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } }),
+      },
+      receipts: { stageInput, stagedInput: async () => staged, result: async () => {
+        if (!start.mock.calls.length) return undefined;
+        if (mode === "changed archive") await writeFile(previousSource, "# Replaced archive");
+        return { status: "planned", targetSha: headSha, markdown };
+      } },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
+    });
+    const worker = await createEnforceWorker(store, {
+      ...createConfig(), publicBaseUrl: "https://ci-agent.example", plannotatorArtifactDir: tempDir,
+      plannotatorExecutable: "plannotator", plannotatorMode: "local",
+    }, { executePrompt } as unknown as DockerAgentRunner, reporter, {
+      substrateReview: dispatcher,
+      plannotatorProxy: {
+        startAnnotation: vi.fn(async ({ artifactId }: { artifactId: string }) => ({
+          url: `https://ci-agent.example/web/plannotator/${artifactId}/`, json: { mode: "local-proxy" },
+        })),
+      } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
+      workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(),
+        discardIssueWorkspace: vi.fn() },
+    });
+    try {
+      await worker.processTask(task.id);
+      const stored = await store.getTask(task.id);
+      expect(stored && isPinnedSubstrateReview(stored)).toBe(true);
+      expect(stageInput).toHaveBeenCalledWith(task.id, expect.any(String), task.id, expect.objectContaining({
+        outputKind: "mr-fix-plan", targetSha: headSha,
+      }));
+      if (previousPlan) {
+        expect(staged?.prompt).toContain(previousMarkdown);
+        expect(staged?.prompt).toContain("Keep empty groups visible");
+      } else expect(staged?.prompt).toContain("write a repair plan");
+      if (mode === "changed archive") {
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Substrate previous MR plan source hash does not match its pinned reference" });
+        expect(await store.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        expect(start).toHaveBeenCalledOnce();
+        expect(executePrompt).not.toHaveBeenCalled();
+        return;
+      }
+      expect(stored?.status).toBe("COMPLETED");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({
+        runId: task.id, taskId: task.id, targetSha: headSha, actorTemplate: { atespace: "ci", name: "codex" },
+      }), expect.any(AbortSignal));
+      const artifact = await store.getMergeRequestPlanArtifactForTask(task.id);
+      expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha, taskId: task.id });
+      expect(artifact?.implementationTaskId).toBeUndefined();
+      const archivedMarkdown = await readFile(artifact!.sourcePath, "utf8");
+      expect(archivedMarkdown).toContain("Handle the empty task list and verify the default filter.");
+      expect(planHash(archivedMarkdown)).toBe(artifact!.planHash);
+      expect(reportSuccess).toHaveBeenCalledTimes(1);
+      expect(await store.listProjectTasksByTrigger(task.project.id, "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { stale: false, revised: false, changedSource: false }, { stale: true, revised: false, changedSource: false },
+    { stale: false, revised: true, changedSource: false }, { stale: false, revised: true, changedSource: true },
+  ])("uses the saved Issue context before publishing (stale: $stale / revised: $revised / source changed: $changedSource)", async ({ stale, revised, changedSource }) => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-issue-plan-"));
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40);
+    const issue = { iid: 9, title: "Plan CSV export" };
+    const project = createStatusInput().project;
+    const previousPlan = revised ? await (async () => {
+      const previous = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project, issue, payload: {} });
+      await store.updateTask(previous.id, { status: "COMPLETED" });
+      const original = "# Original export plan\n\nNormal CSV with UTF-8 output.";
+      const sourcePath = path.join(tempDir, "previous.md");
+      await writeFile(sourcePath, original);
+      const artifact = await store.createIssuePlanArtifact({
+        id: "previous-artifact", taskId: previous.id, projectId: project.id, issueIid: issue.iid, planHash: planHash(original),
+        sourcePath, sourceTokenHash: "old-token-hash", publicSourceUrl: "https://ci-agent.example/source",
+        plannotatorUrl: "https://ci-agent.example/previous",
+      });
+      return { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
+        projectId: project.id, issueIid: issue.iid };
+    })() : undefined;
+    const task = await store.createTask({
+      ...createStatusInput(), trigger: revised ? "ISSUE_PLAN_REVISED" : "ISSUE_ASSIGNED_PLAN",
+      command: revised ? { kind: "plan", action: "revise", feedback: "Add a streaming variant" } : undefined, issue,
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+        ...(previousPlan ? { runnerContextReuse: { inheritContext: true, target: "issue_plan", previous: previousPlan } } : {}),
+      },
+    });
+    expect(task.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth" } });
+    let staged: SubstrateReviewInput | undefined;
+    const start = vi.fn();
+    const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
+    const reporter = { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter;
+    const executePrompt = vi.fn();
+    const prepareIssue = vi.fn();
+    const hasNewerRelevantIssueNote = vi.fn(async () => stale);
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: task.project, gitlabOrigin: "https://gitlab.example", allowIssuePlan: true, modelProvider: "codex-native-oauth",
+      gitlab: {
+        getProject: async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace, default_branch: "main" }),
+        getMergeRequest: vi.fn(),
+        getIssue: async () => ({ iid: issue.iid, state: "opened" }),
+        getBranchHeadSha: async () => headSha,
+      },
+      receipts: { stagedInput: async () => staged, stageInput: async (_taskId, _owner, _runId, input) => {
+        staged = input;
+        return true;
+      }, result: async () => {
+        if (!start.mock.calls.length) return undefined;
+        if (changedSource) {
+          const current = await store.getTask(task.id);
+          await store.updateTask(task.id, { payload: { ...current?.payload as Record<string, unknown>, runnerContextReuse: {
+            inheritContext: true, target: "issue_plan", previous: { ...previousPlan, planHash: "another-plan-hash" },
+          } } });
+        }
+        return { targetSha: headSha, status: "planned", markdown: "# Issue Plan: CSV export\n\nImplement a CSV download and verify validation." };
+      } },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
+    });
+    const worker = await createEnforceWorker(store, {
+      ...createConfig(), publicBaseUrl: "https://ci-agent.example", plannotatorArtifactDir: tempDir,
+      plannotatorExecutable: "plannotator", plannotatorMode: "local",
+    }, { executePrompt } as unknown as DockerAgentRunner, reporter, {
+      substrateReview: dispatcher,
+      plannotatorProxy: {
+        startAnnotation: vi.fn(async ({ artifactId }: { artifactId: string }) => ({
+          url: `https://ci-agent.example/web/plannotator/${artifactId}/`, json: { mode: "local-proxy" },
+        })),
+      } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
+      workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+      contextProvider: {
+        getIssueContext: async () => ({
+          taskId: task.id, contextSnapshotId: "issue-fixture", trigger: task.trigger, selector: "issue-plan",
+          issue: { ...issue, state: "opened", description: "Include headers in every download." }, notes: [],
+          contextFetchedAt: "2026-12-11T00:00:00Z", maxItems: 10, maxBytes: 1000, includedBytes: 0,
+          truncated: false, omittedItemCount: 0, redaction: { applied: false, rules: [] },
+        }), hasNewerRelevantIssueNote,
+      },
+    });
+    try {
+      await worker.processTask(task.id);
+      const stored = await store.getTask(task.id);
+      if (changedSource) {
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Native Substrate plan revision source changed before completion" });
+        expect(await store.getIssuePlanArtifactForTask(task.id)).toBeUndefined();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        expect(start).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(stored, stored?.errorMessage).toMatchObject({ status: "COMPLETED", headSha });
+      expect(staged).toMatchObject({ outputKind: "issue-plan", issueIid: 9, targetSha: headSha,
+        baseSha: headSha, targetBranch: "main", prompt: expect.stringContaining("Include headers in every download.") });
+      if (revised) {
+        expect(staged?.prompt).toContain("Original export plan");
+        expect(staged?.prompt).toContain("Add a streaming variant");
+      }
+      expect(hasNewerRelevantIssueNote).toHaveBeenCalledWith(expect.objectContaining({ contextSnapshotId: "issue-fixture" }));
+      expect(start).toHaveBeenCalledTimes(1);
+      const artifact = await store.getIssuePlanArtifactForTask(task.id);
+      if (stale) expect(artifact).toBeUndefined();
+      else {
+        expect(artifact).toMatchObject({ taskId: task.id, issueIid: 9, approvalStatus: "PENDING" });
+        expect(artifact?.implementationTaskId).toBeUndefined();
+        expect(artifact?.draftMergeRequestIid).toBeUndefined();
+        const markdown = await readFile(artifact!.sourcePath, "utf8");
+        expect(markdown).toContain("Implement a CSV download and verify validation.");
+        expect(planHash(markdown)).toBe(artifact!.planHash);
+      }
+      expect(await store.listProjectTasksByTrigger(task.project.id, "ISSUE_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
+      expect(reportSuccess).toHaveBeenCalledTimes(1);
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(prepareIssue).not.toHaveBeenCalled();
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { mode: "provider", payload: { providerRequest: { provider: "custom" } },
+      error: "Native Substrate plan requires its selected Codex OAuth provider", native: true },
+    { mode: "context", payload: { runnerContextReuse: { inheritContext: true, target: "issue_plan" } },
+      error: "Native Substrate plan context or fixed target is unsupported", native: true },
+    { mode: "out of scope", payload: {}, error: "ordinary Issue workspace selected", native: false },
+  ])("checks the $mode condition before any planned Runner starts", async ({ payload, error, native }) => {
+    const store = new InMemoryStore();
+    const issue = { iid: 9, title: "Plan CSV export" };
+    const task = await store.createTask({ ...createStatusInput(), command: undefined, trigger: "ISSUE_ASSIGNED_PLAN", issue,
+      payload: { ...payload, providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+        credentialId: "fixture-credential", model: "fixture-model" } },
+    });
+    const headSha = "b".repeat(40);
+    const start = vi.fn();
+    const stageInput = vi.fn(async () => true);
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: native ? task.project : { ...task.project, id: task.project.id + 1 },
+      gitlabOrigin: "https://gitlab.example", allowIssuePlan: true, modelProvider: "codex-native-oauth",
+      gitlab: { getProject: async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace, default_branch: "main" }),
+        getMergeRequest: vi.fn(), getIssue: async () => ({ iid: issue.iid, state: "opened" }), getBranchHeadSha: async () => headSha },
+      receipts: { stagedInput: async () => undefined, stageInput, result: async () => undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
+    });
+    if (native) {
+      await store.saveGitLabContextSnapshot({
+        taskId: task.id, contextSnapshotId: "issue-fixture", trigger: task.trigger, selector: "issue-plan",
+        issue: { ...issue, state: "opened", description: "Include headers in every download." }, notes: [],
+        contextFetchedAt: "2026-12-11T00:00:00Z", maxItems: 10, maxBytes: 1000, includedBytes: 0,
+        truncated: false, omittedItemCount: 0, redaction: { applied: false, rules: [] },
+      });
+    }
+    const executePrompt = vi.fn();
+    const prepareIssue = vi.fn(async () => { throw new Error("ordinary Issue workspace selected"); });
+    const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner, undefined, {
+      substrateReview: dispatcher,
+      workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+    });
+
+    await worker.processTask(task.id);
+
+    expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED", errorMessage: error });
+    expect(prepareIssue).toHaveBeenCalledTimes(native ? 0 : 1);
+    expect(executePrompt).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(stageInput).not.toHaveBeenCalled();
   });
 
   it("waits for late runner stdout before publishing MR plan artifacts", async () => {

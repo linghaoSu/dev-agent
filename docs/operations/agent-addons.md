@@ -143,9 +143,11 @@ its publisher. The verifier does not run the add-on.
 ## Publish and verify Substrate review images
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
-Dev Agent release. Select `codex`, `manager`, or `checkout`. Supply the exact
-CLI version only for `codex`. The manager and checkout are versioned using the
-selected Dev Agent release tag. Each invocation builds one image and attaches
+Dev Agent release. Select `codex`, `manager`, `checkout`, `review-index`,
+`playwright`, or `profile-checkout`. The `playwright` component builds the dedicated browser sidecar
+target for review templates with browser access.
+Supply the exact CLI version for `codex`. The other components are versioned
+using the selected Dev Agent release tag. Each invocation builds one image and attaches
 one signed digest receipt. The core release image manifest stays separate.
 
 Each receipt records the component, `linux/amd64` OCI reference, release tag and
@@ -163,5 +165,35 @@ provenance from the named GitHub-hosted workflow at the approved recipe commit.
 It prints the verified OCI reference. For a restricted runtime network, copy
 each approved reference through the authorized registry mirror with digest
 preservation. Compare the raw mirrored manifest digest before configuring the
-three Actor template images. Verify image availability from the actual
-Substrate WorkerPool, which uses the atelet Actor image cache.
+Actor template images. Configure the verified `review-index` image through
+`review.indexImage` when enabling native incremental review with missing-index
+builds. Verify image availability from the actual Substrate WorkerPool, which
+uses the atelet Actor image cache. For native project change notices, configure
+the verified `profile-checkout` digest in `review.changeNotice.checkoutImage`.
+Use approved Profile-capable Coding Runner and Manager digests for the same release.
+
+### Native Substrate Claude review image
+
+Select `claude-review` in **Publish Substrate add-on image**. Its version
+comes from the frozen npm lock. Verify the signed receipt before placing the
+exact image digest in the configured review template.
+
+The independent native image uses `docker/substrate-claude-runner.Dockerfile`
+and the frozen Claude Code npm package. Its Runner uses the common checkout,
+cancellation, and exit-receipt protocol. The review process is limited to
+`Read`, `Grep`, and `Glob`. Its final answer is copied to the manager's
+expected location only after a single successful Claude result event and a
+zero exit status.
+
+The optional review template selects the image by digest when the CI Agent
+application serves the dedicated `/internal/substrate/claude/v1/messages`
+route. Only the scoped gateway address and model configuration belong in the
+Actor template. Keep the provider credential on the CI Agent side.
+
+To opt in the configured Substrate review project, add
+`review.claude.image` with the independent Claude review image digest.
+Keep the existing `review.model.provider` set to `codex-native-oauth` for
+Codex tasks. A Claude review uses the task's selected Anthropic API key
+credential and resolved model. The exact Messages and token-count paths
+use the same TLS origin and Actor JWT as review intake. The provider API
+key remains on the CI Agent server.

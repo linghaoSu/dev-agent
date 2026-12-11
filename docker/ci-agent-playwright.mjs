@@ -1,11 +1,31 @@
 #!/usr/bin/env node
-import { lstat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { createConnection } from "node:net";
 import path from "node:path";
 
+async function browserCapability() {
+  const { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: capability } = process.env;
+  if (capability === undefined) return process.env;
+  if (capability !== "/run/ci-agent-browser-command/ready.json") throw new Error("Invalid Actor browser capability path");
+  const file = await open(capability, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o600 || info.size > 4096) {
+      throw new Error("Invalid Actor browser capability");
+    }
+    const value = JSON.parse(await file.readFile("utf8"));
+    if (typeof value?.CI_AGENT_PLAYWRIGHT_SOCKET !== "string" ||
+      !/^\/run\/ci-agent-browser-command\/ci-playwright-[A-Za-z0-9]+\/browser\.sock$/.test(value.CI_AGENT_PLAYWRIGHT_SOCKET)) {
+      throw new Error("Invalid Actor browser socket");
+    }
+    return value;
+  } finally { await file.close(); }
+}
+
 async function main() {
   const { CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath,
-    CI_AGENT_PLAYWRIGHT_TOKEN: token } = process.env;
+    CI_AGENT_PLAYWRIGHT_TOKEN: token } = await browserCapability();
   if (!taskId || !socketPath || !path.isAbsolute(socketPath) || !/^[a-f0-9]{64}$/.test(token ?? "")) {
     throw new Error("No Playwright supervisor is bound to this task");
   }

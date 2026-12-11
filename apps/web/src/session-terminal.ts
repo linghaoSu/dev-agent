@@ -17,6 +17,15 @@ const SLOW_CONNECTION_MS = 15_000;
 const TURN_PREVIEW_BYTES = 16 * 1024;
 const TURN_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
+function idleWarning(value: unknown) {
+  if (!value || typeof value !== "object") return;
+  const { generation, sequence, closeAt, now } = value as Record<string, unknown>;
+  if (typeof generation !== "string" || !TURN_ID.test(generation) || typeof sequence !== "number" ||
+    !Number.isSafeInteger(sequence) || sequence < 1 || typeof now !== "number" || !Number.isSafeInteger(now) || now < 0 ||
+    !(closeAt === null || (typeof closeAt === "number" && Number.isSafeInteger(closeAt) && closeAt > 0))) return;
+  return { generation, sequence, delayMs: closeAt === null ? null : Math.max(0, closeAt - now) };
+}
+
 function completedTurnPreview(value: unknown): CompletedTurnPreview | undefined {
   if (!value || typeof value !== "object") return;
   const { text, answer } = value as Partial<CompletedTurnPreview>;
@@ -54,6 +63,7 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
   isCurrent: () => boolean;
   onStatus: (status: TerminalStatus) => void;
   onClose: (event: CloseEvent) => void;
+  onIdleWarning?: (delayMs: number | null) => void;
   onPreparationFailure?: () => void;
   focusTerminal?: () => void;
   /** Opted-in AX clients fit locally before requesting the matching remote size. */
@@ -72,6 +82,8 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
 }): (input: string, options?: TerminalInputOptions) => void {
   let ready = false;
   let receivedReady = false;
+  let idleGeneration: string | undefined;
+  let idleSequence = 0;
   let canSelectCompletedTurn = false;
   let canConfirmCompletedTurn = false;
   let legacy = false;
@@ -151,7 +163,7 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
     if (!options.isCurrent() || failed) return;
     if (legacy) { writeRaw(event.data); return; }
     let packet: { type?: unknown; data?: unknown; resize?: unknown; size?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown;
-      selectCompletedTurn?: unknown; confirmCompletedTurn?: unknown; turnId?: unknown; preview?: unknown; approvalId?: unknown } | undefined;
+      selectCompletedTurn?: unknown; confirmCompletedTurn?: unknown; turnId?: unknown; preview?: unknown; approvalId?: unknown; idleWarning?: unknown } | undefined;
     try { packet = typeof event.data === "string" ? JSON.parse(event.data) : undefined; }
     catch { /* Raw output from an older server cannot confirm readiness. */ }
     if (!ready && options.allowLegacy && packet?.type !== "ready") {
@@ -194,7 +206,14 @@ export function bindSessionTerminalSocket(socket: WebSocket, terminal: Terminal,
         packet.approvalId !== "00000000-0000-0000-0000-000000000000"))) {
       if (canConfirmCompletedTurn) options.onConfirmedCompletedTurn?.(packet.approvalId);
     } else if (ready && packet?.type === "data" && typeof packet.data === "string") {
-      terminal.write(packet.data);
+      if (options.onIdleWarning && packet.idleWarning !== undefined) {
+        const warning = idleWarning(packet.idleWarning);
+        if (warning && (!idleGeneration || warning.generation === idleGeneration) && warning.sequence > idleSequence) {
+          idleGeneration = warning.generation;
+          idleSequence = warning.sequence;
+          options.onIdleWarning(warning.delayMs);
+        }
+      } else terminal.write(packet.data);
     } else {
       fail();
       terminal.writeln("\r\n终端协议不匹配，请刷新部署后重试。");

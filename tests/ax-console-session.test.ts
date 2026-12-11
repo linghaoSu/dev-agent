@@ -8,6 +8,7 @@ import type { InteractiveSessionRuntime } from "../apps/server/src/ports/interac
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
+import { SessionManager } from "../apps/server/src/session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
@@ -43,7 +44,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: boolean } = {}) {
+async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: boolean; native?: boolean } = {}) {
   const receipts = new Set<string>();
   const consumeAxMrSessionNote = vi.fn(async (projectId: number, iid: number, noteId: number) => {
     const key = JSON.stringify([projectId, iid, noteId]);
@@ -53,13 +54,22 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
   });
   const cfg = config(overrides);
   const store = Object.assign(new InMemoryStore(), { consumeAxMrSessionNote });
-  const task = await confirmedAxBusinessTask(store);
+  const source = options.native ? await store.createTask({
+    trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/ax" },
+    mergeRequest: { iid: 45, title: "Synthetic business task", sourceBranch: "feature", targetBranch: "main" },
+    headSha: "a".repeat(40), payload: { runnerSubstrateReview: true },
+  }) : undefined;
+  const task = source ? await store.updateTask(source.id, { status: "COMPLETED", startedAt: new Date().toISOString() })
+    : await confirmedAxBusinessTask(store);
   const process = new Process(), runner = { startInteractive: vi.fn() } as unknown as AgentRunner;
   const proxy = createProxyTaskTokenService(store);
   const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]) }));
   const readTerminalSize = vi.fn<NonNullable<InteractiveSessionRuntime["readTerminalSize"]>>()
     .mockResolvedValue(undefined);
-  const sessions = createEnforceSessionManager(store, cfg, runner, undefined, undefined, undefined, proxy,
+  const sessions = options.native ? new SessionManager(store, cfg, runner,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+      acceptsProject: id => id === 123, start, close: vi.fn(async () => {}),
+    }) : createEnforceSessionManager(store, cfg, runner, undefined, undefined, undefined, proxy,
     options.adapter === false ? undefined : { start, readTerminalSize });
   const userAuth = new GitLabUserAuth(cfg, store);
   let signedIn: AuthenticatedGitLabUser | undefined = user();
@@ -97,6 +107,149 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
     command, commandPayload, authenticateUserId, createMergeRequestNote, getMergeRequestNote, listMergeRequestDiffVersions, diffVersion, readTerminalSize,
     setUser: (next: AuthenticatedGitLabUser | undefined) => { signedIn = next; } };
 }
+
+describe("Substrate task console and GitLab Session alias", () => {
+  it("keeps only owned native terminal sockets alive without writing input or delaying the warning", async () => {
+    const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
+    const signedIn = user();
+    const terminal = Object.assign(new Socket(), { ping: vi.fn() });
+    const second = Object.assign(new Socket(), { ping: vi.fn() });
+    const foreign = Object.assign(new Socket(), { ping: vi.fn() });
+    const warning = { generation: "014256cb-05a5-4d25-bde3-1a175818113c", sequence: 0, closeAt: null as number | null };
+    Object.assign(f.process, { getIdleWarning: () => warning });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      f.setUser(signedIn);
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, user(2, "bob"), foreign);
+      await f.sessions.attach(f.task.id, signedIn, terminal, { terminalProtocol: "ci-agent-terminal.v2" });
+      await f.sessions.attach(f.task.id, signedIn, second, { terminalProtocol: "ci-agent-terminal.v2" });
+      vi.advanceTimersByTime(30_000);
+      expect(terminal.ping).toHaveBeenCalledTimes(1);
+      expect(second.ping).toHaveBeenCalledTimes(1);
+      expect(foreign.ping).not.toHaveBeenCalled();
+
+      terminal.emit("close");
+      vi.advanceTimersByTime(14.5 * 60_000);
+      expect(terminal.ping).toHaveBeenCalledTimes(1);
+      expect(second.ping).toHaveBeenCalledTimes(30);
+      expect(f.process.write).not.toHaveBeenCalled();
+      warning.sequence = 1;
+      warning.closeAt = Date.now() + 5 * 60_000;
+      f.process.emit("idleWarning");
+      const frame = second.send.mock.calls.at(-1)?.[0];
+      expect(typeof frame === "string" ? JSON.parse(frame) : undefined).toMatchObject({ type: "data", idleWarning: { ...warning } });
+
+      const time = vi.spyOn(Date, "now").mockReturnValue(Date.parse(signedIn.accessTokenExpiresAt));
+      try {
+        vi.advanceTimersByTime(30_000);
+        expect(second.close).toHaveBeenCalledWith(4403, "Session authorization expired");
+        expect(second.ping).toHaveBeenCalledTimes(30);
+      } finally { time.mockRestore(); }
+    } finally {
+      vi.useRealTimers();
+      await f.sessions.close(f.task.id);
+      await f.app.close();
+    }
+  });
+
+  it("denies native terminal input and output as soon as the OAuth grant expires", async () => {
+    const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
+    const signedIn = user(), terminal = new Socket();
+    try {
+      f.setUser(signedIn);
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, signedIn, terminal);
+      expect(f.start).toHaveBeenCalledTimes(1);
+      f.process.emit("data", "Before the expiry");
+      expect(terminal.send).toHaveBeenCalledWith("Before the expiry");
+
+      // Advance the expiry read without executing the scheduled cleanup callback.
+      const time = vi.spyOn(Date, "now").mockReturnValue(Date.parse(signedIn.accessTokenExpiresAt));
+      try {
+        f.process.emit("data", "After the expiry");
+        terminal.emit("message", "Blocked input");
+        expect(terminal.close).toHaveBeenCalledWith(4403, "Session authorization expired");
+        expect(terminal.send).not.toHaveBeenCalledWith("After the expiry");
+        expect(f.process.write).not.toHaveBeenCalled();
+      } finally { time.mockRestore(); }
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it("reuse one opening for the same owner and reject a different user before attach", async () => {
+    const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      const original = await f.store.getSession(f.task.id);
+      expect(original).toMatchObject({ status: "OPEN", gitlabUserId: 1 });
+      expect((await f.command("/session open")).json()).toMatchObject({ status: "session_opened", taskId: f.task.id });
+      expect((await f.store.getSession(f.task.id))?.id).toBe(original?.id);
+      const unauthorized = new Socket();
+      await f.sessions.attach(f.task.id, user(2, "bob"), unauthorized);
+      expect(unauthorized.close).toHaveBeenCalledWith(4403, "Session belongs to another GitLab user");
+      expect(f.start).not.toHaveBeenCalled();
+      const terminal = new Socket();
+      await f.sessions.attach(f.task.id, user(), terminal);
+      expect(f.start).toHaveBeenCalledTimes(1);
+      expect(f.runner.startInteractive).not.toHaveBeenCalled();
+
+      f.process.emit("close");
+      expect(terminal.close).toHaveBeenCalledWith(1000, "Session closed");
+      await vi.waitFor(async () => expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED"));
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+  it("keeps native close, status and URL private after rollout is disabled", async () => {
+    const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      const opening = (await f.store.getSession(f.task.id))!;
+      const authHeaders = { cookie: "synthetic-test-cookie" };
+      const taskUrl = `/api/tasks/${f.task.id}`;
+      const terminalUrl = `/web/tasks/${f.task.id}/terminal`;
+      vi.spyOn(f.sessions, "substrateSessionsAvailable").mockReturnValue(false);
+      const priorOpeningId = "dc4e9d58-4ade-439e-84df-001360da7a90";
+      await f.store.createAuditEvent({ taskId: f.task.id, projectId: f.task.project.id,
+        action: "session_close", source: "system", result: "expired", detail: JSON.stringify({ sessionId: priorOpeningId }) });
+
+      f.setUser(user(2, "bob"));
+      const deniedClose = await f.command("/session close", 2);
+      expect(deniedClose.json()).toEqual({ status: "session_close_skipped", reason: "oauth_session_owner_required" });
+      const deniedUrl = await f.command("/session url", 2);
+      expect(deniedUrl.json()).toEqual({ status: "session_url_posted", active: false });
+      const deniedConsoleClose = await f.post("close", { sessionId: opening.id });
+      expect(deniedConsoleClose.statusCode).toBe(403);
+      const deniedTerminal = await f.app.inject({ url: terminalUrl, headers: authHeaders });
+      expect(deniedTerminal.statusCode).toBe(404);
+      const status = await f.app.inject({ url: taskUrl, headers: authHeaders });
+      expect(status.statusCode).toBe(200);
+      expect(status.json()).not.toHaveProperty("session");
+      expect(status.json()).not.toHaveProperty("sessionTerminalOpen");
+      for (const response of [deniedClose, deniedUrl, deniedConsoleClose, deniedTerminal, status]) {
+        expect(response.body).not.toContain(opening.id);
+        expect(response.body).not.toContain(priorOpeningId);
+      }
+      expect(await f.store.getSession(f.task.id)).toMatchObject({ id: opening.id, status: "OPEN" });
+
+      f.setUser(user());
+      const ownerStatus = await f.app.inject({ url: taskUrl, headers: authHeaders });
+      expect(ownerStatus.json().session).toMatchObject({ id: opening.id, status: "OPEN" });
+      expect(ownerStatus.body).not.toContain(priorOpeningId);
+      const ownerUrl = await f.command("/session url");
+      expect(ownerUrl.json()).toEqual({ status: "session_url_posted", taskId: f.task.id, webUrl: `https://ci-agent.example${terminalUrl}` });
+      expect((await f.app.inject({ url: terminalUrl, headers: authHeaders })).statusCode).toBe(200);
+
+      const disabledNativeRuntime = new Socket();
+      await f.sessions.attach(f.task.id, user(), disabledNativeRuntime);
+      expect(disabledNativeRuntime.close).toHaveBeenCalledWith(1011, "Substrate Session runtime is unavailable");
+      expect(f.runner.startInteractive).not.toHaveBeenCalled();
+      expect(f.start).not.toHaveBeenCalled();
+
+      expect((await f.command("/session close")).json()).toEqual({ status: "session_closed", taskId: f.task.id });
+      expect(await f.store.getSession(f.task.id)).toMatchObject({ id: opening.id, status: "CLOSED" });
+      expect((await f.command("/session url")).json()).not.toHaveProperty("webUrl");
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+});
 
 describe("MR AX /session open", () => {
   const realNote = { id: 301, body: "/session open", author: { id: 1, username: "alice" }, system: false };

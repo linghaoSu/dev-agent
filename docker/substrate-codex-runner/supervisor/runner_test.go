@@ -1,11 +1,15 @@
 package supervisor
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -35,5 +39,79 @@ func TestRestartDoesNotReplayPreviouslyStartedRun(t *testing.T) {
 	}
 	if _, status := r.Start("another-run", request); status != Conflict {
 		t.Fatalf("another run returned status %v", status)
+	}
+}
+
+func TestOnlyProjectReferenceUsesScratchRepoCheckOverride(t *testing.T) {
+	r := New("/synthetic/scratch", "/synthetic/output", "codex")
+	const flag = "--skip-git-repo-check"
+	if slices.Contains(r.agentCommand().Args, flag) {
+		t.Fatal("ordinary Codex tasks must retain the Git working-directory check")
+	}
+	r.UseProjectReference()
+	args := r.agentCommand().Args
+	if !slices.Contains(args, flag) || !slices.Contains(args, "workspace-write") || r.workdir != "/synthetic/scratch" {
+		t.Fatalf("unexpected fixed project reference command: %v", args)
+	}
+}
+
+func TestProjectReferenceHasItsOwnRootOwnedReadOnlyHead(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("project reference verification uses the production root/UID 1000 boundary")
+	}
+	root, err := os.MkdirTemp("", "profile-reference-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	reference := filepath.Join(root, "reference")
+	if err := os.Mkdir(reference, 0755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = reference
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("fixture git %v: %v %s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	git("init", "--quiet")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "Reference")
+	head := git("rev-parse", "HEAD")
+	scratch := filepath.Join(root, "scratch")
+	if err := os.Mkdir(scratch, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(scratch, ".git"))
+	r := New(scratch, filepath.Join(root, "result"), "/synthetic/no-codex")
+	r.UseProjectReference()
+	if r.reference != "/run/ci-agent-project-reference" || r.workdir != scratch {
+		t.Fatal("the fixed project reference displaced the scratch directory")
+	}
+	r.reference = reference // point only this test at its root-owned test fixture
+	ctx := context.Background()
+	if r.verifyHead(ctx, head) {
+		t.Fatal("accepted a writable reference")
+	}
+	for _, path := range []string{reference, filepath.Join(reference, ".git")} {
+		if err := os.Chmod(path, 0555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !r.verifyHead(ctx, head) || r.verifyHead(ctx, strings.Repeat("f", 40)) {
+		t.Fatal("the root-owned project reference did not enforce its exact HEAD")
+	}
+	link := filepath.Join(root, "user-link")
+	if err := os.Symlink(reference, link); err != nil {
+		t.Fatal(err)
+	}
+	r.reference = link
+	if r.verifyHead(ctx, head) {
+		t.Fatal("accepted a symlink in place of the reference directory")
 	}
 }

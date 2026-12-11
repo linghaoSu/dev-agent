@@ -11,6 +11,7 @@ type Control = Pick<SubstrateControlClient,
 export interface ActorRunPlan {
   runId: string;
   taskId: string;
+  sessionId?: string;
   atespace: string;
   actorTemplate: SubstrateRef;
   templateVersion: string;
@@ -23,6 +24,7 @@ const ALREADY_EXISTS = 6;
 const NOT_FOUND = 5;
 const RESUMING = 1;
 const RUNNING = 2;
+const SUSPENDING = 3;
 const SUSPENDED = 4;
 
 function sameRef(left: SubstrateRef, right: SubstrateRef): boolean {
@@ -76,8 +78,10 @@ function assertPolicy(run: ActorRun, policy: SubstrateEgressPolicy, expectedRule
 export class SubstrateActorService {
   constructor(private readonly store: ActorRunStore, private readonly control: Control) {}
 
-  async start(plan: ActorRunPlan, signal?: AbortSignal): Promise<ActorRun> {
+  async start(plan: ActorRunPlan, signal?: AbortSignal, assertOpening?: () => Promise<void>): Promise<ActorRun> {
     signal?.throwIfAborted();
+    if (plan.sessionId && !assertOpening) throw new Error("An owned Substrate Session opening is required");
+    await assertOpening?.();
     const { atespace, rules, ...input } = plan;
     // Stable across process restarts and independent for every new run.
     const actor = { atespace, name: `ci-agent-${digest(input.runId).slice(0, 40)}` };
@@ -93,6 +97,7 @@ export class SubstrateActorService {
       if (!created) {
         const latest = await this.requireRun(run.runId);
         if (latest.revision !== run.revision) return latest;
+        await assertOpening?.();
         created = await this.createActor(run, signal);
       }
       assertActor(run, created);
@@ -102,14 +107,32 @@ export class SubstrateActorService {
       const current = await this.requireActor(run, signal);
       const latest = await this.requireRun(run.runId);
       if (latest.revision !== run.revision) return latest;
+      await assertOpening?.();
       const policy = await this.ensurePolicy(run, rules, signal);
       assertPolicy(run, policy, expectedRules);
       run = await this.advance(run, { state: "starting", actorUid: current.metadata.uid, policyUid: policy.metadata.uid });
     }
     if (run.progress.state === "starting") {
-      run = await this.resume(run, expectedRules, signal);
+      run = await this.resume(run, expectedRules, signal, assertOpening);
     }
     return run;
+  }
+
+  /** A session opening may repeatedly attach to its one Actor, including after native suspend. */
+  async openSessionActor(plan: ActorRunPlan & { sessionId: string }, assertOpening: () => Promise<void>,
+    signal?: AbortSignal): Promise<SubstrateActor | undefined> {
+    signal?.throwIfAborted();
+    let run = await this.start(plan, signal, assertOpening);
+    if (run.sessionId !== plan.sessionId || run.progress.state === "cleanup" || run.progress.state === "released") {
+      throw new Error("Substrate Session Actor opening changed");
+    }
+    if (run.progress.state !== "running") return;
+    run = await this.resume(run, policyKey(plan.rules), signal, assertOpening);
+    if (run.progress.state !== "running") return;
+    const actor = await this.requireActor(run, signal);
+    if (actor.status.state !== RUNNING) return;
+    await assertOpening();
+    return actor;
   }
 
   async cleanup(runId: string, signal?: AbortSignal): Promise<ActorRun | undefined> {
@@ -170,20 +193,24 @@ export class SubstrateActorService {
     return actor;
   }
 
-  private async resume(run: ActorRun, expectedRules: string, signal?: AbortSignal): Promise<ActorRun> {
+  private async resume(run: ActorRun, expectedRules: string, signal?: AbortSignal,
+    assertOpening?: () => Promise<void>): Promise<ActorRun> {
     const current = await this.requireActor(run, signal);
     const policy = await this.control.getActorEgressPolicy(run.actor, signal);
     if (!policy) throw new Error("Saved Substrate Actor egress policy was not found");
     assertPolicy(run, policy, expectedRules);
-    if (current.status.state === RUNNING) return this.advance(run, { ...run.progress, state: "running" });
-    if (current.status.state === RESUMING) return run;
+    if (current.status.state === RUNNING) return run.progress.state === "running" ? run
+      : this.advance(run, { ...run.progress, state: "running" });
+    if (current.status.state === RESUMING || (assertOpening && current.status.state === SUSPENDING)) return run;
     if (current.status.state !== SUSPENDED) throw new Error("Substrate Actor cannot be started from its current state");
     const latest = await this.requireRun(run.runId);
     if (latest.revision !== run.revision) return latest;
     try {
+      await assertOpening?.();
       const result = await this.control.resumeActor(run.actor, signal);
       assertActor(run, result.actor);
-      return result.actor.status.state === RUNNING ? this.advance(run, { ...run.progress, state: "running" }) : run;
+      return result.actor.status.state === RUNNING && run.progress.state !== "running"
+        ? this.advance(run, { ...run.progress, state: "running" }) : run;
     } catch (error) {
       // Capacity is a queue wait, so the original Actor and policy remain bound.
       if (grpcCode(error, RESOURCE_EXHAUSTED)) return run;

@@ -100,6 +100,9 @@ model Task {
   runClaimUntil    DateTime?
   substrateReviewRunId String?
   substrateReviewReceipts SubstrateReviewReceipt[]
+  substrateDependencyScanReceipts SubstrateDependencyScanReceipt[]
+  substrateReviewIndexReceipts     SubstrateReviewIndexReceipt[]
+  substrateSessionModels SubstrateSessionModel[]
   workerPhase      String?
   reportableGeneration Int?
   reportableHeadSha String?
@@ -423,8 +426,20 @@ model AgentSession {
   createdAt       DateTime @default(now())
   task            Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   axRuntime       AxSessionRuntime?
+  substrateIdle  SubstrateSessionIdle?
 
   @@index([status, expiresAt])
+}
+
+/// Idle warning checkpoint for a single owned Substrate Session opening.
+model SubstrateSessionIdle {
+  sessionId      String   @id
+  openedAt       DateTime
+  actorUid       String
+  runOwner       String
+  runClaimUntil  DateTime
+  checkpointJson Json
+  session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 }
 
 /// Private launch inputs are not stored here. An unresolved runtime prevents Session/Task TTL deletion.
@@ -783,6 +798,12 @@ enum SubstrateActorRunState {
 model SubstrateActorRun {
   runId           String                 @id
   taskId          String
+  /// Scalar opening identity. TTL may remove the opening while Actor cleanup is pending.
+  sessionId       String?                @unique
+  sessionBootPublicKey String?
+  sessionBootId   String?
+  sessionBootIssuedAt DateTime?
+  sessionTeardownUntil DateTime?
   atespace        String
   actorName       String
   actorUid        String?                @unique
@@ -801,6 +822,19 @@ model SubstrateActorRun {
   @@index([taskId])
 }
 
+/// The session owner's scoped model selection. Raw OAuth credentials are never stored here.
+model SubstrateSessionModel {
+  sessionId       String       @id
+  taskId          String
+  targetSha       String
+  gitlabUserId    Int
+  credentialId    String
+  model           String
+  effort          String?
+  authorizedUntil DateTime
+  task            Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+}
+
 model SubstrateReviewReceipt {
   runId     String @id
   taskId    String
@@ -812,6 +846,32 @@ model SubstrateReviewReceipt {
 
   @@index([taskId])
 }
+model SubstrateDependencyScanReceipt {
+  runId      String @id
+  taskId     String
+  generation Int
+  runOwner   String
+  targetSha  String
+  input      Json
+  result     Json?
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, generation])
+}
+
+model SubstrateReviewIndexReceipt {
+  runId      String @id
+  taskId     String
+  generation Int
+  runOwner   String
+  headSha    String
+  input      Json
+  result     Json?
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+}
+
 /// A registered skill package (prompt-skill-separation-plan §2.3d). The package
 /// name is globally unique across global and personal packages, because a
 /// skill's full identity is `<name>:<skill>` and bindings store that string.

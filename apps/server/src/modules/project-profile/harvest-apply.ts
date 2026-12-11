@@ -197,7 +197,7 @@ export interface ApplyProfileHarvestDeps {
     | "listFindingOutcomes"
     | "getProfileHarvestState"
     | "updateProfileHarvestState"
-    | "incrementProfileHarvestTokens"
+    | "settleProfileHarvestTokens"
   > & Pick<
     TaskLogStore,
     | "listTokenUsageEvents"
@@ -655,33 +655,17 @@ export async function taskTokens(
   return events.filter((event) => event.taskId === task.id).reduce((sum, event) => sum + event.totalTokens, 0);
 }
 
-type HarvestStateStore = Pick<TaskQueueStore, "getTask" | "updateTask"> & Pick<ProjectProfileStore, "getProfileHarvestState" | "updateProfileHarvestState" | "incrementProfileHarvestTokens">;
+type HarvestStateStore = Pick<ProjectProfileStore, "getProfileHarvestState" | "updateProfileHarvestState" | "settleProfileHarvestTokens">;
 
-/** Payload key holding the tokens already added to the month for this task: settling twice adds nothing. */
-export const PROFILE_HARVEST_TOKENS_SETTLED_KEY = "profileHarvestTokensSettled";
-
-/**
- * §2.2.9 月度额度: adds this task's tokens to the month once, whether it
- * completed or failed. The task's payload remembers that it was settled; the
- * count itself is an atomic increment, so a parallel writer cannot lose it.
- */
-export async function settleHarvestTokens(
-  store: HarvestStateStore,
+/** Settle observed tokens and the per-task marker atomically in the Shanghai accounting month. */
+export function settleHarvestTokens(
+  store: Pick<HarvestStateStore, "settleProfileHarvestTokens">,
   projectId: number,
   taskId: string,
   tokens: number,
   now: Date,
 ): Promise<ProfileHarvestStateRecord> {
-  const task = await store.getTask(taskId);
-  const payload = isRecord(task?.payload) ? task!.payload as Record<string, unknown> : undefined;
-  if (typeof payload?.[PROFILE_HARVEST_TOKENS_SETTLED_KEY] === "number") return store.getProfileHarvestState(projectId);
-  // Count first, mark second. A failed count leaves no mark, so the failure
-  // path settles again; a failed mark after a good count can only count the
-  // task twice. Over-counting pauses a project a little early, under-counting
-  // would let it run past its cap, so the order errs on the safe side.
-  const state = await store.incrementProfileHarvestTokens(projectId, profileHarvestMonthKey(now), tokens);
-  if (task) await store.updateTask(taskId, { payload: { ...(payload ?? {}), [PROFILE_HARVEST_TOKENS_SETTLED_KEY]: tokens } });
-  return state;
+  return store.settleProfileHarvestTokens(projectId, taskId, profileHarvestMonthKey(now), tokens);
 }
 
 /**
@@ -695,7 +679,7 @@ export async function settleFailedHarvestTokens(
 ): Promise<number> {
   const tokens = await taskTokens(store, task, now);
   const state = await settleHarvestTokens(store, task.project.id, task.id, tokens, now);
-  if (state.monthTokens >= state.monthlyTokenCap && !state.pausedReason) {
+  if (state.monthKey === profileHarvestMonthKey(now) && state.monthTokens >= state.monthlyTokenCap && !state.pausedReason) {
     await store.updateProfileHarvestState(task.project.id, { pausedReason: "monthly_cap" });
   }
   return tokens;
@@ -729,7 +713,8 @@ export async function finishHarvestState(
     lastError: null,
   };
   if (capped) patch.pausedReason = "monthly_cap";
-  else if (before.pausedReason === "consecutive_failures" || (before.pausedReason === "monthly_cap" && before.monthKey !== monthKey)) patch.pausedReason = null;
+  else if (before.pausedReason === "consecutive_failures" ||
+      (before.pausedReason === "monthly_cap" && (before.monthKey ?? "") < monthKey)) patch.pausedReason = null;
   await store.updateProfileHarvestState(projectId, patch);
 }
 

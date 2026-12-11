@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
@@ -26,7 +27,7 @@ import {
 import type { TaskHandlerRegistry } from "./task-handlers.ts";
 import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-task-runner.ts";
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
-import type { PreparedProjectPlatformInputs } from "./ports/project-platform-input.ts";
+import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isAxMergeRequestAsk, isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
@@ -309,7 +310,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch">;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice" | "requiresPlan" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -364,6 +365,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  substrateReview?: WorkerPreparationDependencies["substrateReview"];
   dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
   liveQuestionChannel?: WorkerPreparationDependencies["liveQuestionChannel"];
   ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
@@ -461,6 +463,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  substrateReview,
   dockerLiveQuestion,
   liveQuestionChannel,
   ownDockerMrWorkspace,
@@ -513,6 +516,7 @@ export function createWorkerForQueue({
     taskHandlers,
   });
   if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
+  if (substrateReview) preparation.substrateReview = substrateReview;
   if (liveQuestionChannel) preparation.liveQuestionChannel = liveQuestionChannel;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
   if (receipts) preparation.retainedDockerReceipts = receipts;
@@ -607,6 +611,7 @@ interface PreparedRun {
   /** H4: what the agent task handler's `prepare` returned (M8d-3: replaced by what its `runAgent` returned), handed to its `complete`. */
   moduleState?: unknown;
   projectInputPath?: string;
+  projectReferenceInput?: ProjectReferenceInput;
 }
 
 /** A read-only authorization check may be retried without launching or writing anything. */
@@ -931,9 +936,11 @@ export class Worker {
     // 2.9 R2b: with docker as the main backend and RUNNER_AX_PROJECTS set, each task is routed when it is claimed
     // (runner-route.ts). Without the list, or on an AX main backend, nothing below changes.
     const pinnedSubstrate = isPinnedSubstrateReview(task);
-    const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !agentHandler && !savedRunnerRoute(task)
-      && !Object.keys(this.config.integrationParams ?? {}).length && this.preparation.substrateReview?.supports(task))
-      ? this.preparation.substrateReview : undefined;
+    const nativeReview = this.preparation.substrateReview;
+    const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
+      && (agentHandler ? nativeReview?.requiresProjectChangeNotice?.(task) : (nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task)
+        || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
+      ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
       await this.store.addLog(task.id, "system", "Substrate review requires its configured trial runtime");
       return undefined;
@@ -1219,8 +1226,32 @@ export class Worker {
     // of a type still rejected on AX) keeps the original snapshot path below, unchanged.
     let axSnapshot: Awaited<ReturnType<Worker["prepareAxSnapshotTask"]>> | undefined;
     let projectInputs: PreparedProjectPlatformInputs | undefined;
+    let projectReferenceInput: ProjectReferenceInput | undefined;
     if (admitted.substrateReview) {
       preparedTask = runningTask;
+      if (isIssuePlanTask(runningTask)
+        && !(runningTask.payload as Record<string, unknown> | undefined)?.substrateIssueBranch) {
+        if (!admitted.substrateReview.resolveIssueHead) throw new Error("Substrate Issue target resolver is unavailable");
+        const target = await admitted.substrateReview.resolveIssueHead(runningTask, runnerAbortController.signal);
+        const pinned = await this.store.updateTaskIfStatusAndRunOwner(runningTask.id, "RUNNING", runOwner, {
+          headSha: target.targetSha,
+          payload: { ...(runningTask.payload as Record<string, unknown> | undefined), substrateIssueBranch: target.targetBranch },
+        });
+        if (!pinned) throw new Error("Substrate Issue target lost its active task claim");
+        preparedTask = pinned;
+      }
+      if (runningTask.trigger === "PROFILE_CHANGE_NOTICE") {
+        if (!agentHandler) throw new Error("Missing registered project change notice handler");
+        projectInputs = {
+          workspacePath: "/workspace",
+          writer: { path: "/run/ci-agent-project-input/change-notice.json", writeInput: async (input, reference) => {
+            if (!reference) throw new Error("Missing evidence identity for the project notice");
+            const json = JSON.stringify(input);
+            if (state.persistRedactor.redact(json) !== json) throw new Error("Project notice input contains credentials");
+            projectReferenceInput = { mergeRequestIid: reference.mergeRequestIid, inputJson: json };
+          } },
+        };
+      }
     } else if (snapshotRun && admitted.ax && agentHandler?.backendSupport("ax", runningTask.payload).status === "supported") {
       axSnapshot = await this.prepareAxSnapshotTask(runningTask, runOwner, admitted.ax, agentHandler, runnerAbortController.signal,
         // An input installation is a remote execution too; once the agent phase is over, completion finishes naturally.
@@ -1294,7 +1325,13 @@ export class Worker {
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
-    const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined : await this.prepareGitLabContext(runnableTask);
+    const substrateIssuePlan = admitted.substrateReview && isIssuePlanTask(runnableTask);
+    const savedIssueContext = substrateIssuePlan ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
+    const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined
+      : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
+    if (substrateIssuePlan && gitLabContextSnapshot?.selector !== "issue-plan") {
+      throw new Error("Substrate Issue plan requires its saved GitLab context");
+    }
     const runnerContextPreparation = admitted.substrateReview ? { task: runnableTask }
       : await this.prepareRunnerContextReuse(runnableTask, runOwner, axSnapshot ? { ax: admitted.ax!, signal: runnerAbortController.signal } : undefined);
     const executionTask = runnerContextPreparation.task;
@@ -1332,12 +1369,27 @@ export class Worker {
       runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask, axAskRecovery,
       ...(agentHandler ? { moduleState } : {}),
       ...(projectInputPath ? { projectInputPath } : {}),
+      ...(projectReferenceInput ? { projectReferenceInput } : {}),
     };
   }
 
   private async executeSubstrateReview(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, signal: AbortSignal): Promise<number> {
-    const task = prepared.executionTask;
-    const { runOwner, substrateReview } = admitted;
+    const { runOwner, substrateReview, credentialScopeOutcome } = admitted;
+    let task = prepared.executionTask;
+    const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
+    const isNativePlan = substrateReview?.requiresPlan?.(task);
+    const hasIntegrationEnvironment = Object.keys(this.config.integrationParams ?? {}).length > 0;
+    substrateReview?.assertPlanPrerequisites?.(task, hasIntegrationEnvironment);
+    const gateway = substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
+    const needsCredential = gateway === "codex-native-oauth" || gateway === "claude-apikey";
+    if (needsCredential) {
+      task = await this.pinSubstrateReviewModel(task, runOwner, gateway, selected);
+      prepared.executionTask = task;
+    } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
+      throw new Error("Substrate fixture review cannot replace a task's selected model credential");
+    }
+    const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
+    const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       const resolved = await this.refreshSkills(task);
       if (resolved?.packages.length || resolved?.roleSkill || this.unavailableRoleSkills.has(task.id)
@@ -1347,7 +1399,12 @@ export class Worker {
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
-      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
+      const contextReuse = reuse && { ...reuse, previous: await this.resolvePlanRevisionContext(reuse, task, true) };
+      const updated = task.trigger === "MR_UPDATED_REVIEW";
+      const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, undefined, true) : undefined;
+      const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
+      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
+        incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
@@ -1355,15 +1412,66 @@ export class Worker {
       if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
       await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
       return prompt;
-    }, () => this.ensureTaskRunnableForRunner(task, runOwner), signal);
+    }, async () => {
+      const current = await this.ensureTaskRunnableForRunner(task, runOwner);
+      if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
+      return current;
+    }, signal, prepared.projectReferenceInput);
     if (result.status === "failed") return result.exitCode ?? 1;
-    await this.ensureTaskRunnableForCompletion(task, runOwner);
-    const { substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
-    const message = substrateReviewLog(result.review, task.id);
+    const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
+    if (isNativePlan) {
+      if (!substrateReview?.requiresPlan?.(current) || current.headSha !== task.headSha
+        || current.issue?.iid !== task.issue?.iid || current.mergeRequest?.iid !== task.mergeRequest?.iid
+        || current.generation !== task.generation) throw new Error("Native Substrate plan target changed before completion");
+      substrateReview.assertPlanPrerequisites?.(current, hasIntegrationEnvironment);
+      if (!isDeepStrictEqual(providerResolvedFromTask(task), providerResolvedFromTask(current))) {
+        throw new Error("Native Substrate plan model binding changed before completion");
+      }
+      if (isRevision && !isDeepStrictEqual(reuse, runnerContextReuseFromPayload(current.payload))) {
+        throw new Error("Native Substrate plan revision source changed before completion");
+      }
+      if (reuse?.inheritContext) await this.resolvePlanRevisionContext(reuse, current, true);
+    }
+    const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
+    const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id)
+      : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id, task.agent);
     if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
       await this.store.addLog(task.id, "stdout", message);
     }
     return 0;
+  }
+
+  private async pinSubstrateReviewModel(task: Task, runOwner: string, gateway: "codex-native-oauth" | "claude-apikey",
+    selected?: CredentialAttributionWithMethod): Promise<Task> {
+    const agent = gateway === "claude-apikey" ? "claude" : "codex";
+    if (task.agent !== agent) throw new Error("Substrate review model provider is not configured for this agent");
+    const prior = providerResolvedFromTask(task);
+    if (prior) {
+      if (prior.actual !== "custom" || prior.gateway !== gateway || !prior.model || !prior.credentialId) {
+        throw new Error("Substrate review cannot change the task's saved model provider");
+      }
+      return task;
+    }
+    const method = agent === "claude" ? "apikey" : "oauth";
+    if (selected?.method !== method) throw new Error("Substrate review requires a scoped model credential");
+    await this.assertCredentialResolutionStillUsable(task, selected);
+    const launch = await providerLaunchForResolved(providerConfigInput(this.config, undefined, undefined, { store: this.store }),
+      { agent, credentialId: selected.credentialId, method }, launchPreferenceFromTask(this.store, task));
+    if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's model");
+    const effortPrefix = "model_reasoning_effort=";
+    const extraArgs = launch.injection.extraArgs;
+    const modelEffort = agent === "codex"
+      ? launch.injection.codexConfigOverrides.find(value => value.startsWith(effortPrefix))?.slice(effortPrefix.length)
+      : extraArgs.includes("--effort") ? extraArgs[extraArgs.indexOf("--effort") + 1] : undefined;
+    const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
+      payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway }, {
+        model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
+      }),
+    });
+    if (!saved) throw new Error("Substrate review claim changed before model selection");
+    await this.store.addLog(task.id, "system", credentialAttributionLogLine(selected));
+    await this.recordCredentialUsedAudit(saved, selected);
+    return saved;
   }
 
   /**
@@ -1895,7 +2003,7 @@ export class Worker {
           ? await this.incrementalReviewFor(executionTask, runOwner, runnerAbortController.signal, admitted.ax)
           : undefined;
         // Auto-resolve: the bot's open review threads, for the re-review to verify on this head.
-        const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask) : undefined;
+        const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner) : undefined;
         // project-profile-design §4: decided once per run, so a retried attempt carries the same rules. The modules'
         // prompt context (the profile's rules, upstream impact block and upstream notices) through the review context
         // port since 1.2 P3-3, placed by slot.
@@ -3836,13 +3944,17 @@ export class Worker {
   private async resolvePlanRevisionContext(
     reuse: RunnerContextReuse,
     task: Task,
+    substrateTextOnly = false,
   ): Promise<ResolvedPlanRevisionContext | undefined> {
     const previous = reuse.previous;
     if (!previous) {
       return undefined;
     }
-    if (this.axFor(task)) {
+    if (substrateTextOnly || this.axFor(task)) {
       if (!reuse.inheritContext) return undefined;
+      if (substrateTextOnly && (previous.source !== "plan_artifact" || previous.sessionId || previous.staleLifecycleReference)) {
+        throw new Error("Substrate plan revision requires its pinned persisted source");
+      }
       if (!reuse.nativeResume && isAxIssuePlanText(task, reuse)) {
         return resolveAxIssuePlanText(this.store, task, previous, this.persistRedactorFor([]));
       }
@@ -3850,6 +3962,7 @@ export class Worker {
       if (task.trigger !== "MR_FIX_PLAN_REVISED" || reuse.target !== "mr_fix_plan" || previous.source !== "plan_artifact" || reuse.nativeResume) {
         throw new Error("AX plan revision requires a pinned MR plan artifact without native resume");
       }
+      const backend = substrateTextOnly ? "Substrate" : "AX";
       const artifact = previous.artifactId ? await this.store.getMergeRequestPlanArtifact(previous.artifactId) : undefined;
       const revision = (task.payload as { mrFixPlan?: { previousArtifactId?: string; previousPlanHash?: string; previousTaskId?: string; previousContextSource?: string } } | undefined)?.mrFixPlan;
       if (!artifact || artifact.id !== previous.artifactId || artifact.taskId !== previous.taskId ||
@@ -3860,12 +3973,12 @@ export class Worker {
           (revision?.previousPlanHash !== undefined && revision.previousPlanHash !== artifact.planHash) ||
           (revision?.previousTaskId !== undefined && revision.previousTaskId !== artifact.taskId) ||
           (revision?.previousContextSource !== undefined && revision.previousContextSource !== previous.source)) {
-        throw new Error("AX previous MR plan artifact does not match its pinned reference");
+        throw new Error(`${backend} previous MR plan artifact does not match its pinned reference`);
       }
       const markdown = await readFile(artifact.sourcePath, "utf8").catch(() => {
-        throw new Error("AX previous MR plan source is unavailable");
+        throw new Error(`${backend} previous MR plan source is unavailable`);
       });
-      if (planHash(markdown) !== artifact.planHash) throw new Error("AX previous MR plan source hash does not match its pinned reference");
+      if (planHash(markdown) !== artifact.planHash) throw new Error(`${backend} previous MR plan source hash does not match its pinned reference`);
       return { ...previous, sessionId: undefined, contextSnapshotId: undefined, contextFetchedAt: undefined,
         staleLifecycleReference: artifact.generation !== (task.generation ?? 1), planMarkdown: this.persistRedactorFor([]).redact(markdown) };
     }
@@ -4872,7 +4985,8 @@ export class Worker {
       return;
     }
     // AX recovery may resume after publication: keep the original link.
-    const existing = this.axFor(task) ? await this.store.getIssuePlanArtifactForTask(task.id) : undefined;
+    const existing = this.axFor(task) || isPinnedSubstrateReview(task)
+      ? await this.store.getIssuePlanArtifactForTask(task.id) : undefined;
     if (existing) {
       if ((existing.plannotatorJson as { pending?: boolean } | undefined)?.pending) {
         await this.store.updateIssuePlanArtifactAnnotation({ artifactId: existing.id,
@@ -4958,7 +5072,8 @@ export class Worker {
     // AX recovery can resume after publication but before Task finalization.
     // Reuse even a superseded artifact so an older task cannot publish again
     // and supersede the current approval target.
-    const existing = this.axFor(task) ? await this.store.getMergeRequestPlanArtifactForTask(task.id) : undefined;
+    const existing = this.axFor(task) || isPinnedSubstrateReview(task)
+      ? await this.store.getMergeRequestPlanArtifactForTask(task.id) : undefined;
     if (existing) {
       if ((existing.plannotatorJson as { pending?: boolean } | undefined)?.pending) {
         await this.store.updateMergeRequestPlanArtifactAnnotation({ artifactId: existing.id,
@@ -6806,7 +6921,9 @@ export class Worker {
    * marked on the task's payload (the next decision counts the streak).
    * Never fails the review: any error reviews it all.
    */
-  private async incrementalReviewFor(task: Task, runOwner: string, signal: AbortSignal, ax?: WorkerAxRuntime): Promise<string | undefined> {
+  private async incrementalReviewFor(
+    task: Task, runOwner: string, signal: AbortSignal, ax?: WorkerAxRuntime, native = false,
+  ): Promise<string | undefined> {
     if (ax && incrementalReviewMarkerOf(task.payload)) {
       const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
       const checkpoint = current.runnerExecution;
@@ -6821,13 +6938,18 @@ export class Worker {
       if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { payload })) return undefined;
     }
     const config = reviewIncrementalConfig(this.config);
-    if (!config.enabled || !task.mergeRequest || !task.workspacePath || !task.headSha) return undefined;
+    if (!config.enabled || !task.mergeRequest || (!native && !task.workspacePath) || !task.headSha) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
     try {
       const tasks = await this.store.listTaskGroupTasks(`mr:${task.project.id}:${task.mergeRequest.iid}`);
       const found = previousCompletedReview(tasks, task);
-      const details = await this.preparation.gitlabClient?.getMergeRequest?.(task.project.id, task.mergeRequest.iid);
+      const details = await this.preparation.gitlabClient?.getMergeRequest?.(task.project.id, task.mergeRequest.iid, signal);
       const baseSha = details?.diff_refs?.base_sha;
+      if (native && (details?.source_project_id !== task.project.id || details.state !== "opened"
+          || details.source_branch !== task.mergeRequest.sourceBranch || details.diff_refs?.head_sha !== task.headSha)) {
+        await log("增量重审：GitLab 的 MR 版本与 Substrate 任务不匹配，全量审查");
+        return undefined;
+      }
       if (ax && (details?.state !== "opened" || details.iid !== task.mergeRequest.iid || details.project_id !== task.project.id ||
           (details.sha ?? details.diff_refs?.head_sha) !== task.headSha ||
           (details.diff_refs?.head_sha !== undefined && details.diff_refs.head_sha !== task.headSha))) {
@@ -6840,7 +6962,9 @@ export class Worker {
       }
       // The code index service, through the review context port (consolidation-plan-2026-11 §2.3); none → review it all.
       const codeImpactProvider = this.preparation.reviewContext?.codeImpact;
-      const codeImpact = !ax && found ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
+      const buildNativeIndexes = native ? this.preparation.substrateReview?.buildCodeIndexes : undefined;
+      const codeImpact = !ax && found && !buildNativeIndexes
+        ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
       const withAxEvidence = ax && found && codeImpactProvider ? async <T,>(
         read: (guest: WorkerAxRuntime["guest"], task: import("@ci-agent/runner/src/ax/client.ts").AxTaskRef) => Promise<T>,
       ) => {
@@ -6867,12 +6991,27 @@ export class Worker {
             current.execution.executionId !== checkpoint.execution.executionId) throw new Error("AX review preparation changed");
         return evidence;
       } : undefined;
-      const readGitEvidence = withAxEvidence && found ? () => withAxEvidence(async (guest, taskRef) =>
+      const prepare = this.preparation.workspaceProvider?.fetchMergeRequestCommits?.bind(this.preparation.workspaceProvider);
+      if (native && found && !prepare) {
+        await log("增量重审：无法读取 Substrate 任务所需的固定 Git 提交，全量审查");
+        return undefined;
+      }
+      const readGitEvidence = native && found && prepare ? async () => {
+        const { readSubstrateIncrementalGit } = await import("./runtime/substrate/review-incremental-git.ts");
+        const previousHead = found.review.headSha!;
+        const head = task.headSha!;
+        return readSubstrateIncrementalGit({ previousHead, head, base: baseSha, signal,
+          prepare: (repository, fetchSignal) => prepare(repository, task.project,
+            { ...task.mergeRequest!, sourceProject: undefined }, [head], fetchSignal) });
+      } : withAxEvidence && found ? () => withAxEvidence(async (guest, taskRef) =>
         (await import("./runtime/ax/review/ax-review-incremental.ts")).readAxIncrementalReviewGit({
           guest, task: taskRef, workspace: task.workspacePath!,
           fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
         })) : undefined;
-      const readCodeImpact = withAxEvidence && found && codeImpactProvider
+      const readCodeImpact = buildNativeIndexes && found && codeImpactProvider
+        ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, async commits =>
+          (await buildNativeIndexes(task, runOwner, found.review.headSha!, commits, signal)) ?? new Map())
+        : withAxEvidence && found && codeImpactProvider
         ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, shas =>
           withAxEvidence(async (guest, taskRef) => (await import("./runtime/ax/review/ax-review-code-index.ts")).buildAxReviewCodeIndexes({
             guest, task: taskRef, workspace: task.workspacePath!, head: task.headSha!, shas, signal,
@@ -6881,7 +7020,7 @@ export class Worker {
       const decision = await decideIncrementalReview({
         config,
         task,
-        cwd: task.workspacePath,
+        cwd: task.workspacePath ?? "",
         baseSha,
         previous: found
           ? { headSha: found.review.headSha!, findings: reviewResultOfLogs(await this.store.getLogs(found.review.id)).findings, streak: found.streak }
@@ -6899,7 +7038,10 @@ export class Worker {
         ...(current.payload && typeof current.payload === "object" && !Array.isArray(current.payload) ? (current.payload as Record<string, unknown>) : {}),
         [REVIEW_INCREMENTAL_PAYLOAD_KEY]: { fromHeadSha: scope.fromHeadSha },
       });
-      if (ax) {
+      if (native) {
+        if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+          key: REVIEW_INCREMENTAL_PAYLOAD_KEY, value: { fromHeadSha: scope.fromHeadSha } })) return undefined;
+      } else if (ax) {
         const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
         if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { payload: recordScope(current) })) return undefined;
       } else await this.store.updateTask(task.id, { payload: recordScope(task) });
@@ -6909,7 +7051,9 @@ export class Worker {
       );
       return incrementalReviewStatement(scope);
     } catch (error) {
-      await log(ax ? "增量重审：无法验证 AX 工作区范围，全量审查" : `增量重审：判断失败，全量审查：${messageFromError(error)}`);
+      if (native) signal.throwIfAborted();
+      await log(native ? "增量重审：无法验证 Substrate 的 Git 证据，全量审查"
+        : ax ? "增量重审：无法验证 AX 工作区范围，全量审查" : `增量重审：判断失败，全量审查：${messageFromError(error)}`);
       return undefined;
     }
   }
@@ -6921,7 +7065,7 @@ export class Worker {
    * only ever resolves threads this review was handed and nobody replied to
    * since. Never fails the review: any error leaves the threads alone.
    */
-  private async reviewAutoResolveFor(task: Task): Promise<string | undefined> {
+  private async reviewAutoResolveFor(task: Task, runOwner: string): Promise<string | undefined> {
     if (!task.mergeRequest) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
     try {
@@ -6938,14 +7082,11 @@ export class Worker {
         await log("评审讨论自动 resolve：没有未 resolve 的 bot 评审讨论");
         return undefined;
       }
-      // Re-read: the incremental decision may have just written the payload.
-      const current = (await this.store.getTask(task.id)) ?? task;
-      const payload = current.payload && typeof current.payload === "object" && !Array.isArray(current.payload)
-        ? (current.payload as Record<string, unknown>)
-        : {};
-      await this.store.updateTask(task.id, {
-        payload: { ...payload, [REVIEW_AUTO_RESOLVE_PAYLOAD_KEY]: reviewAutoResolveMarker(task, candidates) },
+      const saved = await this.store.setTaskPayloadKeyIfStatus({
+        id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+        key: REVIEW_AUTO_RESOLVE_PAYLOAD_KEY, value: reviewAutoResolveMarker(task, candidates),
       });
+      if (!saved) return undefined;
       await log(`评审讨论自动 resolve：交给 agent 验证 ${candidates.length} 条未 resolve 的 bot 评审讨论`);
       return reviewAutoResolveStatement(candidates);
     } catch (error) {
