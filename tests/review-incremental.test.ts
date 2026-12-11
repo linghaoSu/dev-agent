@@ -94,6 +94,8 @@ describe("§19.6.2 incremental re-review", () => {
     const project = { id: 7, pathWithNamespace: "fixture/review" };
     const mergeRequest = { iid: 11, title: "Scoped review", sourceBranch: "topic", targetBranch: "main" };
     const store = new InMemoryStore();
+    const model = "native-update-fixture-model";
+    await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { codex: { model } } });
     const { config, launchGate, workerDeps, credentials } = await setupEnforce(store, {
       ...loadConfig({ GITLAB_FE_PR_TOKEN: "fixture", GITLAB_URL: "https://gitlab.example" }),
       botUsername: "review-bot", mergeRequestReviewTrigger: "reviewer" as const,
@@ -171,7 +173,7 @@ describe("§19.6.2 incremental re-review", () => {
       expect(completed?.status, completed?.errorMessage).toBe("COMPLETED");
       expect(completed && isPinnedSubstrateReview(completed)).toBe(true);
       expect(completed?.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth",
-        credentialId: credentials.codex?.id, model: expect.any(String) } });
+        credentialId: credentials.codex?.id, model } });
       expect(incrementalReviewMarkerOf(completed?.payload)).toEqual({ fromHeadSha: reviewed });
       expect(fetchMergeRequestCommits).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(project),
         expect.any(Object), [head], expect.any(AbortSignal));
