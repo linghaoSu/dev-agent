@@ -17,11 +17,14 @@ project with Substrate sessions enabled, opening Terminal from a completed
 review and commenting `/session open` on that MR open the same session. Both
 actions require GitLab Developer access, and only the session owner may attach.
 
-When a Substrate session has no active agent turn or subagents and no accepted
-input for 15 minutes, the terminal toolbar shows a five-minute countdown. Input
-accepted before the deadline clears the warning. A reconnect uses the same
-deadline. Attachments without resize share that countdown, and a second
-resizing attachment takes over terminal geometry from the first.
+When a Substrate session has no active agent turn or subagents and the server
+has accepted no PTY input for 15 minutes, the task terminal and the standalone
+WebTTY linked from the MR show a five-minute countdown. The CLI prints the
+server warning. Accepted terminal input clears the warning, including automatic
+replies to terminal capability or cursor-position queries. Resize requests and
+heartbeats do not reset the timer. A reconnect uses the same deadline.
+Attachments without resize share that countdown, and a second resizing
+attachment takes over terminal geometry from the first.
 
 Docker checks the selected executable inside the actual container. AX checks for the selected Claude Code executable inside the session sandbox before starting it. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
 
