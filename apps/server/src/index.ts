@@ -122,7 +122,8 @@ const loadedAxBackend = await loadAxBackend(config, store, { credentialDelivery,
 const { ax: axDeployment, axWorkerOperatorConfigFile } = config;
 const axWorkerOperator = axWorkerOperatorConfigFile && loadedAxBackend && axDeployment
   ? await import("./runtime/ax/worker-pool-operator.ts").then(({ loadAxWorkerPoolOperator }) => loadAxWorkerPoolOperator(
-    axWorkerOperatorConfigFile, { atespace: axDeployment.atespace, db: loadedAxBackend.worker.db, client: loadedAxBackend.worker.client },
+    axWorkerOperatorConfigFile, { atespace: axDeployment.atespace, db: loadedAxBackend.worker.db, client: loadedAxBackend.worker.client,
+      controlledStop: loadedAxBackend.worker.backendStop && { db: loadedAxBackend.worker.db, adapter: loadedAxBackend.worker.backendStop } },
     axDeployment.substrateTokenFile, console.warn,
   )).catch(() => { console.warn("AX WorkerPool operator configuration could not be loaded"); return undefined; })
   : undefined;

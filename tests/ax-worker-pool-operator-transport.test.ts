@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -6,7 +7,10 @@ import * as grpc from "@grpc/grpc-js";
 import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
-import { registerAxWorkerPoolRoutes } from "../apps/server/src/http/ax-worker-pools.ts";
+import { registerAxWorkerPoolRoutes, type AxWorkerPoolOperator } from "../apps/server/src/http/ax-worker-pools.ts";
+import { registerControlledWorkerStopRoutes } from "../apps/server/src/http/ax-worker-controlled-stop.ts";
+import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { createRouteAccess, DEVELOPER_ACCESS } from "../apps/server/src/http/route-access.ts";
 import { createAxWorkerPoolOperator, loadAxWorkerPoolOperator } from "../apps/server/src/runtime/ax/worker-pool-operator.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { DockerAgentRunner } from "../packages/runner/src/docker-runner.ts";
@@ -104,4 +108,40 @@ it("keeps the task API and health probe available when operator configuration ca
   } finally {
     await app.close();
   }
+});
+
+
+it("checks operator and project Developer authorization before reading an assignment or stop receipt", async () => {
+  const app = Fastify();
+  const config = loadConfig({ AGENT_AUTH_MANAGER_USERS: "alice" });
+  const store = new InMemoryStore();
+  const audit = vi.spyOn(store, "createAuditEvent");
+  const task = await store.createTask({ project: { id: 41, pathWithNamespace: "synthetic/project" },
+    agent: "codex", trigger: "SLASH_REVIEW", payload: {} });
+  const substrate = { listWorkers: vi.fn(async () => []), listAssignments: vi.fn(async () => []) };
+  const adapter = { inspect: vi.fn(), terminate: vi.fn(), readReceipt: vi.fn() };
+  const query = vi.fn(async () => []);
+  const operator: AxWorkerPoolOperator = { ...scope, pools: [], substrate, getPool: vi.fn(),
+    controlledStop: { db: { $queryRaw: query } as unknown as NonNullable<AxWorkerPoolOperator["controlledStop"]>["db"], adapter },
+    controlledStopPools: new Set(["scoped/pool"]) };
+  const hasProjectAccess = vi.fn(async (_user: unknown, _projectId: number | string, _minimum: number) => false);
+  app.addHook("onRequest", async (request) => {
+    setOauthUser(request, { id: 7, username: "alice", scopes: request.headers["x-fixture-write"] ? ["api"] : ["read_api"],
+      accessToken: "synthetic", accessTokenExpiresAt: "2099-01-01T00:00:00Z" });
+  });
+  registerControlledWorkerStopRoutes(app, createRouteAccess({ userAuth: { enabled: true, hasProjectAccess }, store, config }), store, config, operator);
+  try {
+    const pool = "/api/system/ax/worker-pools/scoped/pool/controlled-stop";
+    const payload = { taskId: task.id, workerId: randomUUID(), workerPodUid: randomUUID(), actorId: randomUUID(), executionId: "original" };
+    const headers = { "x-fixture-write": "1" };
+    expect((await app.inject({ method: "POST", url: pool, payload })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: pool.replace("/pool/", "/other/"), headers, payload })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: pool, headers, payload })).statusCode).toBe(404);
+    expect((await app.inject({ url: `${pool}/${randomUUID()}?taskId=${task.id}`, headers })).statusCode).toBe(404);
+    expect(hasProjectAccess.mock.calls.map(call => call.slice(1))).toEqual([[41, DEVELOPER_ACCESS], [41, DEVELOPER_ACCESS]]);
+    expect(query).not.toHaveBeenCalled();
+    expect(substrate.listWorkers).not.toHaveBeenCalled();
+    expect(adapter.terminate).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  } finally { await app.close(); }
 });

@@ -85,6 +85,8 @@ For the Console, mount this operator configuration file using the server's exist
 
 Use the same pool scope in both files. The console serves the snapshot only for system managers on deployments with AX enabled. Incomplete reads display unavailable. Existing WorkerPool scale and strict task termination permissions are not part of this reader.
 
+On deployments with `AX_BACKEND_STOP_ENABLED`, `allowControlledStop: true` in a Console pool entry enables the separate stop API for supported failed controlled reviews that still occupy that pool. The user also needs Developer access to the review's project. The read relay keeps its read-only authorization. The request identifies the original Worker UID, Pod UID, Actor UID and execution ID. To recover a pending receipt, repeat the same request with its `operationId`.
+
 ## Project reference preparation
 
 Set `AX_SUBSTRATE_ADDRESS` to the read-only Substrate endpoint that the server

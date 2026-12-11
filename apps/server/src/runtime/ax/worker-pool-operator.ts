@@ -19,13 +19,13 @@ function endpoint(value: string): URL | undefined {
 
 const configuration = z.object({
   pools: z.array(z.object({ namespace: z.string().max(63).regex(dnsLabel), name: z.string().max(253)
-    .refine(value => value.split(".").every(part => part.length <= 63 && dnsLabel.test(part))) }).strict()).min(1).max(12),
+    .refine(value => value.split(".").every(part => part.length <= 63 && dnsLabel.test(part))), allowControlledStop: z.boolean().optional() }).strict()).min(1).max(12),
   kubernetes: access.extend({ origin: z.string().refine(value => Boolean(endpoint(value))) }).strict(),
   substrate: access.extend({ address: z.string().regex(/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\]):[0-9]{1,5}$/i)
     .refine(value => Boolean(endpoint(`https://${value}`))) }).strict(),
 }).strict();
 
-export function createAxWorkerPoolOperator(filename: string, scope: Pick<AxWorkerPoolOperator, "atespace" | "client" | "db">,
+export function createAxWorkerPoolOperator(filename: string, scope: Pick<AxWorkerPoolOperator, "atespace" | "client" | "db" | "controlledStop">,
   taskReaderTokenFile?: string): { operator: AxWorkerPoolOperator; close(): void } {
   const settings = configuration.parse(JSON.parse(readFileSync(file.parse(filename), "utf8")));
   if (settings.substrate.tokenFile === taskReaderTokenFile || settings.kubernetes.tokenFile === settings.substrate.tokenFile) {
@@ -36,13 +36,14 @@ export function createAxWorkerPoolOperator(filename: string, scope: Pick<AxWorke
   const ca = readFileSync(kubernetes.caFile);
   const substrate = connectSubstrateWorkerPoolReader(settings.substrate);
   return {
-    operator: { ...scope, pools, substrate, getPool: (ref, signal) => getKubernetesWorkerPool(
+    operator: { ...scope, pools, substrate, controlledStopPools: new Set(pools.filter(pool => pool.allowControlledStop)
+      .map(pool => `${pool.namespace}/${pool.name}`)), getPool: (ref, signal) => getKubernetesWorkerPool(
       (url, requestSignal) => readResource(new URL(url, origin), ca, kubernetes.tokenFile, requestSignal), ref, signal) },
     close: () => substrate.close(),
   };
 }
 
-export function loadAxWorkerPoolOperator(filename: string, scope: Pick<AxWorkerPoolOperator, "atespace" | "client" | "db">,
+export function loadAxWorkerPoolOperator(filename: string, scope: Parameters<typeof createAxWorkerPoolOperator>[1],
   taskReaderTokenFile: string | undefined, warn: (message: string) => void): ReturnType<typeof createAxWorkerPoolOperator> | undefined {
   try {
     return createAxWorkerPoolOperator(filename, scope, taskReaderTokenFile);

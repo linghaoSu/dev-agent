@@ -80,6 +80,7 @@ import { registerProjectPromptRoutes } from "./http/project-prompt.ts";
 import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
 import { registerSystemVersionRoutes } from "./http/system-version.ts";
 import { registerAxWorkerPoolRoutes, type AxWorkerPoolOperator } from "./http/ax-worker-pools.ts";
+import { registerControlledWorkerStopRoutes } from "./http/ax-worker-controlled-stop.ts";
 import { createSystemVersionReader } from "./system-version.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
 import type { ReviewViewProfileFiltered } from "@ci-agent/shared";
@@ -447,6 +448,7 @@ export async function createServerApp({
     read: createSystemVersionReader({ config, store, runner, ...(gitlabClient ? { gitlab: gitlabClient } : {}), log: (message) => fastify.log.warn(message) }),
   });
   registerAxWorkerPoolRoutes(fastify, { isSystemManager, hasProjectAccess }, axWorkerPoolOperator);
+  registerControlledWorkerStopRoutes(fastify, { isSystemManager, taskForUser }, store, config, axWorkerPoolOperator);
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
     config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
