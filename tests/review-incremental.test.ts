@@ -123,13 +123,13 @@ describe("§19.6.2 incremental re-review", () => {
     const gitlab = { getMergeRequest, createDraftMergeRequest: vi.fn(),
       getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace })) };
     let staged: SubstrateReviewInput | undefined;
-    const start = vi.fn(), indexStart = vi.fn(), indexCleanup = vi.fn();
+    const start = vi.fn(), indexStart = vi.fn(), indexCleanup = vi.fn(async () => undefined);
     const indexRunId = "review-index-" + "1".repeat(40);
     const indexStage = vi.fn<ConstructorParameters<typeof SubstrateReviewIndexDispatcher>[0]["receipts"]["stage"]>()
       .mockImplementation(async (_claim, value) => ({ ...value, runId: indexRunId }));
     const indexBuilder = new SubstrateReviewIndexDispatcher({ project, gitlabBaseUrl: config.gitlabUrl,
       actors: { start: indexStart, cleanup: indexCleanup }, runs: { get: async () => undefined },
-      receipts: { stage: indexStage, abandon: vi.fn(), result: async () => indexStart.mock.calls.length ? {
+      receipts: { stage: indexStage, abandon: vi.fn(async () => false), result: async () => indexStart.mock.calls.length ? {
         status: "completed", headSha: head, indexes: [{ sha: head, gzip: gzipSync(JSON.stringify(index.data)).toString("base64") }],
       } : undefined },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "index" }, templateVersion: "index-v1", rules: [] }),
@@ -184,7 +184,8 @@ describe("§19.6.2 incremental re-review", () => {
       expect(completed && isPinnedSubstrateReview(completed)).toBe(true);
       expect(completed?.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth",
         credentialId: credentials.codex?.id, model } });
-      expect(incrementalReviewMarkerOf(completed?.payload)).toEqual({ fromHeadSha: reviewed });
+      const reviewDecision = (await store.getLogs(taskId)).find(log => log.message.startsWith("增量重审："))?.message;
+      expect(incrementalReviewMarkerOf(completed?.payload), reviewDecision).toEqual({ fromHeadSha: reviewed });
       expect(fetchMergeRequestCommits).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(project),
         expect.any(Object), [head], expect.any(AbortSignal));
       expect(staged).toMatchObject({ baseSha: base, targetSha: head, reviewMode: "updated" });
