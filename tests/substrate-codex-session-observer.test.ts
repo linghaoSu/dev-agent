@@ -61,6 +61,40 @@ describe("the private Codex session observer", () => {
     expect(await observer.snapshot(signal)).toEqual(active);
   });
 
+  it("keeps the real root and live child when Codex starts a hidden title thread", async () => {
+    const child = "00000000-0000-0000-0000-000000000003";
+    const title = "00000000-0000-0000-0000-000000000004";
+    const titleThread = { ...thread, id: title, sessionId: title, status: { type: "active" } };
+    const childThread = { ...thread, id: child, parentThreadId: root, status: { type: "active" } };
+    const threads = new Map<string, typeof thread | typeof childThread>([[root, thread], [child, childThread]]);
+    const controller = new AbortController();
+    const observer = new CodexSessionObserver(workspace, async line => {
+      const { id, method, params } = JSON.parse(line);
+      observer.nativeFrame({ id, result: method === "thread/loaded/list" ? { data: [...threads.keys()], nextCursor: null }
+        : { thread: threads.get(params.threadId) } });
+    });
+    const live = { main: "idle", descendants: "active" };
+    observer.tuiFrame({ id: 1, method: "thread/start", params: { cwd: workspace } });
+    observer.nativeFrame({ id: 1, result: { thread } });
+    expect(await observer.snapshot(controller.signal)).toEqual(live);
+    const stale = observer.snapshot(controller.signal);
+    observer.tuiFrame({ id: 2, method: "thread/start", params: { cwd: workspace, ephemeral: true,
+      threadSource: { feature: "thread_title" } } });
+    expect(await stale).toEqual(unknown);
+    expect(await observer.snapshot(controller.signal)).toEqual(unknown);
+    expect(observer.ownedRootThreadId()).toBe(root);
+
+    threads.set(title, titleThread);
+    observer.nativeFrame({ id: 2, result: { thread: titleThread } });
+    expect(await observer.snapshot(controller.signal)).toEqual(unknown);
+    observer.tuiFrame({ id: 3, method: "thread/unsubscribe", params: { threadId: title } });
+    expect(await observer.snapshot(controller.signal)).toEqual(unknown);
+    threads.delete(title);
+    observer.nativeFrame({ id: 3, result: { status: "unsubscribed" } });
+    expect(observer.ownedRootThreadId()).toBe(root);
+    expect(await observer.snapshot(controller.signal)).toEqual(live);
+  });
+
   it("drops in-flight census results after disconnect and shields late replies from the TUI", async () => {
     let sentId!: (id: string) => void;
     const sent = new Promise<string>(resolve => { sentId = resolve; });

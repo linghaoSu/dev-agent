@@ -32,6 +32,7 @@ export class CodexSessionObserver {
   private nextRead = 0;
   private connected = true;
   private opening?: { id: Id; threadId?: string };
+  private readonly temporaryStarts = new Set<Id>();
   private census?: CodexSessionCensus;
   private rootThreadId?: string;
   private readonly reads = new Map<string, ReadRequest>();
@@ -61,6 +62,13 @@ export class CodexSessionObserver {
       } else this.census?.invalidateRoster();
       return true;
     }
+    // The stock TUI starts an ephemeral app-server thread to generate its title or recap.
+    // Close cannot rely on a roster read while such a thread is still being created.
+    if (request.method === "thread/start" && params?.ephemeral === true) {
+      this.temporaryStarts.add(id);
+      this.census?.invalidateRoster();
+      return true;
+    }
     if (request.method === "thread/resume" && isUuid(params?.threadId) && !params.path && !params.history
       && this.census?.isKnownDescendant(params.threadId)) {
       this.census.invalidateRoster();
@@ -70,7 +78,7 @@ export class CodexSessionObserver {
       const overlap = this.opening !== undefined;
       this.clearCensus();
       this.opening = undefined;
-      if (!overlap && params && params.ephemeral !== true
+      if (!overlap && params
         && (params.cwd === undefined || params.cwd === null || params.cwd === this.workspace)
         && (request.method !== "thread/resume" || (isUuid(params.threadId) && !params.path && !params.history))) {
         this.opening = { id, ...(request.method === "thread/resume" ? { threadId: params.threadId as string } : {}) };
@@ -91,6 +99,7 @@ export class CodexSessionObserver {
       return false;
     }
     if (!this.connected) return true;
+    if (isId(id) && this.temporaryStarts.delete(id)) return true;
     if (this.opening !== undefined && id === this.opening.id) {
       const opening = this.opening;
       this.opening = undefined;
@@ -108,7 +117,7 @@ export class CodexSessionObserver {
 
   async snapshot(signal: AbortSignal): Promise<CodexSessionActivity> {
     const census = this.census;
-    if (!this.connected || !census || signal.aborted) return unknown;
+    if (!this.connected || !census || this.temporaryStarts.size > 0 || signal.aborted) return unknown;
     const activity = await census.snapshot(signal);
     return this.connected && census === this.census && !signal.aborted ? activity : unknown;
   }
@@ -117,6 +126,7 @@ export class CodexSessionObserver {
 
   disconnect(): void {
     this.connected = false;
+    this.temporaryStarts.clear();
     this.opening = undefined;
     this.clearCensus();
   }
