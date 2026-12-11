@@ -18,7 +18,7 @@ type QueryRaw = Parameters<typeof createAxWorkerPoolOperator>[1]["db"]["$queryRa
 const scope = { db: { $queryRaw: (async () => []) as unknown as QueryRaw }, client: { getTask: async () => undefined }, atespace: "ours" };
 
 it("reads a manager snapshot over separately authenticated TLS connections", async () => {
-  const identity = createAxMtlsFixture("127.0.0.1");
+  const identity = createAxMtlsFixture("localhost");
   const ca = identity.file("ca.crt");
   const key = readFileSync(identity.file("server.key"));
   const cert = readFileSync(identity.file("server.crt"));
@@ -55,17 +55,24 @@ it("reads a manager snapshot over separately authenticated TLS connections", asy
     const kubeListening = once(kube, "listening");
     kube.listen(0, "127.0.0.1");
     await kubeListening;
-    const relayPort = await new Promise<number>((resolve, reject) => relay.bindAsync("127.0.0.1:0",
+    const relayPort = await new Promise<number>((resolve, reject) => relay.bindAsync("localhost:0",
       grpc.ServerCredentials.createSsl(null, [{ private_key: key, cert_chain: cert }], false), (error, value) => error ? reject(error) : resolve(value)));
     const file = identity.file("operator.json");
     writeFileSync(file, JSON.stringify({ pools: [{ namespace: "scoped", name: "pool" }],
-      kubernetes: { origin: `https://127.0.0.1:${(kube.address() as AddressInfo).port}`, caFile: ca, tokenFile: kubeToken },
-      substrate: { address: `127.0.0.1:${relayPort}`, caFile: ca, tokenFile: relayToken } }));
+      kubernetes: { origin: `https://localhost:${(kube.address() as AddressInfo).port}`, caFile: ca, tokenFile: kubeToken },
+      substrate: { address: `localhost:${relayPort}`, caFile: ca, tokenFile: relayToken } }));
     expect(() => createAxWorkerPoolOperator(file, scope, relayToken)).toThrow("credentials must be separate");
     assembled = createAxWorkerPoolOperator(file, scope);
     registerAxWorkerPoolRoutes(app, { isSystemManager: () => true, hasProjectAccess: async () => false }, assembled.operator);
     const response = await app.inject("/api/system/ax/worker-pools");
-    expect(response.statusCode).toBe(200);
+    if (response.statusCode !== 200) {
+      const signal = AbortSignal.timeout(5_000);
+      const connections = await Promise.allSettled([
+        assembled.operator.getPool({ namespace: "scoped", name: "pool" }, signal), assembled.operator.substrate.listWorkers(signal),
+      ]);
+      const summaries = connections.map(result => result.status === "fulfilled" ? "ok" : String(result.reason));
+      throw new Error(`WorkerPool route ${response.statusCode}, Kubernetes: ${summaries[0]}, relay: ${summaries[1]}, received: ${observed.join(", ")}`);
+    }
     expect(response.json()).toMatchObject({ pools: [{ name: "pool", desiredReplicas: 1, readyReplicas: 0, registeredWorkers: 0 }] });
     expect(observed.sort()).toEqual(["pool", "workers"]);
   } finally {
