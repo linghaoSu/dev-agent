@@ -309,7 +309,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch">;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -1339,10 +1339,13 @@ export class Worker {
   }
 
   private async executeSubstrateReview(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, signal: AbortSignal): Promise<number> {
-    const task = prepared.executionTask;
     const { runOwner, substrateReview, credentialScopeOutcome } = admitted;
-    if (credentialScopeOutcome?.kind === "allowed" || retainedCredentialIdForTask(task)
-      || await this.preparation.resolveCredentialAttribution?.(task)) {
+    let task = prepared.executionTask;
+    const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
+    if (substrateReview?.modelProvider === "codex-native-oauth") {
+      task = await this.pinSubstrateReviewModel(task, runOwner, selected);
+      prepared.executionTask = task;
+    } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
     }
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
@@ -1362,7 +1365,13 @@ export class Worker {
       if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
       await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
       return prompt;
-    }, () => this.ensureTaskRunnableForRunner(task, runOwner), signal);
+    }, async () => {
+      const current = await this.ensureTaskRunnableForRunner(task, runOwner);
+      if (substrateReview?.modelProvider === "codex-native-oauth") {
+        await this.assertCredentialResolutionStillUsable(task, selected);
+      }
+      return current;
+    }, signal);
     if (result.status === "failed") return result.exitCode ?? 1;
     await this.ensureTaskRunnableForCompletion(task, runOwner);
     const { substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
@@ -1371,6 +1380,32 @@ export class Worker {
       await this.store.addLog(task.id, "stdout", message);
     }
     return 0;
+  }
+
+  private async pinSubstrateReviewModel(task: Task, runOwner: string, selected?: CredentialAttributionWithMethod): Promise<Task> {
+    const prior = providerResolvedFromTask(task);
+    if (prior) {
+      if (prior.actual !== "custom" || prior.gateway !== "codex-native-oauth" || !prior.model || !prior.credentialId) {
+        throw new Error("Substrate review cannot change the task's saved model provider");
+      }
+      return task;
+    }
+    if (selected?.method !== "oauth") throw new Error("Substrate review requires a scoped Codex OAuth credential");
+    await this.assertCredentialResolutionStillUsable(task, selected);
+    const launch = await providerLaunchForResolved(providerConfigInput(this.config, undefined, undefined, { store: this.store }),
+      { agent: "codex", credentialId: selected.credentialId, method: selected.method }, launchPreferenceFromTask(this.store, task));
+    if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's Codex model");
+    const effortPrefix = "model_reasoning_effort=";
+    const modelEffort = launch.injection.codexConfigOverrides.find(value => value.startsWith(effortPrefix))?.slice(effortPrefix.length);
+    const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
+      payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway: "codex-native-oauth" }, {
+        model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
+      }),
+    });
+    if (!saved) throw new Error("Substrate review claim changed before model selection");
+    await this.store.addLog(task.id, "system", credentialAttributionLogLine(selected));
+    await this.recordCredentialUsedAudit(saved, selected);
+    return saved;
   }
 
   /**

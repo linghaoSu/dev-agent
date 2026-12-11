@@ -8,6 +8,7 @@ import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "./review-receipt.ts";
 
 interface ReviewDispatchDependencies {
+  modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   project: { id: number; pathWithNamespace: string };
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject">;
@@ -27,6 +28,8 @@ export function substrateReviewLog(review: Extract<SubstrateReviewResult, { stat
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
 export class SubstrateReviewDispatcher {
   constructor(private readonly deps: ReviewDispatchDependencies) {}
+
+  get modelProvider() { return this.deps.modelProvider; }
 
   supports(task: Task): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
