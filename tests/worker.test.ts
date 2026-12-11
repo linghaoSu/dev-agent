@@ -2349,14 +2349,35 @@ describe("Worker", () => {
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
   });
 
-  it("routes an opt-in native MR fix plan through OAuth and archives it before any approval", async () => {
+  it.each(["initial", "revised", "changed archive"] as const)("routes the native %s MR fix plan through OAuth before any approval", async mode => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-plan-"));
     const store = new InMemoryStore();
     const headSha = "a".repeat(40);
+    const request = createStatusInput();
+    const mergeRequest = { iid: 29, title: "Fix empty task list", sourceBranch: "feature", targetBranch: "main" };
+    const previousSource = path.join(tempDir, "original-mr-plan.md");
+    const previousMarkdown = "# Existing MR plan\n\nKeep the selected list filter.";
+    let previousPlan;
+    if (mode !== "initial") {
+      const previous = await store.createTask({ ...request, mergeRequest, headSha, generation: 1, trigger: "MR_FIX_PLAN" });
+      await store.updateTask(previous.id, { status: "COMPLETED" });
+      await writeFile(previousSource, previousMarkdown);
+      const artifact = await store.createMergeRequestPlanArtifact({
+        taskId: previous.id, projectId: request.project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1,
+        sourceBranch: mergeRequest.sourceBranch, targetBranch: mergeRequest.targetBranch, planHash: planHash(previousMarkdown),
+        sourcePath: previousSource, sourceTokenHash: "fixture-source", publicSourceUrl: "https://ci-agent.example/previous/source",
+        plannotatorUrl: "https://ci-agent.example/previous",
+      });
+      previousPlan = { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
+        projectId: request.project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1 };
+    }
     const task = await store.createTask({
-      ...createStatusInput(), trigger: "MR_FIX_PLAN", command: { kind: "fix", instruction: "Handle an empty task list" },
-      mergeRequest: { iid: 29, title: "Fix empty task list", sourceBranch: "feature", targetBranch: "main" }, headSha, generation: 1,
-      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+      ...request, mergeRequest, headSha, generation: 1,
+      trigger: previousPlan ? "MR_FIX_PLAN_REVISED" : "MR_FIX_PLAN",
+      command: previousPlan ? { kind: "plan", action: "revise", feedback: "Keep empty groups visible" }
+        : { kind: "fix", instruction: "Handle an empty task list" },
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+        ...(previousPlan ? { runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", previous: previousPlan } } : {}) },
     });
     await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
       generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });
@@ -2378,8 +2399,11 @@ describe("Worker", () => {
         getMergeRequest: async () => ({ state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
           sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } }),
       },
-      receipts: { stageInput, stagedInput: async () => staged,
-        result: async () => start.mock.calls.length ? { status: "planned", targetSha: headSha, markdown } : undefined },
+      receipts: { stageInput, stagedInput: async () => staged, result: async () => {
+        if (!start.mock.calls.length) return undefined;
+        if (mode === "changed archive") await writeFile(previousSource, "# Replaced archive");
+        return { status: "planned", targetSha: headSha, markdown };
+      } },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
       actors: { start }, runs: { get: async () => undefined },
     });
@@ -2399,11 +2423,23 @@ describe("Worker", () => {
     try {
       await worker.processTask(task.id);
       const stored = await store.getTask(task.id);
-      expect(stored?.status).toBe("COMPLETED");
       expect(stored && isPinnedSubstrateReview(stored)).toBe(true);
       expect(stageInput).toHaveBeenCalledWith(task.id, expect.any(String), task.id, expect.objectContaining({
-        outputKind: "mr-fix-plan", targetSha: headSha, prompt: expect.stringContaining("write a repair plan"),
+        outputKind: "mr-fix-plan", targetSha: headSha,
       }));
+      if (previousPlan) {
+        expect(staged?.prompt).toContain(previousMarkdown);
+        expect(staged?.prompt).toContain("Keep empty groups visible");
+      } else expect(staged?.prompt).toContain("write a repair plan");
+      if (mode === "changed archive") {
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Previous MR plan source hash does not match its pinned reference" });
+        expect(await store.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        expect(start).toHaveBeenCalledOnce();
+        expect(executePrompt).not.toHaveBeenCalled();
+        return;
+      }
+      expect(stored?.status).toBe("COMPLETED");
       expect(start).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({
         runId: task.id, taskId: task.id, targetSha: headSha, actorTemplate: { atespace: "ci", name: "codex" },
