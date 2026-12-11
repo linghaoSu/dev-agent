@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import { loadConfig, type AppConfig } from "../apps/server/src/config.ts";
 import { runLaneTask, type LaneTaskRunnerDeps } from "../apps/server/src/lane-task-runner.ts";
 import { createModulePorts } from "../apps/server/src/module-ports.ts";
+import { SubstrateDependencyScanDispatcher } from "../apps/server/src/runtime/substrate/dependency-scan-dispatch.ts";
+import type { ProjectGoScanPort } from "../apps/server/src/modules/project-profile/dependency-scan-runner.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
 import { dependencyScanLaneHandler } from "../apps/server/src/modules/project-profile/dependency-scan-lane.ts";
 import { PROFILE_DEPENDENCY_SCAN_PAYLOAD_KEY, runDependencyScanTask } from "../apps/server/src/modules/project-profile/dependency-task.ts";
@@ -14,6 +16,7 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskHandlerRegistry } from "../apps/server/src/task-handlers.ts";
 import { Worker, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { GitLabClient } from "../packages/gitlab/src/client.ts";
+import { SubstrateControlError } from "../packages/runner/src/substrate/control.ts";
 import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
 
 async function harness(runDependencyScan: (store: InMemoryStore, taskId: string) => Promise<string>) {
@@ -41,11 +44,12 @@ async function harness(runDependencyScan: (store: InMemoryStore, taskId: string)
   return { store, task, deps, handler, watch, logs };
 }
 
-function scanRegistry(store: InMemoryStore, config: AppConfig, prepareDefaultBranchCheckout = vi.fn()) {
+function scanRegistry(store: InMemoryStore, config: AppConfig, prepareDefaultBranchCheckout = vi.fn(), projectGoScan?: ProjectGoScanPort) {
   return createTaskHandlerRegistry(moduleTaskHandlers({
     store,
     config,
     prepareDefaultBranchCheckout,
+    ...(projectGoScan ? { projectGoScan } : {}),
     log: vi.fn(),
     gitlabClient: () => undefined,
     enqueueTask: () => undefined,
@@ -120,6 +124,71 @@ describe("dependency scan lane handler", () => {
     } finally {
       fetch.mockRestore();
     }
+  });
+
+  it("runs an explicitly admitted Go scan through the native dispatcher and writes existing usage rows", async () => {
+    const store = new InMemoryStore();
+    const config = loadConfig({ GITLAB_URL: "https://gitlab.example", GITLAB_FE_PR_TOKEN: "fixture-token" });
+    const project = { id: 7, pathWithNamespace: "group/project", defaultBranch: "main" };
+    const sha = "a".repeat(40);
+    const module = "example.test/api";
+    await store.replaceProjectManifest(project.id, {
+      scan: {
+        projectId: project.id, pathWithNamespace: project.pathWithNamespace, scopeGroup: "group", visibility: "internal",
+        repositoryAccess: "enabled", forkedFromId: null, defaultBranch: "main", manifestStatus: "ok", manifestSha: sha,
+        manifestScannedAt: null, rawDeps: [], resolvedCatalogVersion: null, symbolStatus: null, symbolSha: null,
+        symbolScannedAt: null, lastError: null,
+      },
+      apiRoots: [], packages: [],
+      dependencies: [{ consumerProjectId: project.id, ecosystem: "go", packageName: module, providerProjectId: 9,
+        versionSpec: "v1.0.0", manifestPath: "go.mod", depKind: "require", scannedSha: sha, scannedAt: new Date().toISOString() }],
+    });
+    const task = await store.createTask({
+      trigger: "PROFILE_DEPENDENCY_SCAN", project, agent: "codex",
+      payload: { [PROFILE_DEPENDENCY_SCAN_PAYLOAD_KEY]: { kind: "symbols" } },
+    });
+    const input = { runId: "scan-1", targetSha: sha, repositoryUrl: "https://gitlab.example/group/project.git", modules: [module] };
+    const staged = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue(input);
+    const stage = vi.fn(async () => input);
+    const result = vi.fn(async () => start.mock.calls.length ? {
+      targetSha: sha, status: "completed" as const, files: { "client.go": [{ spec: module + "/v1", name: "List", line: 3 }] },
+    } : undefined);
+    const start = vi.fn(async () => {
+      throw new SubstrateControlError("ResumeActor", 14);
+    });
+    const getBranchHeadSha = vi.fn(async () => sha);
+    const dispatcher = new SubstrateDependencyScanDispatcher({
+      project, gitlabBaseUrl: config.gitlabUrl,
+      gitlab: { getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" }), getBranchHeadSha },
+      receipts: { stage, staged, result }, actors: { start }, runs: { get: async () => undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "go-symbols" },
+        templateVersion: "v1", rules: [] }),
+    });
+    const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: "fixture-token" });
+    const ports = createModulePorts({
+      store, config, userAuth: { projectAccessLevel: async () => "unavailable" },
+      enqueue: async () => undefined, log: () => undefined, gitlabBotRateLimited: () => gitlab,
+    });
+    const checkout = vi.fn();
+    const executePrompt = vi.fn();
+    const worker = new Worker(store, config, { executePrompt } as unknown as AgentRunner, undefined, {
+      taskHandlers: { registry: scanRegistry(store, config, checkout, dispatcher), ports },
+    });
+    await worker.processTask(task.id);
+    expect(getBranchHeadSha).toHaveBeenCalledWith(project.id, "main");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ runId: "scan-1", taskId: task.id, targetSha: sha }),
+      expect.any(AbortSignal));
+    expect(stage).toHaveBeenCalledWith({ taskId: task.id, runOwner: expect.any(String) }, {
+      targetSha: sha, repositoryUrl: input.repositoryUrl, modules: [module],
+    });
+    expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
+    expect(await store.listDependencySymbolUsage({ consumerProjectId: project.id })).toEqual([expect.objectContaining({
+      language: "go", packageName: module, entry: "./v1", exportName: "List", count: 1, scannedSha: sha,
+      samples: [{ path: "client.go", line: 3 }],
+    })]);
+    expect(checkout).not.toHaveBeenCalled();
+    expect(executePrompt).not.toHaveBeenCalled();
   });
 
   it("claims straight into EXECUTING, runs the scan and completes with its summary, without a cancellation watch", async () => {
