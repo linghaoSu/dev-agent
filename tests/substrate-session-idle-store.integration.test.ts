@@ -58,24 +58,24 @@ integration("Substrate idle close against the owned Session", () => {
     expect(await peer.acceptInput({ ...owner, actorUid: "other-actor" })).toBeUndefined();
     expect(await peer.acceptInput({ ...owner, openedAt: new Date(now - minute).toISOString() })).toBeUndefined();
     expect(await peer.claim({ ...owner, runOwner: "other-replica" }, generation, minute)).toBe(false);
-    expect(await peer.closeWhenIdle({ ...owner, runOwner: "other-replica" }, idle(2), now + minute)).toBeUndefined();
+    expect(await peer.closeWhenIdle({ ...owner, runOwner: "other-replica" }, idle(2), minute)).toBeUndefined();
     expect(await gate.view(owner)).toEqual(await peer.view(owner));
   });
 
   it("does not close using an observation captured before an accepted input", async () => {
-    const { owner, gate, peer, store, task, now, seedWarning } = await fixture();
+    const { owner, gate, peer, store, task, seedWarning } = await fixture();
     await seedWarning();
     expect(await peer.acceptInput(owner)).toBe(1);
-    expect(await gate.closeWhenIdle(owner, idle(2), now + minute)).toBe(false);
-    expect((await gate.observe(owner, idle(3, 1), now + minute))?.phase).toBe("waiting");
+    expect(await gate.closeWhenIdle(owner, idle(2), minute)).toBe(false);
+    expect((await gate.observe(owner, idle(3, 1), minute))?.phase).toBe("waiting");
     expect((await store.getSession(task.id))?.status).toBe("OPEN");
   });
 
   it("closes one time under two replicas and rejects input against the closed opening", async () => {
-    const { owner, gate, peer, store, task, now, seedWarning } = await fixture();
+    const { owner, gate, peer, store, task, seedWarning } = await fixture();
     await seedWarning();
-    const close = await Promise.all([gate.closeWhenIdle(owner, idle(2), now + minute),
-      peer.closeWhenIdle(owner, idle(2), now + minute)]);
+    const close = await Promise.all([gate.closeWhenIdle(owner, idle(2), minute),
+      peer.closeWhenIdle(owner, idle(2), minute)]);
     expect(close.filter(Boolean)).toEqual([true]);
     expect((await store.getSession(task.id))?.status).toBe("CLOSED");
     expect(await gate.acceptInput(owner)).toBeUndefined();
