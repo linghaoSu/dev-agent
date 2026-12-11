@@ -34,10 +34,6 @@ export function substrateAssistantLog(text: string, runId: string): string {
   return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text } });
 }
 
-export function substrateAssistantLog(body: string, runId: string): string {
-  return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text: body } });
-}
-
 export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string): string {
   return substrateAssistantLog(JSON.stringify(review), runId);
 }
