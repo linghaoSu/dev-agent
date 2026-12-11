@@ -8,6 +8,7 @@ import {
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 interface Claim { taskId: string; runOwner: string; }
+export type HoverReceiptPartition = "go" | "ts" | "vue";
 type Db = Pick<PrismaClient, "$transaction" | "$queryRaw">;
 
 const diffDigest = Prisma.sql`encode(sha256(convert_to(view."diffJson"::text, 'UTF8')), 'hex')`;
@@ -42,7 +43,8 @@ function actorScope(actor: SubstrateActorIdentity, joins = Prisma.empty) {
 export class SubstrateViewHoverReceipts {
   constructor(private readonly db: Db, private readonly gitlabOrigin: string, private readonly protocol: NativeHoverProtocol) {}
 
-  stage(claim: Claim, value: Omit<SubstrateViewHoverInput, "runId">, diff: DiffSnapshot): Promise<SubstrateViewHoverInput | undefined> {
+  stage(claim: Claim, value: Omit<SubstrateViewHoverInput, "runId">, diff: DiffSnapshot,
+    partition?: HoverReceiptPartition): Promise<SubstrateViewHoverInput | undefined> {
     return this.db.$transaction(async tx => {
       const [row] = await tx.$queryRaw<{ viewId: string; viewTaskId: string; diff: unknown; digest: string }[]>(Prisma.sql`
         SELECT view.id AS "viewId", view."viewTaskId", view."diffJson" AS diff, ${diffDigest} AS digest ${scope}
@@ -50,7 +52,8 @@ export class SubstrateViewHoverReceipts {
             AND view."headSha" = ${value.headSha} AND view."baseSha" = ${value.baseSha} FOR UPDATE OF task, view, lifecycle
       `);
       if (!row || !isDeepStrictEqual(row.diff, diff)) return undefined;
-      const runId = "view-hover-" + createHash("sha256").update(JSON.stringify([claim.taskId, row.viewTaskId])).digest("hex").slice(0, 40);
+      const identity = partition ? [claim.taskId, row.viewTaskId, partition] : [claim.taskId, row.viewTaskId];
+      const runId = "view-hover-" + createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 40);
       const input = this.protocol.parseInput({ ...value, runId }, this.gitlabOrigin);
       if (!input || Buffer.byteLength(JSON.stringify(input)) > VIEW_HOVER_INPUT_MAX_BYTES) return undefined;
       const existing = await tx.substrateViewHoverReceipt.findUnique({ where: { runId } });
