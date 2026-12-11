@@ -115,6 +115,58 @@ describe("authenticated native slash review", () => {
   });
 });
 
+describe("authenticated first native MR plan", () => {
+  it("admits default slash fix when the webhook finds no earlier context", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const config = ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" });
+    const project = { id: 123, pathWithNamespace: "group/project" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const getMergeRequest = vi.fn(async () => ({
+      state: "opened", iid: 45, project_id: project.id, source_project_id: project.id,
+      sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: baseSha },
+    }));
+    const dispatcher = new SubstrateReviewDispatcher({
+      project, gitlabOrigin: config.gitlabUrl, modelProvider: "codex-native-oauth", allowMrFixPlan: true,
+      gitlab: { getMergeRequest, getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }) },
+      actors: { start: vi.fn() }, runs: { get: async () => undefined },
+      receipts: { stageInput: vi.fn(), stagedInput: vi.fn(), result: vi.fn() },
+      plan: vi.fn(),
+    });
+    const preflight = vi.fn(async (_intent: LaunchIntent): Promise<PreflightResult> => ({ admit: true, payload: {} }));
+    const app = await createServerApp({
+      config, store, queue, runner: {} as DockerAgentRunner, gitlabClient: { getMergeRequest },
+      launchGate: { preflight, resolvePreferredAgent: vi.fn(async () => undefined) },
+    });
+    try {
+      const payload = reviewNotePayload("/fix Handle an empty list");
+      payload.object_attributes!.id = 418;
+      payload.merge_request!.last_commit = { id: headSha };
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload });
+      expect(response.statusCode).toBe(200);
+      const body = response.json<{ status: string; taskId: string }>();
+      expect(body.status).toBe("queued");
+      expect(queue.enqueue).toHaveBeenCalledOnce();
+      expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+      const task = await store.getTask(body.taskId);
+      expect(task).toMatchObject({ headSha, trigger: "MR_FIX_PLAN",
+        payload: { runnerContextReuse: { inheritContext: true, target: "mr_fix_plan" } } });
+      const context = task!.payload as { runnerContextReuse: { previous?: unknown; inheritContext: boolean; target: string } };
+      expect(context.runnerContextReuse.previous).toBeUndefined();
+      expect(dispatcher.supports(task!)).toBe(true);
+      expect(dispatcher.supports({ ...task!, payload: {
+        ...context,
+        runnerContextReuse: { ...context.runnerContextReuse, previous: {
+          source: "task", taskId: "previous-task", projectId: project.id, mergeRequestIid: 45, headSha, generation: 1,
+        } },
+      } })).toBe(false);
+      expect(dispatcher.supports({ ...task!, payload: {
+        ...context, runnerContextReuse: { ...context.runnerContextReuse, nativeResume: { attempted: true } },
+      } })).toBe(false);
+    } finally { await app.close(); }
+  });
+});
+
 describe("webhook async preparation", () => {
   it("queues an assigned MR task without running Git or Docker before acknowledgement", async () => {
     const store = new InMemoryStore();
