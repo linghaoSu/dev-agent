@@ -38,7 +38,7 @@ import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate
 import { hoverPreparedCacheKey, SubstrateHoverPreparedCache } from "../apps/server/src/runtime/substrate/hover-prepared-cache.ts";
 import { SubstrateViewPrewarmReceipts } from "../apps/server/src/runtime/substrate/view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts } from "../apps/server/src/runtime/substrate/view-hover-receipt.ts";
-import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
+import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsGoHover } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import { SubstrateReviewReceipts, substrateViewRoundRunId } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateViewDiffReceipts } from "../apps/server/src/runtime/substrate/view-diff-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
@@ -3608,7 +3608,8 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await runs.compareAndSet(saved.runId, 0, { state: "starting", actorUid: actor.uid });
     await expect(receipts.input(actor)).resolves.toEqual(saved);
     await expect(receipts.input({ ...actor, uid: randomUUID() })).resolves.toBeUndefined();
-    const outcome = { headSha, baseSha, startSha, status: "prewarmed", preparedRoots: 2 };
+    const dependencyDigest = "d".repeat(64);
+    const outcome = { headSha, baseSha, startSha, status: "prewarmed", preparedRoots: 2, dependencyDigest };
     await tasks.updateTask(task.id, { runOwner: "reclaimed", runClaimUntil: "2100-01-01T00:00:00Z" });
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("missing");
     const reclaimed = { ...claim, runOwner: "reclaimed" };
@@ -3617,7 +3618,43 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");
     await expect(receipts.record(actor, saved.runId, { ...outcome, preparedRoots: 3 })).resolves.toBe("conflict");
-    await expect(receipts.read(reclaimed, saved.runId)).resolves.toEqual({ result: { status: "prewarmed", preparedRoots: 2 } });
+    await expect(receipts.read(reclaimed, saved.runId)).resolves.toEqual({ result: { status: "prewarmed", preparedRoots: 2, dependencyDigest } });
+
+    const cache = new SubstrateHoverPreparedCache(db);
+    const scope = { projectId: project.id, projectPath: project.pathWithNamespace, language: "go" as const,
+      baseSha, startSha, headSha, dependencyDigest, imageDigest: "1".repeat(64), preparerDigest: "2".repeat(64), networkDigest: "3".repeat(64) };
+    const key = hoverPreparedCacheKey(scope), templateUid = randomUUID();
+    const intent = (await cache.reserve({ key, atespace: actor.atespace, sourceRunId: saved.runId,
+      sourceActorName: actor.name, sourceActorUid: actor.uid, templateUid, expiresAt: new Date("2099-01-01T00:00:00Z") }))!;
+    const tag = { metadata: { atespace: actor.atespace, name: intent.tagName, uid: randomUUID(), version: "1" },
+      sourceActor: actor, scope: 1, status: { actorTemplateUid: templateUid,
+        snapshot: { uuid: randomUUID(), generation: 1, owner: 2, fidelity: 1, durableSnapshot: { state: 2 } } } };
+    await runs.compareAndSet(saved.runId, 1, { state: "running", actorUid: actor.uid });
+    await expect(cache.recordReadyForClaim({ ...claim, scope, runId: saved.runId }, actor.uid, tag)).resolves.toBe(false);
+    await expect(cache.recordReadyForClaim({ ...reclaimed, scope, runId: saved.runId }, actor.uid, tag)).resolves.toBe(true);
+    await tasks.updateTask(task.id, { status: "COMPLETED" });
+    const { view } = await tasks.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+      headSha, baseSha, startSha, reviewTaskId: source.id, status: "GENERATING" });
+    const diff = { headSha, baseSha, startSha, files: [], truncated: false };
+    await tasks.updateReviewView(view.id, { status: "READY", diff, viewTaskId: "generator" });
+    const hover = await tasks.createTask({ project, mergeRequest, generation, headSha, agent: "codex", trigger: "MR_REVIEW_VIEW_HOVER",
+      dedupeSuffix: "published", payload: { reviewViewHover: { viewId: view.id, reviewTaskId: source.id, viewTaskId: "generator" } } });
+    const borrowedClaim = { taskId: hover.id, runOwner: "borrower" };
+    await tasks.updateTask(hover.id, { status: "RUNNING", runOwner: borrowedClaim.runOwner, runClaimUntil: "2100-01-01T00:00:00Z" });
+    const hoverReceipts = new SubstrateViewHoverReceipts(db, origin, {
+      parseInput: (value, origin) => parseSubstrateViewHoverInput(value, origin, supportsGoHover), parseResult: parseSubstrateViewHoverResult,
+    });
+    const borrower = (await hoverReceipts.stage(borrowedClaim, { ...input, maxTokensPerFile: 100, fullFileMaxLines: 0,
+      targets: [{ fileId: "changed", path: "native.go", oldPath: null, lines: [1], addedLines: [1], deletedLines: [] }],
+    }, diff))!;
+    await expect(hoverReceipts.preparedGoDigest(borrowedClaim, borrower.runId, { ...diff, startSha: baseSha })).resolves.toBeUndefined();
+    await expect(hoverReceipts.preparedGoDigest(borrowedClaim, borrower.runId, diff)).resolves.toBe(dependencyDigest);
+    const second = { atespace: actor.atespace, name: "cache-borrower", uid: randomUUID() };
+    await runs.reserve({ actor: second, runId: borrower.runId, taskId: hover.id, targetSha: headSha,
+      planHash: "test", templateVersion: "test", actorTemplate: { atespace: "ci", name: "warm-template" }, sourceCache: await cache.get(key, templateUid) });
+    await runs.compareAndSet(borrower.runId, 0, { state: "starting", actorUid: second.uid });
+    await expect(hoverReceipts.input(second)).resolves.toMatchObject({ preparedGoCache: { startSha, dependencyDigest } });
+    await expect(hoverReceipts.input({ ...second, uid: actor.uid })).resolves.toBeUndefined();
     await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
       status: "OPEN", headSha: "d".repeat(40), containerId: "", workspacePath: "" });
     await expect(receipts.read(reclaimed, saved.runId)).resolves.toBeUndefined();

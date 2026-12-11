@@ -103,7 +103,8 @@ export class SubstrateHoverPreparedCache {
     const snapshot = status?.snapshot;
     if (!uuid.test(metadata.uid) || !/^[1-9][0-9]*$/.test(metadata.version) || scope !== 1
       || snapshot?.fidelity !== 1 || snapshot?.owner !== 2 || snapshot.durableSnapshot?.state !== 2
-      || !status?.actorTemplateUid || snapshot.actorTemplateUid !== status.actorTemplateUid || sourceActor.atespace !== metadata.atespace
+      || !status?.actorTemplateUid || (snapshot.actorTemplateUid && snapshot.actorTemplateUid !== status.actorTemplateUid)
+      || sourceActor.atespace !== metadata.atespace
       || (status.sourceActorUid && status.sourceActorUid !== sourceActorUid)) return false;
     const saved = await db.substrateHoverCache.updateMany({
       where: { key, atespace: metadata.atespace, tagName: metadata.name, sourceActorUid, sourceActorName: sourceActor.name, templateUid: status.actorTemplateUid,

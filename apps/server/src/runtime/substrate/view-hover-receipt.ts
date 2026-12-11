@@ -30,10 +30,11 @@ const live = Prisma.sql`task.status = 'RUNNING' AND task.trigger = 'MR_REVIEW_VI
 const saved = Prisma.sql`${scope}
   JOIN "SubstrateViewHoverReceipt" AS receipt ON receipt."taskId" = task.id AND receipt."viewId" = view.id
     AND receipt."diffDigest" = ${diffDigest} AND receipt."runOwner" = task."runOwner"`;
-function actorScope(actor: SubstrateActorIdentity) {
+function actorScope(actor: SubstrateActorIdentity, joins = Prisma.empty) {
   return Prisma.sql`${saved}
     JOIN "SubstrateActorRun" AS run ON run."runId" = receipt."runId" AND run."taskId" = task.id
       AND run."targetSha" = view."headSha"
+    ${joins}
     WHERE ${live} AND run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')`;
 }
@@ -69,11 +70,52 @@ export class SubstrateViewHoverReceipts {
     });
   }
 
-  async input(actor: SubstrateActorIdentity) {
-    const [row] = await this.db.$queryRaw<{ input: unknown }[]>(Prisma.sql`
-      SELECT receipt.input ${actorScope(actor)} AND receipt.result IS NULL
+  async preparedGoDigest(claim: Claim, runId: string, refs: { baseSha: string; startSha: string; headSha: string }) {
+    const rows = await this.db.$queryRaw<{ digest: string }[]>(Prisma.sql`
+      SELECT DISTINCT producer."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' AS digest
+      ${saved}
+      JOIN "Task" AS producer ON producer."projectId" = view."projectId" AND producer."mergeRequestIid" = view."mergeRequestIid"
+        AND producer.generation IS NOT DISTINCT FROM task.generation AND producer."headSha" = view."headSha"
+        AND producer."payloadJson"#>>'{reviewViewHover,reviewTaskId}' = view."reviewTaskId"
+      JOIN "SubstrateHoverCache" AS cache ON cache."sourceRunId" = producer."payloadJson"#>>'{substrateViewPrewarm,input,runId}'
+      WHERE ${live} AND task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND receipt."runId" = ${runId}
+        AND view."headSha" = ${refs.headSha} AND view."baseSha" = ${refs.baseSha} AND view."startSha" = ${refs.startSha}
+        AND producer.status = 'COMPLETED' AND producer.trigger = 'MR_REVIEW_VIEW_HOVER'
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,language}' = 'go'
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,baseSha}' = view."baseSha"
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,startSha}' = view."startSha"
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,result,status}' = 'prewarmed'
+        AND cache.state = 'ready'
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' ~ '^[a-f0-9]{64}$'
+      LIMIT 2
     `);
-    return this.protocol.parseInput(row?.input, this.gitlabOrigin);
+    return rows.length === 1 ? rows[0]?.digest : undefined;
+  }
+
+  async input(actor: SubstrateActorIdentity) {
+    const cacheEvidence = Prisma.sql`
+      LEFT JOIN "SubstrateHoverCache" AS cache ON cache.key = run."sourceCacheKey" AND cache."tagUid" = run."sourceTagUid"
+        AND cache."tagName" = run."sourceTagName" AND cache.atespace = run.atespace AND cache.state = 'ready'
+      LEFT JOIN "SubstrateActorRun" AS source ON source."runId" = cache."sourceRunId" AND source."actorUid" = cache."sourceActorUid"
+      LEFT JOIN "Task" AS producer ON producer.id = source."taskId" AND producer.status = 'COMPLETED'
+        AND producer."projectId" = task."projectId" AND producer."mergeRequestIid" = task."mergeRequestIid"
+        AND producer.generation IS NOT DISTINCT FROM task.generation AND producer."headSha" = run."targetSha"
+        AND producer."payloadJson"#>>'{reviewViewHover,reviewTaskId}' = view."reviewTaskId"
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,runId}' = source."runId"
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,baseSha}' = view."baseSha"
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,startSha}' = view."startSha"
+    `;
+    const [row] = await this.db.$queryRaw<{ input: unknown; cacheKey: string | null; startSha: string; dependencyDigest: string | null }[]>(Prisma.sql`
+      SELECT receipt.input, run."sourceCacheKey" AS "cacheKey", view."startSha" AS "startSha",
+        producer."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' AS "dependencyDigest"
+      ${actorScope(actor, cacheEvidence)} AND receipt.result IS NULL
+    `);
+    const input = this.protocol.parseInput(row?.input, this.gitlabOrigin);
+    if (!input || !row?.cacheKey) return input;
+    if (!row.dependencyDigest) return undefined;
+    return this.protocol.parseInput({
+      ...input, preparedGoCache: { startSha: row.startSha, dependencyDigest: row.dependencyDigest },
+    }, this.gitlabOrigin);
   }
 
   record(actor: SubstrateActorIdentity, runId: string, value: unknown): Promise<"accepted" | "conflict" | "missing" | "invalid"> {

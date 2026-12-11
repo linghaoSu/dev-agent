@@ -296,11 +296,12 @@ export async function loadSubstrateRuntime(input: {
     const viewPrewarmReceipts = viewHover && hoverPlan && (viewHover.language === "go" || viewHover.language === "vue")
       ? new SubstrateViewPrewarmReceipts(input.db, hoverPlan.repositoryOrigin) : undefined;
     const goCacheNetwork = viewHover?.durableGoCache && hoverPlan && input.goHoverNetwork;
+    const cacheStore = goCacheNetwork && new SubstrateHoverPreparedCache(input.db);
     const nativeViewHover = viewHover && hoverPlan && viewHoverReceipts && new SubstrateViewHoverDispatcher({
       project: viewHover.project, language: viewHover.language, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
       receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan: hoverPlan.plan,
-      ...(goCacheNetwork && viewHover.durableGoCache && { preparedCache: {
-        publisher: new SubstrateHoverCachePublisher(new SubstrateHoverPreparedCache(input.db), control),
+      ...(goCacheNetwork && cacheStore && viewHover.durableGoCache && { preparedCache: {
+        publisher: new SubstrateHoverCachePublisher(cacheStore, control), store: cacheStore,
         templateUid: hoverPlan.identity, imageDigest: viewHover.image.split("@sha256:")[1]!,
         preparerDigest: viewHover.durableGoCache.preparerDigest,
         networkDigest: createHash("sha256").update(JSON.stringify([goCacheNetwork.goProxy, goCacheNetwork.goSumDb])).digest("hex"),
