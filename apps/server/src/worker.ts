@@ -364,6 +364,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  substrateReview?: WorkerPreparationDependencies["substrateReview"];
   dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
   liveQuestionChannel?: WorkerPreparationDependencies["liveQuestionChannel"];
   ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
@@ -461,6 +462,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  substrateReview,
   dockerLiveQuestion,
   liveQuestionChannel,
   ownDockerMrWorkspace,
@@ -513,6 +515,7 @@ export function createWorkerForQueue({
     taskHandlers,
   });
   if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
+  if (substrateReview) preparation.substrateReview = substrateReview;
   if (liveQuestionChannel) preparation.liveQuestionChannel = liveQuestionChannel;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
   if (receipts) preparation.retainedDockerReceipts = receipts;
@@ -1337,7 +1340,11 @@ export class Worker {
 
   private async executeSubstrateReview(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, signal: AbortSignal): Promise<number> {
     const task = prepared.executionTask;
-    const { runOwner, substrateReview } = admitted;
+    const { runOwner, substrateReview, credentialScopeOutcome } = admitted;
+    if (credentialScopeOutcome?.kind === "allowed" || retainedCredentialIdForTask(task)
+      || await this.preparation.resolveCredentialAttribution?.(task)) {
+      throw new Error("Substrate fixture review cannot replace a task's selected model credential");
+    }
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       const resolved = await this.refreshSkills(task);
       if (resolved?.packages.length || resolved?.roleSkill || this.unavailableRoleSkills.has(task.id)

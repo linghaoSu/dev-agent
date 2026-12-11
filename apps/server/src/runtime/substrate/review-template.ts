@@ -66,7 +66,8 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     ],
     containers: [
       {
-        name: "coding-agent", image: codex, env,
+        name: "coding-agent", image: codex,
+        env: [...env, { name: "OPENAI_API_KEY", value: "substrate-egress-placeholder" }],
         volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust],
         securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
       },
