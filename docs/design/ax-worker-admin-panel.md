@@ -8,4 +8,4 @@
 - 强制终止仅针对可确认归属且允许操作的占用项。确认显示池、Worker、Actor、任务及关联 MR。提交后显示等待回执状态，未知时保留原占用。「占用已终止」需要与本次操作、Worker/Pod、任务、Actor 和原执行匹配的停止回执。刷新后从持久记录恢复同一操作及回执。释放占用和 Worker 状态独立：只有控制面另行证实 Worker 下线才减少就绪数。
 - 桌面使用同一面板内的紧凑池列表和 Worker 表，390px 保留状态、任务和操作入口，按标签堆叠。对话框默认聚焦取消，退出时恢复原操作焦点。
 
-[Open Design 原型](prototypes/ax-worker/index.html)来自 Dev Agent 项目，使用合成数据核对 1440 和 390 宽度的面板、读失败、修改副本及强制终止。CSS 和初始状态源自 AX Worker 运维面板设计轮次，评审版补齐授权演示和身份分支。可以通过 `?state=edit`、`?state=stop`、`?state=pending`、`?state=confirmed`、`?state=readonly` 或 `?state=forbidden` 进入相应画面。读、缩放与停止分开验收，部署可分别提供这些能力。
+Open Design 的 Dev Agent 项目中，已验原型为 `AX-Worker-Review-v2.html`（版本 `146516e9-339e-499b-bec8-4f1e2c0a3787`，SHA-256 `5b550dde9aa2642a46218109d27164934da7992f3a79ab0dbdedce176b0036f8`）。控制台原型以合成数据验收，交互状态可经 `?state=edit`、`?state=stop`、`?state=pending`、`?state=confirmed`、`?state=readonly` 或 `?state=forbidden` 打开。读、扩容、安全缩容和终止分开验收。
