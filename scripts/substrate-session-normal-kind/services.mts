@@ -26,6 +26,7 @@ interface FixtureServices {
   targetSha: string;
   modelFetch(bearer: string): ModelUpstream["fetch"];
   stage(name: string): void;
+  observeAttachFailure(error: unknown): void;
 }
 
 export async function startFixtureServices(input: FixtureServices) {
@@ -66,6 +67,11 @@ export async function startFixtureServices(input: FixtureServices) {
     const sessions = new SessionManager(store, config, runner, undefined,
       createCredentialAttributionResolver(credentialGate), createCredentialScopeGateRunner(credentialGate),
       credentialDelivery, undefined, credentialDeliveries);
+    const realAttach = sessions.attach.bind(sessions);
+    sessions.attach = async (...args) => {
+      try { await realAttach(...args); }
+      catch (error) { input.observeAttachFailure(error); throw error; }
+    };
     const app = await startNormalSessionProof({ config, store, queue, runner, sessions, userAuth, gitlabClient: gitlab,
       gitlabBot: gitlab, launchGate: createTaskLaunchGate({ ...credentialGate, runnerSupport }),
       proxyTaskTokens: tokens, credentialDelivery, credentialCache: credentialGate.cache,

@@ -55,6 +55,8 @@ manager_digest=$(digest "$manager")
 export SESSION_PROOF_RECEIVER=$(digest "$receiver")
 
 bash "$fixture/gitlab-egress.sh"
+# v1.0.1 permits in-cluster API clients only from opted-in namespaces.
+kubectl --context kind-ci-agent-smoke label namespace sub-smoke ate.dev/api-access=true
 bash "$fixture/fixture-origins.sh"
 bash "$fixture/nginx-fixture.sh"
 kubectl -n sub-smoke create serviceaccount router-client

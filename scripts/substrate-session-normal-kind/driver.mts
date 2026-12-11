@@ -4,6 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import Fastify from "fastify";
 import { loadConfig } from "../../apps/server/src/config.ts";
+import { readSubstrateDeploymentConfig } from "../../apps/server/src/runtime/substrate/review-config.ts";
+import { SubstrateControlClient, SubstrateControlError } from "../../packages/runner/src/substrate/control.ts";
 import { verifyNormalSessionOpening } from "./application.mts";
 import { armFixtureWarning } from "./clock.mts";
 import { createFixtureGitLabApi, createFixtureGitLabCredentials } from "./gitlab-auth.mts";
@@ -23,6 +25,7 @@ const startupReasons = new Set([
   "Substrate Session requires durable GitLab model authorization", "Substrate Session requires the owned Task Store",
   "Could not seed the completed synthetic review", "The Session proof requires its isolated database, TLS origin and runtime config",
 ]);
+const controlCalls = new Set(["GetActorTemplate", "CreateActorTemplate", "CreateActor", "GetActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "ResumeActor"]);
 
 function failureDetails(error: unknown) {
   if (!(error instanceof Error)) return {};
@@ -32,8 +35,19 @@ function failureDetails(error: unknown) {
     reason: startupReasons.has(error.message) ? error.message : undefined,
     errorType: /^[A-Z]\w{1,60}$/u.test(error.name) ? error.name : "unknown",
     errorCode: typeof errorCode === "string" && /^[A-Z][A-Z0-9_]{1,30}$/u.test(errorCode) ? errorCode : undefined,
+    control: error instanceof SubstrateControlError && controlCalls.has(error.method)
+      ? { method: error.method, code: error.code } : undefined,
     frames: frames.slice(0, 5),
   };
+}
+
+async function verifyFixtureControl(signal: AbortSignal) {
+  const { cleanup: { atespace, ...connection } } = await readSubstrateDeploymentConfig(boundRecipe);
+  assert.equal(atespace, "ci-agent-smoke");
+  const control = new SubstrateControlClient({ ...connection, rpcTimeoutMs: 10_000 });
+  try {
+    assert.equal(await control.getActorTemplate({ atespace, name: "ci-session-proof-absent" }, signal), undefined);
+  } finally { control.close(); }
 }
 
 async function prove() {
@@ -57,16 +71,23 @@ async function prove() {
   let services: Awaited<ReturnType<typeof startFixtureServices>> | undefined;
   let terminal: NormalSessionProofTerminal | undefined;
   let foreign: NormalSessionProofTerminal | undefined;
+  let attachFailure: ReturnType<typeof failureDetails> | undefined;
+  let sessionId: string | undefined;
   let stage = "synthetic-gitlab";
   try {
     await fake.listen({ host: "0.0.0.0", port: 7070 });
+    stage = "authenticated-control-preflight";
+    await verifyFixtureControl(maxRuntime);
+    console.log("Isolated Substrate Control template read succeeded");
     stage = "normal-application";
     services = await startFixtureServices({ config, configFile: boundRecipe, credentials, issuer, targetSha,
-      modelFetch: bearer => model.boundFetch(bearer), stage: name => { stage = name; } });
+      modelFetch: bearer => model.boundFetch(bearer), stage: name => { stage = name; },
+      observeAttachFailure: error => { attachFailure = failureDetails(error); } });
     stage = "listen-server-app";
     await services.app.listen({ host: "0.0.0.0", port: 8787 });
     stage = "normal-opening-and-owner-gate";
     const opening = await verifyNormalSessionOpening(services.openingEvidence);
+    sessionId = opening.id;
     const { ownerCookie, otherCookie } = services.openingEvidence;
     const endpoint = new URL(origin);
     foreign = new NormalSessionProofTerminal(opening.taskId, endpoint, { origin, cookie: otherCookie }, ca, endpoint.hostname);
@@ -95,8 +116,11 @@ async function prove() {
     }, null, 2), { mode: 0o600 });
   } catch (error) {
     // The fixture never logs terminal bytes, HTTP bodies, or credential-bearing request headers.
+    const run = sessionId && await services?.prisma.substrateActorRun.findUnique({ where: { sessionId },
+      select: { state: true, actorUid: true, policyUid: true, sessionBootId: true } }).catch(() => undefined);
     console.error("Normal Session proof failed", { stage, model: model.evidence, closed: terminal?.closed, pings: terminal?.pings,
-      assertion: error instanceof assert.AssertionError, timeout: maxRuntime.aborted, ...failureDetails(error) });
+      assertion: error instanceof assert.AssertionError, timeout: maxRuntime.aborted, ...failureDetails(error), attachFailure,
+      run: run ? { state: run.state, actorBound: Boolean(run.actorUid), policyBound: Boolean(run.policyUid), bootBound: Boolean(run.sessionBootId) } : undefined });
     process.exitCode = 1;
   } finally {
     terminal?.dispose();
