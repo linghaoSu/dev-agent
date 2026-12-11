@@ -7,6 +7,8 @@ import "google/protobuf/timestamp.proto";
 service Control {
   rpc ListWorkers(ListWorkersRequest) returns (ListWorkersResponse) {}
   rpc ListWorkerActorAssignments(ListWorkerActorAssignmentsRequest) returns (ListWorkerActorAssignmentsResponse) {}
+  // Used upstream by the scoped operator relay; it is not served by that relay.
+  rpc GetWorker(GetWorkerRequest) returns (Worker) {}
 }
 
 message ObjectRef { string atespace = 1; string name = 2; }
@@ -27,8 +29,17 @@ message ActorAssignment {
   ObjectRef actor = 2;
   string actor_uid = 3;
   ResourceMetadata metadata = 6;
+  // Operator relay projection for an allocation in another Atespace.
+  bool occupancy_only = 50;
 }
+message GetWorkerRequest { ObjectRef worker = 1; }
 message ListWorkersRequest { int32 page_size = 1; string page_token = 2; }
 message ListWorkersResponse { repeated Worker workers = 1; string next_page_token = 2; }
-message ListWorkerActorAssignmentsRequest { ObjectRef worker = 1; int32 page_size = 2; string page_token = 3; }
+message ListWorkerActorAssignmentsRequest {
+  ObjectRef worker = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  string expected_worker_uid = 50;
+  string expected_worker_pod_uid = 51;
+}
 message ListWorkerActorAssignmentsResponse { repeated ActorAssignment actor_assignments = 1; string next_page_token = 2; }

@@ -38,6 +38,7 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `AX_SUBSTRATE_INSECURE` | kernel.runner |
 | `AX_SUBSTRATE_TOKEN_FILE` | kernel.runner |
 | `AX_TASK_WORKER_OPT_IN` | kernel.runner |
+| `AX_WORKER_OPERATOR_CONFIG_FILE` | kernel.runner |
 | `AX_TIMEOUT_MS` | kernel.runner |
 | `BROWSER_ARTIFACT_RETENTION_DAYS` | kernel.runner |
 | `BROWSER_ARTIFACT_ROOT` | kernel.runner |
