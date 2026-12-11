@@ -101,6 +101,7 @@ model Task {
   substrateReviewRunId String?
   substrateReviewReceipts SubstrateReviewReceipt[]
   substrateDependencyScanReceipts SubstrateDependencyScanReceipt[]
+  substrateReviewIndexReceipts     SubstrateReviewIndexReceipt[]
   workerPhase      String?
   reportableGeneration Int?
   reportableHeadSha String?
@@ -838,6 +839,19 @@ model SubstrateDependencyScanReceipt {
   task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@unique([taskId, generation])
+}
+
+model SubstrateReviewIndexReceipt {
+  runId      String @id
+  taskId     String
+  generation Int
+  runOwner   String
+  headSha    String
+  input      Json
+  result     Json?
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
 }
 
 /// A registered skill package (prompt-skill-separation-plan §2.3d). The package
