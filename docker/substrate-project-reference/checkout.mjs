@@ -39,11 +39,13 @@ async function checkout(input) {
       ...(process.env.GIT_SSL_CAINFO ? { GIT_SSL_CAINFO: process.env.GIT_SSL_CAINFO } : {}) },
   });
   try {
-    await git(["check-ref-format", `refs/heads/${targetBranch}`]);
+    const branchRef = `refs/heads/${targetBranch}`;
+    await git(["check-ref-format", branchRef]);
     await git(["init", "--quiet"]);
     await git(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
       "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Bearer substrate-egress-placeholder",
-      "fetch", "--no-tags", "--", repositoryUrl, targetSha]);
+      "fetch", "--no-tags", "--", repositoryUrl, branchRef]);
+    await git(["merge-base", "--is-ancestor", targetSha, "FETCH_HEAD"]);
     await git(["checkout", "--quiet", "--detach", targetSha]);
     if ((await git(["rev-parse", "--verify", "HEAD"])).stdout.trim() !== targetSha) throw new Error("Project reference head differs");
     await makeReadOnly(reference);
