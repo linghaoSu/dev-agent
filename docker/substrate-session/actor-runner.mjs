@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
 import { constants } from "node:fs";
 import { chmod, chown, lstat, open } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -56,16 +57,27 @@ async function waitForBinding() {
   }
 }
 
+let startupPhase = "binding";
+
 async function run() {
   const fixed = await waitForBinding();
-  if (!(await lstat(home)).isDirectory()) throw new Error("Session home volume is unavailable");
-  await chown(home, 1000, 1000);
-  await chmod(home, 0o700);
+  startupPhase = "home";
+  const homeInfo = await lstat(home);
+  if (!homeInfo.isDirectory()) throw new Error("Session home volume is unavailable");
+  if (homeInfo.uid === 0) {
+    // The Runner drops CAP_FOWNER. Set the mode before handing off the volume.
+    await chmod(home, 0o700);
+    await chown(home, 1000, 1000);
+  } else if (homeInfo.uid !== 1000 || homeInfo.gid !== 1000 || (homeInfo.mode & 0o777) !== 0o700) {
+    throw new Error("Invalid owned Session home volume");
+  }
+  startupPhase = "workspace";
   const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = fixed;
   const { stdout } = await promisify(execFile)("/usr/bin/git", ["rev-parse", "--verify", "HEAD"], {
     cwd: "/workspace", uid: 1000, gid: 1000, timeout: 5000, env: { PATH: "/usr/bin:/bin", HOME: home },
   });
   if (stdout.trim() !== headSha) throw new Error("Wrong Session workspace revision");
+  startupPhase = "terminal";
   const pty = openPty({ home, resume, startingRevision: inputRevision, modelEnv: {
     CI_AGENT_SUBSTRATE_MODEL_ORIGIN: origin, CI_AGENT_SUBSTRATE_MODEL: model, CI_AGENT_SUBSTRATE_MODEL_EFFORT: effort ?? "",
     CODEX_CA_CERTIFICATE: "/run/ci-agent-trust/roots.pem", CODEX_API_KEY: "substrate-egress-placeholder",
@@ -104,7 +116,9 @@ async function run() {
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...identity, ...result }));
     } catch { response.writeHead(409).end(); }
   });
-  server.listen(80, "0.0.0.0");
+  startupPhase = "listener";
+  try { await once(server.listen(80, "0.0.0.0"), "listening"); }
+  catch (error) { await pty.stop().catch(() => {}); throw error; }
   for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => {
     server.close();
     void pty.stop().catch(() => { process.exitCode = 1; });
@@ -112,4 +126,4 @@ async function run() {
 }
 
 try { await run(); }
-catch { console.error("Substrate Session runner could not start"); process.exitCode = 1; }
+catch { console.error("Substrate Session runner could not start", startupPhase); process.exitCode = 1; }
