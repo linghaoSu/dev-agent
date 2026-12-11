@@ -17,7 +17,8 @@ const git = args => exec("git", args, {
 async function checkout(input) {
   const { runId, targetSha, baseSha, targetBranch, repositoryUrl } = input;
   const rebase = input.outputKind === "rebase";
-  const identity = { runId, targetSha, baseSha, ...(rebase ? { sourceBranch: input.sourceBranch } : {}) };
+  const approvedImplementation = input.outputKind === "approved-mr-implementation";
+  const identity = { runId, targetSha, baseSha, ...(rebase || approvedImplementation ? { sourceBranch: input.sourceBranch } : {}) };
   await mkdir(workspace, { recursive: true });
   await mkdir(dirname(checkoutReceipt), { recursive: true, mode: 0o700 });
   const saved = await readSmall(checkoutReceipt, 8192).then(JSON.parse).catch(error => {
@@ -44,6 +45,13 @@ async function checkout(input) {
       }
       await git(["config", "user.name", input.gitIdentity.name]);
       await git(["config", "user.email", input.gitIdentity.email]);
+    } else if (approvedImplementation) {
+      const sourceRef = `refs/heads/${input.sourceBranch}`;
+      await git(["check-ref-format", sourceRef]);
+      await fetchRef(sourceRef);
+      if ((await git(["rev-parse", "--verify", "FETCH_HEAD"])).stdout.trim() !== targetSha) {
+        throw new Error("Approved implementation branch changed before checkout");
+      }
     } else {
       await fetchRef(targetSha);
       await git(["merge-base", "--is-ancestor", baseSha, targetSha]);

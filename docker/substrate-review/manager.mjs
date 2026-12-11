@@ -90,7 +90,8 @@ async function runReview(input, token) {
   const runUrl = `${runnerUrl}/runs/${runId}`;
   const digest = createHash("sha256").update(prompt).digest("hex");
   const rebase = input.outputKind === "rebase" ? { baseSha: input.baseSha, sourceRef: `refs/heads/${input.sourceBranch}` } : undefined;
-  const body = { targetSha, prompt, ...(rebase ? { rebase } : {}) };
+  const implementation = input.outputKind === "approved-mr-implementation";
+  const body = { targetSha, prompt, ...(rebase ? { rebase } : {}), ...(implementation ? { implementation: true } : {}) };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
   await poll(() => request(runUrl, { method: "PUT", body, signal, token, codeOnly: true }), signal);
   const terminal = await poll(async () => {
@@ -106,10 +107,16 @@ async function runReview(input, token) {
   if (saved.state !== "exited" || saved.exitCode !== 0) return { targetSha, status: "failed",
     ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
 
-  if (rebase) {
+  if (rebase || implementation) {
+    if (implementation) {
+      const answer = (await readSmall(`${output}/answer/final.txt`, 128 * 1024)).trim();
+      if (saved.implementation !== true || terminal.implementation !== true || !answer.startsWith("实施候选已准备:")) {
+        return { targetSha, status: "failed" };
+      }
+    }
     const candidate = saved.candidate;
     const hex40 = /^[a-f0-9]{40}$/;
-    if (saved.rebase?.baseSha !== rebase.baseSha || saved.rebase?.sourceRef !== rebase.sourceRef
+    if ((rebase && (saved.rebase?.baseSha !== rebase.baseSha || saved.rebase?.sourceRef !== rebase.sourceRef))
       || !candidate || !hex40.test(candidate.candidateSha) || !hex40.test(candidate.candidateTree)
       || !/^[a-f0-9]{64}$/.test(candidate.bundleSha256)
       || candidate.candidateSha !== terminal.candidate?.candidateSha || candidate.candidateTree !== terminal.candidate?.candidateTree
@@ -118,8 +125,10 @@ async function runReview(input, token) {
     const bundleInfo = await lstat(bundlePath);
     if (!bundleInfo.isFile() || bundleInfo.uid !== 0) throw new Error("Invalid Runner candidate ownership");
     const bytes = await readSmallBytes(bundlePath, 8 * 1024 * 1024);
-    if (createHash("sha256").update(bytes).digest("hex") !== candidate.bundleSha256) throw new Error("Invalid Runner candidate digest");
-    return { status: "git-candidate", targetSha, baseSha: rebase.baseSha, candidateSha: candidate.candidateSha,
+    if ((implementation && !bytes.length) || createHash("sha256").update(bytes).digest("hex") !== candidate.bundleSha256) {
+      throw new Error("Invalid Runner candidate digest");
+    }
+    return { status: "git-candidate", targetSha, baseSha: input.baseSha, candidateSha: candidate.candidateSha,
       candidateTree: candidate.candidateTree, bundleSha256: candidate.bundleSha256, bundle: bytes.toString("base64url") };
   }
 

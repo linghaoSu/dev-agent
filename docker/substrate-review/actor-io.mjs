@@ -48,12 +48,17 @@ export async function discoverReview(origin, signal) {
     || typeof input.targetSha !== "string" || !sha.test(input.targetSha)
     || typeof input.baseSha !== "string" || !sha.test(input.baseSha)
     || typeof input.targetBranch !== "string" || !input.targetBranch || input.targetBranch.length > 255
-    || (input.outputKind !== undefined && !["mr-fix-plan", "issue-plan", "rebase"].includes(input.outputKind))
+    || (input.outputKind !== undefined && !["mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation"].includes(input.outputKind))
     || (input.outputKind === "rebase"
       ? typeof input.sourceBranch !== "string" || !input.sourceBranch || input.sourceBranch.length > 255
         || !/^[a-f0-9]{40}$/.test(input.targetSha) || !/^[a-f0-9]{40}$/.test(input.baseSha)
-        || !validGitIdentity(input.gitIdentity)
-      : input.sourceBranch !== undefined || input.gitIdentity !== undefined)
+        || !validGitIdentity(input.gitIdentity) || input.approvedPlan !== undefined
+      : input.outputKind === "approved-mr-implementation"
+        ? typeof input.sourceBranch !== "string" || !input.sourceBranch || input.sourceBranch.length > 255
+          || input.baseSha !== input.targetSha || !/^[a-f0-9]{40}$/.test(input.targetSha)
+          || typeof input.approvedPlan?.artifactId !== "string" || !/^[a-f0-9]{64}$/.test(input.approvedPlan?.planHash ?? "")
+          || input.gitIdentity !== undefined
+        : input.sourceBranch !== undefined || input.gitIdentity !== undefined || input.approvedPlan !== undefined)
     || (input.outputKind === "issue-plan"
       ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha
       : input.issueIid !== undefined)
