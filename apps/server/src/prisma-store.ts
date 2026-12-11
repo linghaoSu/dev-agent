@@ -350,6 +350,7 @@ import {
   manifestRows,
   type DependencyScanProjectInput,
   type DependencyScanProjectPatch,
+  type DependencySymbolUsageGuard,
   type ProjectDependencyInput,
   type ProjectManifestReplacement,
   type ProjectPackageFlags,
@@ -3156,7 +3157,7 @@ export class PrismaTaskStore implements TaskStore {
     consumerProjectId: number,
     rows: readonly DependencySymbolUsageRecord[],
     scan: { symbolStatus: "ok"; symbolSha: string; symbolScannedAt: string },
-    guard?: Parameters<DependencyStore["replaceDependencySymbolUsage"]>[3],
+    guard?: DependencySymbolUsageGuard,
   ): Promise<boolean> {
     const data = rows.map((row): Prisma.DependencySymbolUsageCreateManyInput => ({
       consumerProjectId,
