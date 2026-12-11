@@ -808,6 +808,7 @@ model SubstrateReviewReceipt {
   targetSha String
   input     Json
   result    Json?
+  managerKey String?
   task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([taskId])

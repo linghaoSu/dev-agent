@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -189,19 +189,39 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.input({ ...actor, atespace: "other" })).toBeUndefined();
     expect(await receipts.input({ ...actor, name: "other" })).toBeUndefined();
     expect(await receipts.input(actor, "other-run")).toBeUndefined();
-    expect(await receipts.input(actor)).toEqual({ ...input, runId });
-    await tasks.updateTask(task.id, { runClaimUntil: "2020-01-01T00:00:00.000Z" });
-    expect(await receipts.input(actor)).toBeUndefined();
+    expect(await receipts.input(actor)).toEqual({ ...input, runId, actorUid: actor.uid });
 
     const result = { targetSha: sha, status: "completed" as const, review: { comments: [] } };
-    expect(await receipts.recordResult(runId, actor, { ...result, targetSha: "a".repeat(40) })).toBe("missing");
-    await expect(Promise.all([receipts.recordResult(runId, actor, result), receipts.recordResult(runId, actor, result)]))
+    const manager = generateKeyPairSync("ed25519");
+    const impostor = generateKeyPairSync("ed25519");
+    const key = manager.publicKey.export({ format: "jwk" }).x!;
+    const falseKey = impostor.publicKey.export({ format: "jwk" }).x!;
+    function proof(rawBody: Buffer, keyToSign = manager.privateKey, uid = actor.uid) {
+      const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${runId}\n${uid}\n`);
+      const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]), keyToSign);
+      return { rawBody, signature: signature.toString("base64url") };
+    }
+    const raw = Buffer.from(JSON.stringify(result));
+    expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("unverified");
+    expect(await receipts.bindManagerKey(runId, { ...actor, uid: randomUUID() }, falseKey)).toBe("missing");
+    await expect(Promise.all([receipts.bindManagerKey(runId, actor, key), receipts.bindManagerKey(runId, actor, key)]))
       .resolves.toEqual(["accepted", "accepted"]);
-    expect(await receipts.recordResult(runId, actor, { ...result, review: { comments: [], changeSummary: "Changed" } })).toBe("conflict");
+    expect(await receipts.bindManagerKey(runId, actor, falseKey)).toBe("conflict");
+    await tasks.updateTask(task.id, { runClaimUntil: "2020-01-01T00:00:00.000Z" });
+    expect(await receipts.input(actor)).toBeUndefined();
+    expect(await receipts.recordResult(runId, actor, { ...result, targetSha: "a".repeat(40) }, proof(raw))).toBe("missing");
+    expect(await receipts.recordResult(runId, actor, result, proof(raw, impostor.privateKey))).toBe("unverified");
+    expect(await receipts.recordResult(runId, actor, result, { ...proof(raw), rawBody: Buffer.concat([raw, Buffer.from(" ")]) }))
+      .toBe("unverified");
+    expect(await receipts.recordResult(runId, actor, result, proof(raw, manager.privateKey, randomUUID()))).toBe("unverified");
+    await expect(Promise.all([receipts.recordResult(runId, actor, result, proof(raw)), receipts.recordResult(runId, actor, result, proof(raw))]))
+      .resolves.toEqual(["accepted", "accepted"]);
+    const different = { ...result, review: { comments: [], changeSummary: "Changed" } };
+    expect(await receipts.recordResult(runId, actor, different, proof(Buffer.from(JSON.stringify(different))))).toBe("conflict");
     expect(await receipts.input(actor)).toBeUndefined();
     expect(await receipts.result(task.id, runId)).toEqual(result);
     await tasks.updateTask(task.id, { status: "SUPERSEDED" });
-    expect(await receipts.recordResult(runId, actor, result)).toBe("missing");
+    expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("missing");
   });
 });
 
