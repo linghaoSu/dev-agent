@@ -3156,7 +3156,7 @@ export class PrismaTaskStore implements TaskStore {
     consumerProjectId: number,
     rows: readonly DependencySymbolUsageRecord[],
     scan: { symbolStatus: "ok"; symbolSha: string; symbolScannedAt: string },
-    guard?: { expectedManifestSha: string | null },
+    guard?: Parameters<DependencyStore["replaceDependencySymbolUsage"]>[3],
   ): Promise<boolean> {
     const data = rows.map((row): Prisma.DependencySymbolUsageCreateManyInput => ({
       consumerProjectId,
@@ -3173,6 +3173,15 @@ export class PrismaTaskStore implements TaskStore {
     }));
     return this.withSerializableRetry(async () =>
       this.prisma.$transaction(async (tx) => {
+        const claim = guard?.claim;
+        if (claim) {
+          const [live] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+            SELECT id FROM "Task" WHERE id = ${claim.taskId} AND "projectId" = ${consumerProjectId}
+              AND trigger = 'PROFILE_DEPENDENCY_SCAN' AND status = 'RUNNING' AND "runOwner" = ${claim.runOwner}
+              AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') FOR UPDATE
+          `);
+          if (!live) return false;
+        }
         const { count } = await tx.dependencyScanProject.updateMany({
           where: { projectId: consumerProjectId, ...(guard ? { manifestSha: guard.expectedManifestSha } : {}) },
           data: { symbolStatus: scan.symbolStatus, symbolSha: scan.symbolSha, symbolScannedAt: new Date(scan.symbolScannedAt) },
