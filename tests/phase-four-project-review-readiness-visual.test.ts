@@ -399,10 +399,9 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
               document.documentElement.scrollWidth <= innerWidth;
           })()` : undefined,
         });
-        if (name === "overview-reported-narrow") {
-          await captureConsoleVisual(profile, origin, area, `${name}-details.png`, undefined, {
-            width, height, scrollTo: ".project-overview-settings",
-          });
+        if (name === "overview-reported-narrow" || name === "overview-no-writeback-active-narrow") {
+          const scrollTo = name.includes("no-writeback") ? ".project-overview-today" : ".project-overview-settings";
+          await captureConsoleVisual(profile, origin, area, `${name}-details.png`, undefined, { width, height, scrollTo });
         }
       } finally {
         clearTimeout(timer);

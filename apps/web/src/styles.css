@@ -11700,6 +11700,13 @@ a.actor-badge:hover .actor-name {
 }
 .project-overview-facts.no-today { grid-template-areas: "runtime related" "settings attention"; }
 .project-overview-runtime { grid-area: runtime; }
+.project-overview-runtime .project-summary-details { display: grid; gap: 0; }
+.project-overview-runtime .project-summary-details > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; padding: 12px 0; }
+.project-overview-runtime .project-summary-details > div + div { border-top: 1px solid var(--border); }
+.project-overview-runtime .project-summary-details dt { margin: 0; font-size: 13px; }
+.project-overview-runtime .project-summary-details dd:first-of-type { font-weight: 600; }
+.project-overview-runtime .project-summary-details .pp-note { grid-column: 1 / -1; }
+
 .project-overview-today { grid-area: today; }
 .project-overview-related { grid-area: related; }
 .project-overview-settings { grid-area: settings; }

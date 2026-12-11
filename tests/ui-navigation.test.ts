@@ -126,7 +126,7 @@ describe("task detail transcript navigation", () => {
   it("routes the project catalog and preserves profile deep links", () => {
     expect(appComponentSource).toContain('to: "/projects"');
     expect(appComponentSource).toContain('path="/projects" element={<ProjectsView />}');
-    expect(appComponentSource).toMatch(/path="\/profile\/\*"\s+element=\{<ProjectProfileView/);
+    expect(appComponentSource).toMatch(/path="\/profile\/\*"\s+element=\{<ProjectProfileView[ />]/);
   });
 
   it("exposes pending approvals and system settings navigation", () => {
