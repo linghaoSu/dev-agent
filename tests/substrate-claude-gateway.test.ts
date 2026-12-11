@@ -7,7 +7,7 @@ describe("the dedicated Substrate Claude model routes", () => {
     const app = Fastify();
     let active = true;
     const model = "claude-sonnet-4-6";
-    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{"ok":true}', {
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response('{"ok":true}', {
       headers: { "content-type": "application/json" },
     }));
     await registerSubstrateClaudeGateway(app, {
