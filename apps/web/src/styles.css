@@ -928,6 +928,9 @@ a:focus-visible {
   gap: 4px;
 }
 
+.token-range-empty h2 { margin: 0; font-size: 14px; }
+.token-range-empty p { color: var(--text-muted); margin: 8px 0 12px; }
+
 .token-custom-range-dimension {
   justify-self: start;
 }

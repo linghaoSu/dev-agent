@@ -280,6 +280,12 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
     void applyRange(dates);
   }
 
+  function applyPreset(days: number) {
+    const next = recentUsageDates(days);
+    setDates(next);
+    void applyRange(next);
+  }
+
   function resetRange() {
     pending.current?.abort();
     setReport(undefined);
@@ -290,6 +296,8 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
   const usage = report?.usage;
   const metrics = usage?.operations.range;
   const rows = usage && (dimension === "trigger" ? usage.byTrigger : usage.period.breakdowns[dimension]);
+  const empty = usage && metrics && usage.period.total.totalTokens === 0 &&
+    metrics.taskCount + metrics.completed + metrics.failed + metrics.cancelled + metrics.superseded === 0;
 
   return (
     <div className="token-dashboard">
@@ -305,11 +313,9 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
           }} /></label>
           <button className="text-button primary-button" type="submit">应用</button>
           <div className="token-custom-presets" role="group" aria-label="日期快捷范围">
-            {rangeOptions.map((days) => <button className="text-button" type="button" key={days} onClick={() => {
-              const next = recentUsageDates(days);
-              setDates(next);
-              void applyRange(next);
-            }}>近 {days} 天</button>)}
+            {rangeOptions.map((days) => <button className="text-button" type="button" key={days} onClick={() => applyPreset(days)}>
+              近 {days} 天
+            </button>)}
           </div>
           {(report || loading) && <button className="text-button" type="button" onClick={resetRange}>返回周期概览</button>}
         </form>
@@ -320,26 +326,34 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
       </div>
       {usage && rows && metrics && label ? (
         <section className="token-dashboard" aria-label="区间用量">
-          <div className="token-kpi-row" aria-label="区间指标">
-            <KpiCard label="Token" value={formatTokenCount(usage.period.total.totalTokens)} hint="按用量记录时间" />
-            <KpiCard label="估算成本" value={costLabel(usage.period.estimatedCostUsd, usage.period.unpricedTokens)
-              ?? (usage.period.total.totalTokens > 0 ? "无法估算" : "—")} />
-            <KpiCard label="任务数" value={String(metrics.taskCount)} hint="按任务创建时间" />
-            <KpiCard label="成功率" value={metrics.successRate === undefined ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`}
-              hint={`按完成时间 · ${metrics.completed} 完成 / ${metrics.completed + metrics.failed} 完成或失败`} />
-          </div>
-          <TokenTrendPanel daily={usage.daily} rangeLabel={label} />
-          <label className="token-custom-range-dimension">用量拆分
-            <select value={dimension} onChange={(event) => {
-              const selected = rangeDimensions.find(({ id }) => id === event.target.value);
-              if (selected) setDimension(selected.id);
-            }}>
-              {rangeDimensions.filter(({ id }) => projectId === undefined || id !== "project")
-                .map(({ id, label: option }) => <option value={id} key={id}>{option}</option>)}
-            </select>
-          </label>
-          <BreakdownPanel title="用量拆分明细" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens} />
-          <TopTasksPanel period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" />
+          {empty ? (
+            <section className="token-period-card token-range-empty">
+              <h2>所选日期内无用量数据</h2>
+              <p>调整日期，或查看最近 30 日。</p>
+              <button className="text-button" onClick={() => applyPreset(30)} type="button">查看最近 30 日</button>
+            </section>
+          ) : <>
+            <div className="token-kpi-row" aria-label="区间指标">
+              <KpiCard label="Token" value={formatTokenCount(usage.period.total.totalTokens)} hint="按用量记录时间" />
+              <KpiCard label="估算成本" value={costLabel(usage.period.estimatedCostUsd, usage.period.unpricedTokens)
+                ?? (usage.period.total.totalTokens > 0 ? "无法估算" : "—")} />
+              <KpiCard label="任务数" value={String(metrics.taskCount)} hint="按任务创建时间" />
+              <KpiCard label="成功率" value={metrics.successRate === undefined ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`}
+                hint={`按完成时间 · ${metrics.completed} 完成 / ${metrics.completed + metrics.failed} 完成或失败`} />
+            </div>
+            <TokenTrendPanel daily={usage.daily} rangeLabel={label} />
+            <label className="token-custom-range-dimension">用量拆分
+              <select value={dimension} onChange={(event) => {
+                const selected = rangeDimensions.find(({ id }) => id === event.target.value);
+                if (selected) setDimension(selected.id);
+              }}>
+                {rangeDimensions.filter(({ id }) => projectId === undefined || id !== "project")
+                  .map(({ id, label: option }) => <option value={id} key={id}>{option}</option>)}
+              </select>
+            </label>
+            <BreakdownPanel title="用量拆分明细" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens} />
+            <TopTasksPanel period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" />
+          </>}
         </section>
       ) : children}
     </div>

@@ -79,12 +79,15 @@ window.fetch = (input, options) => {
     const breakdowns = { model: [], agent: [], actor: [], project: [] };
     if (from) {
       reads.push(["usage-range", id, from, url.searchParams.get("to")]);
-      const totalTokens = from === "2026-11-22" ? 0 : id === "123" ? 19 : 24;
+      const totalTokens = from === "2026-11-22" || from === "2026-11-25" ? 0 : id === "123" ? 19 : 24;
+      const failedWithoutUsage = from === "2026-11-25";
       const total = totals(totalTokens);
       const day = { date: from, total, unpricedTokens: totalTokens, taskCount: 2 };
+      const outcomes = totalTokens ? { taskCount: 2, completed: 1, failed: 1, successRate: 0.5 }
+        : { taskCount: 0, completed: 0, failed: failedWithoutUsage ? 1 : 0, ...(failedWithoutUsage ? { successRate: 0 } : {}) };
       return Promise.resolve(Response.json({
         period: { total, breakdowns, unpricedTokens: totalTokens },
-        operations: { range: totalTokens ? { taskCount: 2, completed: 1, failed: 1, successRate: 0.5 } : { taskCount: 0, completed: 0, failed: 0 } },
+        operations: { range: { ...outcomes, cancelled: 0, superseded: 0, active: 0, durationSamples: 0 } },
         byTrigger: totalTokens ? [{ key: "ISSUE_PLAN", ...total, unpricedTokens: totalTokens }] : [],
         daily: totalTokens ? [day] : [], topTasks: [],
       }));
@@ -212,9 +215,13 @@ try {
   await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("24"), "Global usage range did not load");
   await capture("global-usage");
   await applyDates("2026-11-22", "2026-11-23");
-  await waitFor(() => document.querySelector('[aria-label="区间用量"]')?.textContent.includes("暂无 Token 消耗"), "A zero-usage range has no empty state");
+  await waitFor(() => document.querySelector('.token-range-empty'), "The date range did not show an empty card");
+  const isolatedEmpty = !document.querySelector('[aria-label="区间指标"]');
+  await capture("empty-usage");
+  await applyDates("2026-11-25", "2026-11-26");
+  await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("0.0%"), "A failure without usage disappeared into the empty state");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, catalogSharedStar, starRemoved,
+    tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, catalogSharedStar, starRemoved,
     source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
   }) });
 } catch (error) {
@@ -241,11 +248,12 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
-    } else if (request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage") {
+    } else if (request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage" || request.url === "/star-visual/empty-usage") {
       const name = request.url.split("/").at(-1);
       try {
+        const result = name === "empty-usage" ? ".token-range-empty" : '[aria-label="区间指标"]';
         const check = `document.querySelector('.token-custom-range').getBoundingClientRect().right <= innerWidth
-          && Boolean(document.querySelector('[aria-label="区间指标"]'))`;
+          && Boolean(document.querySelector(${JSON.stringify(result)}))`;
         await captureConsoleVisual(profile, origin, "usage", `${name}-desktop.png`, undefined, { width: 1440, height: 900, check });
         await captureConsoleVisual(profile, origin, "usage", `${name}-narrow.png`, undefined, { width: 390, height: 844, check });
         response.writeHead(204).end();
@@ -290,10 +298,11 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, hasRange: true, unknownPrice: true, keepsValidReport: true,
+      scoped: true, catalog: true, hasRange: true, unknownPrice: true, keepsValidReport: true, isolatedEmpty: true,
       catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"],
-        ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-11-22", "2026-11-23"]],
+        ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-11-22", "2026-11-23"],
+        ["usage-range", null, "2026-11-25", "2026-11-26"]],
     });
   } finally {
     clearTimeout(timer);
