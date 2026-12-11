@@ -60,6 +60,30 @@ async function waitForBinding() {
   }
 }
 
+async function waitForCheckout(sessionId, targetSha) {
+  const signal = AbortSignal.timeout(120_000);
+  for (;;) {
+    let receipt;
+    try {
+      const file = await open("/run/ci-agent-checkout/checkout.json", constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.uid !== 0 || stat.size > 8192 || (stat.mode & 0o777) !== 0o400) {
+          throw new Error("Invalid Session checkout receipt");
+        }
+        receipt = JSON.parse(await file.readFile("utf8"));
+      } finally { await file.close(); }
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (receipt) {
+      if (receipt.runId !== sessionId || receipt.targetSha !== targetSha || receipt.state !== "ready") {
+        throw new Error("Session checkout differs from the pinned workspace");
+      }
+      return;
+    }
+    await delay(500, undefined, { signal });
+  }
+}
+
 async function run() {
   const bootstrapOrigin = process.env.CI_AGENT_SESSION_ORIGIN;
   const fixed = verifyBinding(bootstrapOrigin ? await requestSessionBinding(bootstrapOrigin) : await waitForBinding());
@@ -67,6 +91,7 @@ async function run() {
   await chown(home, 1000, 1000);
   await chmod(home, 0o700);
   const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = fixed;
+  if (bootstrapOrigin) await waitForCheckout(sessionId, headSha);
   const { stdout } = await promisify(execFile)("/usr/bin/git", ["rev-parse", "--verify", "HEAD"], {
     cwd: "/workspace", uid: 1000, gid: 1000, timeout: 5000, env: { PATH: "/usr/bin:/bin", HOME: home },
   });
