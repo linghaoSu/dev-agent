@@ -16,3 +16,4 @@ export * from "./prompt-layers.ts";
 export * from "./path-glob.ts";
 export * from "./project-profile.ts";
 export * from "./project-dependency.ts";
+export * from "./dependency-go-refs.ts";
