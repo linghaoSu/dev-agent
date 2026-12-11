@@ -6,7 +6,6 @@ import { PROCESS_RECLAIM_INTERVAL_MS, startProcessTaskReclaim } from "../apps/se
 import { startStoredStateRetentionSweep } from "../apps/server/src/retention.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { InMemoryStore, type TaskStore } from "../apps/server/src/store.ts";
-import { ArtifactService } from "../apps/server/src/artifacts/service.ts";
 import type { Task } from "../packages/shared/src/index.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
 
@@ -207,56 +206,6 @@ describe("background sweep stop drain", () => {
       enqueuing.resolve();
       stop();
     }
-  });
-
-  it("artifact stop drains both the current round and a prior round still pending after restart", async () => {
-    vi.useFakeTimers();
-    const first = deferred<void>();
-    const second = deferred<void>();
-    const service = new ArtifactService({ root: "/unused-sweep-stop-fixture", allowHttp: false,
-      connectTimeoutMs: 1000, syncTimeoutMs: 1000, sweepIntervalMs: 1000 });
-    const sync = vi.spyOn(service.fetcher, "syncDueSources")
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementationOnce(() => second.promise);
-    service.startBackgroundSync();
-    service.startBackgroundSync();
-    try {
-      expect(sync).toHaveBeenCalledTimes(2);
-      let drained = false;
-      const drain = service.stopBackgroundSync().then(() => { drained = true; });
-      const repeated = service.stopBackgroundSync();
-      expect(vi.getTimerCount()).toBe(0);
-      second.resolve();
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(drained).toBe(false);
-      expect(sync).toHaveBeenCalledTimes(2);
-      first.resolve();
-      await Promise.all([drain, repeated]);
-      expect(drained).toBe(true);
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(sync).toHaveBeenCalledTimes(2);
-    } finally {
-      first.resolve();
-      second.resolve();
-      service.stopBackgroundSync();
-    }
-  });
-
-  it("artifact stop preserves error reporting and resolves after a failed pending round", async () => {
-    vi.useFakeTimers();
-    const downloading = deferred<void>();
-    const onError = vi.fn();
-    const service = new ArtifactService({ root: "/unused-sweep-stop-fixture", allowHttp: false,
-      connectTimeoutMs: 1000, syncTimeoutMs: 1000, sweepIntervalMs: 1000 });
-    vi.spyOn(service.fetcher, "syncDueSources").mockImplementation(() => downloading.promise);
-    service.startBackgroundSync(onError);
-    const drain = service.stopBackgroundSync();
-    const error = new Error("synthetic download failure");
-    downloading.reject(error);
-    await expect(drain).resolves.toBeUndefined();
-    expect(onError).toHaveBeenCalledOnce();
-    expect(onError).toHaveBeenCalledWith(error);
-    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("Session stop keeps a pending failed authorization round handled", async () => {

@@ -2,7 +2,7 @@ import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token
 import { EventEmitter } from "node:events";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -766,64 +766,6 @@ describe("SessionManager runtime ownership", () => {
     await expect(sessions.consumeCliToken(task.id, token!)).resolves.toBeUndefined();
   });
 
-  it("mounts artifacts for an OAuth session even when the task has a retained container", async () => {
-    const artifactRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-oauth-"));
-    try {
-      const store = new InMemoryStore();
-      const task = await store.createTask(createReviewInput());
-      const capsDir = path.join(artifactRoot, "private-task-caps", task.id);
-      await mkdir(capsDir, { recursive: true });
-      await writeFile(path.join(capsDir, "agent-capabilities.json"), JSON.stringify({
-        artifact_workspace: {
-          version: "1",
-          root: "/run/ci-agent/artifact-blobs",
-          pins: [{
-            kind: "design-source",
-            format: "sketch",
-            sourceId: "design-main",
-            pin: {
-              hash: `sha256:${"f".repeat(64)}`,
-              path: `/run/ci-agent/artifact-blobs/sha256-${"f".repeat(64)}.sketch`,
-              downloadPath: `/api/artifacts/v1/blobs/sha256-${"f".repeat(64)}`,
-            },
-            stale: false,
-          }],
-        },
-      }));
-      const process = new FakeInteractiveProcess();
-      const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
-      const sessions = createEnforceSessionManager(
-        store,
-        { ...createOAuthConfig(), artifactRoot },
-        runner,
-      );
-
-      await sessions.open(task);
-      await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
-
-      const options = (runner.startInteractive as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-      // The OAuth path starts a fresh container (no containerName), so omitting
-      // the mounts would give the agent a manifest it cannot open.
-      expect(options).not.toHaveProperty("containerName");
-      expect(options.env.AGENT_CAPABILITIES_FILE).toBe(
-        `/run/ci-agent/artifact-caps/${task.id}/agent-capabilities.json`,
-      );
-      expect(options.volumeMounts).toEqual(expect.arrayContaining([
-        {
-          source: `${artifactRoot}/private-task-caps`,
-          destination: "/run/ci-agent/artifact-caps",
-        },
-        {
-          source: `${artifactRoot}/blobs`,
-          destination: "/run/ci-agent/artifact-blobs",
-        },
-      ]));
-      await sessions.close(task.id);
-    } finally {
-      await rm(artifactRoot, { recursive: true, force: true }).catch(() => undefined);
-    }
-  });
-
   it("mounts only the session task's agent credential dir under enforce", async () => {
     const store = new InMemoryStore();
     // The task selects Claude even though Codex is the deployment default.
@@ -967,109 +909,6 @@ describe("SessionManager runtime ownership", () => {
     } finally {
       await rm(credentialsRoot, { recursive: true, force: true }).catch(() => undefined);
       await rm(codexHome, { recursive: true, force: true }).catch(() => undefined);
-    }
-  });
-
-  it("upgrades a pre-mount capabilities snapshot before injecting it into a session", async () => {
-    const artifactRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-artifact-"));
-    try {
-      const store = new InMemoryStore();
-      const task = await store.createTask(createReviewInput());
-      const hash = `sha256:${"d".repeat(64)}`;
-      const capsDir = path.join(artifactRoot, "private-task-caps", task.id);
-      await mkdir(capsDir, { recursive: true });
-      // A session can be the first thing to touch a task after an upgrade.
-      await writeFile(path.join(capsDir, "agent-capabilities.json"), JSON.stringify({
-        artifact_workspace: {
-          version: "1",
-          root: "",
-          pins: [{
-            kind: "design-source",
-            format: "sketch",
-            sourceId: "design-main",
-            pin: {
-              hash,
-              path: "",
-              downloadPath: `/api/artifacts/v1/blobs/sha256-${"d".repeat(64)}`,
-            },
-            stale: false,
-          }],
-        },
-      }));
-      const process = new FakeInteractiveProcess();
-      const runner = {
-        startInteractive: vi.fn(() => process),
-      } as unknown as DockerAgentRunner;
-      const sessions = createEnforceSessionManager(
-        store,
-        { ...createConfig(), artifactRoot },
-        runner,
-      );
-
-      await sessions.open(task);
-
-      const rewritten = JSON.parse(
-        await readFile(path.join(capsDir, "agent-capabilities.json"), "utf8"),
-      );
-      expect(rewritten.artifact_workspace.pins[0].pin.hash).toBe(hash);
-      expect(rewritten.artifact_workspace.pins[0].pin.path).toBe(
-        `/run/ci-agent/artifact-blobs/sha256-${"d".repeat(64)}.sketch`,
-      );
-      const options = (runner.startInteractive as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-      expect(options.env.AGENT_CAPABILITIES_FILE).toBe(
-        `/run/ci-agent/artifact-caps/${task.id}/agent-capabilities.json`,
-      );
-      process.emit("close");
-    } finally {
-      await rm(artifactRoot, { recursive: true, force: true }).catch(() => undefined);
-    }
-  });
-
-  it("does not inject session capabilities that cannot be upgraded", async () => {
-    const artifactRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-bad-"));
-    const outside = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-out-"));
-    try {
-      const store = new InMemoryStore();
-      const task = await store.createTask(createReviewInput());
-      const capsRoot = path.join(artifactRoot, "private-task-caps");
-      await mkdir(capsRoot, { recursive: true });
-      // Escapes ARTIFACT_ROOT, so the rewrite is refused for every UID.
-      await symlink(outside, path.join(capsRoot, task.id));
-      await writeFile(path.join(outside, "agent-capabilities.json"), JSON.stringify({
-        artifact_workspace: {
-          version: "1",
-          root: "",
-          pins: [{
-            kind: "design-source",
-            format: "sketch",
-            sourceId: "design-main",
-            pin: {
-              hash: `sha256:${"e".repeat(64)}`,
-              path: "",
-              downloadPath: `/api/artifacts/v1/blobs/sha256-${"e".repeat(64)}`,
-            },
-            stale: false,
-          }],
-        },
-      }));
-      const process = new FakeInteractiveProcess();
-      const runner = {
-        startInteractive: vi.fn(() => process),
-      } as unknown as DockerAgentRunner;
-      const sessions = createEnforceSessionManager(
-        store,
-        { ...createConfig(), artifactRoot },
-        runner,
-      );
-
-      await sessions.open(task);
-
-      const options = (runner.startInteractive as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-      expect(options.env.AGENT_CAPABILITIES_FILE).toBeUndefined();
-      process.emit("close");
-    } finally {
-      await rm(artifactRoot, { recursive: true, force: true }).catch(() => undefined);
-      await rm(outside, { recursive: true, force: true }).catch(() => undefined);
     }
   });
 

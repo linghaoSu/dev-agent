@@ -51,9 +51,17 @@ type Scope = { store: Store; db: Parameters<typeof databaseClock>[0]; client: Cl
 
 /** Presence is also a routing fence when the opt-in flag later changes. A
  * malformed saved intent cannot cause a legacy native execution fallback. */
-export function hasTaskAxControlledBackend(task: Task): boolean {
+export function hasTaskAxControlledBackend(task: Pick<Task, "payload">): boolean {
   return typeof task.payload === "object" && task.payload !== null && !Array.isArray(task.payload)
     && Object.prototype.hasOwnProperty.call(task.payload, "runnerControlledBackend");
+}
+
+export function taskAxControlledActor(task: Pick<Task, "id" | "payload">): { ref: AxTaskRef; actorUid: string } | undefined {
+  const saved = readIntent(task);
+  const actorUid = saved?.receipt?.creation?.actorUid;
+  if (saved?.state === "ready" && uuid(actorUid)) {
+    return { ref: saved.ref, actorUid };
+  }
 }
 
 /** Read under the terminal Task lock. Only an unstarted, failed creation
@@ -188,7 +196,7 @@ function assertScope(intent: BackendIntent, input: Scope): void {
   // remain bound to it rather than the configuration's new-launch default.
   if (intent.taskId !== input.taskId) fail("sandbox_configuration_changed");
 }
-function readIntent(task: Task): BackendIntent | undefined {
+function readIntent(task: Pick<Task, "id" | "payload">): BackendIntent | undefined {
   if (!hasTaskAxControlledBackend(task)) return undefined;
   const value = (task.payload as { runnerControlledBackend: BackendIntent }).runnerControlledBackend;
   if (!value || value.version !== 1 || value.backend !== "ax" || value.kind !== "dedicated-task-guest" || value.taskId !== task.id

@@ -49,6 +49,10 @@ When strict backend stop is enabled, terminal cleanup can stop a failed Codex me
 
 ## Routing and sessions
 
+The operator WorkerPool snapshot is served at `GET /api/system/ax/worker-pools` for OAuth system managers when a deployment supplies a trusted operator reader. With no reader or an incomplete snapshot, it returns `503 AX_WORKER_POOLS_UNAVAILABLE`. The operator reader uses a fixed list of Kubernetes WorkerPools by namespace and name and a scoped Kubernetes reader for `spec.replicas` and `status.readyReplicas`. A separate Substrate connection reads the full paginated Worker and ActorAssignment listings. Schedulable Workers are ACTIVE, and a free Worker is ACTIVE with zero Actor assignments. Assignments from other Atespaces contribute only to occupancy counts. Own-tenant assignment time comes from `ActorAssignment.metadata.create_time`. The Task and MR link requires a unique matching saved Actor and access to the GitLab project.
+
+The Task provenance reader continues to use its tenant and Actor-scoped methods. An operator credential with named `workerpools/scale` permissions can increase replicas within each configured maximum. Before updating Kubernetes, the manager API checks the same WorkerPool UID and resource version and records an audit intent. The WorkerPool controller applies desired replicas to a Deployment. The existing scale-down path does not provide a targeted drain receipt. Substrate's `SetWorkerCapacity` configures the per-Worker resource budget rather than the number of replicas.
+
 For deployment cache prewarming, use a dedicated SandboxConfig labeled
 `ate.dev/deployment-prewarm: "true"` with the pinned Runner digest as its image.
 For a private Runner image, mount a read-only Docker `config.json` in the

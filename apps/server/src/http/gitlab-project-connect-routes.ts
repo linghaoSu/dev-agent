@@ -27,6 +27,7 @@ export function registerGitLabProjectConnectRoutes(fastify: FastifyInstance, {
     webhookUrl: webhookTargetUrl(config),
     sslVerification: webhookSslVerification(config),
     botUsername: config.botUsername,
+    reviewTrigger: config.mergeRequestReviewTrigger ?? "reviewer",
     requiredEvents: requiredHookEvents().map((event) => event.field),
     oauthEnabled: userAuth.enabled,
   }));

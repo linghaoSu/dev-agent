@@ -2,7 +2,7 @@
 
 The console address is provided by your administrator (in the form `https://<host>/`). Log in with your GitLab account; what you see depends on your permissions in the corresponding GitLab project: **Reporter and above can view, Developer and above can operate**.
 
-The main navigation opens Tasks, Projects, Usage and Skill packages. Open **更多** to see Approvals, your GitLab profile, and **系统管理** or the read-only **部署状态**, according to your role. Skill packages and Artifact sources appear when the deployment and your permissions allow them. To manage settings and connections across projects and groups, open **项目** and choose **管理项目与群组**.
+The main navigation opens Tasks, Projects, Usage and Skill packages. Open **更多** to see Approvals, your GitLab profile, and **系统管理** or the read-only **部署状态**, according to your role. Skill packages appear when the deployment enables the registry. To manage settings and connections across projects and groups, open **项目** and choose **管理项目与群组**.
 
 Open your avatar menu to jump directly to **偏好** or **凭证**. Use **返回** in Settings to return to the page and filters you were viewing. On **我的凭证**, **新建凭证** starts registration. The credential state determines the action on its row. Open the row's more actions for additional operations. Removing a credential requires confirmation. Viewing your own credential list works with read-only authorization. Choose **提升授权** before making changes.
 
@@ -17,13 +17,14 @@ If it reports an AX sandbox startup timeout, check the AX Worker startup logs fo
 
 Every review, fix, or plan the bot has run is a task. From a project profile, select **查看项目任务** to open its queue. The status totals and the Issue and Merge Request groups follow the selected project. Select **查看全部项目任务** to return to the full queue.
 
-Use the star in the project list or project header to add or remove a project from your personal stars. The main task queue opens in **星标项目** (Starred projects) and **全部项目** (All projects) switches to all projects you can read, including when there are no matches among your stars. Status filters and totals follow the selected scope. A direct task link can open any task that you have permission to read.
+Use the star in the project list or project header to add or remove a project from your personal stars. The main task queue opens in **星标项目** (Starred projects) when starred projects have tasks. If the initial starred queue is empty, it opens **全部项目** (All projects). You can choose either scope at any time. An explicit scope or status filter stays active when it has no matches. Totals follow the selected scope. A direct task link can open any task that you have permission to read.
 
 - The queue header shows the number of loaded objects and the total matching runs. Select a status to find matching runs, even when an object has newer runs with a different status.
 - Click an object row to reveal its runs or to collapse them again. The columns show the object, its MR or Issue identifier, the matching run count, and the latest matching activity. Select a run to view its technical details.
 - On a narrow screen, use **返回任务队列** (Back to the task queue) to return from a run's details to its queue. If the task detail temporarily fails to load, the banner clears when the next request succeeds, even if the task has no new output.
 - Open **待我处理** (Needs my attention) for pending plans you submitted and have permission to review. Each plan opens its review or archive page.
 - **Dependency scans are grouped by batch**: the daily sweep (or a profile page's 立即扫描) and the per-project symbol scans it queues form one group, shown as 「依赖扫描 · N 个项目」 with 「完成 x · 失败 y · 进行中 z」 (done / failed / in progress); expanding it lists each scan (「每日巡扫 · 清单」, 「符号扫描 · project path」, …) with its status. A group holds only projects where you are Reporter or higher, and its project, task and progress counts cover those alone; system administrators see all. A new manifest revision can queue a new symbol scan on the same day, within the daily scan budget.
+- An Issue or MR with one run and no related review-view tasks opens that run directly. Click any row with nested work to expand or collapse it.
 - **Review view tasks sit under their review**: the `MR_REVIEW_VIEW` task that builds a review view after each review, and the `MR_REVIEW_VIEW_COMPARE` task started when someone asks for an explanation of two versions (生成说明), are listed indented under the review that produced them, each with its state — 「审查视图 · 整理中 · 第 n/N 组」 (organizing group n of N), 就绪 (ready), 生成失败 / 已过期 with the reason, or 「版本对比 · …」 for a comparison. Click one to open that view task's own details. Under 全部 (all), `MR_REVIEW_VIEW` is not counted in the group's task count or the summary; under a status filter such as 运行中 (running) it is matched and counted like any task, so an MR whose review finished while its view is still generating stays under 运行中, where the view task can be opened and cancelled on its own. When the review is not in the list (cleaned up, or hidden by the current filter while the view task itself matches), the view task is shown as a row of its own.
 - The task detail header identifies the Agent, model and launch-time credential with its source. **未记录** means that the task has no saved value. **Overview** gives the complete values when the header truncates them. The toolbar opens the selected review's exact revision. A comparison task opens its own pair of views when both were recorded.
 - **运行过程** (Run history) updates assistant replies and command output as a controlled AX run progresses. A command stays in one row, and its final record supplies the result. Switch to **原始日志** (Raw logs) to inspect the original frames.
@@ -101,10 +102,6 @@ All plans waiting for `/plan approve`: Issue implementation plans and MR fix pla
 - **Plan archive**: Dev Agent's own archive page. Headings, lists, tables, and code blocks in the plan body are rendered, and it shows the approval state and history with feedback / approve buttons. Images in the plan appear only as "Image: &lt;description&gt;" links that open when clicked; the page never loads external addresses on its own, and raw HTML in the plan is shown as text. Expand "Markdown source" to see the original; `source.md?token=…` is the raw Markdown address for tools. Feedback submitted here is written back to a GitLab comment before execution, equivalent to typing `/plan revise` / `/plan approve` in GitLab.
 - **GitLab target**: jumps to the corresponding Issue / MR.
 - **Archive and close**: neither approves nor sends feedback, just removes it from the to-do list; the Plannotator page is no longer restored. A plan can still be regenerated later.
-
-## Artifact sources
-
-Sync sources for design files such as Sketch, used for visual regression. Tasks only pin sources that are "enabled and already have a current digest". You need to be on the `ARTIFACT_MANAGER_USERS` list to add / edit / sync / delete / GC; otherwise you can only view.
 
 ## Skill packages
 

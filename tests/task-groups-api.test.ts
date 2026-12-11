@@ -65,7 +65,7 @@ describe("task group API", () => {
       expect(second.groups.map((group) => group.key)).toEqual(["mr:123:45"]);
       const issues = (await app.inject({ method: "GET", url: "/api/task-groups?project=123&kind=issue&limit=1" }))
         .json<GroupPageResponse>();
-      expect(issues.groups.map((group) => group.latestTask.id)).toEqual([seed.plan.id]);
+      expect(issues.groups).toMatchObject([{ latestTask: { id: seed.plan.id }, taskCount: 1, expandable: false }]);
       expect(issues.statusCounts).toMatchObject({ all: 1, running: 0, failed: 0 });
 
       const empty = (await app.inject({ method: "GET", url: "/api/task-groups?project=456" }))
@@ -215,11 +215,14 @@ describe("a review view still running after its review finished", () => {
       expect(running.groups.map((group) => group.key)).toEqual(["mr:123:46"]);
       expect(running.statusCounts.running).toBe(1);
       const rows = (await app.inject({ method: "GET", url: "/api/task-groups/mr%3A123%3A46/tasks?filter=running" })).json<GroupTasksResponse>();
-      expect(rows.group).not.toBeNull();
+      expect(running.groups[0]).toMatchObject({ taskCount: 1, expandable: false });
+      expect(rows.group).toMatchObject({ taskCount: 1, expandable: false });
       expect(rows.tasks.map((row) => row.task.id)).toEqual([viewTask.id]);
       // Under "all" the view stays folded into its review and is not counted.
       const all = (await app.inject({ method: "GET", url: "/api/task-groups" })).json<GroupPageResponse>();
-      expect(all.groups.find((group) => group.key === "mr:123:46")?.taskCount).toBe(1);
+      expect(all.groups.find((group) => group.key === "mr:123:46")).toMatchObject({ taskCount: 1, expandable: true });
+      const located = (await app.inject({ method: "GET", url: `/api/task-groups/locate?task=${viewTask.id}` })).json();
+      expect(located).toMatchObject({ group: { taskCount: 1, expandable: true }, rowTaskId: review.id });
       expect(all.statusCounts.all).toBe(1);
     } finally {
       await app.close();

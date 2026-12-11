@@ -55,6 +55,7 @@ import {
   compareTaskGroups,
   discoversTaskGroup,
   isTaskGroupRow,
+  REVIEW_VIEW_CHILD_TRIGGERS,
   summarizeTaskGroup,
   taskGroupComesAfterCursor,
   taskGroupKey,
@@ -1572,11 +1573,8 @@ export const AUDIT_ACTIONS = [
   "session_bind",
   "session_open",
   "session_close",
-  "artifact_source_upsert",
-  "artifact_source_sync",
-  "artifact_source_delete",
-  "artifact_gc",
   "agent_auth_update",
+  "ax_worker_pool_scale",
   "repo_connect",
   "repo_disconnect",
   "container_started",
@@ -3345,6 +3343,20 @@ export class InMemoryStore implements TaskStore {
       ? ordered.filter((group) => taskGroupComesAfterCursor(group, input.cursor!))
       : ordered;
     const groups = remaining.slice(0, input.limit);
+    const singleObjects = new Map(groups.filter((group) =>
+      group.taskCount === 1 && (group.kind === "mr" || group.kind === "issue"))
+      .map((group) => [group.key, group]));
+    const withViewTasks = new Set<string>();
+    for (const task of everyTask) {
+      if (!REVIEW_VIEW_CHILD_TRIGGERS.some((trigger) => trigger === task.trigger)) continue;
+      const key = taskGroupKey(task);
+      const group = singleObjects.get(key);
+      if (group && task.id !== group.latestTask.id) withViewTasks.add(key);
+    }
+    for (const [key, group] of singleObjects) {
+      if (!withViewTasks.has(key)) group.expandable = false;
+      else if (filter === "all") group.expandable = true;
+    }
     const last = groups.at(-1);
     return {
       groups,

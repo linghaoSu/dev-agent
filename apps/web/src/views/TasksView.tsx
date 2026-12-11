@@ -4,6 +4,7 @@ import { useState } from "react";
 import { TaskDetail } from "../components/TaskDetail.tsx";
 import { TaskQueuePanel, type QueueProjectScope } from "../components/TaskQueuePanel.tsx";
 import type { AgentLog, ApprovalItem, Task, TaskDetail as TaskDetailData } from "../api.ts";
+import { isExpandableGroup } from "../task-groups.ts";
 import type { Filter } from "../task-status.ts";
 import type { TaskGroupQueue } from "../use-task-groups.ts";
 
@@ -83,7 +84,7 @@ export function TasksView({
           onFilterChange={onFilterChange}
           onGroupClick={(group) => {
             queue.clickGroup(group);
-            if (group.kind === "task") setMobileDetail(true);
+            if (!isExpandableGroup(group)) setMobileDetail(true);
           }}
           onLoadMore={() => void queue.loadMore()}
           onRetry={() => void queue.refresh()}
