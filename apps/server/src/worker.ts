@@ -309,7 +309,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "resolveIssueHead" | "requiresUpdatedReview">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -6914,7 +6914,9 @@ export class Worker {
       }
       // The code index service, through the review context port (consolidation-plan-2026-11 §2.3); none → review it all.
       const codeImpactProvider = this.preparation.reviewContext?.codeImpact;
-      const codeImpact = !ax && found ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
+      const buildNativeIndexes = native ? this.preparation.substrateReview?.buildCodeIndexes : undefined;
+      const codeImpact = !ax && found && !buildNativeIndexes
+        ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
       const withAxEvidence = ax && found && codeImpactProvider ? async <T,>(
         read: (guest: WorkerAxRuntime["guest"], task: import("@ci-agent/runner/src/ax/client.ts").AxTaskRef) => Promise<T>,
       ) => {
@@ -6958,7 +6960,10 @@ export class Worker {
           guest, task: taskRef, workspace: task.workspacePath!,
           fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
         })) : undefined;
-      const readCodeImpact = withAxEvidence && found && codeImpactProvider
+      const readCodeImpact = buildNativeIndexes && found && codeImpactProvider
+        ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, async commits =>
+          (await buildNativeIndexes(task, runOwner, found.review.headSha!, commits, signal)) ?? new Map())
+        : withAxEvidence && found && codeImpactProvider
         ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, shas =>
           withAxEvidence(async (guest, taskRef) => (await import("./runtime/ax/review/ax-review-code-index.ts")).buildAxReviewCodeIndexes({
             guest, task: taskRef, workspace: task.workspacePath!, head: task.headSha!, shas, signal,

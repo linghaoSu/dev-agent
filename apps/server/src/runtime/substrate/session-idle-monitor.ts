@@ -11,7 +11,7 @@ interface MonitorInput {
   signal: AbortSignal;
   /** The authenticated Actor peer responds after checking its PTY input queue. */
   readActivity(signal: AbortSignal): Promise<SessionIdleObservation>;
-  publish(view: SessionIdleView): void;
+  publish(view: SessionIdleView, inputRevision?: number): void;
   /** Finalizes the original Actor after the durable close revokes all attachments. */
   finishIdleClose(): Promise<void>;
   prepareIdleClose?(): Promise<boolean>;
@@ -33,13 +33,16 @@ function changed(previous: SessionIdleView, next: SessionIdleView): boolean {
 export async function monitorSubstrateSessionIdle(input: MonitorInput): Promise<void> {
   const { store, owner, generation, signal } = input;
   let view: SessionIdleView = unavailable;
-  const publish = (next: SessionIdleView) => {
-    if (changed(view, next)) input.publish(next);
+  const publish = (next: SessionIdleView, inputRevision?: number) => {
+    if (changed(view, next)) input.publish(next, inputRevision);
     view = next;
   };
 
   while (!signal.aborted) {
-    if (!await store.claim(owner, generation, ownershipLeaseMs)) return;
+    if (!await store.claim(owner, generation, ownershipLeaseMs)) {
+      publish(unavailable);
+      return;
+    }
     const observationSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
     const activity = await input.readActivity(observationSignal).catch(() => undefined);
     if (signal.aborted) break;
@@ -52,16 +55,22 @@ export async function monitorSubstrateSessionIdle(input: MonitorInput): Promise<
       if (current?.phase === "warning" && current.closeAt <= now &&
         (!input.prepareIdleClose || await input.prepareIdleClose())) {
         const closed = await store.closeWhenIdle(owner, activity, observationLeaseMs);
-        if (closed === undefined) return;
+        if (closed === undefined) {
+          publish(unavailable);
+          return;
+        }
         if (closed) {
           await input.finishIdleClose();
           return;
         }
-        publish(await store.view(owner) ?? unavailable);
+        publish(await store.view(owner) ?? unavailable, activity.inputRevision);
       } else {
         const next = await store.observe(owner, activity, observationLeaseMs);
-        if (next === undefined) return;
-        publish(next);
+        if (next === undefined) {
+          publish(unavailable);
+          return;
+        }
+        publish(next, activity.inputRevision);
       }
     }
     await delay(pulseMs, undefined, { signal }).catch(error => { if (!signal.aborted) throw error; });

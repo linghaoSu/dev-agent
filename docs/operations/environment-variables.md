@@ -258,6 +258,8 @@ Configure `reviewOrigin` as the trusted HTTPS origin in front of the web service
 
 Pilot enablement requires a verified manager image with manager-key result authorization and a verified Codex image configured for Substrate gVisor and the Responses gateway. CI Agent retains GitLab publication. The trial accepts assigned and slash-triggered Codex reviews for direct same-project MRs when the task needs no retained agent context or unsupported integrations. With `allowUpdatedReview`, the same project can run new-head updates. When incremental review is enabled, CI Agent uses the most recent successful review, exact Git commits, and saved code indexes from both heads. If that evidence is unavailable, it performs a full review on Substrate.
 
+When `review.indexImage` is set, use a verified code-index workload image pinned by digest. An independent read-only Actor builds missing indexes for the current and last-reviewed commits. The review gateway must forward `GET /internal/substrate/review-index/input` and `PUT /internal/substrate/review-index/review-index-<run-hash>/result` with the Actor authorization header. Set the result request limit to 10 MiB.
+
 The active template identity includes image digests and runtime configuration. Let already started Actors return their results before changing the trial. A pending start whose configured template version changed fails explicitly and can be rerun on a new task. Malformed review settings or a missing issuer fail startup. A task with an existing Substrate route requires its trial runtime to recover.
 
 A private `session` object enables the native terminal on the configured

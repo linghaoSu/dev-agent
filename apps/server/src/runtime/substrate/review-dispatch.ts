@@ -5,6 +5,7 @@ import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
+import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "./review-receipt.ts";
 
 interface ReviewDispatchDependencies {
@@ -13,6 +14,7 @@ interface ReviewDispatchDependencies {
   allowMrFixPlan?: boolean;
   allowIssuePlan?: boolean;
   allowUpdatedReview?: boolean;
+  buildCodeIndexes?: SubstrateReviewIndexDispatcher["build"];
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject"> & Partial<Pick<GitLabClient, "getIssue" | "getBranchHeadSha">>;
   actors: Pick<SubstrateActorService, "start">;
@@ -39,6 +41,7 @@ export class SubstrateReviewDispatcher {
   constructor(private readonly deps: ReviewDispatchDependencies) {}
 
   get modelProvider() { return this.deps.modelProvider; }
+  get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
 
   supports(task: Task): boolean {
     return (task.trigger === "ISSUE_ASSIGNED_PLAN" || Boolean(task.headSha && sha.test(task.headSha))) && this.supportsScope(task);
