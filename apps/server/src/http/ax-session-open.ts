@@ -9,7 +9,7 @@ interface AxSessionOpenDeps {
   gitlabUserClientFactory: NonNullable<ServerAppDependencies["gitlabUserClientFactory"]>;
 }
 
-export async function readAxSessionMergeRequest(
+export async function readSessionMergeRequest(
   gitlabUserClientFactory: AxSessionOpenDeps["gitlabUserClientFactory"],
   user: AuthenticatedGitLabUser,
   projectId: number,
@@ -34,7 +34,7 @@ export async function openAxTaskSession(
 ) {
   assertAxBusinessTaskSessionAllowed(task);
   if (task.mergeRequest) {
-    const mergeRequest = await readAxSessionMergeRequest(gitlabUserClientFactory, user, task.project.id, task.mergeRequest.iid);
+    const mergeRequest = await readSessionMergeRequest(gitlabUserClientFactory, user, task.project.id, task.mergeRequest.iid);
     if (mergeRequest.state !== "opened" || mergeRequest.iid !== task.mergeRequest.iid || String(mergeRequest.project_id) !== String(task.project.id) ||
         mergeRequest.source_branch !== task.mergeRequest.sourceBranch || mergeRequest.target_branch !== task.mergeRequest.targetBranch ||
         (mergeRequest.sha ?? mergeRequest.diff_refs?.head_sha) !== task.headSha ||

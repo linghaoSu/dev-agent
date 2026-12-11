@@ -98,6 +98,73 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
     setUser: (next: AuthenticatedGitLabUser | undefined) => { signedIn = next; } };
 }
 
+describe("MR Docker session entry points", () => {
+  async function dockerFixture() {
+    const f = await fixture({ runnerBackend: "docker", defaultAgent: "claude", webhookSecret: "synthetic-webhook" },
+      { adapter: false });
+    const lifecycle = { projectId: 123, mergeRequestIid: 45, generation: 1, containerId: "fixture-container",
+      workspacePath: "/tmp/synthetic/docker-mr", headSha: f.task.headSha!, status: "OPEN" as const };
+    await f.store.upsertMergeRequestLifecycle(lifecycle);
+    const source = await f.store.createTask({ project: f.task.project, mergeRequest: f.task.mergeRequest,
+      headSha: lifecycle.headSha, generation: lifecycle.generation, containerId: lifecycle.containerId,
+      workspacePath: lifecycle.workspacePath, trigger: "SLASH_REVIEW", agent: "codex", payload: { runnerRoute: "docker" } });
+    await f.store.updateTask(source.id, { status: "COMPLETED" });
+    const detail = () => f.app.inject({ method: "GET", url: `/api/tasks/${source.id}`, headers: { cookie: "synthetic-test-cookie" } });
+    const open = () => f.app.inject({ method: "POST", url: `/api/tasks/${source.id}/session/open`, payload: {},
+      headers: { origin: "https://ci-agent.example", cookie: "synthetic-test-cookie" } });
+    return { ...f, source, lifecycle, detail, open };
+  }
+
+  it.each(["console", "gitlab"] as const)("opens through %s and reuses the same Docker session from the other entry point", async first => {
+    const f = await dockerFixture();
+    let sessionTaskId: string | undefined;
+    try {
+      expect((await f.detail()).json().canOpenDockerSession).toBe(true);
+      if (first === "console") {
+        const result = await f.open();
+        expect(result.statusCode).toBe(200);
+        sessionTaskId = result.json().taskId;
+        expect(result.json()).toEqual({ taskId: sessionTaskId, session: { id: expect.any(String), status: "OPEN", expiresAt: expect.any(String) } });
+        expect(f.createMergeRequestNote).not.toHaveBeenCalled();
+        expect((await f.command("/session open --agent codex")).json()).toMatchObject({ status: "session_opened", taskId: sessionTaskId, reused: true });
+      } else {
+        const result = (await f.command("/session open --agent codex")).json();
+        expect(result).toMatchObject({ status: "session_opened", waitingForAttach: true });
+        sessionTaskId = result.taskId;
+        expect((await f.open()).json()).toMatchObject({ taskId: sessionTaskId, session: { status: "OPEN" } });
+        expect(f.createMergeRequestNote).toHaveBeenCalledTimes(1);
+      }
+      expect(sessionTaskId).not.toBe(f.source.id);
+      expect(await f.store.getTask(sessionTaskId!)).toMatchObject({
+        trigger: "SESSION_OPEN", status: "COMPLETED", agent: "codex", workspacePath: f.lifecycle.workspacePath,
+        payload: { dockerSessionOpenHead: f.lifecycle.headSha },
+      });
+      expect((await f.store.listTasks()).filter(item => item.trigger === "SESSION_OPEN")).toHaveLength(1);
+      expect(f.runner.startInteractive).not.toHaveBeenCalled();
+      expect(f.start).not.toHaveBeenCalled();
+    } finally {
+      if (sessionTaskId) await f.sessions.close(sessionTaskId);
+      await f.app.close();
+    }
+  });
+
+  it("hides Docker opening for a Reporter and refuses stale revisions without creating a session", async () => {
+    const f = await dockerFixture();
+    try {
+      f.access.mockImplementation(async (_user, _project, minimum) => minimum === 20);
+      expect((await f.detail()).json()).not.toHaveProperty("canOpenDockerSession");
+      expect((await f.open()).statusCode).toBe(404);
+      f.access.mockResolvedValue(true);
+      f.getMergeRequest.mockResolvedValue({ ...f.mr, sha: "c".repeat(40) });
+      const stale = await f.open();
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json()).toMatchObject({ reason: "merge_request_changed" });
+      expect((await f.store.listTasks()).filter(item => item.trigger === "SESSION_OPEN")).toHaveLength(0);
+      expect(f.createMergeRequestNote).not.toHaveBeenCalled();
+    } finally { await f.app.close(); }
+  });
+});
+
 describe("MR AX /session open", () => {
   const realNote = { id: 301, body: "/session open", author: { id: 1, username: "alice" }, system: false };
 

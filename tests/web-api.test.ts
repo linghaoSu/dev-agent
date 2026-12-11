@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, archiveApproval, closeTaskSession, fetchTaskPage, logout, openTaskSession, startInteractiveLogin } from "../apps/web/src/api.ts";
 
-describe("AX task session controls", () => {
+describe("Task session controls", () => {
   afterEach(() => vi.restoreAllMocks());
   const session = { id: "observed-session", status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "owner" };
 
   it("opens the existing task with an empty body and leaves identity to OAuth", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ session })));
-    expect(await openTaskSession("task/id")).toEqual(session);
+    expect(await openTaskSession("task/id")).toEqual({ session });
     expect(fetch).toHaveBeenCalledWith("/api/tasks/task%2Fid/session/open", {
       method: "POST", credentials: "same-origin",
     });

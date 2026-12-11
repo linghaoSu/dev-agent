@@ -76,6 +76,7 @@ export function TaskDetail({
   onSelectTask?: (taskId: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
+  const [openedTerminalTaskId, setOpenedTerminalTaskId] = useState<string>();
   // The terminal unmounts on tab navigation; keep the last live confirmation
   // here so an idle detail poll does not discard the current Session's hint.
   const [confirmedResizeIdentity, setConfirmedResizeIdentity] = useState<string>();
@@ -102,6 +103,7 @@ export function TaskDetail({
   const rerunAgent = rerunChoice && rerunChoice.taskId === selectedTask?.id ? rerunChoice.agent : undefined;
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelRef = useRef<HTMLDivElement>(null);
+  const [terminalControls, setTerminalControls] = useState<HTMLDivElement | null>(null);
   const taskId = selectedTask?.id;
   const panelScroll = useRef<{ taskId?: string; offsets: Partial<Record<DetailTab, number>> }>({ offsets: {} });
   useLayoutEffect(() => {
@@ -300,6 +302,7 @@ export function TaskDetail({
         })}
       </div>
 
+      {activeTab === "terminal" && !loading ? <div className="terminal-session-dock" ref={setTerminalControls} /> : null}
       <div
         aria-labelledby={tabDomId(activeTab)}
         className="detail-body"
@@ -355,6 +358,13 @@ export function TaskDetail({
 
             {activeTab === "terminal" ? (
               <TerminalTab detail={detail} selectedTask={selectedTask} onSessionChange={onSessionChange}
+                connectAfterOpen={openedTerminalTaskId === selectedTask.id}
+                onDetach={() => setOpenedTerminalTaskId(undefined)}
+                onSelectTask={onSelectTask ? (id) => {
+                  setOpenedTerminalTaskId(id);
+                  onSelectTask(id);
+                } : undefined}
+                controlsContainer={terminalControls}
                 currentUsername={currentUsername} confirmedResizeIdentity={confirmedResizeIdentity}
                 onResizeConfirmed={rememberTerminalResize} />
             ) : null}

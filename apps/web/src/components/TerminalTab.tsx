@@ -1,9 +1,9 @@
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, Copy, ExternalLink, Maximize2, RefreshCw, TerminalSquare } from "lucide-react";
+import { Check, Copy, ExternalLink, LoaderCircle, Maximize2, RefreshCw, TerminalSquare, Unplug } from "lucide-react";
 import { ApiError, closeTaskSession, createSessionAttachToken, openTaskSession, type SessionAttachDetails, type Task, type TaskDetail } from "../api.ts";
-import { EmptyPanel } from "./EmptyPanel.tsx";
 import { TerminalPanel } from "./TerminalPanel.tsx";
-import { formatTimestamp } from "./shared.ts";
+import { formatTimestamp, labelForAgent } from "./shared.ts";
 
 type SessionState = "none" | "open" | "closed";
 
@@ -23,6 +23,14 @@ const SESSION_ACTION_REASONS: Record<string, string> = {
   session_expired: "会话已过期，请先关闭后再重新开启",
   server_draining: "服务正在重启，请稍后重试",
   session_unavailable: "会话服务暂不可用，请稍后重试",
+  active_session_agent_mismatch: "当前 MR 已有其他 Agent 的终端会话，请先关闭原会话",
+  session_open_in_progress: "会话正在开启，请刷新状态后重试",
+  no_resumable_context: "当前 MR 没有可接续的工作区，请先运行评审",
+  credential_scope_denied: "当前 Agent 没有可用凭证，请检查项目的凭证设置",
+  no_credential_bound: "当前 Agent 没有绑定可用凭证",
+  credential_lookup_error: "暂时无法读取凭证，请稍后重试",
+  agent_executable_unavailable: "当前 Runner 中没有所选 Agent 的可执行文件",
+  busy_or_error: "终端暂时无法开启，请检查任务日志后重试",
 };
 
 function sessionActionMessage(error: unknown): string {
@@ -92,6 +100,10 @@ export function TerminalTab({
   detail,
   selectedTask,
   onSessionChange,
+  onSelectTask,
+  connectAfterOpen,
+  controlsContainer,
+  onDetach,
   currentUsername,
   confirmedResizeIdentity,
   onResizeConfirmed,
@@ -99,6 +111,10 @@ export function TerminalTab({
   detail: TaskDetail | null;
   selectedTask: Task;
   onSessionChange?: () => Promise<void>;
+  onSelectTask?: (taskId: string) => void;
+  connectAfterOpen?: boolean;
+  controlsContainer: HTMLDivElement | null;
+  onDetach?: () => void;
   currentUsername?: string;
   confirmedResizeIdentity?: string;
   onResizeConfirmed?: (identity: string) => void;
@@ -110,11 +126,20 @@ export function TerminalTab({
   const axControls = Boolean(task && ["COMPLETED", "FAILED", "CANCELLED"].includes(task.status) &&
     task.trigger !== "SESSION_OPEN" && !task.runOwner?.startsWith("ax-retirement-") &&
     task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
+  const dockerOpen = Boolean(freshDetail?.canOpenDockerSession && currentUsername && onSelectTask && state !== "open");
+  const canChangeSession = axControls || dockerOpen;
   const otherOwner = Boolean(session?.gitlabUsername && currentUsername && session.gitlabUsername !== currentUsername);
   const oauth = Boolean(currentUsername || session?.gitlabUsername || task?.runnerExecution?.backend === "ax");
   const deadline = sessionDeadline(session, oauth);
   const identity = JSON.stringify([selectedTask.id, session?.id, session?.status, currentUsername]);
   const sessionIdentity = JSON.stringify([selectedTask.id, session?.id, currentUsername]);
+  const [connection, setConnection] = useState<{ identity: string; attached: boolean }>();
+  const [readySession, setReadySession] = useState<string>();
+  const reportConnectionStatus = useCallback((ready: boolean) => {
+    setReadySession(ready ? sessionIdentity : undefined);
+  }, [sessionIdentity]);
+  const connected = state === "open" && !otherOwner &&
+    (connection?.identity === sessionIdentity ? connection.attached : Boolean(connectAfterOpen));
   const [attachResponse, setAttachResponse] = useState<{ identity: string; details: SessionAttachDetails } | null>(null);
   const attach = attachResponse?.identity === identity ? attachResponse.details : null;
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -173,7 +198,7 @@ export function TerminalTab({
   }, [identity, selectedTask.id]);
 
   const changeSession = useCallback(async (confirmCleanup = false) => {
-    if (!axControls || !onSessionChange || needsRefresh || (cleanupPending && !confirmCleanup) || mutationRequest.current ||
+    if (!canChangeSession || !onSessionChange || needsRefresh || (cleanupPending && !confirmCleanup) || mutationRequest.current ||
       ((state === "open" || confirmCleanup) && otherOwner) || (confirmCleanup && !session)) return;
     const request = {};
     mutationRequest.current = request;
@@ -183,7 +208,15 @@ export function TerminalTab({
     try {
       try {
         if ((state === "open" || confirmCleanup) && session) await closeTaskSession(selectedTask.id, session.id);
-        else await openTaskSession(selectedTask.id);
+        else {
+          const opened = await openTaskSession(selectedTask.id);
+          if (!stillCurrent()) return;
+          if (opened.taskId && opened.taskId !== selectedTask.id) {
+            onSelectTask?.(opened.taskId);
+            return;
+          }
+          setConnection({ identity: JSON.stringify([selectedTask.id, opened.session.id, currentUsername]), attached: true });
+        }
       } catch (error) {
         if (!stillCurrent()) return;
         if (!(error instanceof ApiError && ["cleanup_pending", "session_cleanup_incomplete"].includes(error.reason ?? ""))) {
@@ -206,7 +239,7 @@ export function TerminalTab({
         setMutating(false);
       }
     }
-  }, [axControls, cleanupPending, needsRefresh, onSessionChange, otherOwner, selectedTask.id, session, sessionIdentity, state]);
+  }, [canChangeSession, cleanupPending, currentUsername, needsRefresh, onSelectTask, onSessionChange, otherOwner, selectedTask.id, session, sessionIdentity, state]);
 
   const refreshSessionState = useCallback(async () => {
     if (!onSessionChange || refreshing || mutating) return;
@@ -224,41 +257,77 @@ export function TerminalTab({
     }
   }, [mutating, onSessionChange, refreshing, sessionIdentity]);
 
-  if (state === "none" && !axControls) {
-    return (
-      <EmptyPanel label="该任务尚未创建会话。在 MR 中使用 `/session open` 开启一个 Runner 会话后再接入终端。" />
-    );
-  }
-
-  if (state === "closed" && !axControls) {
-    return (
-      <EmptyPanel
-        label="会话已关闭。重新执行 `/session open` 可再次接入。"
-      />
-    );
-  }
+  const displayTask = task ?? selectedTask;
+  const runnerRoute = (displayTask.payload as { runnerRoute?: unknown } | undefined)?.runnerRoute;
+  const backend = displayTask.runnerExecution?.backend ??
+    (freshDetail?.canOpenDockerSession || runnerRoute === "docker" ? "docker" : undefined);
+  const otherActiveOwner = state === "open" && otherOwner;
+  const title = otherActiveOwner ? "会话已由其他用户打开" : state === "open" ? "已有终端会话"
+    : mutating ? "正在准备终端" : !canChangeSession ? "此任务暂不能打开终端"
+    : state === "closed" ? "会话已关闭" : "打开任务终端";
+  const description = otherActiveOwner ? "仅此会话的所有者可以继续连接。" : state === "open" ? "继续连接会复用现有会话。"
+    : mutating ? "正在检查权限并连接工作区，连接完成后才可输入。" : !canChangeSession
+    ? "需要可接续的工作区及项目操作权限。如有当前 MR，可用 /session open 检查可用的会话。"
+    : state === "closed" ? "可重新打开终端，服务端将重新检查任务和权限。"
+    : "使用本次任务的 Agent 和工作区，以当前 GitLab 身份连接。";
 
   return (
     <div className="terminal-tab">
-      <div className="terminal-session-bar">
-        <span className={`session-badge ${state === "open" ? "open" : "closed"}`}>
+      {!connected ? (
+        <section className="terminal-entry" aria-label="任务终端" aria-busy={mutating}>
+          <span className="terminal-entry-icon">
+            {mutating ? <LoaderCircle aria-hidden="true" size={16} /> : <TerminalSquare aria-hidden="true" size={16} />}
+          </span>
+          <div>
+            <h3>{title}</h3>
+            <p>{description}</p>
+            <small>{labelForAgent(displayTask.agent)} · {backend === "ax" ? "AX" : backend === "docker" ? "Docker" : "运行环境未记录"}</small>
+            {deadline ? <p>{deadline}</p> : null}
+          </div>
+          {!otherOwner && state === "open" ? (
+            <button className="text-button primary-button" type="button"
+              onClick={() => setConnection({ identity: sessionIdentity, attached: true })}>继续连接</button>
+          ) : state !== "open" && canChangeSession && !mutating ? (
+            <button className="text-button primary-button" type="button"
+              disabled={needsRefresh || cleanupPending || !onSessionChange}
+              onClick={() => void changeSession()}>
+              打开终端
+            </button>
+          ) : null}
+        </section>
+      ) : controlsContainer ? createPortal(<div className="terminal-session-bar" aria-label="终端会话操作" role="group">
+        <span className="session-badge open">
           <TerminalSquare size={13} />
-          {state === "open" ? "会话已开启" : state === "closed" ? "会话已关闭" : "尚未开启会话"}
+          {readySession === sessionIdentity ? "终端已连接" : "会话已开启"}
           {session?.gitlabUsername ? ` · @${session.gitlabUsername}` : ""}
         </span>
-        {deadline ? <span className="session-expiry">{deadline}</span> : null}
-        {axControls ? (
-          <button className="text-button" disabled={mutating || needsRefresh || cleanupPending || !onSessionChange || (state === "open" && otherOwner)}
-            title={state === "open" && otherOwner ? "只能关闭当前登录用户的会话" : undefined}
-            onClick={() => void changeSession()} type="button">
-            {mutating ? (state === "open" ? "关闭中…" : "开启中…") : state === "open" ? "关闭会话" : state === "closed" ? "重新开启会话" : "开启会话"}
+        <div className="terminal-session-actions">
+          <button className="text-button" type="button" aria-label="断开连接" onClick={() => {
+            setReadySession(undefined);
+            setConnection({ identity: sessionIdentity, attached: false });
+            onDetach?.();
+          }}>
+            <Unplug aria-hidden="true" size={14} />
+            断开连接
           </button>
-        ) : null}
-        {state === "open" ? <button className="text-button" disabled={generating || mutating || cleanupPending || needsRefresh} onClick={() => void generateToken()} type="button">
-          <RefreshCw size={13} />
-          {generating ? "生成中" : attach ? "重新生成接入令牌" : "生成 CLI / iTerm 令牌"}
-        </button> : null}
-      </div>
+          {axControls ? (
+            <button className="text-button" disabled={mutating || needsRefresh || cleanupPending || !onSessionChange}
+              onClick={() => void changeSession()} type="button">
+              {mutating ? "关闭中…" : "关闭会话"}
+            </button>
+          ) : null}
+        </div>
+      </div>, controlsContainer) : null}
+
+      {connected ? (
+        <div className="terminal-session-tools">
+          {deadline ? <span className="session-expiry">{deadline}</span> : null}
+          <button className="text-button" disabled={generating || mutating || cleanupPending || needsRefresh} onClick={() => void generateToken()} type="button">
+            <RefreshCw size={13} />
+            {generating ? "生成中" : attach ? "重新生成接入令牌" : "生成 CLI / iTerm 令牌"}
+          </button>
+        </div>
+      ) : null}
 
       {cleanupPending ? <div className="notice error">正在确认远端清理，暂不能重新开启。
         <button className="text-button" type="button" disabled={mutating || refreshing || needsRefresh || otherOwner} onClick={() => void changeSession(true)}>
@@ -273,9 +342,9 @@ export function TerminalTab({
           {refreshing ? "刷新中…" : "刷新会话状态"}
         </button>
       ) : null}</div> : null}
-      {attachError ? <div className="notice error">{attachError}</div> : null}
+      {connected && attachError ? <div className="notice error">{attachError}</div> : null}
 
-      {attach ? (
+      {connected && attach ? (
         <div className="session-attach">
           <div className="session-attach-row">
             <span className="session-attach-label">全屏终端</span>
@@ -298,12 +367,11 @@ export function TerminalTab({
         </div>
       ) : null}
 
-      {state === "open" ? <TerminalPanel key={session?.id} frameless selectedTask={task ?? selectedTask} showTerminal oauth={oauth}
-        resizeOnConnect={freshDetail?.sessionTerminalResize || confirmedResizeIdentity === identity}
+      {connected ? <TerminalPanel key={session?.id} frameless selectedTask={task ?? selectedTask} showTerminal oauth={oauth}
+        onConnectedChange={reportConnectionStatus} resizeOnConnect={freshDetail?.sessionTerminalResize || confirmedResizeIdentity === identity}
         onResizeConfirmed={() => {
           if (session?.id && !otherOwner && currentIdentity.current === identity) onResizeConfirmed?.(identity);
-        }} />
-        : <EmptyPanel label={state === "closed" ? "会话已关闭。重新开启后可接回同一用户的已确认历史。" : "开启会话后，将以当前登录用户连接终端。"} />}
+        }} /> : null}
     </div>
   );
 }

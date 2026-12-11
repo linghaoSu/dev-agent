@@ -177,6 +177,7 @@ export interface TaskDetail {
   };
   /** The closed AX Session still has a durable runtime to clean up. */
   sessionCleanupPending?: true;
+  canOpenDockerSession?: true;
   /** Same-owner Session with a confirmed remote size. This is a negotiation hint. */
   sessionTerminalResize?: true;
   auditEvents: AuditEvent[];
@@ -1446,13 +1447,13 @@ export async function createSessionAttachToken(taskId: string): Promise<SessionA
   return response.json() as Promise<SessionAttachDetails>;
 }
 
-export async function openTaskSession(taskId: string): Promise<NonNullable<TaskDetail["session"]>> {
+export async function openTaskSession(taskId: string): Promise<{ taskId?: string; session: NonNullable<TaskDetail["session"]> }> {
   const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/session/open`, {
     method: "POST",
     credentials: "same-origin",
   });
   if (!response.ok) throw await sessionActionError(response, "开启会话失败");
-  return ((await response.json()) as { session: NonNullable<TaskDetail["session"]> }).session;
+  return response.json() as Promise<{ taskId?: string; session: NonNullable<TaskDetail["session"]> }>;
 }
 
 export async function closeTaskSession(taskId: string, sessionId: string): Promise<NonNullable<TaskDetail["session"]>> {

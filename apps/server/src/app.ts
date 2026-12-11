@@ -465,7 +465,7 @@ export async function createServerApp({
 
   registerTaskDetailRoutes(fastify, {
     config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl,
-    playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+    playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), taskForUser, hasProjectAccess, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
     readSubagentThreads: createCodexTaskSubagentReader(async task => {
       const route = providerResolvedFromTask(task);
       return route?.gateway && route.credentialId
@@ -486,7 +486,8 @@ export async function createServerApp({
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
   });
 
-  registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser, dockerLiveQuestionWorker });
+  registerTaskSessionRoutes(fastify, { config, store, userAuth, sessions, gitlabUserClientFactory, launchGate, skillResolver,
+    taskForUser, dockerLiveQuestionWorker });
 
   if (skillRegistry) {
     registerSkillRoutes(fastify, {

@@ -6,6 +6,8 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 // The `{ websocket: true }` route option and its socket handler come from this plugin's type augmentation.
 import type {} from "@fastify/websocket";
 import { openAxTaskSession } from "./ax-session-open.ts";
+import { mergeRequestSessionRoute, openDockerSessionFromTask } from "./docker-session-open.ts";
+import { savedRunnerRoute } from "../runner-route.ts";
 import type { ServerAppDependencies } from "../app.ts";
 import { type TaskStore, SessionActionError } from "../store.ts";
 import { XTERM_CSS_PATH, XTERM_JS_PATH, renderTerminalLinkErrorPage, renderTerminalPage, validateTerminalSessionLink } from "./operator-auth.ts";
@@ -14,6 +16,9 @@ import { DEVELOPER_ACCESS, type RouteAccess } from "./route-access.ts";
 import { sessionAttachToken } from "./request-guards.ts";
 
 export interface TaskSessionRouteDeps {
+  config: ServerAppDependencies["config"];
+  launchGate: ServerAppDependencies["launchGate"];
+  skillResolver: ServerAppDependencies["skillResolver"];
   store: ServerAppDependencies["store"];
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId" | "hasProjectAccess">;
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
@@ -23,7 +28,7 @@ export interface TaskSessionRouteDeps {
 }
 
 export function registerTaskSessionRoutes(fastify: FastifyInstance, {
-  store, userAuth, sessions, gitlabUserClientFactory, taskForUser, dockerLiveQuestionWorker,
+  config, store, userAuth, sessions, gitlabUserClientFactory, launchGate, skillResolver, taskForUser, dockerLiveQuestionWorker,
 }: TaskSessionRouteDeps): void {
   const sessionSummary = (session: NonNullable<Awaited<ReturnType<TaskStore["getSession"]>>>) => ({
     id: session.id, status: session.status, expiresAt: session.expiresAt, gitlabUsername: session.gitlabUsername,
@@ -33,7 +38,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     : reply.code(503).send({ error: "Session operation is unavailable", reason: "session_unavailable" });
 
   fastify.post("/api/tasks/:taskId/session/open", async (request, reply) => {
-    if (!userAuth.enabled || !sessions.axSessionsAvailable()) return reply.code(503).send({ error: "AX OAuth Sessions are required", reason: "oauth_ax_required" });
+    if (!userAuth.enabled) return reply.code(503).send({ error: "GitLab OAuth Sessions are required", reason: "oauth_ax_required" });
     const user = oauthUserFromRequest(request);
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
     if (request.body !== undefined && (!request.body || typeof request.body !== "object" || Array.isArray(request.body) || Object.keys(request.body).length)) {
@@ -43,6 +48,15 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     const task = await taskForUser(request, reply, taskId, DEVELOPER_ACCESS);
     if (!task) return reply;
     try {
+      if (task.mergeRequest && savedRunnerRoute(task) !== "ax") {
+        const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+        if (mergeRequestSessionRoute(config, task.project, lifecycle) === "docker") {
+          const opened = await openDockerSessionFromTask({ config, store, sessions, gitlabUserClientFactory, launchGate, skillResolver },
+            task, task.mergeRequest, user, lifecycle);
+          return { taskId: opened.taskId, session: sessionSummary(opened.current) };
+        }
+      }
+      if (!sessions.axSessionsAvailable()) throw new SessionActionError("oauth_ax_required", 503, "AX OAuth Sessions are required");
       const { current } = await openAxTaskSession({ store, sessions, gitlabUserClientFactory }, task, user);
       return { session: sessionSummary(current) };
     } catch (error) {

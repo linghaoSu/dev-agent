@@ -1071,11 +1071,11 @@ export class SessionManager {
     }));
   }
 
-  open(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+  open(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab" | "console"): Promise<SessionOpenResult> {
     return this.trackAxOperation(() => this.performOpen(task, user, source));
   }
 
-  private async performOpen(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+  private async performOpen(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab" | "console"): Promise<SessionOpenResult> {
     if (user && (!this.oauthEnabled() || !this.axLoaded)) throw new SessionActionError("oauth_ax_required", 503, "AX OAuth Sessions are required");
     if (user) assertAxBusinessTaskSessionAllowed(task);
     if (this.oauthEnabled()) return this.openForOAuth(task, user, source);
@@ -1290,7 +1290,7 @@ export class SessionManager {
     }
   }
 
-  private async openForOAuth(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+  private async openForOAuth(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab" | "console"): Promise<SessionOpenResult> {
     if (this.rememberAxSession(task) && (this.closings.has(task.id) || this.provisionalOpens.has(task.id) ||
         (!user && (this.starts.has(task.id) || this.processes.has(task.id))))) throw new SessionActionError("session_busy", 409, "AX Session startup or cleanup is incomplete; cannot reopen the session");
     const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
@@ -1319,7 +1319,7 @@ export class SessionManager {
     }
   }
 
-  private async performOpenForOAuth(task: Task, expiresAt: string, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+  private async performOpenForOAuth(task: Task, expiresAt: string, user?: AuthenticatedGitLabUser, source?: "gitlab" | "console"): Promise<SessionOpenResult> {
     const openedSession = await this.store.createSession(task.id, task.agent, undefined, expiresAt, {
       workspacePath: task.workspacePath,
       ...(this.axSessionTask(task.id) ? { freshAxIdentity: true } : {}),
@@ -1327,7 +1327,8 @@ export class SessionManager {
         axSource: { headSha: task.headSha!, executionId: task.runnerExecution!.execution.executionId, revision: task.runnerExecution!.revision } } : {}),
     });
     this.localSessionOpenings.set(task.id, openedSession);
-    await this.audit(task, "session_open", user ? actorIdentityFromOAuth(user, this.config.gitlabUrl) : task.triggerActor, user ? source ?? "console" : "gitlab", "opened");
+    await this.audit(task, "session_open", user ? actorIdentityFromOAuth(user, this.config.gitlabUrl) : task.triggerActor,
+      source ?? (user ? "console" : "gitlab"), "opened");
     this.pendingTasks.set(task.id, task);
     if (task.mergeRequest) {
       this.sessionMergeRequests.set(task.id, {

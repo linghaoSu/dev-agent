@@ -96,6 +96,8 @@ export interface LaunchIntent {
   triggerActor?: ActorIdentity;
   /** The site's `headSha`; part of the denied record's stable dedupe dimension. */
   headSha?: string;
+  /** Report the denial to the console caller instead of creating a GitLab status note. */
+  consoleOnly?: true;
   /**
    * 任务将带的 payload 里入队前已知的部分（阶段二 2.0 E2a）：带上一次上下文的续接要给，运行环境判定据此细分支持情况、
    * 决定是否跟随上一个任务的运行环境。不给按没有续接判定。
@@ -677,6 +679,10 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
    * previous record of this same gate.
    */
   async function recordDenied(intent: LaunchIntent, denied: DeniedOutcome): Promise<string | undefined> {
+    if (intent.consoleOnly) {
+      await writeDeniedAudit(intent, denied);
+      return;
+    }
     // The effective agent: under enforce-obey the credential was resolved for
     // the preference agent, so the record task, the throttle window, the
     // dedupe key and the operator log must all name THAT agent. Keying any of

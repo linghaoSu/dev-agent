@@ -16,7 +16,10 @@ export function bindTerminalViewport(terminal: Terminal, frame: HTMLElement) {
   // it vertically, while the frame can still correct a clipped rightmost caret.
   const fitted = () => frame.classList.contains("terminal-frame-resizable");
   const position = () => containers.map(element => [element.scrollLeft, element === frame && fitted() ? 0 : element.scrollTop] as const);
+  const viewportGeometry = () => containers.flatMap(element =>
+    [element.clientWidth, element.clientHeight, element.scrollWidth, element.scrollHeight]);
   let saved = position();
+  let geometry = viewportGeometry();
   let following = true;
   // Only carets visited by local editing can mark continuation rows. Static
   // terminal decorations below the caret never claim space by themselves.
@@ -83,7 +86,12 @@ export function bindTerminalViewport(terminal: Terminal, frame: HTMLElement) {
 
   function trackScroll() {
     const current = position();
-    if (containers.some((element, index) => {
+    const nextGeometry = viewportGeometry();
+    // A width change can reflow the controls and move the terminal's scroll
+    // offset. Preserve the operator's follow mode through that layout change.
+    const changedGeometry = nextGeometry.some((value, index) => value !== geometry[index]);
+    geometry = nextGeometry;
+    if (!changedGeometry && containers.some((element, index) => {
       // Resizing can clamp last frame's scroll offsets without a user scroll.
       const [x, y] = saved[index]!;
       const [scrollLeft, scrollTop] = current[index]!;

@@ -12,7 +12,9 @@ Claude Code interactive sessions use the normal permission prompts. The selected
 
 Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot creates a protected WebTTY link. It does not start the process immediately or publish a shareable CLI token in the comment. An open-mode Docker deployment without OAuth starts the process during `/session open` and posts token-bearing WebTTY and CLI details. Anyone with the token can attach until the session expires or closes, so keep those details private.
 
-In the task detail terminal, your current GitLab login connects both Docker and AX sessions.
+In task details, open the **Terminal** tab and choose **打开终端** for an eligible MR task. Both Docker and AX check the current MR and use your GitLab login with write authorization and Developer or higher project access. The Docker console uses the selected task’s Agent, equivalent to `/session open --agent <task-agent>`, and switches to the Docker session task. Opening from the console leaves the GitLab conversation untouched.
+
+For an existing session, choose **继续连接**. Once connected, **断开连接** disconnects your browser and leaves the session available. A session bound to another GitLab user displays its ownership status, and only that user can connect.
 
 Docker checks the selected executable inside the actual container. AX checks for the selected Claude Code executable inside the session sandbox before starting it. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
 
@@ -83,7 +85,7 @@ Projects routed to Docker can continue using selected-turn replies while other p
 
 ## Console sessions on AX deployments
 
-Available when GitLab OAuth is enabled and the deployment sets `RUNNER_BACKEND=ax` or an AX rollout list (`RUNNER_AX_PROJECTS`); on any other deployment both endpoints below always return 503 with reason `oauth_ax_required`. Under the rollout only a task that ran on AX can get such a session; a task that ran on Docker returns 409 `task_not_resumable`.
+AX opening and closing are available when GitLab OAuth is enabled and the deployment sets `RUNNER_BACKEND=ax` or an AX rollout list (`RUNNER_AX_PROJECTS`). A task selected in an AX-routed MR must have a confirmed AX execution. A Docker-routed MR with a current retained workspace uses the Docker session path.
 
 On AX a Session runs in a remote sandbox and continues from the task's confirmed execution (a verified Codex history is resumed).
 
@@ -105,8 +107,8 @@ On first connecting from task details, the browser uses a fixed size if this ses
 
 The console buttons call these endpoints:
 
-- `POST /api/tasks/:id/session/open`: empty body. Requires Developer or higher on the project. The server re-checks, with your own GitLab identity, that the MR is still open and its branches and head match the task; your existing OPEN Session is reused. Returns `{ "session": { "id", "status", "expiresAt", "gitlabUsername" } }`.
-- `POST /api/tasks/:id/session/close`: the body must be `{"sessionId": "<id returned by open>"}`. Closing requires both Session ownership and current Developer access or higher; a sessionId that no longer matches is refused, so a newer Session is never closed by mistake.
+- `POST /api/tasks/:id/session/open`: empty body. Requires Developer or higher on the project. The server re-checks the MR's state, branches and head with your GitLab identity. Returns `{ "session": { "id", "status", "expiresAt", "gitlabUsername" } }` on AX. Docker includes the owning `taskId` in the response so the console can connect to that task's session.
+- `POST /api/tasks/:id/session/close`: the body must be `{"sessionId": "<id returned by open>"}`. This endpoint closes AX sessions. Closing requires Session ownership and current Developer access or higher. A sessionId that no longer matches is refused, so a newer Session is never closed by mistake.
 
 A refusal carries a `reason`:
 

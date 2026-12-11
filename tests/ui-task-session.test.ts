@@ -23,9 +23,9 @@ function detail(value: Task, session?: TaskDetail["session"]): TaskDetail {
   return { task: value, session, logs: [], auditEvents: [], skills: [] };
 }
 
-function render(selectedTask: Task, value: TaskDetail, currentUsername = "owner"): string {
+function render(selectedTask: Task, value: TaskDetail, currentUsername = "owner", connectAfterOpen = false): string {
   return renderToStaticMarkup(createElement(TerminalTab, {
-    selectedTask, detail: value, currentUsername, onSessionChange: async () => undefined,
+    selectedTask, detail: value, currentUsername, connectAfterOpen, onSessionChange: async () => undefined,
   }));
 }
 
@@ -33,23 +33,23 @@ const session = { id: "current-session", status: "OPEN" as const, expiresAt: "20
 
 describe("AX console task sessions", () => {
   it("uses the fresh detail task to expose the AX entry when the task list lags", () => {
-    expect(render(task({ status: "RUNNING" }), detail(task()))).toContain("开启会话");
-    expect(render(task(), detail(task({ status: "RUNNING" })))).not.toContain(">开启会话<");
+    expect(render(task({ status: "RUNNING" }), detail(task()))).toContain("打开终端");
+    expect(render(task(), detail(task({ status: "RUNNING" })))).not.toContain(">打开终端<");
   });
 
   it.each(["prepared", "running", "unconfirmed"] as const)("does not offer open for a %s execution", (phase) => {
     const value = task();
     value.runnerExecution = { ...value.runnerExecution!, phase };
-    expect(render(value, detail(value))).not.toContain(">开启会话<");
+    expect(render(value, detail(value))).not.toContain(">打开终端<");
   });
 
-  it("keeps Docker opening and reopening on the existing slash-command flow", () => {
+  it("offers no console action for a Docker task without a workspace hint", () => {
     const docker = task({ runnerExecution: undefined });
     const runningDocker = task({ status: "RUNNING", runnerExecution: undefined });
     expect(render(runningDocker, detail(runningDocker))).toContain("/session open");
     const html = render(docker, detail(docker, { ...session, status: "CLOSED" }));
     expect(html).toContain("/session open");
-    expect(html).not.toContain("重新开启会话");
+    expect(html).not.toContain(">打开终端<");
     expect(html).not.toContain(formatTimestamp(session.expiresAt));
     expect(html).not.toContain("过期");
   });
@@ -59,15 +59,23 @@ describe("AX console task sessions", () => {
     { trigger: "SESSION_OPEN" as const }, { runOwner: "ax-retirement-owner" },
   ])("does not advertise an ineligible AX entry: %j", (patch) => {
     const value = task(patch);
-    expect(render(value, detail(value))).not.toContain(">开启会话<");
+    expect(render(value, detail(value))).not.toContain(">打开终端<");
   });
 
-  it("offers close for the current open session and reopen after closing", () => {
+  it("shows continuation, attach tools, and reopen in their respective states", () => {
     const open = render(task(), detail(task(), session));
-    expect(open).toContain("关闭会话");
+    expect(open).toContain("已有终端会话");
+    expect(open).toContain("继续连接");
+    expect(open).not.toContain("关闭会话");
+    // The connected close control lives in TaskDetail's portal. The browser
+    // fixture verifies the actual dock is visible, hit-testable and connected.
+    const connected = render(task(), detail(task(), session), "owner", true);
+    expect(connected).not.toContain("继续连接");
+    expect(connected).toContain("生成 CLI / iTerm 令牌");
     expect(open).toContain(`会话最晚于 ${formatTimestamp(session.expiresAt)} 到期。GitLab 登录凭证可能更早到期。`);
     const closed = render(task(), detail(task(), { ...session, status: "CLOSED" }));
-    expect(closed).toContain("重新开启会话");
+    expect(closed).toContain("会话已关闭");
+    expect(closed).toContain(">打开终端<");
     expect(closed).not.toContain(formatTimestamp(session.expiresAt));
     expect(closed).not.toContain("过期");
   });
@@ -91,8 +99,12 @@ describe("AX console task sessions", () => {
     expect(html).not.toContain("生成 CLI / iTerm 令牌");
   });
 
-  it("disables close when the observed session belongs to another logged-in user", () => {
+  it("shows ownership without attach or close controls for another user", () => {
     const html = render(task(), detail(task(), session), "other-user");
-    expect(html).toMatch(/<button[^>]+disabled=""[^>]+title="只能关闭当前登录用户的会话"[^>]*>关闭会话<\/button>/);
+    expect(html).toContain("会话已由其他用户打开");
+    expect(html).not.toContain(">继续连接<");
+    expect(html).not.toContain(">打开终端<");
+    expect(html).not.toContain("关闭会话");
+    expect(html).not.toContain("生成 CLI / iTerm 令牌");
   });
 });

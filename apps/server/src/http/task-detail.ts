@@ -15,8 +15,9 @@ import { runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { SessionActionError, type TaskSnapshotStore } from "../store.ts";
 import { rebuildPromptFromBlocks } from "../prompt-preview.ts";
 import { auditForOperatorApi, browserArtifactContentType, browserArtifactUrl, logsForOperatorApi, parseByteRange, taskForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
-import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
-import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import { hasWriteScope, oauthUserFromRequest } from "./gitlab-user-auth.ts";
+import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import { canOpenDockerSessionForTask } from "./docker-session-open.ts";
 
 export interface TaskDetailRouteDeps {
   readSubagentThreads(task: Task, logs: AgentLog[], debug: (fields: Record<string, unknown>, message: string) => void): Promise<AgentSubagentThread[]>;
@@ -24,6 +25,7 @@ export interface TaskDetailRouteDeps {
   store: ServerAppDependencies["store"];
   sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize">;
   taskForUser: RouteAccess["taskForUser"];
+  hasProjectAccess: RouteAccess["hasProjectAccess"];
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
   axBrowserSessions?: ServerAppDependencies["axBrowserSessions"];
@@ -37,7 +39,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
-  config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl, playwrightPreviewEnabled, readSubagentThreads, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+  config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl, playwrightPreviewEnabled, readSubagentThreads, taskForUser, hasProjectAccess, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
@@ -58,7 +60,12 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const browserPreviewStatus = playwrightPreview ? "ready" : preview ? await verifiedAxPreview?.previewStatus(task) : undefined;
     const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));
     const session = await store.getSession(taskId);
-    const gitlabUserId = oauthUserFromRequest(request)?.id;
+    const user = oauthUserFromRequest(request);
+    const gitlabUserId = user?.id;
+    const canOpenDockerSession = user && hasWriteScope(user) && task.mergeRequest && session?.status !== "OPEN" &&
+      savedRunnerRoute(task) !== "ax" &&
+      canOpenDockerSessionForTask(config, task, await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid).catch(() => undefined)) &&
+      await hasProjectAccess(request, task.project.id, DEVELOPER_ACCESS);
     const sessionCleanupPending = gitlabUserId !== undefined && session?.status === "CLOSED" &&
       task.runnerExecution?.backend === "ax" && await store.hasAxSessionRuntime(taskId, session.id).catch(error => {
         // A replacement invalidates the closed session snapshot returned by this read.
@@ -87,6 +94,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ...(browserPreviewStatus ? { browserPreviewStatus } : {}),
       auditEvents: (await store.listAuditEvents({ taskId })).map(auditForOperatorApi),
       session,
+      ...(canOpenDockerSession ? { canOpenDockerSession: true } : {}),
       ...(sessionCleanupPending ? { sessionCleanupPending: true } : {}),
       ...(sessionTerminalResize ? { sessionTerminalResize: true } : {}),
       // Frontmatter is parsed from the FULL content, not the preview: the

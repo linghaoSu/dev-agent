@@ -4,7 +4,7 @@ import type { ServerAppDependencies } from "../app.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
 import { SessionActionError } from "../store.ts";
 import { hasWriteScope, type GitLabUserAuth } from "./gitlab-user-auth.ts";
-import { openAxTaskSession, readAxSessionMergeRequest } from "./ax-session-open.ts";
+import { openAxTaskSession, readSessionMergeRequest } from "./ax-session-open.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
 
 type AxMrSessionInput = Parameters<typeof openAxTaskSession>[0] & {
@@ -149,7 +149,7 @@ export async function handleAxMrSessionCommand({
   let taskId: string;
   let webUrl: string;
   try {
-    const details = await readAxSessionMergeRequest(gitlabUserClientFactory, user, projectId, mergeRequestIid);
+    const details = await readSessionMergeRequest(gitlabUserClientFactory, user, projectId, mergeRequestIid);
     const headSha = details.sha ?? details.diff_refs?.head_sha;
     const lifecycle = await store.getMergeRequestLifecycle(projectId, mergeRequestIid);
     if (!headSha || details.state !== "opened" || details.iid !== mergeRequestIid ||

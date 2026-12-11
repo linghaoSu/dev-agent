@@ -12,7 +12,9 @@ Claude Code 交互会话使用默认工具权限，工具需要授权时会在�
 
 在 Merge Request 评论 `/session open`。启用 GitLab OAuth 时，机器人创建受保护的 WebTTY 链接，不立即启动进程，也不在评论发布可共享的 CLI 令牌。未启用 OAuth 的开放模式 Docker 部署会在 `/session open` 时启动进程，并发布含令牌的 WebTTY 和 CLI 接入信息。会话到期或关闭前，持有令牌的人可以连接，请妥善保管。
 
-Docker 和 AX 的任务详情终端均可使用当前 GitLab 登录连接。
+在任务详情的「终端」页签，符合条件的 MR 任务可以点击「打开终端」。Docker 和 AX 都使用当前 GitLab 登录，要求写操作授权和项目 Developer 或更高权限，并核对当前 MR。Docker 沿用所选任务的 Agent，相当于执行 `/session open --agent <任务 Agent>`，并切换到对应的会话任务。通过控制台打开终端时，GitLab 讨论保持原样。
+
+已有会话显示「继续连接」。连接后可点击「断开连接」退出浏览器终端，并保留会话。其他 GitLab 用户已绑定的会话会显示归属提示，仅会话所有者可连接。
 
 Docker 会在实际容器中检查所选 Agent 的可执行文件。 AX 的 Claude Code 会话也会在启动前检查沙箱里的可执行文件。缺失时请管理员安装对应的 [Agent 附加组件](../operations/agent-addons.md)或设置镜像中可用的可执行文件，再开启新会话。OAuth 模式在首次连接才启动，GitLab 评论提供启动链接，WebTTY 会提示缺失的可执行文件。
 

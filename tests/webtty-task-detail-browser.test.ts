@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { XTERM_CSS_PATH } from "../apps/server/src/http/operator-auth.ts";
 import { SESSION_TERMINAL_PROTOCOL } from "../apps/web/src/session-terminal.ts";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
@@ -25,12 +26,12 @@ const checkLayout = String.raw`
   const panel = () => document.querySelector(".detail-body");
   const mount = () => document.querySelector(".terminal-body");
   let detailRefreshes = 0;
-  function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined) {
+  function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined, owner = "fixture") {
     const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
       ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
     const detail = { task, auditEvents: [], logs: [], skills: [],
-      ...(sessionId ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
+      ...(sessionId ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: owner } } : {}) };
     root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
       onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; }} currentUsername="fixture" />);
   }
@@ -42,10 +43,13 @@ const checkLayout = String.raw`
       await paint();
     }
   }
-  function hit(button) {
-    button.scrollIntoView({ block: "nearest" });
+  function visibleButton(button) {
     const bounds = button.getBoundingClientRect();
     return document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)?.closest("button") === button;
+  }
+  function hit(button) {
+    button.scrollIntoView({ block: "nearest" });
+    return visibleButton(button);
   }
   function viewport(element) {
     const box = element.getBoundingClientRect();
@@ -108,10 +112,68 @@ const checkLayout = String.raw`
       mount()?.querySelector(".xterm-rows")?.textContent.includes("fixture prompt>"));
     await paint();
   }
-  async function showTab(name) {
+  const continueButton = () => [...panel().querySelectorAll("button")].find(button => button.textContent === "继续连接");
+  async function showTab(name, connect = true) {
     document.querySelector("#task-detail-tab-" + name).click();
     await waitFor(() => panel()?.id === "task-detail-panel-" + name);
     await paint();
+    if (name === "terminal" && connect) continueButton()?.click();
+  }
+  async function capture(name) {
+    const { x, y, width, height } = fixture.querySelector(".detail-panel").getBoundingClientRect();
+    const response = await fetch("/capture/" + name + ".png", {
+      method: "POST", body: JSON.stringify({ x, y, width, height: Math.min(height, innerHeight - y) }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+  }
+  async function exerciseConsoleOpen() {
+    const task = { id: "docker-source", agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
+      createdAt: "2026-12-03T00:00:00Z", headSha: "fixture-head",
+      mergeRequest: { iid: 42, title: "Synthetic review", sourceBranch: "feature", targetBranch: "main" },
+      project: { id: 1, pathWithNamespace: "fixture/project" }, payload: { runnerRoute: "docker" } };
+    let selected, detailRefreshes = 0;
+    const session = { id: "fixture-docker-session", expiresAt: "2030-01-01T00:00:00Z" };
+    const render = (canOpenDockerSession, sessionState) => root.render(<TaskDetail
+      detail={{ task, logs: [], skills: [], canOpenDockerSession, session: sessionState }}
+      logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
+      onCancelTask={() => {}} onRerunTask={() => {}}
+      onSelectTask={id => { selected = id; }}
+      onSessionChange={async () => { detailRefreshes++; }} currentUsername="fixture" />);
+    const openButton = () => [...panel().querySelectorAll("button")].find(button => button.textContent === "打开终端");
+    render(true);
+    await paint();
+    await showTab("terminal");
+    await waitFor(openButton, "show the authorized Docker action");
+    const captureWidths = async name => {
+      for (const [label, width] of [["desktop", 720], ["narrow", 390]]) {
+        fixture.querySelector(".detail-panel").style.width = width + "px";
+        await paint();
+        await capture(label + "-" + name);
+      }
+    };
+    await captureWidths("open-terminal");
+    render(false);
+    await paint();
+    if (openButton()) throw new Error("Docker open is visible without the authorization hint");
+    await captureWidths("terminal-unavailable");
+    render(true, { ...session, status: "CLOSED", gitlabUsername: "fixture" });
+    await waitFor(() => panel().textContent.includes("会话已关闭") && openButton(), "offer opening after a session ended");
+    await captureWidths("terminal-ended");
+    render(true, { ...session, status: "OPEN", gitlabUsername: "other-fixture" });
+    await waitFor(() => panel().textContent.includes("会话已由其他用户打开"), "identify an existing session owned by someone else");
+    if (openButton() || continueButton() || mount()) throw new Error("Another user's session permits a terminal action");
+    await captureWidths("terminal-other-owner");
+    render(true);
+    await waitFor(openButton, "restore the Docker opening action");
+    openButton().click();
+    await waitFor(() => panel().textContent.includes("正在准备终端") && !openButton(), "show the pending launch without an active terminal");
+    await captureWidths("terminal-preparing");
+    const released = await fetch("/release-docker-open", { method: "POST" });
+    if (!released.ok) throw new Error("The Docker launch fixture could not be released");
+    await waitFor(() => selected === "docker-session", "switch to the Docker session task returned by the API");
+    fixture.querySelector(".detail-panel").style.removeProperty("width");
+    await showTab("overview");
+    return { taskId: selected, detailRefreshes };
   }
   async function exerciseTaskDetails() {
     const project = { id: 1, path: "project", pathWithNamespace: "fixture/project" };
@@ -132,10 +194,14 @@ const checkLayout = String.raw`
     const block = () => panel().querySelector(".prompt-block.openable");
     const body = () => panel().querySelector(".prompt-block-content");
     const result = [];
-    for (const width of [440, 320]) {
+    for (const [label, width] of [["desktop", 720], ["narrow", 390], ["compact", 320]]) {
       fixture.querySelector(".detail-panel").style.width = width + "px";
       await render("plain", "SLASH_REVIEW", {});
       const top = tabTop();
+      const tabRows = new Set([...fixture.querySelectorAll(".detail-tab")].map(tab => tab.getBoundingClientRect().top));
+      if (tabRows.size !== 1) throw new Error("Narrow task details wrapped the tab rail");
+      const titleWidth = fixture.querySelector(".detail-title h2").getBoundingClientRect().width;
+      if (width <= 460 && titleWidth < width * 0.55) throw new Error("The toolbar squeezed the narrow task title");
       if (shortcut() || !facts().includes("未记录")) throw new Error("Unexpected review action or run facts");
       await render("generation", "MR_REVIEW_VIEW", { reviewView: { viewId: "fixture-view" } }, true);
       if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/fixture-view" ||
@@ -149,6 +215,7 @@ const checkLayout = String.raw`
       if (spacing < 10 || tabTop() !== top || block().getAttribute("aria-expanded") !== "true") {
         throw new Error("An expanded prompt block displaced the tabs or lacked separation");
       }
+      await capture(label + "-review-provenance");
       await render("compare", "MR_REVIEW_VIEW_COMPARE", { reviewViewCompare: { fromViewId: "older", toViewId: "newer" } });
       if (tabTop() !== top || shortcut()?.getAttribute("href") !== "/reviews/newer/compare?from=older" ||
           body() || !panel().textContent.includes("正文未保留或已过期")) {
@@ -165,16 +232,53 @@ const checkLayout = String.raw`
     renderTask("fixture");
     await waitFor(() => panel()?.id === "task-detail-panel-overview");
     const taskDetails = await exerciseTaskDetails();
+    const dockerConsoleOpen = await exerciseConsoleOpen();
+    renderTask("fixture", true, "other-session-fixture", "other-fixture");
+    await paint();
+    await showTab("terminal", false);
+    await waitFor(() => panel().textContent.includes("会话已由其他用户打开"), "show AX session ownership");
+    if (panel().querySelector(".terminal-entry button") || mount()) throw new Error("Another user's AX session exposes an action");
+    for (const [label, width] of [["desktop", 720], ["narrow", 390]]) {
+      fixture.querySelector(".detail-panel").style.width = width + "px";
+      await paint();
+      await capture(label + "-terminal-ax-other-owner");
+    }
     renderTask("fixture");
     await paint();
-    await showTab("terminal");
+    await waitFor(continueButton, "show the existing session before attaching");
+    if (mount()) throw new Error("The terminal attached before the operator continued");
+    for (const [label, width] of [["desktop", 720], ["narrow", 390]]) {
+      fixture.querySelector(".detail-panel").style.width = width + "px";
+      await paint();
+      await capture(label + "-terminal-detached");
+    }
+    fixture.querySelector(".detail-panel").style.removeProperty("width");
+    await paint();
+    continueButton().click();
     await terminalReady();
+    fixture.querySelector(".detail-panel").style.width = "720px";
+    await paint();
+    await capture("desktop-existing-terminal");
+    fixture.querySelector(".detail-panel").style.width = "390px";
+    await paint();
+    const closeButton = () => [...fixture.querySelectorAll(".terminal-session-bar button")]
+      .find(button => button.textContent.trim() === "关闭会话");
+    const disconnectButton = () => fixture.querySelector('button[aria-label="断开连接"]');
+    await waitFor(() => fixture.querySelector(".session-badge")?.textContent.includes("终端已连接") &&
+      visibleButton(closeButton()) && visibleButton(disconnectButton()) &&
+      closeButton().getBoundingClientRect().top === disconnectButton().getBoundingClientRect().top &&
+      measure().focused && measure().promptReachable,
+    "keep connected controls and the live prompt reachable in a 390px pane");
+    await capture("narrow-existing-terminal");
+    fixture.querySelector(".detail-panel").style.removeProperty("width");
+    await waitFor(() => measure().promptReachable, "keep the live prompt visible across pane widths");
     const fixedOnOpen = mount().querySelector('[role="status"]').textContent.includes("固定尺寸终端已连接");
     const observed = [measure()];
     fixture.style.height = "600px";
-    await paint();
+    await waitFor(() => measure().height === 600 && measure().promptReachable && measure().focused,
+      "keep the live prompt reachable after the shorter pane settles");
     observed.push(measure());
-    const canClose = hit(document.querySelector(".terminal-session-bar button"));
+    const canClose = hit(closeButton());
     const canConnect = hit(document.querySelector(".terminal-toolbar button"));
     const frame = mount().querySelector(".terminal-frame-fixed");
     const historyViewport = frame.querySelector(".xterm-viewport");
@@ -183,7 +287,8 @@ const checkLayout = String.raw`
     frame.scrollTop = 0;
     frame.scrollLeft = 0;
     panel().scrollTop = 0;
-    await paint();
+    await waitFor(() => historyViewport.scrollTop < live && frame.scrollTop === 0 && frame.scrollLeft === 0 && panel().scrollTop === 0,
+      "enter terminal history before resizing");
     const history = historyViewport.scrollTop;
     fixture.style.height = "560px";
     await paint();
@@ -468,9 +573,12 @@ const checkLayout = String.raw`
     await paint();
     await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
     const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn) && !manualCommand();
+    const dockerConnected = dockerResizeConfirmed();
+    fixture.querySelector('button[aria-label="断开连接"]').click();
+    await waitFor(() => continueButton() && !mount(), "return to the same session entry after disconnecting");
     await fetch("/result", { method: "POST", body: JSON.stringify({
-      observed, taskDetails, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
-      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerResizeConfirmed(), dockerUsedGitLabLogin,
+      observed, taskDetails, dockerConsoleOpen, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
+      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerConnected, dockerUsedGitLabLogin,
       legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, manualCommandReadOnly, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
@@ -499,13 +607,27 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       </style>
       <main id="fixture"></main>
       <script type="module" src="/fixture.js"></script>`;
+    let releaseDockerOpen!: () => void;
+    const dockerOpenReleased = new Promise<void>(resolve => { releaseDockerOpen = resolve; });
     let report!: (value: unknown) => void;
     const result = new Promise(resolve => { report = resolve; });
     const nativeTurn = "11000000-0000-4000-8000-000000000001";
     const approvedTurn = "22000000-0000-4000-8000-000000000002";
     let replaySocket: { send(data: string): void } | undefined;
     let dockerConfirmation: { send(data: string): void } | undefined;
+    const profile = await mkdtemp(path.join(os.tmpdir(), "webtty-detail-chromium-"));
     const server = createServer((req, res) => {
+      const screenshot = req.url?.match(/^\/capture\/([a-z-]+\.png)$/)?.[1];
+      if (req.method === "POST" && screenshot) {
+        let body = "";
+        req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+          void captureConsoleVisual(profile, origin, "tasks", screenshot, JSON.parse(body)).then(
+            () => res.writeHead(204).end(),
+            error => res.writeHead(500).end(error instanceof Error ? error.message : String(error)),
+          );
+        });
+        return;
+      }
       switch (req.url) {
         case "/console.css": res.writeHead(200, { "Content-Type": "text/css" }).end(consoleCss); break;
         case "/xterm.css": res.writeHead(200, { "Content-Type": "text/css" }).end(xtermCss); break;
@@ -514,6 +636,15 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
             ordinal: 0, blockId: "task-statement", contentHash: "fixture-hash", content: "fixture retained prompt",
           }));
+          break;
+        case "/api/tasks/docker-source/session/open":
+          void dockerOpenReleased.then(() => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            taskId: "docker-session", session: { id: "fixture-docker-session", status: "OPEN", expiresAt: "2030-01-01T00:00:00Z" },
+          })));
+          break;
+        case "/release-docker-open":
+          releaseDockerOpen();
+          res.writeHead(204).end();
           break;
         case "/confirm-docker-turn": {
           if (!dockerConfirmation) { res.writeHead(409).end(); break; }
@@ -616,13 +747,13 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       const past = Array.from({ length: 60 }, (_, index) => `previous ${index}\r\n`).join("");
       socket.send(JSON.stringify({ type: "data", data: past + "\x1b[40;100Hfixture prompt> " }));
     });
-    const profile = await mkdtemp(path.join(os.tmpdir(), "webtty-detail-chromium-"));
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("No fixture socket");
+    const origin = `http://127.0.0.1:${address.port}`;
     const child = spawn(browser!, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-      "--no-first-run", "--window-size=1360,1000", `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/`],
+      "--no-first-run", "--window-size=1360,1000", ...consoleVisualChromeArgs, `--user-data-dir=${profile}`, origin],
     { stdio: "ignore" });
     const browserClosed = once(child, "close");
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -634,7 +765,8 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       ]);
       console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
-        taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
+        taskDetails: [720, 390, 320].map(width => ({ width, spacing: 10 })),
+        dockerConsoleOpen: { taskId: "docker-session", detailRefreshes: 0 },
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
         axDetailRefreshes: 1, dockerDetailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
