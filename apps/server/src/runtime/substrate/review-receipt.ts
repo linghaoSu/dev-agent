@@ -57,7 +57,7 @@ export type SubstrateReviewInput = z.infer<typeof reviewInput>;
 export type SubstrateReviewDiscovery = SubstrateReviewInput & { runId: string; actorUid: string };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; }
-export interface SubstrateReviewModelBinding { runId: string; model: string; credentialId: string; }
+export interface SubstrateReviewModelBinding { runId: string; taskId: string; model: string; credentialId: string; }
 type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
 
 function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
@@ -98,7 +98,7 @@ export class SubstrateReviewReceipts {
         OR (task.trigger = 'ISSUE_ASSIGNED_PLAN' AND receipt.input->>'outputKind' = 'issue-plan')
       )`;
     const [row] = await this.db.$queryRaw<SubstrateReviewModelBinding[]>(Prisma.sql`
-      SELECT receipt."runId", task."payloadJson"#>>'{providerResolved,model}' AS model,
+      SELECT receipt."runId", task.id AS "taskId", task."payloadJson"#>>'{providerResolved,model}' AS model,
         task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId"
       ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."managerKey" IS NOT NULL
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
