@@ -13,14 +13,13 @@ import type { ModulePorts } from "../../ports/capability-module.ts";
 import type { TaskExecutionContext } from "../../ports/task-handler.ts";
 import type { TaskQueueStore } from "../../store.ts";
 import { gitlabModulePrefix } from "./dependency-manifest.ts";
-import type { ProjectGoSymbolScan, SymbolConsumer, SymbolScanDeps } from "./dependency-symbols.ts";
+import type { ProjectGoScanPort, SymbolConsumer } from "../../ports/project-symbol-scan.ts";
+import type { SymbolScanDeps } from "./dependency-symbols.ts";
 import { enqueueDependencyScan, runDependencyScanTask, type DependencyScanRunDeps } from "./dependency-task.ts";
 import { profileSymbolScanDeps, type ProfileSymbolScanDeps } from "./symbol-scan.ts";
 
-export interface ProjectGoScanPort {
-  supports(task: Task): boolean;
-  forProject(context: TaskExecutionContext, project: SymbolConsumer): ProjectGoSymbolScan;
-}
+export type { ProjectGoScanPort } from "../../ports/project-symbol-scan.ts";
+
 export interface ProfileDependencyScanDeps {
   store: DependencyScanRunDeps["store"]
     & Parameters<typeof enqueueDependencyScan>[0]["store"]

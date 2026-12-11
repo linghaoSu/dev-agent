@@ -1,3 +1,4 @@
+import type { ProjectGoSymbolScan, SymbolConsumer } from "../../ports/project-symbol-scan.ts";
 /**
  * Project profile phase 3 (design §2.5.3): the symbol-level scan of one
  * consumer. Its default branch is indexed by the same extractor and into the
@@ -73,13 +74,8 @@ export function symbolUsageFromIndex(
 
 export type { GoRefs } from "@ci-agent/shared";
 
-export type SymbolConsumer = { id: number; pathWithNamespace: string; defaultBranch: string };
+export type { ProjectGoSymbolScan, SymbolConsumer } from "../../ports/project-symbol-scan.ts";
 type GoRefOutcome = { files: GoRefs } | { error: string };
-
-export interface ProjectGoSymbolScan {
-  resolveHead(): Promise<string>;
-  goRefs(commit: string, modules: string[]): Promise<GoRefOutcome>;
-}
 
 export interface SymbolScanDeps {
   store: DependencyStore;
