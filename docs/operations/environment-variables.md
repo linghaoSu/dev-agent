@@ -251,6 +251,9 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 | `model.provider` | `codex-native-oauth` resolves the task's existing scoped Codex OAuth credential and effective model. `openai-api-key-fixture` is available for isolated tests |
 | `model.credentialUri` | `ate-secret://` reference to an isolated test key, required only for `openai-api-key-fixture` |
 | `allowUpdatedReview` | Optional. Routes new Codex MR update reviews in the configured project to Substrate. Requires `codex-native-oauth` and a manager image that signs updated-review discussion verdicts |
+| `changeNotice.checkoutImage`, `changeNotice.managerImage` | Optional digest-pinned profile runtime images for the selected project. Requires `codex-native-oauth` and a Coding Runner image that supports the fixed read-only project reference. The normal change-notice publisher still produces a Maintainer-reviewed draft |
+
+The profile ActorTemplate sets `CI_AGENT_CODEX_PROJECT_REFERENCE` for its Coding Runner and `CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN` for its read-only checkout. The configured GitLab origin supplies the latter.
 
 The native OAuth mode requires a scoped Codex OAuth credential from the task admission gate and a resolved effective model. It allows HTTPS to the CI Agent intake and GitLab origins. CI Agent streams Responses requests at `/internal/substrate/model/v1/responses` after validating the Actor identity, live task claim, registered manager key, and frozen model binding. CI Agent holds and refreshes the OAuth credential. The Actor sees a placeholder header and the configured model and effort. The fixture mode adds a direct `api.openai.com` rule and refuses tasks with an existing model credential binding.
 
