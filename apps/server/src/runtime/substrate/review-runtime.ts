@@ -80,6 +80,9 @@ export async function loadSubstrateRuntime(input: {
   onCleanupError(runId: string): void;
 }) {
   const { cleanup: { atespace, ...connection }, review, dependencyScan } = await readSubstrateDeploymentConfig(input.configFile);
+  if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
+    throw new Error("Native updated review requires native Codex OAuth");
+  }
   if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
   if (dependencyScan && !input.issuer) throw new Error("Substrate dependency scan requires an Actor JWT issuer");
   let control: SubstrateControlClient;
@@ -95,6 +98,7 @@ export async function loadSubstrateRuntime(input: {
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
       modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+      allowUpdatedReview: review.allowUpdatedReview,
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
