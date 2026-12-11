@@ -47,6 +47,7 @@ type Receipt struct {
 type Runner struct {
 	mu          sync.Mutex
 	workdir     string
+	reference   string
 	output      string
 	codex       string
 	gatewayArgs []string
@@ -121,6 +122,35 @@ func childAttributes() *syscall.SysProcAttr {
 	}
 }
 
+// UseProjectReference is configured by the trusted ActorTemplate before serving traffic.
+func (r *Runner) UseProjectReference() {
+	r.reference = "/run/ci-agent-project-reference"
+}
+
+func readOnlyRootDirectory(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir() && info.Mode().Perm()&0222 == 0 && info.Sys().(*syscall.Stat_t).Uid == 0
+}
+
+func (r *Runner) verifyHead(ctx context.Context, target string) bool {
+	path := r.workdir
+	args := []string{"rev-parse", "--verify", "HEAD"}
+	if r.reference != "" {
+		path = r.reference
+		if !readOnlyRootDirectory(path) || !readOnlyRootDirectory(filepath.Join(path, ".git")) {
+			return false
+		}
+		args = append([]string{"-c", "safe.directory=" + path}, args...)
+	}
+	git := exec.CommandContext(ctx, "git", args...)
+	git.Dir, git.SysProcAttr = path, childAttributes()
+	if r.reference != "" {
+		git.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/node", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	}
+	head, err := git.Output()
+	return err == nil && strings.TrimSpace(string(head)) == target
+}
+
 func (r *Runner) start(id string, input StartRequest) StartStatus {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))
 	if r.current != nil {
@@ -131,10 +161,7 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	git := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD")
-	git.Dir, git.SysProcAttr = r.workdir, childAttributes()
-	head, err := git.Output()
-	if err != nil || strings.TrimSpace(string(head)) != input.TargetSHA {
+	if !r.verifyHead(ctx, input.TargetSHA) {
 		return InvalidHead
 	}
 	stdout, err := os.OpenFile(filepath.Join(r.output, "stdout.jsonl"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0640)
