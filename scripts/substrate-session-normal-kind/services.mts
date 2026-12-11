@@ -4,12 +4,15 @@ import type { AppConfig } from "../../apps/server/src/config.ts";
 import { createCodexNativeOAuthCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
+import { createLaunchRunnerSupport, launchRouteConfig } from "../../apps/server/src/launch-runner-support.ts";
 import type { ModelUpstream } from "../../apps/server/src/outbound-http.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { createTaskPersistence } from "../../apps/server/src/store-factory.ts";
+import { createTaskHandlerRegistry } from "../../apps/server/src/task-handlers.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
 import { startNormalSessionProof } from "./application.mts";
 import { normalSessionOpenNote, seedFixtureGitLabAuth, type createFixtureGitLabCredentials } from "./gitlab-auth.mts";
 import { seedNormalSessionReview } from "./review-seed.mts";
@@ -51,12 +54,16 @@ export async function startFixtureServices(input: FixtureServices) {
       async startInteractive() { throw new Error("Native Session escaped to the legacy runner"); },
     });
     const credentialGate = { config, store, gitlab, cache: createCredentialResolverCache() };
+    const taskHandlers = createTaskHandlerRegistry([]);
+    const runnerSupport = createLaunchRunnerSupport({ store, routeConfig: () => launchRouteConfig(config),
+      handlers: () => taskHandlers, consoleSessions: () => userAuth.enabled });
     const tokens = createProxyTaskTokenService(store);
     const credentialDeliveries = createCredentialDeliveryRegistry([createCodexNativeOAuthCredentialDelivery({ tokens, config })]);
     const sessions = new SessionManager(store, config, runner, undefined,
       createCredentialAttributionResolver(credentialGate), createCredentialScopeGateRunner(credentialGate),
       undefined, undefined, credentialDeliveries);
     const app = await startNormalSessionProof({ config, store, queue, runner, sessions, userAuth, gitlabClient: gitlab,
+      launchGate: createTaskLaunchGate({ ...credentialGate, runnerSupport }),
       nativeCodexRefreshDb: prisma, modelUpstream: { fetch: input.modelFetch(seeded.bearer), redactionSecrets: [seeded.bearer] },
     }, { configFile: input.configFile, issuer: input.issuer, gitlabBaseUrl: config.gitlabUrl, db: prisma, gitlab,
       onCleanupError() { console.error("Synthetic Session Actor cleanup failed"); } }, input.stage);

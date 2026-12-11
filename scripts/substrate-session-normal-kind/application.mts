@@ -4,7 +4,10 @@ import { loadSubstrateRuntime } from "../../apps/server/src/runtime/substrate/re
 import type { SessionOpening } from "../../apps/server/src/store.ts";
 
 type Config = Omit<Parameters<typeof loadSubstrateRuntime>[0], "store">;
-type Dependencies = ServerAppDependencies & { sessions: NonNullable<ServerAppDependencies["sessions"]> };
+type Dependencies = ServerAppDependencies & {
+  sessions: NonNullable<ServerAppDependencies["sessions"]>;
+  launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
+};
 type App = Awaited<ReturnType<typeof createServerApp>>;
 
 /** A hosted fixture supplies synthetic GitLab and model clients through the ordinary app ports. */
