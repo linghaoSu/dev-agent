@@ -423,8 +423,20 @@ model AgentSession {
   createdAt       DateTime @default(now())
   task            Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   axRuntime       AxSessionRuntime?
+  substrateIdle  SubstrateSessionIdle?
 
   @@index([status, expiresAt])
+}
+
+/// Idle warning checkpoint for a single owned Substrate Session opening.
+model SubstrateSessionIdle {
+  sessionId      String   @id
+  openedAt       DateTime
+  actorUid       String
+  runOwner       String
+  runClaimUntil  DateTime
+  checkpointJson Json
+  session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 }
 
 /// Private launch inputs are not stored here. An unresolved runtime prevents Session/Task TTL deletion.

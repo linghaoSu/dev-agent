@@ -13,6 +13,7 @@ run tests/ax-tool-sandbox-store.integration.test.ts
 run tests/codex-gateway-history.integration.test.ts
 run tests/ax-session-runtime-clock.integration.test.ts
 run tests/ax-session-runtime.integration.test.ts
+run tests/substrate-session-idle-store.integration.test.ts
 run tests/review-view-scope-migration.test.ts
 run tests/task-control.integration.test.ts
 skip tests/ax-session-cleanup-guest.integration.test.ts
