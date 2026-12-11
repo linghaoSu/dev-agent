@@ -2,6 +2,8 @@ import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
 import { REVIEW_INDEX_AUDIENCE, type Task } from "@ci-agent/shared";
 import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
+import type { TaskStore } from "../../store.ts";
+import { createNativeSessionComposition } from "./session-composition.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore } from "./actor-run-store.ts";
@@ -78,13 +80,15 @@ export async function loadSubstrateRuntime(input: {
   gitlabBaseUrl: string;
   issuer?: string;
   db: PrismaClient;
+  store?: TaskStore;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
   onCleanupError(runId: string): void;
 }) {
-  const { cleanup: { atespace, ...connection }, review, dependencyScan } = await readSubstrateDeploymentConfig(input.configFile);
+  const { cleanup: { atespace, ...connection }, review, session, dependencyScan } = await readSubstrateDeploymentConfig(input.configFile);
   if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
     throw new Error("Native updated review requires native Codex OAuth");
   }
+  if (session && !input.store) throw new Error("Substrate Session requires the owned Task Store");
   if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
   if (dependencyScan && !input.issuer) throw new Error("Substrate dependency scan requires an Actor JWT issuer");
   let control: SubstrateControlClient;
@@ -124,14 +128,22 @@ export async function loadSubstrateRuntime(input: {
       project: dependencyScan.project, gitlabBaseUrl: input.gitlabBaseUrl, gitlab: input.gitlab, runs, actors,
       receipts: scanReceipts, plan: scanPlan.plan,
     });
+    const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
+      db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
+      review, settings: session, control, runs, actors,
+    }) : undefined;
     return {
       dispatcher,
+      interactive,
       dependencyGoScan,
       scanReceipts,
       reviewIndexReceipts,
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
       reap: reaper.reap,
-      close: async () => { try { await reaper.close(); } finally { control.close(); } },
+      close: async () => {
+        try { await Promise.all([reaper.close(), interactive?.sessions.detachAll()]); }
+        finally { control.close(); }
+      },
     };
   } catch (error) {
     control.close();

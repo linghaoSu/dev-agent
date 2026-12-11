@@ -6,7 +6,19 @@ export type BoundSessionBoot = SessionBootIdentity & { bootId: string; taskId: s
 
 /** The first Actor boot pins the root-owned key. Future boots must authenticate with that same key. */
 export class SubstrateSessionBootStore {
-  constructor(private readonly db: Pick<PrismaClient, "$transaction">) {}
+  constructor(private readonly db: Pick<PrismaClient, "$transaction" | "$queryRaw">) {}
+
+  async current(taskId: string, sessionId: string, actorUid: string): Promise<BoundSessionBoot | undefined> {
+    const [bound] = await this.db.$queryRaw<BoundSessionBoot[]>(Prisma.sql`
+      SELECT run."actorUid", run."sessionId", run."taskId", run."targetSha" AS "headSha",
+        run."sessionBootId" AS "bootId", opening."gitlabUserId"
+      FROM "SubstrateActorRun" AS run
+      JOIN "AgentSession" AS opening ON opening.id = run."sessionId" AND opening."taskId" = run."taskId"
+      WHERE run."taskId" = ${taskId} AND run."sessionId" = ${sessionId} AND run."actorUid" = ${actorUid}
+        AND run.state IN ('starting', 'running') AND run."sessionBootId" IS NOT NULL AND opening."gitlabUserId" > 0
+    `);
+    return bound;
+  }
 
   bind(actor: SubstrateActorIdentity, request: SessionBootRequest): Promise<BoundSessionBoot | undefined> {
     if (!authenticatedSessionBoot(actor.uid, request, Date.now())) return Promise.resolve(undefined);

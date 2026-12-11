@@ -33,6 +33,8 @@ interface NativeSessionRuntimeDeps {
 }
 
 export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessions {
+  private readonly handles = new Set<SubstrateSessionProcess>();
+
   constructor(private readonly deps: NativeSessionRuntimeDeps) {}
 
   acceptsProject(projectId: number): boolean { return projectId === this.deps.project.id; }
@@ -56,29 +58,40 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     }
     let actor: SubstrateActor | undefined;
     let boot: Boot | undefined;
-    while (!actor || !boot) {
+    let channel: SessionActorChannel | undefined;
+    while (!actor || !boot || !channel) {
       signal.throwIfAborted();
       actor = await this.deps.actors.openSessionActor(plan, assertOpening, signal);
       boot = actor && await this.deps.currentBoot(task.id, opening.id, actor.metadata.uid);
-      if (!boot) await delay(750, undefined, { signal });
+      if (actor && boot) {
+        if (boot.headSha !== task.headSha || boot.gitlabUserId !== user.id) throw new Error("Substrate Session boot ownership changed");
+        const candidate = this.channel(task, opening, actor, boot, assertOpening);
+        if (await candidate.output(0, signal).catch(() => undefined)) channel = candidate;
+        else candidate.close();
+      }
+      if (!channel) await delay(750, undefined, { signal });
     }
-    if (boot.headSha !== task.headSha || boot.gitlabUserId !== user.id) throw new Error("Substrate Session boot ownership changed");
     const owner = { taskId: task.id, sessionId: opening.id, gitlabUserId: user.id, openedAt: opening.createdAt,
       actorUid: actor.metadata.uid, runOwner: randomUUID() };
-    while (!await this.deps.idle.claim(owner, boot.bootId, 25_000)) {
-      await assertOpening();
-      await delay(500, undefined, { signal });
-    }
+    try {
+      while (!await this.deps.idle.claim(owner, boot.bootId, 25_000)) {
+        await assertOpening();
+        await delay(500, undefined, { signal });
+      }
+    } catch (error) { channel.close(); throw error; }
     const boundActor = actor;
-    const channel = this.channel(task, opening, boundActor, boot, assertOpening);
     const process = new SubstrateSessionProcess({
       store: this.deps.idle, channel, owner, generation: boot.bootId,
+      reserveTeardown: () => this.deps.reserveTeardown(owner),
       checkpointAndSuspend: async stopSignal => {
         await this.deps.control.checkpointActor(boundActor.metadata, stopSignal);
       },
     });
     try { await assertOpening(); }
     catch (error) { channel.close(); throw error; }
+    this.handles.add(process);
+    process.once("close", () => this.handles.delete(process));
+    process.once("transportError", () => this.handles.delete(process));
     return { process, redactor: createSecretRedactor([]) };
   }
 
@@ -110,6 +123,11 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
       await channel.stop(signal);
       await this.deps.control.checkpointActor(actor.metadata, signal);
     } finally { channel.close(); }
+  }
+
+  async detachAll(): Promise<void> {
+    await Promise.all([...this.handles].map(process => process.detach()));
+    this.handles.clear();
   }
 
   private channel(task: Task, opening: SessionOpening, actor: SubstrateActor, boot: Boot, assertOpening: () => Promise<void>) {

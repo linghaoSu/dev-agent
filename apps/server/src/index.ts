@@ -218,7 +218,7 @@ const workspaceProvider = new WorkspaceProvider({
 const { substrateActorCleanupConfigFile } = config;
 const substrateRuntime = substrateActorCleanupConfigFile
   ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
-    configFile: substrateActorCleanupConfigFile, db: prisma, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
+    configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
   })) : undefined;
@@ -406,6 +406,10 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
 const dockerLiveQuestion = config.runnerBackend === "docker" && !config.serverEgressProxy && reporter && userAuth.enabled
   ? createDockerLiveQuestionWorker({ db: prisma, store, config, sessions, userAuth,
     resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
+if (substrateRuntime?.interactive) {
+  if (!userAuth.enabled) throw new Error("Substrate Session requires GitLab OAuth");
+  sessions.installSubstrateSessions(substrateRuntime.interactive.sessions);
+}
 const worker = createWorkerForQueue({
   substrateReview: substrateRuntime?.dispatcher,
   dockerLiveQuestion,
@@ -516,12 +520,14 @@ const app = await createServerApp({
     ? { nativeReviewScope: substrateRuntime.dispatcher.supportsScope.bind(substrateRuntime.dispatcher) } : {}),
   ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject
     ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject } } : {}),
+  substrateSessionIssuer: substrateRuntime?.interactive?.issuer,
   profileOutputFilter,
   restoredFindingReporter: reporter,
   modulePorts,
   // The bot client modulePorts was built with; app.ts only builds its own ports (and reads this) when none is passed (P2-0).
   gitlabBot: gitlabClient,
 });
+substrateRuntime?.interactive?.register(app);
 if (config.substrateActorJwtIssuer) {
   const { registerConfiguredSubstrateReviewIntake } = await import("./runtime/substrate/review-intake.ts");
   registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer);

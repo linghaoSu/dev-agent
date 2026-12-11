@@ -284,6 +284,7 @@ export class SessionManager {
   private axDraining = false;
   private axShutdown?: Promise<void>;
   private readonly axOperations = new Set<Promise<void>>();
+  private readonly substrateHandles = new WeakSet<InteractiveProcessHandle>();
   private readonly axHandles = new Set<InteractiveProcessHandle>();
   private readonly axDetachers = new WeakMap<InteractiveProcessHandle, () => Promise<void>>();
   /**
@@ -2108,6 +2109,7 @@ export class SessionManager {
         await started.process.terminate();
         throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
       }
+      this.substrateHandles.add(started.process);
       this.registerProcess(taskId, started.process, started.redactor, false, session);
       this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt);
       return started.process;
@@ -2532,9 +2534,9 @@ export class SessionManager {
       // Keep its active ownership; only actual cleanup failure quarantines it.
       // The durable adapter reclaims the same saved process after its observer
       // lease expires; never reuse this handle's potentially failed input queue.
-      if (ax) {
+      if (ax || this.substrateHandles.has(process)) {
         this.unconfirmedAxProcesses.add(process);
-        this.closeTrackedSockets(taskId, 1011, "AX Session transport is unconfirmed; reconnect");
+        this.closeTrackedSockets(taskId, 1011, "Session transport is unconfirmed; reconnect");
       }
       this.recordLog(taskId, "system", "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process");
     });

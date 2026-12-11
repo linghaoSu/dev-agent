@@ -10,19 +10,20 @@ interface SessionModelGatewayOptions {
   issuer: string;
   credentials: Pick<AgentCredentialStore, "getCredential">;
   sessions: Pick<SubstrateSessionModelStore, "active">;
+  authorizeOwner(scope: { taskId: string; sessionId: string; gitlabUserId: number }): Promise<boolean>;
   getAuthorization(credential: AgentCredentialRecord): Promise<NativeCodexModelAuthorization | undefined>;
   modelUpstream: Parameters<typeof registerSubstrateCodexGateway>[1]["modelUpstream"];
 }
 
 export async function registerSubstrateSessionModelGateway(app: FastifyInstance, options: SessionModelGatewayOptions) {
-  const { issuer, credentials, sessions, getAuthorization, modelUpstream } = options;
+  const { issuer, credentials, sessions, getAuthorization, modelUpstream, authorizeOwner } = options;
   const verify = substrateActorVerifier(issuer, undefined, SUBSTRATE_SESSION_AUDIENCE);
   await registerSubstrateCodexGateway(app, {
     lane: "session", modelUpstream,
     async authorize(token) {
       const actor = await verify(token);
       const binding = actor && await sessions.active(actor);
-      if (!actor || !binding) return;
+      if (!actor || !binding || !await authorizeOwner(binding)) return;
       const credential = await credentials.getCredential(binding.credentialId);
       if (!credential || credential.agent !== "codex" || credential.method !== "oauth" || credential.disabledReason !== undefined) return;
       const authorization = await getAuthorization(credential);
@@ -30,7 +31,7 @@ export async function registerSubstrateSessionModelGateway(app: FastifyInstance,
       const isActive = async () => {
         const current = await sessions.active(actor);
         return current?.sessionId === binding.sessionId && current?.bootId === binding.bootId &&
-          current.credentialId === binding.credentialId && current.model === binding.model;
+          current.credentialId === binding.credentialId && current.model === binding.model && await authorizeOwner(binding);
       };
       if (await isActive()) return { authorization, model: binding.model, isActive };
     },
