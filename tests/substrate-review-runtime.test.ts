@@ -116,6 +116,39 @@ describe("Substrate review runtime composition", () => {
     expect(() => reviewEgressSettings({ ...review, gitlabCredentialUri: "synthetic-raw-value" }, gitlab)).toThrow("secret reference");
   });
 
+  it("keeps the Browser image and preview route scoped to Codex MR reviews", async () => {
+    const playwright = { image: pin("playwright", "d"), codexImage: pin("codex-browser", "e"),
+      previewOrigin: "https://preview.example.invalid:8445" };
+    const settings = { ...review, playwright };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, review: settings }).review?.playwright).toEqual(playwright);
+    const gitlab = "https://gitlab.example.invalid";
+    const { rules } = reviewEgressSettings(settings, gitlab);
+    expect(rules.at(-1)).toEqual({ tlsPassthrough: { hostnames: ["preview.example.invalid"], ports: { numbers: [8445] } } });
+    expect(reviewEgressSettings({ ...settings, playwright: { ...playwright, previewOrigin: "http://127.0.0.1:3000" } }, gitlab).rules)
+      .toEqual(reviewEgressSettings(review, gitlab).rules);
+    expect(() => reviewEgressSettings({ ...settings, playwright: { ...playwright, previewOrigin: "https://gitlab.example.invalid:444" } },
+      gitlab)).toThrow("separate");
+
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+      ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+    }));
+    const control = { getActorTemplate: vi.fn(async () => undefined), createActorTemplate };
+    const signal = new AbortController().signal;
+    const plan = reviewActorPlan(control, cleanup.atespace, settings, gitlab).plan;
+    const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW" } as Task;
+    const browser = await plan(task, undefined, signal);
+    const ordinary = await plan({ ...task, trigger: "MR_FIX_PLAN" }, undefined, signal);
+    expect(browser.templateVersion).not.toBe(ordinary.templateVersion);
+    expect(browser.rules).toEqual(rules);
+    expect(ordinary.rules).toEqual(reviewEgressSettings(review, gitlab).rules);
+    expect(createActorTemplate.mock.calls.map(([spec]) => spec.containers.map(container => container.image))).toEqual([
+      [playwright.codexImage, review.images.checkout, review.images.manager, playwright.image],
+      [review.images.codex, review.images.checkout, review.images.manager],
+    ]);
+    expect(() => reviewActorPlan(control, cleanup.atespace,
+      { ...settings, playwright: { ...playwright, codexImage: review.images.codex } }, gitlab)).toThrow("separately pinned");
+  });
+
   it("reads back a concurrently created matching template and refuses changed versions on restart", async () => {
     let posted: SubstrateActorTemplateSpec | undefined;
     const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => {
