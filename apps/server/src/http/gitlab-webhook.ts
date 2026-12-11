@@ -63,6 +63,7 @@ export interface GitLabWebhookRouteDeps {
   skillResolver: ServerAppDependencies["skillResolver"];
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
   dockerLiveQuestionWorker?: boolean;
+  nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
   userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"]
@@ -89,7 +90,7 @@ export interface GitLabWebhookRouteDeps {
 }
 
 export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
-  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, dockerLiveQuestionWorker, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory,
+  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, dockerLiveQuestionWorker, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory, nativeReviewScope,
   revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed, onHeadMoved, onMerged,
 }: GitLabWebhookRouteDeps): void {
   /**
@@ -686,6 +687,10 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const unsignedReviewNote = command.kind === "review" && !webhookAuthenticated
         ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle) : undefined;
       const unsignedReviewHead = unsignedReviewNote?.head;
+      const deliveredHead = webhookAuthenticated && command.kind === "review"
+        ? payload.merge_request?.last_commit?.id ?? payload.merge_request?.last_commit?.sha : undefined;
+      const authenticatedReviewHead = typeof deliveredHead === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(deliveredHead)
+        ? deliveredHead : undefined;
       const sessionOpenContext = command.kind === "session" && command.action === "open"
         ? sessionOpenContextFromLifecycle(lifecycle)
         : undefined;
@@ -695,13 +700,17 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // intent. Recording it would let a rerun months later pin an agent the
       // user never typed, permanently shadowing their preference rows.
       const explicit = agentFromCommand(command) ? { agent: agentFromCommand(command)! } : {};
+      const providerRequest = buildProviderRequest(explicit);
+      const preflightHead = unsignedReviewHead ?? (authenticatedReviewHead && nativeReviewScope?.({
+        trigger, project, mergeRequest, agent, payload: providerRequest,
+      }) ? authenticatedReviewHead : undefined);
       const preflight = await preflightLaunch(launchGate, {
         project,
         mergeRequest,
         agent,
         trigger,
         explicit,
-        ...(unsignedReviewHead ? { headSha: unsignedReviewHead } : {}),
+        ...(preflightHead ? { headSha: preflightHead } : {}),
         // And a session-bound askAgent is obey-proof for the same reason it is
         // not explicit: it is a resolution, but one whose continuity the
         // session depends on — the ask task shares the session's retained
@@ -724,12 +733,18 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
         payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
       const taskPayload: Record<string, unknown> = { ...(payload as unknown as Record<string, unknown>),
-        ...buildProviderRequest(explicit), ...preflight.payload };
+        ...providerRequest, ...preflight.payload };
       delete taskPayload[DOCKER_LIVE_TURN_APPROVAL_KEY];
       delete taskPayload[DOCKER_LIVE_QUESTION_KEY];
       delete taskPayload[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
       delete taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY];
       if (sessionOpenContext?.ok && lifecycle?.headSha) taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY] = lifecycle.headSha;
+      const requireNativeHead = webhookAuthenticated && command.kind === "review"
+        && nativeReviewScope?.({ trigger, project, mergeRequest, agent: launchAgent, payload: taskPayload });
+      if (requireNativeHead && !authenticatedReviewHead) {
+        return commandReply.code(422).send({ status: "review_skipped", reason: "native_review_head_unavailable" });
+      }
+      const reviewHead = requireNativeHead ? authenticatedReviewHead : unsignedReviewHead;
       const taskInput: CreateTaskInput = {
         trigger,
         project,
@@ -745,7 +760,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           : undefined,
         containerId: sessionOpenContext?.ok ? sessionOpenContext.containerId : undefined,
         workspacePath: sessionOpenContext?.ok ? sessionOpenContext.workspacePath : undefined,
-        ...(unsignedReviewHead ? { headSha: unsignedReviewHead } : {}),
+        ...(reviewHead ? { headSha: reviewHead } : {}),
         ...(verifiedReviewNote ? { rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON } : {}),
         ...(verifiedDockerAskNoteId !== undefined ? { verifiedDockerAskNoteId, dedupeAcrossStatuses: true } : {}),
       };
