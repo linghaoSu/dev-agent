@@ -101,6 +101,7 @@ model Task {
   substrateReviewRunId String?
   substrateReviewReceipts SubstrateReviewReceipt[]
   substrateSessionModels SubstrateSessionModel[]
+  substrateDependencyScanReceipts SubstrateDependencyScanReceipt[]
   workerPhase      String?
   reportableGeneration Int?
   reportableHeadSha String?
@@ -844,6 +845,19 @@ model SubstrateReviewReceipt {
 
   @@index([taskId])
 }
+model SubstrateDependencyScanReceipt {
+  runId      String @id
+  taskId     String
+  generation Int
+  runOwner   String
+  targetSha  String
+  input      Json
+  result     Json?
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, generation])
+}
+
 /// A registered skill package (prompt-skill-separation-plan §2.3d). The package
 /// name is globally unique across global and personal packages, because a
 /// skill's full identity is `<name>:<skill>` and bindings store that string.

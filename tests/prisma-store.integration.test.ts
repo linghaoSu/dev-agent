@@ -27,6 +27,7 @@ import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-
 import { holdSubstrateSessionTeardown } from "../apps/server/src/runtime/substrate/session-teardown.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
+import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
@@ -2500,4 +2501,54 @@ defineProfileStoreContract({
   name: "PrismaTaskStore",
   describeFn: describePrisma,
   createStore: async () => new PrismaTaskStore(await freshPrismaClient()),
+});
+
+
+describePrisma("Substrate dependency scan receipts", () => {
+  it("binds a frozen Go scan to the live claim, original Actor UID and exact commit", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const origin = "https://git.example.test";
+    const receipts = new SubstrateDependencyScanReceipts(db, origin);
+    const task = await tasks.createTask({
+      trigger: "PROFILE_DEPENDENCY_SCAN", agent: "codex", project: { id: 1, pathWithNamespace: "sample/project" },
+      payload: { profileDependencyScan: { kind: "symbols" } },
+    });
+    const claim = { taskId: task.id, runOwner: "owner-A" };
+    const resume = { ...claim, runOwner: "owner-B" };
+    const previous = "a".repeat(40);
+    const input = { targetSha: previous, repositoryUrl: origin + "/sample/project.git", modules: ["example.test/api"] };
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: claim.runOwner, runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const staged = await receipts.stage(claim, input);
+    expect(staged).toMatchObject(input);
+    expect(staged).toBeDefined();
+    const runId = staged!.runId;
+    const actor = { atespace: "ci", name: "scan-actor", uid: randomUUID() };
+    await runs.reserve({
+      runId, taskId: task.id, actor: { atespace: actor.atespace, name: actor.name },
+      actorTemplate: { atespace: "ci", name: "go-symbols" }, planHash: "plan-hash", templateVersion: "v1", targetSha: previous,
+    });
+    await runs.compareAndSet(runId, 0, { actorUid: actor.uid, state: "starting" });
+    expect(await receipts.input(actor)).toEqual(staged);
+    expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
+    await tasks.updateTask(task.id, { runOwner: resume.runOwner });
+    expect(await receipts.input(actor)).toBeUndefined();
+    expect(await receipts.stage(claim, input)).toBeUndefined();
+    expect(await receipts.staged(resume)).toEqual(staged);
+    expect(await receipts.stage(resume, { ...input, targetSha: "b".repeat(40) })).toBeUndefined();
+    expect(await receipts.stage(resume, input)).toEqual(staged);
+    const result = {
+      targetSha: previous, status: "completed" as const,
+      files: { "client.go": [{ spec: "example.test/api/v1", name: "List", line: 3 }] },
+    };
+    expect(await receipts.recordResult(actor, runId, { ...result, targetSha: "b".repeat(40) })).toBe("missing");
+    expect(await receipts.recordResult(actor, runId, result)).toBe("accepted");
+    expect(await receipts.recordResult(actor, runId, result)).toBe("accepted");
+    expect(await receipts.recordResult(actor, runId, { ...result, files: {} })).toBe("conflict");
+    expect(await receipts.result(resume, runId)).toEqual(result);
+    expect(await receipts.result(claim, runId)).toBeUndefined();
+    await tasks.updateTask(task.id, { status: "CANCELLED" });
+    expect(await receipts.recordResult(actor, runId, result)).toBe("missing");
+  });
 });
