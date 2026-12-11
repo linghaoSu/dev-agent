@@ -12,6 +12,8 @@ import { SubstrateControlClient } from "../../packages/runner/src/substrate/cont
 import { sessionActorTemplate } from "../../apps/server/src/runtime/substrate/session-template.ts";
 import { SUBSTRATE_SESSION_AUDIENCE } from "../../apps/server/src/runtime/substrate/session-boot-intake.ts";
 import { deriveSessionIngressCapability } from "../../apps/server/src/runtime/substrate/session-boot-proof.ts";
+import { confirmSessionIdleClose, observeSessionIdle, sessionIdleView, warnSessionIdle,
+  type SessionIdleObservation, type SessionIdleState } from "../../apps/server/src/runtime/substrate/session-idle.ts";
 
 const host = "receipt.sub-smoke.svc";
 const origin = "https://" + host;
@@ -110,6 +112,31 @@ async function readReply(terminal: ProofTerminal): Promise<void> {
   });
 }
 
+// Accelerate the pure production policy clock while preserving real authenticated Actor receipts.
+const warningAt = 15 * 60_000;
+const closeAt = warningAt + 5 * 60_000;
+const observationLease = 12_000;
+
+function idleCheckpoint(activity: SessionIdleObservation, now: number): SessionIdleState {
+  return { generation: activity.generation, inputRevision: activity.inputRevision, idleSince: 0,
+    observed: { sequence: activity.sequence, at: now - 1, validUntil: now + observationLease } };
+}
+
+async function proveIdleClose(channel: SessionActorChannel, completed: SessionIdleObservation): Promise<void> {
+  const waiting = idleCheckpoint(completed, warningAt);
+  assert.deepEqual(sessionIdleView(waiting, warningAt - 1), { phase: "waiting", warnAt: warningAt });
+  assert.equal(warnSessionIdle(waiting, warningAt - 1), waiting);
+  const ready = await channel.activity(signal);
+  const observed = observeSessionIdle(waiting, ready, warningAt, warningAt + observationLease);
+  const warned = warnSessionIdle(observed, warningAt);
+  assert.deepEqual(sessionIdleView(warned, warningAt), { phase: "warning", closeAt });
+  const last = await channel.activity(signal);
+  const stillWarned = { ...idleCheckpoint(ready, closeAt), warnedAt: warned.warnedAt };
+  assert.equal(confirmSessionIdleClose(stillWarned, last, closeAt - 1, closeAt + observationLease).guard, undefined);
+  assert.deepEqual(confirmSessionIdleClose(stillWarned, last, closeAt, closeAt + observationLease).guard,
+    { generation: last.generation, inputRevision: last.inputRevision, observationSequence: last.sequence, warnedAt: warningAt });
+}
+
 let actorUid: string | undefined;
 let channel: SessionActorChannel | undefined;
 let stage = "launch";
@@ -167,19 +194,25 @@ try {
   await readReply(terminal);
   stage = "child-census";
   // Codex 0.174 retains an idle, unsubscribed thread in the native roster for 60 seconds.
-  await until(async () => {
+  const heldChild = await until(async () => {
     const evidence = (await fixture("GET")).evidence;
     if (!evidence?.childSeen || evidence.childReleased || !evidence.titleCalls) return;
     const state = await channel!.activity(signal);
     assert.ok(state.main !== "idle" || state.descendants !== "idle", "The held child must block idle close");
-    if (state.main === "idle" && state.descendants === "active") return true;
+    if (state.main === "idle" && state.descendants === "active") return state;
   }, 85_000);
+  const earlier = idleCheckpoint({ ...heldChild, sequence: heldChild.sequence - 1 }, closeAt);
+  assert.equal(confirmSessionIdleClose({ ...earlier, warnedAt: warningAt }, heldChild, closeAt,
+    closeAt + observationLease).guard, undefined);
   assert.equal((await fixture("POST")).status, 204);
+  stage = "child-settled";
   const completed = await until(async () => {
     const state = await channel!.activity(signal);
     return state.main === "idle" && state.descendants === "idle" && state.inputRevision === terminal!.acceptedRevision && !state.pendingInput
       ? state : undefined;
   });
+  stage = "session-idle-close-guard";
+  await proveIdleClose(channel, completed);
   const modelCalls = (await fixture("GET")).evidence?.modelCalls;
   assert.ok(modelCalls && modelCalls >= 3);
   stage = "suspend-and-restore";
@@ -204,7 +237,7 @@ try {
 
   writeFileSync(process.env.RUNNER_TEMP + "/substrate-session-sealed-kind.json", JSON.stringify({
     actorUid, inputRevision: completed.inputRevision, ownedTurnIdle: completed.main === "idle",
-    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, modelCalls, sawFolderConsent, restoredTerminalReports: terminal.reportCount,
+    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, idleCloseGuardAfter15Plus5: true, modelCalls, sawFolderConsent, restoredTerminalReports: terminal.reportCount,
     snapshotGeneration: suspended.status.lastAssignedGeneration,
   }, null, 2));
 } catch (error) {
