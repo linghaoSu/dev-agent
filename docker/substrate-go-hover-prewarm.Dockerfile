@@ -18,7 +18,7 @@ COPY apps/server/src/modules/review-view/ apps/server/src/modules/review-view/
 COPY apps/server/src/ports/review-view-hover.ts apps/server/src/ports/review-view-hover.ts
 COPY apps/server/src/runner-image-paths.ts apps/server/src/runner-image-paths.ts
 COPY docker/substrate-go-hover/ docker/substrate-go-hover/
-COPY docker/substrate-review/actor-io.mjs docker/substrate-review/actor-io.mjs
+COPY docker/substrate-review/actor-io.mjs docker/substrate-review/hover-snapshots.ts docker/substrate-review/
 RUN ./node_modules/.bin/esbuild docker/substrate-go-hover/actor.ts --bundle --platform=node --format=esm --outfile=/out/go-hover-actor.mjs
 
 FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim
