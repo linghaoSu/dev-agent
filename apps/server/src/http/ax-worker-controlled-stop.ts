@@ -12,7 +12,7 @@ import { DEVELOPER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 const base = "/api/system/ax/worker-pools/:namespace/:name/controlled-stop";
 const id = z.string().refine(isNonZeroAxUuid);
-const requestBody = z.object({ taskId: id, workerId: id, workerPodUid: id, actorId: id, executionId: z.string().min(1).max(128), operationId: id.optional() }).strict();
+const requestBody = z.object({ taskId: id, workerId: id, workerPodUid: id, actorId: id, executionId: z.string().min(1).max(128), operationId: id }).strict();
 const receipt = (marker: AxControlledBackendStop) => ({
   operationId: marker.identity.operationId, state: marker.state === "ACKNOWLEDGED" ? "confirmed" : "pending",
 });

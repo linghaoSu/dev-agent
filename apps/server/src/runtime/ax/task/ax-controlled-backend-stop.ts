@@ -43,7 +43,8 @@ export interface ControlledOperatorStop {
   pool: ControlledStopPool;
   executionId: string;
   assignment: Omit<AxBackendStopIdentity, "operationId" | "actorTemplateUid">;
-  resumeOperationId?: string;
+  operationId: string;
+  resumeOnly?: true;
   verifyIncarnation(ref: AxTaskRef): Promise<void>;
 }
 export interface AxControlledBackendStop {
@@ -220,7 +221,7 @@ type StopInput = { db: PrismaClient; config: AppConfig; taskId: string; runOwner
 
 export function matchesControlledOperatorStop(marker: AxControlledBackendStop, operator: ControlledOperatorStop): boolean {
   return equal(marker.operatorPool, operator.pool) && marker.checkpoint.execution.executionId === operator.executionId &&
-    (operator.resumeOperationId === undefined || marker.identity.operationId === operator.resumeOperationId) &&
+    marker.identity.operationId === operator.operationId &&
     Object.entries(operator.assignment).every(([field, value]) => marker.identity[field as keyof AxBackendStopIdentity] === value);
 }
 /** A committed intent is a one-shot dispatch permit. Existing/unknown intents
@@ -233,7 +234,7 @@ export async function stopAxTerminalControlledBackend(input: StopInput): Promise
   const saved = object(candidate.payload) && Object.prototype.hasOwnProperty.call(candidate.payload, AX_CONTROLLED_BACKEND_STOP_FIELD);
   let hosting: Omit<AxBackendStopIdentity, "operationId"> | undefined;
   if (!saved) {
-    if (input.operator?.resumeOperationId) fail();
+    if (input.operator?.resumeOnly) fail();
     const controls = await input.db.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${input.taskId}`);
     const facts = stopFacts(candidate, controls[0]);
     hosting = await input.adapter.inspect(facts.record.plan.execution.task, { actorUid: facts.creation.actorUid, actorTemplateUid: facts.creation.actorTemplateUid });
@@ -247,13 +248,13 @@ export async function stopAxTerminalControlledBackend(input: StopInput): Promise
       if (input.operator && !matchesControlledOperatorStop(marker, input.operator)) fail();
       return { fresh: false, marker };
     }
-    if (!hosting || input.operator?.resumeOperationId) fail();
+    if (!hosting || input.operator?.resumeOnly) fail();
     const facts = stopFacts(snapshot.task, snapshot.control);
     if (hosting.actorUid !== facts.creation.actorUid || hosting.actorTemplateUid !== facts.creation.actorTemplateUid) fail();
     const credential = await credentialSnapshot(tx, snapshot.task, input.config);
     const reservations = await reservationSnapshot(tx, snapshot.task, credential.id);
     const marker = seal({ version: 1, taskId: input.taskId, reason: stopReason(snapshot.task), state: "DISPATCHING",
-      ref: { ...facts.record.plan.execution.task }, identity: { ...hosting, operationId: randomUUID() },
+      ref: { ...facts.record.plan.execution.task }, identity: { ...hosting, operationId: input.operator?.operationId ?? randomUUID() },
       checkpoint: structuredClone(snapshot.task.runnerExecution!), checkpointHash: taskControlHash(snapshot.task.runnerExecution), record: structuredClone(facts.record),
       bindingHash: facts.state.bindingHash, controlStateHash: taskControlHash(facts.state), controlRevision: facts.state.revision,
       backendReceiptHash: facts.creation.receiptHash, credential, reservations, ...(input.operator ? { operatorPool: input.operator.pool } : {}) });

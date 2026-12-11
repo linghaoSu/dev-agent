@@ -12,7 +12,7 @@ import { assertAxControlledBackendStop, canStopAxFailedAutoReview, matchesContro
 import { taskAxControlledActor } from "./task/task-controlled-backend.ts";
 import type { WorkerPoolSnapshotSource } from "./worker-pool-snapshot.ts";
 
-export type OperatorStopTarget = { workerId: string; workerPodUid: string; actorId: string; executionId: string; operationId?: string };
+export type OperatorStopTarget = { workerId: string; workerPodUid: string; actorId: string; executionId: string; operationId: string };
 export type OperatorStopPool = { namespace: string; name: string };
 type OperatorStopRuntime = {
   db: PrismaClient; atespace: string; config: AppConfig; store: TaskStore; client: Pick<AxClient, "getTask">; adapter: AxControlledBackendStopAdapter;
@@ -33,7 +33,7 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
   const signal = AbortSignal.timeout(10_000);
   const actor = taskAxControlledActor(task);
   if (!actor || actor.ref.atespace !== runtime.atespace || actor.actorUid !== target.actorId ||
-    (target.operationId && observed?.identity.operationId !== target.operationId)) return undefined;
+    (observed && observed.identity.operationId !== target.operationId)) return undefined;
   const readOriginalIncarnation = async (ref: AxTaskRef) => {
     const current = await client.getTask(ref, signal);
     if (current?.metadata.name === ref.name && current.metadata.atespace === ref.atespace && current.status?.phase === "Running") {
@@ -42,7 +42,7 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
   };
   let selection: ControlledOperatorStop;
   if (observed?.operatorPool) {
-    selection = { pool: observed.operatorPool, executionId: target.executionId, resumeOperationId: observed.identity.operationId, assignment: {
+    selection = { pool: observed.operatorPool, executionId: target.executionId, operationId: target.operationId, resumeOnly: true, assignment: {
       workerUid: target.workerId, actorUid: target.actorId, workerPodUid: target.workerPodUid,
     }, verifyIncarnation: async () => {} };
     if (!matchesControlledOperatorStop(observed, selection)) return undefined;
@@ -61,7 +61,7 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
     const incarnation = await readOriginalIncarnation(actor.ref);
     if (!incarnation) return undefined;
     selection = {
-      pool: { ...pool, incarnation }, executionId: target.executionId,
+      pool: { ...pool, incarnation }, executionId: target.executionId, operationId: target.operationId,
       assignment: { actorUid: actor.actorUid, workerUid: worker.metadata.uid, workerPodUid: worker.workerPodUid },
       verifyIncarnation: async ref => {
         const actual = await readOriginalIncarnation(ref);

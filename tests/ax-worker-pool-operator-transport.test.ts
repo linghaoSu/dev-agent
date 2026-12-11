@@ -132,7 +132,7 @@ it("checks operator and project Developer authorization before reading an assign
   registerControlledWorkerStopRoutes(app, createRouteAccess({ userAuth: { enabled: true, hasProjectAccess }, store, config }), store, config, operator);
   try {
     const pool = "/api/system/ax/worker-pools/scoped/pool/controlled-stop";
-    const payload = { taskId: task.id, workerId: randomUUID(), workerPodUid: randomUUID(), actorId: randomUUID(), executionId: "original" };
+    const payload = { taskId: task.id, workerId: randomUUID(), workerPodUid: randomUUID(), actorId: randomUUID(), operationId: randomUUID(), executionId: "original" };
     const headers = { "x-fixture-write": "1" };
     expect((await app.inject({ method: "POST", url: pool, payload })).statusCode).toBe(403);
     expect((await app.inject({ method: "POST", url: pool.replace("/pool/", "/other/"), headers, payload })).statusCode).toBe(404);

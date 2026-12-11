@@ -3,6 +3,9 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import Fastify from "fastify";
+import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { registerControlledWorkerStopRoutes } from "../apps/server/src/http/ax-worker-controlled-stop.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAxControlledBackendStop, stopAxTerminalControlledBackend, type AxBackendStopReceipt,
   type AxControlledBackendStopAdapter, type ControlledOperatorStop } from "../apps/server/src/runtime/ax/task/ax-controlled-backend-stop.ts";
@@ -36,8 +39,18 @@ async function fixture(failedReview = false, workerOptIn?: string) {
   const ref = { name: `ci-agent-${createHash("sha256").update(taskId).digest("hex").slice(0, 40)}`, atespace: "synthetic" };
   const identity = { actorUid: randomUUID(), actorTemplateUid: randomUUID(), workerUid: randomUUID(), workerPodUid: randomUUID() };
   const image = `runner@sha256:${taskControlHash("synthetic-image")}`;
-  const creationNonce = randomUUID(), anchorCommand = ["/opt/ci-agent/ax/anchor"], receiptBody = { creation: { actorUid: identity.actorUid,
-    templateUid: identity.actorTemplateUid, currentTemplateUid: identity.actorTemplateUid }, manifest: {}, manifestHash: taskControlHash("synthetic-manifest") };
+  const imageHash = taskControlHash("synthetic executable");
+  const manifest = {
+    version: 1, backend: "ax", platform: "linux", arch: "amd64",
+    executables: {
+      codex: { path: "/pnpm/global/5/synthetic/vendor/x86_64-unknown-linux-musl/bin/codex", sha256: imageHash },
+      guest: { path: "/usr/local/bin/ax-task-runner", sha256: imageHash },
+      node: { path: "/usr/local/bin/node", sha256: imageHash },
+    },
+    helpers: { bridgeModuleHash: imageHash, censusModuleHash: imageHash, environmentModuleHash: imageHash, executeModuleHash: imageHash },
+  };
+  const creationNonce = randomUUID(), anchorCommand = ["/usr/local/bin/node", "-e", "setInterval(()=>{},2147483647)"], receiptBody = { creation: { actorUid: identity.actorUid,
+    templateUid: identity.actorTemplateUid, currentTemplateUid: identity.actorTemplateUid }, manifest, manifestHash: taskControlHash(manifest) };
   const receiptHash = taskControlHash({ version: 1, taskId, ref, image, anchorCommand, creationNonce, ...receiptBody, ...(workerOptIn ? { workerOptIn } : {}) });
   const provider = failedReview ? "custom" : "default";
   const prepared = prepareControlledRuntime({ backend: "ax", route: ref, binding: { taskId, userId: 7, credentialId, provider,
@@ -69,7 +82,7 @@ async function fixture(failedReview = false, workerOptIn?: string) {
     return value[key] === expected;
   });
   const query = async (sql: any, ...args: any[]) => {
-    const text = typeof sql === "string" ? sql : sql.sql;
+    const text = typeof sql === "string" ? sql : Array.isArray(sql) ? sql.join("?") : sql.sql;
     if (text.includes('FROM "TaskControl"')) return bag.control ? [structuredClone(bag.control)] : [];
     if (text.includes('FROM "MergeRequestLifecycle"')) return [{ status: "OPEN", generation: 1, headSha: bag.row.headSha }];
     if (text.includes('AS live')) return [{ live: bag.row.runOwner === args[1] && bag.row.runClaimUntil > new Date() }];
@@ -122,12 +135,12 @@ async function fixture(failedReview = false, workerOptIn?: string) {
     return stopAxTerminalControlledBackend({ db, config, taskId, runOwner, adapter, operator });
   };
   const guest = { startProcess: vi.fn(), stopProcess: vi.fn(), readFile: vi.fn(), getProcess: vi.fn() };
-  const store: any = { getTask: async () => taskFromRow(bag.row), revokeProxyTaskTokens: vi.fn(async () => 1) };
+  const store: any = { createAuditEvent: vi.fn(async () => undefined), getTask: async () => taskFromRow(bag.row), revokeProxyTaskTokens: vi.fn(async () => 1) };
   const input: any = { store, db, config, guest, taskId, timeoutMs: 1000, redactor: inertSecretRedactor, backendStop: adapter };
   const operator: ControlledOperatorStop = { pool: { namespace: "synthetic", name: "review", incarnation: { id: randomUUID(), created: { seconds: "1700000000", nanos: 0 } } },
-    executionId: prepared.plan.execution.executionId, assignment: { actorUid: identity.actorUid, workerUid: identity.workerUid, workerPodUid: identity.workerPodUid },
+    executionId: prepared.plan.execution.executionId, operationId: randomUUID(), assignment: { actorUid: identity.actorUid, workerUid: identity.workerUid, workerPodUid: identity.workerPodUid },
     verifyIncarnation: vi.fn(async () => {}) };
-  return { bag, db, adapter, guest, input, taskId, source, sourceDir, stop, operator, controlRow: () => bag.control };
+  return { bag, db, adapter, guest, input, taskId, source, sourceDir, stop, operator, ref, identity, controlRow: () => bag.control };
 }
 
 describe("cancelled pristine AX backend stop", () => {
@@ -330,20 +343,20 @@ describe("failed AX automatic review backend stop", () => {
     expect(f.adapter.terminate).not.toHaveBeenCalled();
   });
 
-  it("keeps both opted-in reservations while a receipt is unknown and only reads the same operation when resumed", async () => {
+  it("recovers a lost first response using the caller's original operation without sending another stop", async () => {
     const f = await fixture(true, "synthetic-pool");
     vi.mocked(f.adapter.terminate).mockRejectedValueOnce(new Error("lost physical receipt"));
     await expect(f.stop(undefined, undefined, f.operator)).rejects.toThrow("lost physical receipt");
     const pending = f.bag.row.payloadJson.runnerControlledBackendStop;
-    expect(pending).toMatchObject({ state: "UNKNOWN", operatorPool: f.operator.pool });
+    expect(pending).toMatchObject({ state: "UNKNOWN", operatorPool: f.operator.pool, identity: { operationId: f.operator.operationId } });
     expect(f.bag.rows).toHaveLength(2);
     const unrelated = { ...f.bag.rows[0]!, taskId: randomUUID(), token: randomUUID() };
     f.bag.rows.push(unrelated);
-    const wrong = { ...f.operator, resumeOperationId: randomUUID() };
+    const wrong = { ...f.operator, operationId: randomUUID(), resumeOnly: true as const };
     await expect(f.stop(undefined, undefined, wrong)).rejects.toThrow();
     expect(f.adapter.readReceipt).not.toHaveBeenCalled();
     vi.mocked(f.adapter.readReceipt).mockResolvedValue({ identity: pending.identity, completed: true });
-    await f.stop(undefined, undefined, { ...f.operator, resumeOperationId: pending.identity.operationId });
+    await f.stop(undefined, undefined, { ...f.operator, resumeOnly: true });
     expect(f.adapter.terminate).toHaveBeenCalledOnce();
     expect(f.adapter.readReceipt).toHaveBeenCalledOnce();
     expect(f.adapter.readReceipt).toHaveBeenCalledWith(pending.ref, pending.identity);
@@ -351,9 +364,48 @@ describe("failed AX automatic review backend stop", () => {
     expect(f.bag.row.payloadJson.runnerControlledBackendStop.state).toBe("ACKNOWLEDGED");
   });
 
+  it("looks up a dropped initial HTTP response by the ID already known to the caller", async () => {
+    const f = await fixture(true);
+    const app = Fastify();
+    const worker = { metadata: { name: "synthetic-worker", uid: f.identity.workerUid },
+      workerNamespace: f.operator.pool.namespace, workerPool: f.operator.pool.name, workerPodUid: randomUUID() };
+    const substrate = { listWorkers: vi.fn(async () => [worker]),
+      listAssignments: vi.fn(async () => [{ actor: f.ref, actorUid: f.identity.actorUid }]) };
+    app.addHook("onRequest", async request => setOauthUser(request, { id: 7, username: "alice", scopes: ["api"],
+      accessToken: "synthetic", accessTokenExpiresAt: "2099-01-01T00:00:00Z" }));
+    registerControlledWorkerStopRoutes(app, { isSystemManager: () => true, taskForUser: async () => taskFromRow(f.bag.row) }, f.input.store, f.input.config, {
+      db: f.db, substrate, atespace: f.ref.atespace, pools: [], getPool: vi.fn(),
+      client: { getTask: async () => ({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: { ...f.ref, creationTimestamp: f.operator.pool.incarnation.created },
+        spec: { image: "synthetic", command: [] }, status: { phase: "Running", id: f.operator.pool.incarnation.id } }) },
+      controlledStop: { db: f.db, adapter: f.adapter }, controlledStopPools: new Set(["synthetic/review"]),
+    });
+    try {
+      const url = "/api/system/ax/worker-pools/synthetic/review/controlled-stop";
+      const operationId = f.operator.operationId;
+      const payload = { taskId: f.taskId, workerId: f.identity.workerUid, workerPodUid: f.identity.workerPodUid,
+        actorId: f.identity.actorUid, executionId: f.operator.executionId, operationId };
+      expect((await app.inject({ method: "POST", url, payload })).statusCode).toBe(409);
+      expect(f.adapter.terminate).not.toHaveBeenCalled();
+      worker.workerPodUid = f.identity.workerPodUid;
+      vi.mocked(f.adapter.terminate).mockRejectedValueOnce(new Error("lost AX receipt"));
+      await app.inject({ method: "POST", url, payload }); // Treat the entire HTTP response as lost.
+      const lookup = `${url}/${operationId}?taskId=${f.taskId}`;
+      expect((await app.inject(lookup)).json()).toEqual({ operationId, state: "pending" });
+      expect(f.bag.rows).toHaveLength(2);
+      const marker = f.bag.row.payloadJson.runnerControlledBackendStop;
+      vi.mocked(f.adapter.readReceipt).mockResolvedValue({ identity: marker.identity, completed: true });
+      worker.workerPodUid = randomUUID();
+      expect((await app.inject({ method: "POST", url, payload })).json()).toEqual({ operationId, state: "confirmed" });
+      expect((await app.inject(lookup)).json()).toEqual({ operationId, state: "confirmed" });
+      expect(f.adapter.terminate).toHaveBeenCalledOnce();
+      expect(f.adapter.readReceipt).toHaveBeenCalledWith(f.ref, marker.identity);
+      expect(f.bag.rows).toEqual([]);
+    } finally { await app.close(); }
+  });
+
   it("does not create a replacement intent for an operation that is no longer recorded", async () => {
     const f = await fixture(true);
-    await expect(f.stop(undefined, undefined, { ...f.operator, resumeOperationId: randomUUID() })).rejects.toThrow();
+    await expect(f.stop(undefined, undefined, { ...f.operator, operationId: randomUUID(), resumeOnly: true as const })).rejects.toThrow();
     expect(f.adapter.inspect).not.toHaveBeenCalled();
     expect(f.adapter.terminate).not.toHaveBeenCalled();
     expect(f.bag.rows).toHaveLength(2);
