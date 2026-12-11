@@ -309,7 +309,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "requiresUpdatedReview" | "buildCodeIndexes">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -1226,6 +1226,17 @@ export class Worker {
     let projectInputs: PreparedProjectPlatformInputs | undefined;
     if (admitted.substrateReview) {
       preparedTask = runningTask;
+      if (runningTask.trigger === "ISSUE_ASSIGNED_PLAN"
+        && !(runningTask.payload as Record<string, unknown> | undefined)?.substrateIssueBranch) {
+        if (!admitted.substrateReview.resolveIssueHead) throw new Error("Substrate Issue target resolver is unavailable");
+        const target = await admitted.substrateReview.resolveIssueHead(runningTask, runnerAbortController.signal);
+        const pinned = await this.store.updateTaskIfStatusAndRunOwner(runningTask.id, "RUNNING", runOwner, {
+          headSha: target.targetSha,
+          payload: { ...(runningTask.payload as Record<string, unknown> | undefined), substrateIssueBranch: target.targetBranch },
+        });
+        if (!pinned) throw new Error("Substrate Issue target lost its active task claim");
+        preparedTask = pinned;
+      }
     } else if (snapshotRun && admitted.ax && agentHandler?.backendSupport("ax", runningTask.payload).status === "supported") {
       axSnapshot = await this.prepareAxSnapshotTask(runningTask, runOwner, admitted.ax, agentHandler, runnerAbortController.signal,
         // An input installation is a remote execution too; once the agent phase is over, completion finishes naturally.
@@ -1299,7 +1310,13 @@ export class Worker {
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
-    const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined : await this.prepareGitLabContext(runnableTask);
+    const substrateIssuePlan = admitted.substrateReview && runnableTask.trigger === "ISSUE_ASSIGNED_PLAN";
+    const savedIssueContext = substrateIssuePlan ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
+    const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined
+      : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
+    if (substrateIssuePlan && gitLabContextSnapshot?.selector !== "issue-plan") {
+      throw new Error("Substrate Issue plan requires its saved GitLab context");
+    }
     const runnerContextPreparation = admitted.substrateReview ? { task: runnableTask }
       : await this.prepareRunnerContextReuse(runnableTask, runOwner, axSnapshot ? { ax: admitted.ax!, signal: runnerAbortController.signal } : undefined);
     const executionTask = runnerContextPreparation.task;
@@ -4920,7 +4937,8 @@ export class Worker {
       return;
     }
     // AX recovery may resume after publication: keep the original link.
-    const existing = this.axFor(task) ? await this.store.getIssuePlanArtifactForTask(task.id) : undefined;
+    const existing = this.axFor(task) || isPinnedSubstrateReview(task)
+      ? await this.store.getIssuePlanArtifactForTask(task.id) : undefined;
     if (existing) {
       if ((existing.plannotatorJson as { pending?: boolean } | undefined)?.pending) {
         await this.store.updateIssuePlanArtifactAnnotation({ artifactId: existing.id,
