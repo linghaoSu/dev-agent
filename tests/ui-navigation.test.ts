@@ -141,15 +141,12 @@ describe("task detail transcript navigation", () => {
     expect(appSource).toContain("Plannotator 将不再恢复");
     expect(appSource).toContain("archiveDisabled={archivingId !== null}");
     expect(appSource).toContain("GitLab 目标");
-    // The three settings pages are reached from the sidebar (prototype
-    // nav-group), not from a tab strip inside the settings view.
     expect(appSource).toContain("系统管理");
-    expect(appComponentSource).toContain('to: "/settings/personal"');
-    expect(appComponentSource).toContain('to: "/settings/project"');
-    expect(appComponentSource).toContain('to: "/settings/system"');
-    expect(appComponentSource).toContain('className="nav-sub"');
-    expect(cssSource).toContain(".nav-sub");
-    expect(cssSource).not.toContain(".settings-subnav");
+    expect(appComponentSource).toContain('to="/settings/system"');
+    expect(appSource).toContain('to="/settings/project">管理项目与群组');
+    expect(appComponentSource).toContain('to="/settings/personal#preferences"');
+    expect(appComponentSource).toContain('to="/settings/credentials"');
+    expect(appComponentSource).not.toContain("nav-settings-sub");
     expect(cssSource).toContain(".approvals-view");
     expect(cssSource).toContain(".approval-card");
   });

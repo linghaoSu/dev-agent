@@ -312,12 +312,16 @@ pre {
 }
 
 .nav-extras {
-  display: grid;
+  display: none;
   gap: 3px;
 }
 
+.nav-extras[data-open="true"] {
+  display: grid;
+}
+
 .nav-item.nav-more {
-  display: none;
+  cursor: pointer;
 }
 
 .nav-item {
@@ -369,45 +373,6 @@ pre {
   outline-offset: 2px;
 }
 
-/* 设置 parent + indented children, mirroring the prototype's nav-group. */
-.nav-group {
-  display: grid;
-  gap: 3px;
-}
-
-.nav-parent {
-  width: 100%;
-  cursor: pointer;
-  font: inherit;
-  font-size: 13.5px;
-}
-
-.nav-parent .nav-chev {
-  color: var(--text-faint);
-  transition: transform 0.2s ease-out;
-}
-
-.nav-parent[aria-expanded="false"] .nav-chev {
-  transform: rotate(-90deg);
-}
-
-.nav-parent.active-parent {
-  color: var(--sidebar-text-strong);
-}
-
-.nav-sub {
-  display: grid;
-  gap: 2px;
-  margin-left: 19px;
-  padding-left: 12px;
-  border-left: 1px solid var(--border);
-}
-
-.nav-sub .nav-item {
-  padding: 7px 10px;
-  font-size: 13px;
-}
-
 .nav-badge {
   padding: 3.5px 7px;
   border-radius: var(--radius-pill);
@@ -416,26 +381,6 @@ pre {
   font: 600 11px/1 var(--mono);
   font-style: normal;
   text-align: center;
-}
-
-.sidebar-footer {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin-top: auto;
-  padding: 14px 10px 2px;
-  border-top: 1px solid var(--sidebar-border);
-  color: var(--text-faint);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-.sidebar-footer-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--ok-fg);
 }
 
 .workspace {
@@ -4695,8 +4640,7 @@ a.actor-badge:hover .actor-name {
   display: grid;
   gap: 0;
   align-content: start;
-  max-width: 960px;
-  margin: 0 auto;
+  min-width: 0;
   width: 100%;
 }
 
@@ -7336,7 +7280,7 @@ a.actor-badge:hover .actor-name {
     grid-template-columns: 1fr;
     grid-template-rows: max-content minmax(0, 1fr);
     height: auto;
-    min-height: 100%;
+    min-height: 100dvh;
     overflow: visible;
   }
 
@@ -7386,11 +7330,7 @@ a.actor-badge:hover .actor-name {
     box-shadow: var(--shadow-md);
   }
 
-  .nav-extras[data-open="true"] { display: grid; }
-
-  .sidebar-footer {
-    display: none;
-  }
+  .nav-more-label { display: none; }
 
   .workspace {
     height: auto;
@@ -8639,7 +8579,6 @@ a.actor-badge:hover .actor-name {
 
 /* ---- #82 · 我的凭证 -------------------------------------------------------- */
 
-.settings-view:has(> .personal-credentials-page) { max-width: none; }
 .personal-credentials-page:focus { outline: none; }
 
 .personal-credentials-page .settings-card.credential-list { overflow: visible; padding: 0; }
@@ -12328,7 +12267,11 @@ a.actor-badge:hover .actor-name {
 /* ============================================================
    Project profile (docs/design/project-profile-design.md §2.1.4)
    ============================================================ */
-.pp-page { display: grid; gap: 14px; min-width: 0; max-width: 1180px; }
+.pp-page { display: grid; gap: 14px; min-width: 0; }
+.project-directory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@media (max-width: 600px) {
+  .project-directory-head { flex-direction: column; }
+}
 .pp-note, .pp-faint { color: var(--text-faint); font-size: 12px; }
 .pp-crumb { font-size: 12px; color: var(--text-muted); }
 .pp-crumb a, .pp-note a { color: var(--accent-strong); }
