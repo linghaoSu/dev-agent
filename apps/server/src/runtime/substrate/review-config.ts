@@ -18,6 +18,7 @@ const reviewOptions = z.object({
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
   gitlabCredentialUri: z.string(),
   claude: z.object({ image: z.string() }).strict().optional(),
+  allowUpdatedReview: z.boolean().optional(),
   model: z.discriminatedUnion("provider", [
     z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
     z.object({ provider: z.literal("codex-native-oauth") }).strict(),
@@ -26,12 +27,20 @@ const reviewOptions = z.object({
 
 export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
 
+const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
+  scanOrigin: z.string(),
+  image: z.string(),
+  gitlabReadCredentialUri: z.string().regex(/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/),
+});
+export type SubstrateDependencyScanOptions = z.infer<typeof dependencyScanOptions>;
+
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
-  const { review, ...cleanup } = value as Record<string, unknown>;
+  const { review, dependencyScan, ...cleanup } = value as Record<string, unknown>;
   return {
     cleanup: parseSubstrateCleanupConfig(cleanup),
     ...(review === undefined ? {} : { review: reviewOptions.parse(review) }),
+    ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),
   };
 }
 

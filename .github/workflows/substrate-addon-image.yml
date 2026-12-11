@@ -7,13 +7,13 @@ on:
         description: Substrate image to publish
         required: true
         type: choice
-        options: [codex, manager, checkout, codex-playwright, playwright, claude-review]
+        options: [codex, manager, checkout]
       release-tag:
         description: Published Dev Agent release to receive the image receipt
         required: true
         type: string
       codex-version:
-        description: Exact Codex CLI version for codex or codex-playwright
+        description: Exact Codex CLI version, required only for the Codex component
         type: string
 
 jobs:

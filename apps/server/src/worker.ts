@@ -309,7 +309,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "modelProviderFor">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "requiresUpdatedReview" | "modelProviderFor">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -934,9 +934,11 @@ export class Worker {
     // 2.9 R2b: with docker as the main backend and RUNNER_AX_PROJECTS set, each task is routed when it is claimed
     // (runner-route.ts). Without the list, or on an AX main backend, nothing below changes.
     const pinnedSubstrate = isPinnedSubstrateReview(task);
+    const nativeReview = this.preparation.substrateReview;
     const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !agentHandler && !savedRunnerRoute(task)
-      && !Object.keys(this.config.integrationParams ?? {}).length && this.preparation.substrateReview?.supports(task))
-      ? this.preparation.substrateReview : undefined;
+      && (nativeReview?.requiresUpdatedReview?.(task)
+        || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task))))
+      ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
       await this.store.addLog(task.id, "system", "Substrate review requires its configured trial runtime");
       return undefined;
@@ -1359,7 +1361,11 @@ export class Worker {
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
+      const updated = task.trigger === "MR_UPDATED_REVIEW";
+      const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, undefined, true) : undefined;
+      const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
+        incrementalReview, reviewAutoResolve,
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
@@ -1944,7 +1950,7 @@ export class Worker {
           ? await this.incrementalReviewFor(executionTask, runOwner, runnerAbortController.signal, admitted.ax)
           : undefined;
         // Auto-resolve: the bot's open review threads, for the re-review to verify on this head.
-        const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask) : undefined;
+        const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner) : undefined;
         // project-profile-design §4: decided once per run, so a retried attempt carries the same rules. The modules'
         // prompt context (the profile's rules, upstream impact block and upstream notices) through the review context
         // port since 1.2 P3-3, placed by slot.
@@ -6855,7 +6861,9 @@ export class Worker {
    * marked on the task's payload (the next decision counts the streak).
    * Never fails the review: any error reviews it all.
    */
-  private async incrementalReviewFor(task: Task, runOwner: string, signal: AbortSignal, ax?: WorkerAxRuntime): Promise<string | undefined> {
+  private async incrementalReviewFor(
+    task: Task, runOwner: string, signal: AbortSignal, ax?: WorkerAxRuntime, native = false,
+  ): Promise<string | undefined> {
     if (ax && incrementalReviewMarkerOf(task.payload)) {
       const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
       const checkpoint = current.runnerExecution;
@@ -6870,13 +6878,18 @@ export class Worker {
       if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { payload })) return undefined;
     }
     const config = reviewIncrementalConfig(this.config);
-    if (!config.enabled || !task.mergeRequest || !task.workspacePath || !task.headSha) return undefined;
+    if (!config.enabled || !task.mergeRequest || (!native && !task.workspacePath) || !task.headSha) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
     try {
       const tasks = await this.store.listTaskGroupTasks(`mr:${task.project.id}:${task.mergeRequest.iid}`);
       const found = previousCompletedReview(tasks, task);
-      const details = await this.preparation.gitlabClient?.getMergeRequest?.(task.project.id, task.mergeRequest.iid);
+      const details = await this.preparation.gitlabClient?.getMergeRequest?.(task.project.id, task.mergeRequest.iid, signal);
       const baseSha = details?.diff_refs?.base_sha;
+      if (native && (details?.source_project_id !== task.project.id || details.state !== "opened"
+          || details.source_branch !== task.mergeRequest.sourceBranch || details.diff_refs?.head_sha !== task.headSha)) {
+        await log("增量重审：GitLab 的 MR 版本与 Substrate 任务不匹配，全量审查");
+        return undefined;
+      }
       if (ax && (details?.state !== "opened" || details.iid !== task.mergeRequest.iid || details.project_id !== task.project.id ||
           (details.sha ?? details.diff_refs?.head_sha) !== task.headSha ||
           (details.diff_refs?.head_sha !== undefined && details.diff_refs.head_sha !== task.headSha))) {
@@ -6916,7 +6929,19 @@ export class Worker {
             current.execution.executionId !== checkpoint.execution.executionId) throw new Error("AX review preparation changed");
         return evidence;
       } : undefined;
-      const readGitEvidence = withAxEvidence && found ? () => withAxEvidence(async (guest, taskRef) =>
+      const prepare = this.preparation.workspaceProvider?.fetchMergeRequestCommits?.bind(this.preparation.workspaceProvider);
+      if (native && found && !prepare) {
+        await log("增量重审：无法读取 Substrate 任务所需的固定 Git 提交，全量审查");
+        return undefined;
+      }
+      const readGitEvidence = native && found && prepare ? async () => {
+        const { readSubstrateIncrementalGit } = await import("./runtime/substrate/review-incremental-git.ts");
+        const previousHead = found.review.headSha!;
+        const head = task.headSha!;
+        return readSubstrateIncrementalGit({ previousHead, head, base: baseSha, signal,
+          prepare: (repository, fetchSignal) => prepare(repository, task.project,
+            { ...task.mergeRequest!, sourceProject: undefined }, [head], fetchSignal) });
+      } : withAxEvidence && found ? () => withAxEvidence(async (guest, taskRef) =>
         (await import("./runtime/ax/review/ax-review-incremental.ts")).readAxIncrementalReviewGit({
           guest, task: taskRef, workspace: task.workspacePath!,
           fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
@@ -6930,7 +6955,7 @@ export class Worker {
       const decision = await decideIncrementalReview({
         config,
         task,
-        cwd: task.workspacePath,
+        cwd: task.workspacePath ?? "",
         baseSha,
         previous: found
           ? { headSha: found.review.headSha!, findings: reviewResultOfLogs(await this.store.getLogs(found.review.id)).findings, streak: found.streak }
@@ -6948,7 +6973,10 @@ export class Worker {
         ...(current.payload && typeof current.payload === "object" && !Array.isArray(current.payload) ? (current.payload as Record<string, unknown>) : {}),
         [REVIEW_INCREMENTAL_PAYLOAD_KEY]: { fromHeadSha: scope.fromHeadSha },
       });
-      if (ax) {
+      if (native) {
+        if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+          key: REVIEW_INCREMENTAL_PAYLOAD_KEY, value: { fromHeadSha: scope.fromHeadSha } })) return undefined;
+      } else if (ax) {
         const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
         if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { payload: recordScope(current) })) return undefined;
       } else await this.store.updateTask(task.id, { payload: recordScope(task) });
@@ -6958,7 +6986,9 @@ export class Worker {
       );
       return incrementalReviewStatement(scope);
     } catch (error) {
-      await log(ax ? "增量重审：无法验证 AX 工作区范围，全量审查" : `增量重审：判断失败，全量审查：${messageFromError(error)}`);
+      if (native) signal.throwIfAborted();
+      await log(native ? "增量重审：无法验证 Substrate 的 Git 证据，全量审查"
+        : ax ? "增量重审：无法验证 AX 工作区范围，全量审查" : `增量重审：判断失败，全量审查：${messageFromError(error)}`);
       return undefined;
     }
   }
@@ -6970,7 +7000,7 @@ export class Worker {
    * only ever resolves threads this review was handed and nobody replied to
    * since. Never fails the review: any error leaves the threads alone.
    */
-  private async reviewAutoResolveFor(task: Task): Promise<string | undefined> {
+  private async reviewAutoResolveFor(task: Task, runOwner: string): Promise<string | undefined> {
     if (!task.mergeRequest) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
     try {
@@ -6987,14 +7017,11 @@ export class Worker {
         await log("评审讨论自动 resolve：没有未 resolve 的 bot 评审讨论");
         return undefined;
       }
-      // Re-read: the incremental decision may have just written the payload.
-      const current = (await this.store.getTask(task.id)) ?? task;
-      const payload = current.payload && typeof current.payload === "object" && !Array.isArray(current.payload)
-        ? (current.payload as Record<string, unknown>)
-        : {};
-      await this.store.updateTask(task.id, {
-        payload: { ...payload, [REVIEW_AUTO_RESOLVE_PAYLOAD_KEY]: reviewAutoResolveMarker(task, candidates) },
+      const saved = await this.store.setTaskPayloadKeyIfStatus({
+        id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+        key: REVIEW_AUTO_RESOLVE_PAYLOAD_KEY, value: reviewAutoResolveMarker(task, candidates),
       });
+      if (!saved) return undefined;
       await log(`评审讨论自动 resolve：交给 agent 验证 ${candidates.length} 条未 resolve 的 bot 评审讨论`);
       return reviewAutoResolveStatement(candidates);
     } catch (error) {
