@@ -1,0 +1,27 @@
+name: Substrate TypeScript and mixed symbol index image proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/substrate-symbol-index-proof.yml'
+      - 'fixtures/substrate-symbol-index/smoke.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-symbol-index:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-symbol-index-proof-delivery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: docker build --target index-symbols -t substrate-code-index -f docker/substrate-dependency-scan.Dockerfile .
+      - run: SCAN_PROOF_ANALYSIS=typescript node fixtures/substrate-symbol-index/smoke.mjs
+      - run: SCAN_PROOF_ANALYSIS=mixed node fixtures/substrate-symbol-index/smoke.mjs
