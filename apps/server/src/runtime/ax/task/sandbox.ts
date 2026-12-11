@@ -13,14 +13,18 @@ type SandboxBinding = { version: 1; backend: "ax"; name: string; atespace: strin
 const sandboxName = (taskId: string) => `ci-agent-${createHash("sha256").update(taskId).digest("hex").slice(0, 40)}`;
 
 /** Read the saved launch, never derive a replacement route for an existing execution. */
-export function taskAxSandboxRef(task: Task): AxTaskRef {
+export function taskAxSandboxRef(task: Pick<Task, "id" | "payload">): AxTaskRef {
   const binding = readBinding(task);
   if (!binding) throw new Error("AX Task has no saved sandbox launch");
   return { name: binding.name, atespace: binding.atespace };
 }
 
-export function taskAxSandboxIncarnation(task: Task): AxTaskIncarnation | undefined {
+export function taskAxSandboxIncarnation(task: Pick<Task, "id" | "payload">): AxTaskIncarnation | undefined {
   return readBinding(task)?.incarnation;
+}
+
+export function taskAxSandboxPinnedActorUid(task: Pick<Task, "id" | "payload">): string | undefined {
+  return readBinding(task)?.pinnedActorUid;
 }
 
 /** This condition identifies failed actor allocation before a worker ever ran. */
@@ -222,7 +226,7 @@ function incarnationPending(): TaskExecutionPendingError {
   return new TaskExecutionPendingError(error.message, error, "recovery");
 }
 
-function readBinding(task: Task): SandboxBinding | undefined {
+function readBinding(task: Pick<Task, "id" | "payload">): SandboxBinding | undefined {
   const value = (task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox;
   if (value === undefined) return undefined;
   const binding = value as SandboxBinding;

@@ -30,7 +30,7 @@ export function ordinaryStopExecutionBinding(task: Task, attemptId: string): Exe
   return { ref, incarnation, revision: state.revision, attemptId, requestHash: state.execution.requestHash, processId: state.processId };
 }
 
-export function originalOrdinaryActor(task: AxTask | undefined, binding: ExecutionBinding): OriginalActor | undefined {
+export function originalOrdinaryActor(task: AxTask | undefined, binding: Pick<ExecutionBinding, "ref" | "incarnation">): OriginalActor | undefined {
   if (task?.metadata.name !== binding.ref.name || task.metadata.atespace !== binding.ref.atespace || task.status?.actor !== binding.ref.name ||
       !isDeepStrictEqual(readAxTaskIncarnation(task), binding.incarnation)) return;
   const conditions = task.status.conditions?.filter(c => c.type === "OriginalTaskActor");
