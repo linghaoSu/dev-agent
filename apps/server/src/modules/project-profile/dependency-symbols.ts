@@ -13,7 +13,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { DependencySymbolUsageRecord, ProjectDependencyRecord } from "@ci-agent/shared";
+import type { DependencySymbolUsageRecord, GoRefs, ProjectDependencyRecord } from "@ci-agent/shared";
 
 import type { CodeIndex, CodeIndexStore } from "../../services/code-index/code-index.ts";
 import type { DependencyStore } from "../../store-dependency-tables.ts";
@@ -71,7 +71,7 @@ export function symbolUsageFromIndex(
   return [...rows.values()];
 }
 
-export type GoRefs = Record<string, Array<{ spec: string; name: string; line: number }>>;
+export type { GoRefs } from "@ci-agent/shared";
 
 type SymbolConsumer = { id: number; pathWithNamespace: string; defaultBranch: string };
 type GoRefOutcome = { files: GoRefs } | { error: string };
