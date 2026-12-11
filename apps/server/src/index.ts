@@ -509,6 +509,10 @@ const app = await createServerApp({
   // The bot client modulePorts was built with; app.ts only builds its own ports (and reads this) when none is passed (P2-0).
   gitlabBot: gitlabClient,
 });
+if (config.substrateActorJwtIssuer) {
+  const { registerConfiguredSubstrateReviewIntake } = await import("./runtime/substrate/review-intake.ts");
+  registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer);
+}
 // AX only, every 30s: reconcile closed/expired AX Sessions (stop, archive
 // history, release credentials, delete the sandbox), then suspend the sandboxes
 // of recently finished AX Tasks, after reclaiming interactive-login

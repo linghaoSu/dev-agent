@@ -1,0 +1,69 @@
+import Fastify from "fastify";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+import {
+  registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier,
+} from "../apps/server/src/runtime/substrate/review-intake.ts";
+
+const issuer = "https://idp.example.test";
+const identity = { atespace: "ci", name: "review-actor", uid: "049cf8ad-a19a-4a92-90d1-799affa6d161" };
+const runPath = "/internal/substrate/runs/review-run";
+const targetSha = "a".repeat(40);
+let signing: CryptoKeyPair;
+
+beforeAll(async () => {
+  signing = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+});
+
+async function token(overrides: Record<string, unknown> = {}) {
+  const encode = (part: unknown) => Buffer.from(JSON.stringify(part)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const data = `${encode({ alg: "ES256", typ: "JWT", kid: "test-signing-key" })}.${encode({
+    iss: issuer, aud: [SUBSTRATE_REVIEW_AUDIENCE], iat: now, nbf: now - 300, exp: now + 300,
+    sub: "actor/ci/review-actor", "actor.ate.dev": { atespace: identity.atespace, actorName: identity.name, actorUID: identity.uid },
+    ...overrides,
+  })}`;
+  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, signing.privateKey, Buffer.from(data));
+  return `${data}.${Buffer.from(signature).toString("base64url")}`;
+}
+
+describe("authenticated Substrate review intake", () => {
+  it("accepts the v1.0.1 Actor claim and declines wrong scope or expired JWTs", async () => {
+    const verify = substrateActorVerifier(issuer, async () => signing.publicKey);
+    expect(await verify(await token())).toEqual(identity);
+    for (const claims of [
+      { iss: "https://foreign.example.test" }, { aud: ["unrelated"] }, { exp: 1 },
+      { sub: "worker-for-actor/ci/review-actor", "worker-for-actor.ate.dev": {} },
+      { sub: "actor/ci/other" },
+    ]) expect(await verify(await token(claims))).toBeUndefined();
+    const signed = await token();
+    const [header, payload] = signed.split(".");
+    expect(await verify(`${header}.${payload}.AAAAAAAAAAAA`)).toBeUndefined();
+  });
+
+  it("dispatches only authenticated bounded input/result requests and redacts the presented token", async () => {
+    const app = Fastify();
+    const input = vi.fn(async () => ({ prompt: "Review this change", repositoryUrl: "https://git.example.test/group/project.git", targetSha }));
+    const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
+    registerSubstrateReviewIntake(app, { input, recordResult }, substrateActorVerifier(issuer, async () => signing.publicKey));
+    try {
+      expect((await app.inject({ method: "GET", url: `${runPath}/input` })).statusCode).toBe(401);
+      expect(input).not.toHaveBeenCalled();
+      const jwt = await token();
+      const headers = { authorization: `Bearer ${jwt}` };
+      const response = await app.inject({ method: "GET", url: `${runPath}/input`, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(response.json()).toMatchObject({ runId: "review-run", targetSha });
+      expect(input).toHaveBeenCalledWith("review-run", identity);
+      const result = await app.inject({ method: "PUT", url: `${runPath}/result`, headers,
+        payload: { targetSha, status: "completed", review: { comments: [{ body: `Observed ${jwt}` }] } } });
+      expect(result.statusCode).toBe(204);
+      expect(recordResult).toHaveBeenCalledWith("review-run", identity,
+        { targetSha, status: "completed", review: { comments: [{ body: "Observed [REDACTED]" }] } });
+      expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers,
+        payload: { targetSha, status: "failed", output: jwt } })).statusCode).toBe(400);
+      expect(recordResult).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+});

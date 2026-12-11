@@ -1,0 +1,91 @@
+import type { FastifyInstance } from "fastify";
+import type { PrismaClient } from "@prisma/client";
+import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createTaskRedactor } from "@ci-agent/shared";
+import {
+  substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
+  type SubstrateReviewResult,
+} from "./review-receipt.ts";
+
+export const SUBSTRATE_REVIEW_AUDIENCE = "dev-agent-substrate-run-v1";
+const ROUTE = "/internal/substrate/runs/:runId";
+const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const actorUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** The fixed JWKS path and custom claim are part of the v1.0.1 Actor JWT contract. */
+export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey) {
+  const origin = URL.parse(issuer);
+  if (!origin || origin.protocol !== "https:" || issuer !== origin.origin) {
+    throw new Error("Substrate Actor JWT issuer must be an HTTPS origin");
+  }
+  const keys = key ?? createRemoteJWKSet(new URL("/openid/v1/jwks", origin), { timeoutDuration: 2500 });
+  return async (token: string): Promise<SubstrateActorIdentity | undefined> => {
+    try {
+      const { payload } = await jwtVerify(token, keys, {
+        issuer, audience: SUBSTRATE_REVIEW_AUDIENCE, algorithms: ["ES256", "RS256"], typ: "JWT",
+        requiredClaims: ["sub", "exp", "nbf", "iat"], maxTokenAge: 3600,
+      });
+      const claim = payload["actor.ate.dev"];
+      if (typeof claim !== "object" || claim === null || "worker-for-actor.ate.dev" in payload) return undefined;
+      const { atespace, actorName, actorUID } = claim as Record<string, unknown>;
+      if (typeof atespace !== "string" || !dnsLabel.test(atespace) || typeof actorName !== "string" || !dnsLabel.test(actorName)
+        || typeof actorUID !== "string" || !actorUid.test(actorUID) || payload.sub !== `actor/${atespace}/${actorName}`) return undefined;
+      return { atespace, name: actorName, uid: actorUID };
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+function sanitizeResult(result: SubstrateReviewResult, token: string): SubstrateReviewResult {
+  if (result.status === "failed") return result;
+  const redactor = createTaskRedactor({ secrets: [token] });
+  const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
+  const { changeSummary, comments } = result.review;
+  return { ...result, review: {
+    ...(changeSummary === undefined ? {} : { changeSummary: redact(changeSummary) }),
+    comments: comments.map(({ line, ...text }) => ({
+      ...Object.fromEntries(Object.entries(text).map(([key, value]) => [key, redact(value)])),
+      body: redactor.redact(text.body), ...(line === undefined ? {} : { line }),
+    })),
+  } };
+}
+
+export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "recordResult">,
+  verify: ReturnType<typeof substrateActorVerifier>): void {
+  async function authenticate(authorization: string | undefined) {
+    const token = authorization && /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(authorization)?.[1];
+    const actor = token ? await verify(token) : undefined;
+    return actor && token ? { actor, token } : undefined;
+  }
+  void app.register(async route => {
+    route.setErrorHandler((error, _request, reply) => {
+      // Invalid JSON errors can include a fragment of the request body.
+      const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
+      return reply.code(status).send({ error: "Substrate review request failed" });
+    });
+    route.get<{ Params: { runId: string } }>(`${ROUTE}/input`, async (request, reply) => {
+      const identity = await authenticate(request.headers.authorization);
+      if (!identity) return reply.code(401).send();
+      const runId = substrateRunId.safeParse(request.params.runId);
+      if (!runId.success) return reply.code(404).send();
+      const input = await receipts.input(runId.data, identity.actor);
+      if (!input) return reply.code(404).send();
+      return reply.header("cache-control", "no-store").send({ ...input, runId: runId.data });
+    });
+    route.put<{ Params: { runId: string } }>(`${ROUTE}/result`, { bodyLimit: 512 * 1024 }, async (request, reply) => {
+      const identity = await authenticate(request.headers.authorization);
+      if (!identity) return reply.code(401).send();
+      const runId = substrateRunId.safeParse(request.params.runId);
+      if (!runId.success) return reply.code(404).send();
+      const result = substrateReviewResult.safeParse(request.body);
+      if (!result.success) return reply.code(400).send();
+      const disposition = await receipts.recordResult(runId.data, identity.actor, sanitizeResult(result.data, identity.token));
+      return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409 : 404).send();
+    });
+  });
+}
+
+export function registerConfiguredSubstrateReviewIntake(app: FastifyInstance, db: PrismaClient, issuer: string): void {
+  registerSubstrateReviewIntake(app, new SubstrateReviewReceipts(db), substrateActorVerifier(issuer));
+}
