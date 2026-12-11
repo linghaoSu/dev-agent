@@ -480,13 +480,13 @@ describePrisma("Substrate review intake receipts", () => {
     await tasks.updateTask(task.id, { status: "SUPERSEDED" });
     expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("missing");
   });
-  it("requires the pinned Issue and exact default branch claim for native Issue receipts", async () => {
+  it.each(["ISSUE_ASSIGNED_PLAN", "ISSUE_PLAN_REVISED"] as const)("requires the pinned Issue and branch claim for %s", async trigger => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const receipts = new SubstrateReviewReceipts(db);
     const headSha = "d".repeat(40);
     const project = { id: 1, pathWithNamespace: "sample/project" };
-    const task = await tasks.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project,
+    const task = await tasks.createTask({ trigger, agent: "codex", project,
       issue: { iid: 9, title: "Plan export" }, payload: {} });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z",
       headSha, payload: { substrateIssueBranch: "main" } });
@@ -520,14 +520,14 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("accepted");
     expect(await receipts.result(task.id, task.id)).toEqual(result);
   });
-  it("binds an initial MR plan to its typed signed output without approving it", async () => {
+  it.each(["MR_FIX_PLAN", "MR_FIX_PLAN_REVISED"] as const)("binds %s to its typed signed output without approving it", async trigger => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const runs = new PrismaActorRunStore(db);
     const receipts = new SubstrateReviewReceipts(db);
     const headSha = "b".repeat(40);
     const project = { id: 1, pathWithNamespace: "sample/project" };
-    const task = await tasks.createTask({ trigger: "MR_FIX_PLAN", agent: "codex", project, headSha,
+    const task = await tasks.createTask({ trigger, agent: "codex", project, headSha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" }, payload: {} });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const input = { targetSha: headSha, baseSha: "a".repeat(40), targetBranch: "main", prompt: "Write a repair plan",
