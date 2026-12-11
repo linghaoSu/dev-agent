@@ -66,6 +66,12 @@ changes, the config is removed, or the daemon shuts down. Require a successful
 prewarm for the exact digest and request annotation on every target worker
 before switching the application release.
 
+The patched atelet uses HTTP/1.1 for OCI pulls from `ghcr.io`, including
+redirects to its layer storage. This keeps TLS certificate verification,
+registry authentication, and the transport for other registries unchanged.
+The hosted check uses an empty cache to unpack the released Runner and verifies
+the executable in the layer that previously failed during download.
+
 See [Environment variables](../operations/environment-variables) for `RUNNER_BACKEND` and `RUNNER_AX_PROJECTS`. Consult the [roadmap](../roadmap) for feature coverage. For interactive changes, verify login, first attach, WebSocket reconnect, resize, close, and expiration separately. Restarting the control plane and losing the underlying remote sandbox have different recovery outcomes.
 
 
