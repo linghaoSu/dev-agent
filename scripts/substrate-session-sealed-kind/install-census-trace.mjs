@@ -47,7 +47,8 @@ patch("codex-session-census.ts", [
     `(thread.parentThreadId !== null && !id(thread.parentThreadId))) {
       if (!frame(thread)) traceCensus("thread-missing");
       else if (thread.id !== threadId) traceCensus("thread-id-mismatch");
-      else if (thread.sessionId !== this.root.sessionId) traceCensus("session-id-mismatch");
+      else if (thread.sessionId !== this.root.sessionId) traceCensus(thread.ephemeral === true && thread.parentThreadId === null
+        ? "foreign-ephemeral-root" : thread.parentThreadId === null ? "foreign-root" : "foreign-child");
       else traceCensus("invalid-parent-id");
       throw new Error("Codex session thread is not owned");
     }`],

@@ -166,12 +166,14 @@ try {
   await terminal.input("\r", signal);
   await readReply(terminal);
   stage = "child-census";
+  // Codex 0.174 retains an idle, unsubscribed thread in the native roster for 60 seconds.
   await until(async () => {
-    const state = await channel!.activity(signal);
     const evidence = (await fixture("GET")).evidence;
-    if (evidence?.childSeen && !evidence.childReleased && evidence.titleCalls
-      && state.main === "idle" && state.descendants === "active") return true;
-  });
+    if (!evidence?.childSeen || evidence.childReleased || !evidence.titleCalls) return;
+    const state = await channel!.activity(signal);
+    assert.ok(state.main !== "idle" || state.descendants !== "idle", "The held child must block idle close");
+    if (state.main === "idle" && state.descendants === "active") return true;
+  }, 85_000);
   assert.equal((await fixture("POST")).status, 204);
   const completed = await until(async () => {
     const state = await channel!.activity(signal);
