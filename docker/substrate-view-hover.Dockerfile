@@ -5,6 +5,7 @@ RUN npm install --no-save --ignore-scripts esbuild@0.28.0 js-yaml@5.4.1
 COPY packages/shared/ packages/shared/
 RUN mkdir -p node_modules/@ci-agent && ln -s ../../packages/shared node_modules/@ci-agent/shared
 COPY apps/server/src/modules/review-view/ apps/server/src/modules/review-view/
+COPY apps/server/src/ports/review-view-hover.ts apps/server/src/ports/review-view-hover.ts
 COPY apps/server/src/runner-image-paths.ts apps/server/src/runner-image-paths.ts
 COPY docker/substrate-view-hover/extract.ts docker/substrate-view-hover/extract.ts
 COPY docker/substrate-review/actor-io.mjs docker/substrate-review/actor-io.mjs

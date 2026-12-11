@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { bundledHoverSnapshotRequest } from "../apps/server/src/modules/review-view/hover-bundled.ts";
-import {
-  parseSubstrateViewHoverInput,
-  type SubstrateViewHoverInput,
-} from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
+import { parseSubstrateViewHoverInput } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
+import type { SubstrateViewHoverInput } from "../apps/server/src/ports/review-view-hover.ts";
 
 const origin = "https://git.example.test";
 const input: SubstrateViewHoverInput = {

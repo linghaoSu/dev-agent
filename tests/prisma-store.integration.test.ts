@@ -32,6 +32,8 @@ import { SubstrateSessionCheckoutStore } from "../apps/server/src/runtime/substr
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
 import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
+import { SubstrateViewHoverReceipts } from "../apps/server/src/runtime/substrate/view-hover-receipt.ts";
+import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateViewDiffReceipts } from "../apps/server/src/runtime/substrate/view-diff-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
@@ -3289,5 +3291,55 @@ describePrisma("Substrate dependency scan index artifacts", () => {
     expect(await receipts.indexResult(claim, runId, "typescript")).toEqual({ result: report, index });
     await tasks.updateTask(task.id, { status: "CANCELLED" });
     expect(await receipts.indexResult(claim, runId, "typescript")).toBeUndefined();
+  });
+});
+
+describePrisma("native bundled TypeScript hover receipts", () => {
+  it("rejects a stale view, changed diff, transferred claim or another Actor without changing the stored result", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const origin = "https://git.example.test";
+    const receipts = new SubstrateViewHoverReceipts(db, origin, {
+      parseInput: parseSubstrateViewHoverInput, parseResult: parseSubstrateViewHoverResult,
+    });
+    const project = { id: 7, pathWithNamespace: "sample/project" };
+    const mergeRequest = { iid: 9, sourceBranch: "feature", targetBranch: "main" };
+    const baseSha = "a".repeat(40), headSha = "b".repeat(40), generation = 1;
+    const diff = { baseSha, startSha: baseSha, headSha, files: [], truncated: false };
+    await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+      generation, headSha, status: "OPEN", containerId: "", workspacePath: "" });
+    const { view } = await tasks.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+      baseSha, startSha: baseSha, headSha, reviewTaskId: "review", status: "GENERATING" });
+    await tasks.updateReviewView(view.id, { status: "READY", diff, viewTaskId: "view-generator" });
+    const task = await tasks.createTask({ trigger: "MR_REVIEW_VIEW_HOVER", agent: "codex", project, mergeRequest, generation, headSha,
+      payload: { reviewViewHover: { viewId: view.id, reviewTaskId: "review", viewTaskId: "view-generator" } } });
+    const claim = { taskId: task.id, runOwner: "owner" };
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: claim.runOwner, runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const { runId } = (await receipts.stage(claim, { baseSha, headSha, budgetMs: 1000, maxTokensPerFile: 400, fullFileMaxLines: 0,
+      repositoryUrl: origin + "/sample/project.git", targets: [
+        { fileId: "file", path: "source.ts", oldPath: null, addedLines: [1], deletedLines: [], lines: [1] },
+      ],
+    }, diff))!;
+    const actor = { atespace: "ci", name: "view-hover-actor", uid: randomUUID() };
+    await runs.reserve({ runId, taskId: task.id, actor, actorTemplate: { atespace: "ci", name: "view-hover" },
+      planHash: "plan-hash", templateVersion: "v1", targetSha: headSha });
+    await runs.compareAndSet(runId, 0, { actorUid: actor.uid, state: "running" });
+    expect(await receipts.input(actor)).toMatchObject({ runId, headSha, baseSha });
+    const result = { headSha, baseSha, status: "workspace-dependencies-required" };
+    expect(await receipts.record({ ...actor, uid: randomUUID() }, runId, result)).toBe("missing");
+    expect(await receipts.record(actor, runId, { ...result, baseSha: "c".repeat(40) })).toBe("invalid");
+    await tasks.updateReviewView(view.id, { viewTaskId: "newer-generator" });
+    expect(await receipts.input(actor)).toBeUndefined();
+    await tasks.updateReviewView(view.id, { viewTaskId: "view-generator", diff: { ...diff, truncated: true } });
+    expect(await receipts.record(actor, runId, result)).toBe("missing");
+    await tasks.updateReviewView(view.id, { diff });
+    expect(await receipts.record(actor, runId, result)).toBe("accepted");
+    expect(await receipts.record(actor, runId, result)).toBe("accepted");
+    expect(await receipts.record(actor, runId, { ...result, status: "failed" })).toBe("conflict");
+    expect(await receipts.read(claim, runId)).toEqual({ result: { status: result.status } });
+    await tasks.updateTask(task.id, { runOwner: "other-worker" });
+    expect(await receipts.record(actor, runId, result)).toBe("missing");
+    expect(await receipts.read(claim, runId)).toBeUndefined();
   });
 });
