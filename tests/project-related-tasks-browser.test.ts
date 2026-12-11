@@ -153,6 +153,9 @@ const plan = {
   target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan" },
   needsYourReview: true,
 };
+let detailUnavailable = false;
+let queueUnavailable = false;
+let runningDetailReads = 0;
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
@@ -188,9 +191,14 @@ window.fetch = (input, options) => {
   }
   if (url.pathname.startsWith("/api/tasks/")) {
     const task = [recent, older, issueRun, nested, comparison, ...gallery.flat(), galleryView, galleryCompare].find((item) => url.pathname.endsWith("/" + item.id));
+    if (task === galleryRunning) {
+      runningDetailReads += 1;
+      if (detailUnavailable) return Promise.resolve(new Response(null, { status: 503 }));
+    }
     if (task) return Promise.resolve(Response.json({ task, logs: [] }));
   }
   if (url.pathname !== "/api/task-groups") return networkFetch(input, options);
+  if (queueUnavailable) return Promise.resolve(Response.json({ error: "Fixture queue temporarily unavailable" }, { status: 503 }));
   const project = url.searchParams.get("project");
   const kind = url.searchParams.get("kind");
   if (!kind) return Promise.resolve(Response.json({
@@ -282,7 +290,26 @@ try {
     "Starred queue, selected review or its nested comparison missing in visual state");
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
-  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests });
+  document.querySelector('[data-task-id="gallery-running"]').click();
+  await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  const notice = () => document.querySelector(".topbar-notice")?.textContent;
+  const refreshDetailPoll = () => document.dispatchEvent(new Event("visibilitychange"));
+  detailUnavailable = true;
+  refreshDetailPoll();
+  await waitFor(() => notice() === "Failed to load task detail", "Temporary task detail failure did not surface");
+  detailUnavailable = false;
+  refreshDetailPoll();
+  await waitFor(() => !notice(), "Identical successful task detail left the failure banner visible");
+  const recoveredDetail = location.search.includes("task=gallery-running");
+  queueUnavailable = true;
+  document.querySelector('button[aria-label="刷新"]').click();
+  await waitFor(() => notice() === "Fixture queue temporarily unavailable", "Unrelated queue failure was cleared by detail success");
+  const beforeSuccess = runningDetailReads;
+  refreshDetailPoll();
+  await waitFor(() => runningDetailReads > beforeSuccess, "Recovered task detail stopped refreshing");
+  const queueErrorPreserved = notice() === "Fixture queue temporarily unavailable";
+  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -346,6 +373,8 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       ownAttention: true,
       emptyStatus: true,
       empty: true,
+      recoveredDetail: true,
+      queueErrorPreserved: true,
       requests: expect.arrayContaining([["123", "issue", "5"], ["123", "mr", "5"], ["456", "issue", "5"], ["456", "mr", "5"]]),
     });
   } finally {
