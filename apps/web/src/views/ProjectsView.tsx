@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import type { IntegratedProjectRow, IntegratedProjectsView } from "@ci-agent/shared";
 import { fetchIntegratedProjects } from "../api.ts";
@@ -54,6 +54,7 @@ function ProjectTree({ branch }: { branch: ProjectBranch }) {
 }
 
 export function ProjectsView() {
+  const { pathname, search, hash } = useLocation();
   const [data, setData] = useState<IntegratedProjectsView>();
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState("");
@@ -77,7 +78,10 @@ export function ProjectsView() {
       <div className="pp-card">
         <div className="pp-card-head">
           <h2>已有任务的项目</h2>
-          <Link className="text-button" to="/profile/integrated">依赖画像</Link>
+          <div className="project-directory-actions">
+            <Link className="text-button" state={{ settingsReturn: { pathname, search, hash } }} to="/settings/project">管理项目与群组</Link>
+            <Link className="text-button" to="/profile/integrated">依赖画像</Link>
+          </div>
         </div>
         {error ? (
           <InlineNotice title="读取项目失败" tone="error"

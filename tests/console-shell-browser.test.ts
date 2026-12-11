@@ -34,7 +34,12 @@ const responses = {
   "/api/approvals": { approvals: [] },
   "/api/project-stars": { projectIds: [] },
   "/api/task-groups": { groups: [] },
-  "/api/profile/integrated": { projects: [] },
+  "/api/profile/integrated": { projects: [
+    { projectId: 7, path: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" },
+    { projectId: 9, path: "infra/platform/gateway" },
+  ], all: manager, upstream: [], scope: { integrated: 2, upstream: 0, mirrors: 0, lastScannedAt: null } },
+  "/api/credential-targets": { targets: [], truncated: false },
+  "/api/credential-targets/bound": { targets: [], degraded: false },
   "/api/auth-sources": { agents: [], readOnly: !manager },
   "/api/runners": { runners: [], defaultAgent: "codex", readOnly: !manager },
   "/api/credentials": { credentials: [
@@ -94,10 +99,25 @@ try {
     "Task navigation did not commit after opening the console");
   check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
   check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
-  nav().querySelector(".nav-parent").click();
-  await waitFor(() => navLink("/settings/system")?.textContent.trim() === (manager ? "系统管理" : "部署状态"), "System navigation did not show the role-specific destination");
-  nav().querySelector(".nav-parent").click();
-  await waitFor(() => nav().querySelector(".nav-parent").getAttribute("aria-expanded") === "false", "Settings navigation did not close");
+  const more = nav().querySelector(".nav-more");
+  const system = navLink("/settings/system");
+  check(!navLink("/settings/personal") && !navLink("/settings/credentials") && !navLink("/settings/project"),
+    "A superseded settings destination remains in the main navigation");
+  check(system.getBoundingClientRect().width === 0, "More destinations are displayed in the main list");
+  more.click();
+  await waitFor(() => system.getBoundingClientRect().width > 0 &&
+    system.textContent.trim() === (manager ? "系统管理" : "部署状态"), "More did not show the role-specific system destination");
+  check(nav().querySelector("a.nav-profile")?.getBoundingClientRect().width > 0, "The GitLab profile link was lost");
+  const beforeSystem = location.pathname + location.search + location.hash;
+  system.click();
+  await waitFor(() => pathname() === "/settings/system" &&
+    document.querySelector(".topbar h1")?.textContent === (manager ? "系统管理" : "部署状态"),
+  "System destination changed across navigation");
+  check(returnLink().getAttribute("href") === beforeSystem, "System settings lost the origin");
+  returnLink().click();
+  await waitFor(() => location.pathname + location.search + location.hash === beforeSystem &&
+    system.getBoundingClientRect().width === 0, "System settings did not restore the console");
+
   if (!manager) {
     const origin = location.pathname + location.search + location.hash;
     await capture("desktop-dark");
@@ -146,8 +166,25 @@ try {
     await capture("narrow-utilities");
     approvals.click();
     await waitFor(() => pathname() === "/approvals", "Approvals did not open from More");
+    await waitFor(() => document.querySelector('[aria-label="分组方式"]') &&
+      [...document.querySelectorAll(".approvals-view button")].some(button => button.textContent.includes("全部人")),
+    "The full approval scope and grouping were lost");
     navLink("/projects").click();
-    await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page", "Projects did not open from primary navigation");
+    await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page" &&
+      document.querySelector('.project-tree a[href="/profile/7"]'), "Projects did not open from primary navigation");
+    await capture("desktop-projects-light");
+    await capture("narrow-projects-light");
+    const projectSettings = document.querySelector('.project-directory-actions a[href="/settings/project"]');
+    projectSettings.click();
+    await waitFor(() => pathname() === "/settings/project" && document.querySelector('[aria-label="绑定范围类型"]'),
+      "Project and group settings did not open from Projects");
+    const group = [...document.querySelectorAll('[aria-label="绑定范围类型"] button')].find(button => button.textContent === "group");
+    group.click();
+    await waitFor(() => group.getAttribute("aria-pressed") === "true", "The group scope is no longer selectable");
+    await capture("desktop-project-settings-light");
+    await capture("narrow-project-settings-light");
+    returnLink().click();
+    await waitFor(() => pathname() === "/projects", "Project settings did not return to Projects");
     account().click();
     await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open in Projects");
     accountLink("#preferences").click();
@@ -232,7 +269,21 @@ it.skipIf(!chrome).each([
     } else if (url.startsWith("/capture/")) {
       const frame = url.slice("/capture/".length);
       const credentialFrame = frame.startsWith("credentials");
-      const viewport = frame.includes("narrow") ? {
+      const wideProjectFrame = frame.includes("-project-settings-") || frame.includes("-projects-");
+      const narrow = frame.includes("narrow");
+      const viewport = wideProjectFrame ? {
+        width: narrow ? 390 : 1440, height: narrow ? 844 : 900,
+        check: `(() => {
+          const shell = document.querySelector(".app-shell").getBoundingClientRect();
+          const scroller = document.querySelector(".view-scroll");
+          const style = getComputedStyle(scroller);
+          const contentWidth = scroller.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          const page = scroller.firstElementChild.getBoundingClientRect();
+          return innerWidth === ${narrow ? 390 : 1440} && shell.width === innerWidth &&
+            shell.height >= innerHeight && document.documentElement.scrollWidth <= innerWidth &&
+            Math.abs(page.width - contentWidth) < 2;
+        })()`,
+      } : narrow ? {
         width: 390, height: 844, scrollTo: ".sidebar",
         check: credentialFrame ? `(() => {
           const page = document.querySelector(".personal-credentials-page");
