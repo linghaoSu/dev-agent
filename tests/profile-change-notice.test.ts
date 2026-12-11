@@ -110,7 +110,7 @@ describe("change notice drafts (§2.5.8)", () => {
       const prepared = await prepareChangeNoticeRun({ store, gitlab: { getMergeRequest: async () => ({ state: "merged" }) }, workspaceRoot: host },
         task, { workspacePath, writer });
       expect(prepared).toMatchObject({ dir: workspacePath, inputPath: writer.path, needsAgent: true });
-      expect(writer.writeInput).toHaveBeenCalledWith(prepared.input);
+      expect(writer.writeInput).toHaveBeenCalledWith(prepared.input, { mergeRequestIid: 512 });
       expect(await readdir(host)).toEqual([]);
     } finally {
       await rm(host, { recursive: true, force: true });

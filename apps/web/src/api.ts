@@ -177,6 +177,7 @@ export interface TaskDetail {
   };
   /** The closed AX Session still has a durable runtime to clean up. */
   sessionCleanupPending?: true;
+  sessionTerminalOpen?: true;
   /** Same-owner Session with a confirmed remote size. This is a negotiation hint. */
   sessionTerminalResize?: true;
   auditEvents: AuditEvent[];

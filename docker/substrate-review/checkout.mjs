@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { mkdir, readdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
-import { actorOrigin, atomicReceipt, checkoutReceipt, discoverReview, readSmall } from "./actor-io.mjs";
+import { atomicReceipt, checkoutReceipt, readSmall } from "./actor-io.mjs";
+import { discoverCheckout } from "./checkout-discovery.mjs";
 
 const exec = promisify(execFile);
 const workspace = "/workspace";
@@ -45,8 +46,5 @@ async function checkout(input) {
   }
 }
 
-try {
-  const nativeSession = Boolean(process.env.CI_AGENT_SESSION_ORIGIN);
-  await checkout(await discoverReview(actorOrigin(nativeSession), signal, nativeSession));
-}
+try { await checkout(await discoverCheckout(signal)); }
 catch { console.error("Review checkout failed"); process.exitCode = 1; }

@@ -1,0 +1,67 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmod, link, lstat, rm, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
+import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
+
+const transportRoot = "/run/ci-agent-browser-command";
+const artifactRoot = "/run/ci-agent-browser-artifacts";
+const ready = transportRoot + "/ready.json";
+const staging = transportRoot + "/.ready-" + randomUUID();
+const controller = new AbortController();
+const stopped = new Promise(resolve => controller.signal.addEventListener("abort", resolve, { once: true }));
+const stop = () => controller.abort();
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, stop);
+
+let browser, ownsReady = false;
+try {
+  if (process.getuid() !== 1000 || process.getgid() !== 1000) throw new Error("Invalid Playwright owner");
+  const origin = new URL(process.env.CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN);
+  if ((origin.protocol !== "https:" && (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1")) ||
+    origin.href !== origin.origin + "/") throw new Error("Invalid Playwright preview origin");
+  for (const directory of [transportRoot, artifactRoot]) {
+    const info = await lstat(directory);
+    if (!info.isDirectory() || info.uid !== process.getuid()) throw new Error("Invalid browser volume");
+  }
+  await chmod(transportRoot, 0o700);
+  await chmod(artifactRoot, 0o750);
+  browser = await startPlaywrightTaskSupervisor(undefined, {
+    taskId: randomUUID(),
+    artifactRoot,
+    transportRoot,
+    permittedOrigins: [origin.origin],
+    chromiumSandbox: true,
+    recordVideo: false,
+    signal: controller.signal,
+    ownArtifact: async destination => chmod(destination, (await lstat(destination)).isDirectory() ? 0o750 : 0o640),
+    configureContext: async context => {
+      await context.route("**/*", route => new URL(route.request().url()).origin === origin.origin
+        ? route.continue()
+        : route.abort("blockedbyclient"));
+      await context.routeWebSocket("**/*", socket => socket.close({ code: 1008, reason: "Task browser policy" }));
+    },
+  });
+  await promisify(execFile)(process.execPath, ["/usr/local/bin/ci-agent-playwright", "start"], {
+    env: { ...process.env, ...browser.env }, timeout: 45_000, signal: controller.signal,
+  });
+  controller.signal.throwIfAborted();
+  await writeFile(staging, JSON.stringify(browser.env), { flag: "wx", mode: 0o600 });
+  await link(staging, ready);
+  ownsReady = true;
+  await rm(staging);
+  await stopped;
+} catch {
+  if (!controller.signal.aborted) {
+    console.error("Substrate Playwright could not become ready");
+    process.exitCode = 1;
+  }
+} finally {
+  try {
+    if (ownsReady) await rm(ready, { force: true });
+    await rm(staging, { force: true });
+    await browser?.close();
+  } catch {
+    console.error("Substrate Playwright cleanup was not confirmed");
+    process.exitCode = 1;
+  }
+}

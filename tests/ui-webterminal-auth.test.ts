@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import type { Terminal } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebTerminal } from "../apps/web/src/WebTerminal.tsx";
+import { SessionIdleWarning, WebTerminal } from "../apps/web/src/WebTerminal.tsx";
 import { bindSessionTerminalSocket, SESSION_TERMINAL_PROTOCOL, sessionTerminalCloseMessage, sessionWebSocketUrl } from "../apps/web/src/session-terminal.ts";
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
@@ -11,7 +11,7 @@ const { createElement } = require("../apps/web/node_modules/react/index.js");
 const { renderToStaticMarkup } = require("../apps/web/node_modules/react-dom/server.node.js");
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-function connection(protocol = SESSION_TERMINAL_PROTOCOL, resize = false) {
+function connection(protocol = SESSION_TERMINAL_PROTOCOL, resize = false, onIdleWarning?: (delayMs: number | null) => void) {
   vi.stubGlobal("WebSocket", { OPEN: 1 });
   const socket = { protocol, readyState: 1, send: vi.fn(), close: vi.fn() } as unknown as WebSocket;
   let resized: (() => void) | undefined;
@@ -22,7 +22,7 @@ function connection(protocol = SESSION_TERMINAL_PROTOCOL, resize = false) {
   let current = true;
   const status = vi.fn(), close = vi.fn(), onPreparationFailure = vi.fn();
   const input = bindSessionTerminalSocket(socket, terminal, { isCurrent: () => current, onStatus: status, onClose: close,
-    onPreparationFailure,
+    onPreparationFailure, onIdleWarning,
     ...(resize ? { onResizeSupported: (supported: boolean) => {
       Object.assign(terminal, supported ? { cols: 100, rows: 30 } : { cols: 120, rows: 40 });
     } } : {}) });
@@ -33,6 +33,33 @@ function connection(protocol = SESSION_TERMINAL_PROTOCOL, resize = false) {
 }
 
 describe("WebTerminal preparation handshake", () => {
+  it("renders an accessible idle countdown outside the terminal", () => {
+    const warning = renderToStaticMarkup(createElement(SessionIdleWarning, { seconds: 299 }));
+    expect(warning).toContain('role="status"');
+    expect(warning).toContain("终端已空闲 15 分钟");
+    expect(warning).toContain("4:59 后关闭");
+  });
+
+  it("rejects stale boot and stale order and clears the countdown independently of PTY output", () => {
+    const current = vi.fn(), f = connection(SESSION_TERMINAL_PROTOCOL, false, current);
+    const generation = "01912345-6789-7000-8080-000000000001";
+    const packet = (sequence: number, closeAt: number | null, boot = generation) => ({
+      type: "data", data: "text for older terminal clients",
+      idleWarning: { generation: boot, sequence, closeAt, now: 60_000 },
+    });
+    f.packet({ type: "ready" });
+    f.packet(packet(4, 360_000));
+    f.packet({ type: "data", data: "Codex redraw" });
+    f.packet(packet(5, null));
+    f.packet(packet(4, 360_000));
+    f.packet(packet(6, 360_000, "01912345-6789-7000-8080-000000000002"));
+    f.stale();
+    f.packet(packet(7, 360_000));
+    expect(current.mock.calls).toEqual([[300_000], [null]]);
+    expect(f.terminal.write).toHaveBeenCalledOnce();
+    expect(f.terminal.write).toHaveBeenCalledWith("Codex redraw");
+  });
+
   it("continues displaying output while resize gates input and confirms only the latest dimensions", () => {
     const f = connection(SESSION_TERMINAL_PROTOCOL, true);
     f.packet({ type: "ready", resize: true }); f.input("early\r");
