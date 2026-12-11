@@ -1393,6 +1393,45 @@ describePrisma("PrismaTaskStore", () => {
     expect(await db.$queryRawUnsafe('SELECT "viewId" FROM "ReviewViewHoverHandoff"')).toEqual([{ viewId: nextView.id }]);
   });
 
+  it("opens a Substrate Session only on the matching completed native source and lets its owner reattach", async () => {
+    const db = await freshPrismaClient(), store = new PrismaTaskStore(db);
+    const headSha = "a".repeat(40);
+    const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", headSha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      project: { id: 33, pathWithNamespace: "sample/native" }, payload: { runnerSubstrateReview: true } });
+    await store.updateTask(task.id, { status: "COMPLETED", startedAt: new Date().toISOString() });
+    const expires = new Date(Date.now() + 60_000).toISOString();
+    const context = { owner: { gitlabUserId: 1, gitlabUsername: "alice" }, substrateSource: { headSha, generation: 1 } };
+    await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
+    await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
+
+    const reviewResult = { targetSha: headSha, status: "completed", review: { comments: [] } };
+    await db.substrateReviewReceipt.create({ data: { runId: task.id, taskId: task.id, targetSha: headSha,
+      input: {}, managerKey: "validated-fixture-key", result: reviewResult } });
+    await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
+    await db.task.update({ where: { id: task.id }, data: { substrateReviewRunId: "different-run" } });
+    await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
+    await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
+    await db.task.update({ where: { id: task.id }, data: { substrateReviewRunId: task.id } });
+    await db.substrateReviewReceipt.update({ where: { runId: task.id },
+      data: { result: { targetSha: headSha, status: "planned", markdown: "Synthetic fix plan" } } });
+    await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
+    await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
+    await db.substrateReviewReceipt.update({ where: { runId: task.id }, data: { result: reviewResult } });
+    expect((await store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1))?.id).toBe(task.id);
+    const opening = await store.createSession(task.id, "codex", undefined, expires, context);
+    expect((await store.createSession(task.id, "codex", undefined, expires, context)).id).toBe(opening.id);
+    await expect(store.createSession(task.id, "codex", undefined, expires, {
+      ...context, owner: { gitlabUserId: 2, gitlabUsername: "bob" },
+    })).rejects.toMatchObject({ reason: "session_owned_by_other_user" });
+    await expect(store.createSession(task.id, "codex", undefined, expires, {
+      ...context, substrateSource: { headSha, generation: 2 },
+    })).rejects.toMatchObject({ reason: "task_changed" });
+    await store.closeSession(task.id, opening.id, 1);
+    expect((await store.createSession(task.id, "codex", undefined, expires, context)).id).not.toBe(opening.id);
+    expect(await store.closeSession(task.id, opening.id, 1)).toBeUndefined();
+  });
+
   it("owns console AX Sessions under the Task lock and closes with both owner and UUID", async () => {
     const prisma = await freshPrismaClient(), store = new PrismaTaskStore(prisma);
     const task = await confirmedAxBusinessTask(store);
