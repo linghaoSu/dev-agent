@@ -12,7 +12,10 @@ Claude Code interactive sessions use the normal permission prompts. The selected
 
 Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot creates a protected WebTTY link. It does not start the process immediately or publish a shareable CLI token in the comment. An open-mode Docker deployment without OAuth starts the process during `/session open` and posts token-bearing WebTTY and CLI details. Anyone with the token can attach until the session expires or closes, so keep those details private.
 
-In the task detail terminal, your current GitLab login connects both Docker and AX sessions.
+In the task detail terminal, your current GitLab login connects sessions. For a
+project with Substrate sessions enabled, opening Terminal from a completed
+review and commenting `/session open` on that MR open the same session. Both
+actions require GitLab Developer access, and only the session owner may attach.
 
 Docker checks the selected executable inside the actual container. AX checks for the selected Claude Code executable inside the session sandbox before starting it. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
 
