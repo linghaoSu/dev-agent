@@ -18,6 +18,7 @@ const mounts = {
   checkout: { name: "checkout", mountPath: "/run/ci-agent-checkout" },
   control: { name: "control", mountPath: "/run/ci-agent-control" },
   output: { name: "output", mountPath: "/run/ci-agent-output" },
+  manager: { name: "manager-key", mountPath: "/run/ci-agent-manager" },
   trust: { name: "trust", mountPath: "/run/ci-agent-trust" },
 };
 
@@ -72,7 +73,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     // Volumes-only snapshots, automatic golden snapshots disabled.
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
-      ...["workspace", "checkout", "control", "output"].map(name => ({ name, durableDir: {} })),
+      ...["workspace", "checkout", "control", "output", mounts.manager.name].map(name => ({ name, durableDir: {} })),
       { name: "trust", systemInfo: { dataSources: [{ trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" } }] } },
     ],
     containers: [
@@ -89,22 +90,22 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
       {
         name: "management", image: manager, env: intakeEnv,
-        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust],
+        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager],
         securityContext: capabilities(),
       },
     ],
   };
-  const version = createHash("sha256").update(immutableSpec(template)).digest("hex").slice(0, 40);
+  const version = createHash("sha256").update(actorTemplateComparisonKey(template)).digest("hex").slice(0, 40);
   return { template: { ...template, metadata: { atespace, name: `ci-review-${version}` } }, templateVersion: version };
 }
 
 /** Compare known immutable fields after native response defaults are populated. */
 export function matchesReviewActorTemplate(actual: SubstrateActorTemplateSpec, expected: SubstrateActorTemplateSpec): boolean {
   return actual.metadata.atespace === expected.metadata.atespace && actual.metadata.name === expected.metadata.name
-    && immutableSpec(actual) === immutableSpec(expected);
+    && actorTemplateComparisonKey(actual) === actorTemplateComparisonKey(expected);
 }
 
-function immutableSpec(spec: SubstrateActorTemplateSpec): string {
+export function actorTemplateComparisonKey(spec: SubstrateActorTemplateSpec): string {
   const containers = spec.containers.map(container => [
     container.name, container.image, container.command ?? [], container.args ?? [],
     container.env?.map(item => [item.name, item.value]) ?? [],
@@ -115,7 +116,8 @@ function immutableSpec(spec: SubstrateActorTemplateSpec): string {
   const volumes = spec.volumes?.map(volume => [
     volume.name, Boolean(volume.durableDir),
     volume.systemInfo?.dataSources.map(source => source.trustBundle
-      ? [[...source.trustBundle.names].sort(), source.trustBundle.path] : null) ?? [],
+      ? [[...source.trustBundle.names].sort(), source.trustBundle.path]
+      : source.actorMetadata?.items.map(item => [item.field, item.path]) ?? null) ?? [],
   ]) ?? [];
   const resources = spec.resources?.limits;
   const snapshot = spec.snapshotConfig;

@@ -20,6 +20,8 @@ export interface SubstrateActor extends ActorSpec {
   status: {
     state: number;
     assignedNode: string;
+    snapshots?: Array<{ uuid: string; generation: number; owner: number; fidelity: number; durableSnapshot?: { state: number } }>;
+    lastAssignedGeneration?: number;
     workerAssignment?: { workerPod: string; workerPodUid: string; workerPool: string; workerNamespace: string; worker?: SubstrateRef };
   };
 }
@@ -27,7 +29,10 @@ export interface SubstrateActor extends ActorSpec {
 interface SubstrateVolume {
   name: string;
   durableDir?: Record<string, never>;
-  systemInfo?: { dataSources: Array<{ trustBundle: { names: string[]; path: string } }> };
+  systemInfo?: { dataSources: Array<
+    { trustBundle: { names: string[]; path: string }; actorMetadata?: never }
+    | { actorMetadata: { items: Array<{ field: number; path: string }> }; trustBundle?: never }
+  > };
 }
 
 interface SubstrateContainer {
@@ -89,6 +94,11 @@ const resourceName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const maxVersion = 9_223_372_036_854_775_807n;
 const defaultPolicy = "default";
+const actorRunning = 2;
+const actorSuspended = 4;
+const durableSynchronously = 1;
+const ownSnapshot = 1;
+const durableCompleted = 2;
 
 function objectRef({ atespace, name }: SubstrateRef): SubstrateRef {
   if (!resourceName.test(atespace) || !resourceName.test(name)) throw new Error("Invalid Substrate resource reference");
@@ -172,6 +182,27 @@ export class SubstrateControlClient {
   /** ResumeActor uses a name-only reference. Allocate a unique name per run and never reuse it. */
   resumeActor(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateResumeResult> {
     return this.call("ResumeActor", { actor: objectRef(ref) }, signal);
+  }
+
+  /** The allocated actor name may never be reused. Suspend uses only the reference on the native wire. */
+  async checkpointActor(identity: SubstrateRef & { uid: string }, signal?: AbortSignal): Promise<SubstrateActor> {
+    if (!uuid.test(identity.uid)) throw new Error("A Substrate Actor UID is required");
+    const current = await this.getActor(identity, signal);
+    if (!current || current.metadata?.uid !== identity.uid) throw new Error("Substrate Actor identity changed before suspend");
+    let saved = current;
+    if (current.status?.state === actorRunning) {
+      ({ actor: saved } = await this.call<{ actor: SubstrateActor }>("SuspendActor", {
+        actor: objectRef(identity), options: { mode: durableSynchronously },
+      }, signal));
+    }
+    // A successful RPC also returns an already suspended Actor whose upload may still be pending.
+    const checkpoint = saved?.status?.snapshots?.find(snapshot => snapshot.generation === saved.status.lastAssignedGeneration);
+    if (saved?.metadata?.uid !== identity.uid || saved.metadata.name !== identity.name || saved.metadata.atespace !== identity.atespace ||
+      saved.status?.state !== actorSuspended || saved.status.workerAssignment?.workerPodUid || !checkpoint?.uuid ||
+      checkpoint.owner !== ownSnapshot || checkpoint.generation <= 0 || checkpoint.durableSnapshot?.state !== durableCompleted) {
+      throw new Error("Substrate Actor durable checkpoint was not confirmed");
+    }
+    return saved;
   }
 
   async startActor(identity: SubstrateMetadata, rules: readonly SubstrateEgressRule[], signal?: AbortSignal): Promise<SubstrateResumeResult> {

@@ -23,8 +23,11 @@ describe("Substrate review ActorTemplate", () => {
     ])).toEqual([
       ["coding-agent", input.images.codex, ["workspace", "control", "output", "trust"]],
       ["gitlab-checkout", input.images.checkout, ["workspace", "checkout", "trust"]],
-      ["management", input.images.manager, ["checkout", "control", "output", "trust"]],
+      ["management", input.images.manager, ["checkout", "control", "output", "trust", "manager-key"]],
     ]);
+    expect(wire.actorTemplate.volumes?.find(volume => volume.name === "manager-key")?.durableDir).toEqual({});
+    expect(wire.actorTemplate.containers[2]?.volumeMounts?.find(mount => mount.name === "manager-key")?.mountPath)
+      .toEqual("/run/ci-agent-manager");
     expect(wire.actorTemplate.volumes?.find(volume => volume.name === "trust")?.systemInfo?.dataSources[0]?.trustBundle)
       .toEqual({ names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" });
   });

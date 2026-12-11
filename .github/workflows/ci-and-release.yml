@@ -167,6 +167,8 @@ jobs:
         if: env.RUN_PRODUCT == 'true'
       - run: sudo apt-get update && sudo apt-get install -y nginx
         if: env.RUN_PRODUCT == 'true'
+      - run: node scripts/test-substrate-review-ingress.mjs
+        if: env.RUN_PRODUCT == 'true'
       - run: bash scripts/github-build-image.sh postgres dev-agent-postgres:test
         if: env.RUN_PRODUCT == 'true'
       - run: bash scripts/github-test-postgres.sh dev-agent-postgres:test
