@@ -12,7 +12,7 @@ import type {
 const cert = readFileSync("/issuer/credential-bundle.pem");
 const app = Fastify({ https: { key: cert, cert } });
 const fixture = "/fixture/" + process.env.SMOKE_NONCE;
-let binding: (SubstrateReviewDiscovery & { actorName: string; atespace: string }) | undefined;
+let binding: (SubstrateReviewDiscovery & { actorName: string; atespace: string; reportsSuccess: boolean }) | undefined;
 let managerKey: string | undefined;
 let accepted: SubstrateGitCandidateReceipt | undefined;
 let failed: SubstrateReviewResult | undefined;
@@ -26,7 +26,7 @@ const verify = substrateActorVerifier("https://idp.ate-system.svc");
 registerSubstrateReviewIntake(app, {
   async input(actor, runId) {
     if (!binding || !matches(actor, runId)) return undefined;
-    const { actorName: _name, atespace: _space, ...input } = binding;
+    const { actorName: _name, atespace: _space, reportsSuccess: _expected, ...input } = binding;
     return input;
   },
   async bindManagerKey(runId, actor, key) {
@@ -68,7 +68,7 @@ app.post<{ Body: { model: string; store: boolean; input: unknown } }>("/backend-
     return reply.code(401).send();
   }
   if (request.body.model !== model || request.body.store !== false) return reply.code(400).send();
-  const stream = approvedModelFixture(request.body, model);
+  const stream = approvedModelFixture(request.body, model, binding?.reportsSuccess);
   if (!stream || modelCalls >= 2) return reply.code(409).send();
   modelCalls++;
   return reply.type("text/event-stream").send(stream);
@@ -81,8 +81,12 @@ app.addHook("onResponse", async (request, reply) => {
 });
 app.get("/health", () => ({ ready: true }));
 app.put<{ Body: NonNullable<typeof binding> }>(fixture, async (request, reply) => {
-  if (binding) return reply.code(409).send();
+  if (binding && !accepted && !failed) return reply.code(409).send();
   binding = request.body;
+  managerKey = undefined;
+  accepted = undefined;
+  failed = undefined;
+  modelCalls = 0;
   return reply.code(204).send();
 });
 app.get(fixture, () => ({ actorUid: binding?.actorUid, keyBound: Boolean(managerKey), modelCalls, accepted, failed }));

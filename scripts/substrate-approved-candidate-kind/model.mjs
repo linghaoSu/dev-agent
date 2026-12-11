@@ -15,12 +15,12 @@ function findCommand(tools) {
   }
 }
 
-export function approvedModelFixture(body, model) {
+export function approvedModelFixture(body, model, reportsSuccess) {
   if (!Array.isArray(body?.input)) return undefined;
   const result = body.input.find(item => item.type === "function_call_output" && item.call_id === callId);
   if (result) {
     if (!JSON.stringify(result.output ?? "").includes(acknowledgement)) throw new Error("Fixture workspace command did not complete");
-    return responseStream("Implemented the approved fixture change.", model, "fixture_approved_final");
+    return responseStream(reportsSuccess ? "实施候选已准备: 已完成合成文件修改。" : "无法安全修复: 需要进一步核对。", model, "fixture_approved_final");
   }
   if (!body.input.some(item => item.role === "user" && JSON.stringify(item.content).includes(approvalFixtureMarker))) return undefined;
   if (body.input.some(item => item.call_id === callId)) throw new Error("Missing fixture workspace command result");
