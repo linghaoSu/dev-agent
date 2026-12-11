@@ -1,0 +1,22 @@
+name: Substrate add-on receipt proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/substrate-addon-image-receipt-proof.yml'
+      - 'scripts/test-substrate-addon-image-receipt.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  receipt:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-addon-image-receipt-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/test-substrate-addon-image-receipt.sh
