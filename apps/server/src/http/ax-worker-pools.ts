@@ -2,9 +2,12 @@ import type { FastifyInstance } from "fastify";
 import { readAxWorkerPoolSnapshot, type WorkerPoolSnapshotSource } from "../runtime/ax/worker-pool-snapshot.ts";
 import { findAxWorkerTaskLinks } from "../runtime/ax/worker-pool-task-links.ts";
 import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import type { WorkerPoolScaleAuthorizer } from "./ax-worker-pool-scale.ts";
 
 type LinkInputs = Parameters<typeof findAxWorkerTaskLinks>[0];
-export type AxWorkerPoolOperator = Omit<WorkerPoolSnapshotSource, "findTasks"> & Pick<LinkInputs, "db" | "client">;
+export type AxWorkerPoolOperator = Omit<WorkerPoolSnapshotSource, "findTasks" | "scaleLimits"> & Pick<LinkInputs, "db" | "client"> & {
+  scale?: WorkerPoolScaleAuthorizer;
+};
 
 export function registerAxWorkerPoolRoutes(fastify: FastifyInstance, access: Pick<RouteAccess, "isSystemManager" | "hasProjectAccess">,
   operator?: AxWorkerPoolOperator): void {
@@ -13,7 +16,7 @@ export function registerAxWorkerPoolRoutes(fastify: FastifyInstance, access: Pic
     if (!access.isSystemManager(request)) return reply.code(403).send({ code: "forbidden" });
     if (operator) {
       try {
-        return await readAxWorkerPoolSnapshot({ ...operator, findTasks: (assignments, signal) => findAxWorkerTaskLinks({
+        return await readAxWorkerPoolSnapshot({ ...operator, scaleLimits: operator.scale?.maxReplicas, findTasks: (assignments, signal) => findAxWorkerTaskLinks({
           db: operator.db, client: operator.client, assignments, signal,
           canReadProject: projectId => access.hasProjectAccess(request, projectId, REPORTER_ACCESS),
         }) });

@@ -2,7 +2,9 @@ import { isNonZeroAxUuid } from "@ci-agent/runner/src/ax/client.ts";
 import type { SubstrateWorkerPoolReader, WorkerActorAssignment } from "@ci-agent/runner/src/ax/substrate-worker-pools.ts";
 
 export interface WorkerPoolRef { namespace: string; name: string }
-export interface ObservedWorkerPool extends WorkerPoolRef { uid: string; desiredReplicas: number | null; readyReplicas: number | null }
+export interface ObservedWorkerPool extends WorkerPoolRef {
+  uid: string; desiredReplicas: number | null; readyReplicas: number | null; resourceVersion?: string;
+}
 export interface AssignmentTaskLink {
   id: string; projectId: number; mergeRequestIid: number | null; projectPath?: string; triggeredBy?: string; executionId?: string;
 }
@@ -12,6 +14,7 @@ export interface WorkerPoolSnapshotSource {
   /** Fixed deployment configuration. Requests cannot supply their own pool scope. */
   pools: readonly WorkerPoolRef[];
   atespace: string;
+  scaleLimits?: ReadonlyMap<string, number>;
   getPool(ref: WorkerPoolRef, signal: AbortSignal): Promise<ObservedWorkerPool>;
   substrate: Pick<SubstrateWorkerPoolReader, "listWorkers" | "listAssignments">;
   /** Only return a visible current Task with an exact, unique Actor incarnation. */
@@ -86,11 +89,14 @@ export async function readAxWorkerPoolSnapshot(source: WorkerPoolSnapshotSource)
         available: ready === null ? null : ready && items.length === 0, assignmentCount: items.length, assignments });
     }
     const completeReadiness = members.every(member => member.ready !== null);
+    const maxReplicas = source.scaleLimits?.get(`${pool.namespace}/${pool.name}`);
+    const scale = maxReplicas !== undefined && observed.desiredReplicas !== null && Boolean(observed.resourceVersion);
     rows.push({ id: observed.uid, name: observed.name, namespace: observed.namespace, desiredReplicas: observed.desiredReplicas, readyReplicas: observed.readyReplicas,
       registeredWorkers: members.length, schedulableWorkers: completeReadiness ? members.filter(member => member.ready).length : null,
       freeWorkers: completeReadiness ? members.filter(member => member.available).length : null,
       occupiedWorkers: members.filter(member => member.assignmentCount > 0).length,
-      workers: members, capabilities: { scale: false, stop: false } });
+      ...(scale ? { maxReplicas, scaleResourceVersion: observed.resourceVersion } : {}),
+      workers: members, capabilities: { scale, stop: false } });
   }
   return { observedAt: new Date().toISOString(), pools: rows };
 }
