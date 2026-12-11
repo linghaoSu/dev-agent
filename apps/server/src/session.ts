@@ -1874,6 +1874,18 @@ export class SessionManager {
       if (!liveOAuth()) { socket.close(4403, "Session authorization expired"); return; }
       sendOutput(redactor ? redactor.redact(chunk) : chunk);
     };
+    const sendIdleWarning = () => {
+      const warning = process.getIdleWarning?.();
+      if (!warning || !liveOAuth()) return;
+      const now = Date.now();
+      const minutes = warning.closeAt === null ? 0 : Math.ceil((warning.closeAt - now) / 60_000);
+      const data = warning.closeAt === null ? "\r\n本次自动关闭已取消。\r\n"
+        : minutes > 0 ? `\r\n终端已空闲 15 分钟，将在 ${minutes} 分钟内自动关闭。继续输入可保持会话。\r\n`
+        : "\r\n终端已达到空闲时限，正在确认是否关闭。\r\n";
+      socket.send(options?.terminalProtocol
+        ? JSON.stringify({ type: "data", data, idleWarning: { ...warning, now } }) : data);
+    };
+    if (process.getIdleWarning) process.on("idleWarning", sendIdleWarning);
     process.on("data", onData);
     let inputClosed = false;
     let selectingTurn = false;
@@ -2001,6 +2013,7 @@ export class SessionManager {
       if (this.terminalGeometryOwners.get(process) === socket) this.terminalGeometryOwners.delete(process);
       fixedSockets?.delete(socket);
       process.off("data", onData);
+      process.off("idleWarning", sendIdleWarning);
       if (!ax) process.off("close", onExit);
       this.authorizations.get(taskId)?.sockets.delete(socket);
     });
@@ -2012,6 +2025,8 @@ export class SessionManager {
       ...(canConfirmDockerTurn ? { selectCompletedTurn: true, confirmCompletedTurn: true } : {}),
     }));
     if (scrollback && liveOAuth()) sendOutput(scrollback);
+    const warning = process.getIdleWarning?.();
+    if (warning && warning.closeAt !== null) sendIdleWarning();
   }
 
   async createCliToken(taskId: string, user: AuthenticatedGitLabUser): Promise<SessionAttachDetails | undefined> {
