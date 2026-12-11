@@ -294,6 +294,7 @@ jobs:
                 apps/server/src/http/merge-request-auto-fix.ts apps/server/src/trigger-backend-support.ts apps/server/src/reporter.ts \
                 apps/server/src/rebase-task-payload.ts \
                 apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts apps/server/src/agents/codex/controlled-launch-options.ts \
+                docker/codex-controlled-bridge.mjs \
                 fixtures/ax-controlled-rollout/native-wire.mjs \
                 fixtures/ax-controlled-rollout/with-control-plane.sh)
               native=$(path_changed fixtures/ax-controlled-rollout/preflight.mts fixtures/ax-controlled-rollout/webtty-session.mts \
@@ -648,9 +649,18 @@ jobs:
                 AX_ROLLOUT_NATIVE_BASE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ax_runner")
                 [[ "$AX_ROLLOUT_NATIVE_BASE" =~ ^localhost:5001/ax-rebase-native@sha256:[a-f0-9]{64}$ ]]
                 if [[ "$AX_VERIFICATION_SCENARIO" == controlled-rebase ]]; then
+                  controlled_args=(--ax --controlled-rebase)
+                  if ! grep -Fq '"agents.enabled=false"' docker/codex-controlled-bridge.mjs; then
+                    export FIXTURE_AX_CONTROLLED_SUBAGENTS=1
+                    controlled_args+=(--controlled-subagents)
+                  fi
                   FIXTURE_AX_CONTROLLED_REBASE=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
-                    pnpm exec tsx fixtures/docker-issue-plan/scenario.mts --ax --controlled-rebase | tee "$receipt/ax-rebase.log"
+                    pnpm exec tsx fixtures/docker-issue-plan/scenario.mts "${controlled_args[@]}" | tee "$receipt/ax-rebase.log"
                   grep -qx 'Controlled AX rebase verified the normal stop before publication' "$receipt/ax-rebase.log"
+                  if [[ "${FIXTURE_AX_CONTROLLED_SUBAGENTS:-}" == 1 ]]; then
+                    grep -Fx 'Controlled AX subagent follow-up held both reservations after AUTO ended' "$receipt/ax-rebase.log"
+                    grep -Fx 'Controlled AX subagent follow-up drained before the original execution stopped, released and reported once' "$receipt/ax-rebase.log"
+                  fi
                 else
                   FIXTURE_AX_REBASE=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
                     pnpm exec tsx fixtures/docker-issue-plan/scenario.mts --ax --rebase | tee "$receipt/ax-rebase.log"

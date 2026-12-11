@@ -44,6 +44,12 @@ kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
 
 fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$tmp/image/issue-fixture"
+subagent_wire=false
+if [[ "${FIXTURE_AX_CONTROLLED_SUBAGENTS:-}" == 1 ]]; then
+  [[ "${FIXTURE_AX_CONTROLLED_REBASE:-}" == 1 ]]
+  printf '%s\n' '[agents]' 'enabled = true' '[features]' 'multi_agent_v2 = true' > "$tmp/image/issue-fixture/subagent-config.toml"
+  subagent_wire=true
+fi
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   # The pinned base supplies stock Codex. The Worker and the Guest must
   # validate the sealed environment using the same revision of the module.
@@ -158,6 +164,11 @@ base_hash=$(native_hash "$AX_ROLLOUT_NATIVE_BASE")
 runner_hash=$(native_hash "$AX_RUNNER_IMAGE")
 [[ "$base_hash" =~ ^[a-f0-9]{64}$ && "$base_hash" == "$runner_hash" ]]
 printf "Native fixture image=%s verified-codex-sha256=%s\n" "$AX_RUNNER_IMAGE" "$runner_hash"
+if [[ "$subagent_wire" == true ]]; then
+  version=$(docker run --pull=never --rm --network none --entrypoint codex "$AX_RUNNER_IMAGE" --version)
+  [[ "$version" == 'codex-cli 0.174.0' ]]
+  printf 'Controlled AX subagent fixture uses %s\n' "$version"
+fi
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   docker run --pull=never --rm --network none --entrypoint node "$AX_RUNNER_IMAGE" -e '
     const assert = require("node:assert/strict"), fs = require("node:fs"), crypto = require("node:crypto");
@@ -304,7 +315,7 @@ spec:
         - name: native-wire
           image: $AX_RUNNER_IMAGE
           command: ["node", "--input-type=module", "-e"]
-          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire, rebase: $rebase_wire, oauth: $oauth_wire });']
+          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire, rebase: $rebase_wire, oauth: $oauth_wire, subagents: $subagent_wire });']
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:
