@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
@@ -16,6 +17,21 @@ export interface WorkerActorAssignment {
   actor: AxTaskRef;
   actorUid: string;
   metadata?: { createTime?: { seconds: string; nanos: number } };
+  occupancyOnly?: boolean;
+}
+
+export function readWorkerOperatorBearer(filename: string): string {
+  const token = readFileSync(filename, "utf8").trim();
+  if (!token || Buffer.byteLength(token) > 32_768 || /[\x00-\x20\x7f]/.test(token)) throw new Error("Invalid AX operator credential");
+  return `Bearer ${token}`;
+}
+
+export function connectSubstrateWorkerPoolReader(input: { address: string; caFile: string; tokenFile: string }): SubstrateWorkerPoolReader {
+  return new SubstrateWorkerPoolReader(input.address, grpc.credentials.createSsl(readFileSync(input.caFile)), () => {
+    const metadata = new grpc.Metadata();
+    metadata.set("authorization", readWorkerOperatorBearer(input.tokenFile));
+    return metadata;
+  });
 }
 
 /** Read the complete listing or fail, including when it exceeds the snapshot budget. */
@@ -57,10 +73,11 @@ export class SubstrateWorkerPoolReader {
     });
   }
 
-  listAssignments(worker: string, signal: AbortSignal): Promise<WorkerActorAssignment[]> {
+  listAssignments(worker: WorkerRegistration, signal: AbortSignal): Promise<WorkerActorAssignment[]> {
     return completePages(async pageToken => {
       const result = await this.read<{ actorAssignments: WorkerActorAssignment[]; nextPageToken: string }>(
-        "ListWorkerActorAssignments", { worker: { name: worker }, pageToken }, signal);
+        "ListWorkerActorAssignments", { worker: { name: worker.metadata.name }, pageToken,
+          expectedWorkerUid: worker.metadata.uid, expectedWorkerPodUid: worker.workerPodUid }, signal);
       return { items: result.actorAssignments, nextPageToken: result.nextPageToken };
     });
   }

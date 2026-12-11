@@ -48,8 +48,9 @@ export async function readAxWorkerPoolSnapshot(source: WorkerPoolSnapshotSource)
   const actorOccurrences = new Map<string, number>();
   for (let i = 0; i < workers.length; i += 8) {
     await Promise.all(workers.slice(i, i + 8).map(async worker => {
-      const assignments = await source.substrate.listAssignments(worker.metadata.name, signal);
+      const assignments = await source.substrate.listAssignments(worker, signal);
       for (const assignment of assignments) {
+        if (assignment.occupancyOnly) continue;
         if (!isNonZeroAxUuid(assignment.actorUid) || !assignment.actor?.atespace || !assignment.actor.name) {
           throw new Error("AX Actor assignment was unconfirmed");
         }
@@ -59,7 +60,7 @@ export async function readAxWorkerPoolSnapshot(source: WorkerPoolSnapshotSource)
     }));
   }
 
-  const linkable = [...byWorker.values()].flat().filter(item => item.actor.atespace === source.atespace && actorOccurrences.get(item.actorUid) === 1);
+  const linkable = [...byWorker.values()].flat().filter(item => !item.occupancyOnly && item.actor.atespace === source.atespace && actorOccurrences.get(item.actorUid) === 1);
   const links = await source.findTasks(linkable, signal);
 
   const rows = [];
@@ -74,7 +75,7 @@ export async function readAxWorkerPoolSnapshot(source: WorkerPoolSnapshotSource)
       const items = byWorker.get(worker.metadata.name)!;
       const assignments = [];
       for (const item of items) {
-        if (item.actor.atespace !== source.atespace) continue;
+        if (item.occupancyOnly || item.actor.atespace !== source.atespace) continue;
         const link = links.get(item.actorUid);
         assignments.push({ actorId: item.actorUid, createdAt: assignmentDate(item), task: link === "hidden" ? null : link ?? null,
           ...(link === "hidden" ? { taskAccess: "hidden" as const } : {}) });
