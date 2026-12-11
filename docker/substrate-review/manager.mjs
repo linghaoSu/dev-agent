@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, ran
 import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseReviewPayload } from "./review-payload.ts";
-import { actorOrigin, checkoutReceipt, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
+import { actorOrigin, checkoutReceipt, discoverReview, poll, readSmall, readSmallBytes, request } from "./actor-io.mjs";
 
 const controller = new AbortController();
 for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => controller.abort());
@@ -43,8 +43,8 @@ async function managerPrivateKey() {
   } finally { await unlink(temporaryPath); }
 }
 
-function resultSignature(key, input, body) {
-  const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${input.runId}\n${input.actorUid}\n`);
+function resultSignature(key, input, body, kind) {
+  const context = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${input.runId}\n${input.actorUid}\n`);
   return sign(null, Buffer.concat([context, createHash("sha256").update(body).digest()]), key).toString("base64url");
 }
 
@@ -72,7 +72,7 @@ async function waitForCheckout(input) {
     });
     if (!receipt) return undefined;
     if (receipt.runId !== input.runId || receipt.targetSha !== input.targetSha || receipt.baseSha !== input.baseSha
-      || receipt.state !== "ready") throw new Error("Workspace checkout failed or did not match the run");
+      || receipt.sourceBranch !== input.sourceBranch || receipt.state !== "ready") throw new Error("Workspace checkout failed or did not match the run");
     return receipt;
   }, signal);
 }
@@ -89,7 +89,8 @@ async function runReview(input, token) {
   const { runId, targetSha, prompt } = input;
   const runUrl = `${runnerUrl}/runs/${runId}`;
   const digest = createHash("sha256").update(prompt).digest("hex");
-  const body = { targetSha, prompt };
+  const rebase = input.outputKind === "rebase" ? { baseSha: input.baseSha, sourceRef: `refs/heads/${input.sourceBranch}` } : undefined;
+  const body = { targetSha, prompt, ...(rebase ? { rebase } : {}) };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
   await poll(() => request(runUrl, { method: "PUT", body, signal, token, codeOnly: true }), signal);
   const terminal = await poll(async () => {
@@ -104,6 +105,23 @@ async function runReview(input, token) {
     || !["exited", "failed", "cancelled"].includes(saved.state)) throw new Error("Runner result was not durable");
   if (saved.state !== "exited" || saved.exitCode !== 0) return { targetSha, status: "failed",
     ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
+
+  if (rebase) {
+    const candidate = saved.candidate;
+    const hex40 = /^[a-f0-9]{40}$/;
+    if (saved.rebase?.baseSha !== rebase.baseSha || saved.rebase?.sourceRef !== rebase.sourceRef
+      || !candidate || !hex40.test(candidate.candidateSha) || !hex40.test(candidate.candidateTree)
+      || !/^[a-f0-9]{64}$/.test(candidate.bundleSha256)
+      || candidate.candidateSha !== terminal.candidate?.candidateSha || candidate.candidateTree !== terminal.candidate?.candidateTree
+      || candidate.bundleSha256 !== terminal.candidate?.bundleSha256) throw new Error("Invalid Runner candidate receipt");
+    const bundlePath = `${output}/git-candidate.bundle`;
+    const bundleInfo = await lstat(bundlePath);
+    if (!bundleInfo.isFile() || bundleInfo.uid !== 0) throw new Error("Invalid Runner candidate ownership");
+    const bytes = await readSmallBytes(bundlePath, 8 * 1024 * 1024);
+    if (createHash("sha256").update(bytes).digest("hex") !== candidate.bundleSha256) throw new Error("Invalid Runner candidate digest");
+    return { status: "git-candidate", targetSha, baseSha: rebase.baseSha, candidateSha: candidate.candidateSha,
+      candidateTree: candidate.candidateTree, bundleSha256: candidate.bundleSha256, bundle: bytes.toString("base64url") };
+  }
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
   if (input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
@@ -146,9 +164,11 @@ try {
     result = { targetSha: input.targetSha, status: "failed" };
   }
   const resultSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-  const body = JSON.stringify(result);
-  const signature = resultSignature(key, input, body);
-  await poll(() => request(`${runPath}/result`, {
+  const { status, ...candidate } = result;
+  const kind = status === "git-candidate" ? "git-candidate" : "result";
+  const body = JSON.stringify(kind === "git-candidate" ? candidate : result);
+  const signature = resultSignature(key, input, body, kind);
+  await poll(() => request(`${runPath}/${kind}`, {
     method: "PUT", body, signature, signal: resultSignal, codeOnly: true,
   }), resultSignal);
 } catch { console.error("Review manager failed"); process.exitCode = 1; }
