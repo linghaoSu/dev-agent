@@ -178,7 +178,7 @@ export function App() {
   useEffect(() => {
     setMoreNavOpen(false);
     setAccountOpen(false);
-  }, [location.key]);
+  }, [location.pathname, location.hash]);
   const activeView = (requestedView === "sources" && auth && !auth.canManageArtifacts) ||
     (requestedView === "skills" && auth && !auth.skillRegistryEnabled)
     ? "tasks"
@@ -295,7 +295,7 @@ export function App() {
     filter,
     projectId,
     starred: starredOnly,
-    onEmptyHead: activeView === "tasks" && starredOnly && queueScope === null && filter === "all"
+    onEmptyHead: location.pathname === "/tasks" && starredOnly && queueScope === null && filter === "all"
       ? defaultStarredIsEmpty : undefined,
     starRevision: projectStars.revision,
     selectedId,

@@ -375,7 +375,10 @@ try {
   await waitFor(() => scope() === "all" && parents().length === 4 &&
     scopeButton("全部项目").getAttribute("aria-pressed") === "true", "A new user did not see all available tasks");
   const fallbackReview = parents()[2];
-  if (fallbackReview.getAttribute("aria-expanded") === "true") fallbackReview.click();
+  if (fallbackReview.getAttribute("aria-expanded") === "true") {
+    fallbackReview.click();
+    await waitFor(() => fallbackReview.getAttribute("aria-expanded") === "false", "The fallback review could not be collapsed");
+  }
   fallbackReview.click();
   await waitFor(() => location.search.includes("task=gallery-review") && fallbackReview.classList.contains("contains-current") &&
     document.querySelector('[data-task-id="gallery-view"]'), "The fallback queue could not expand its review details");

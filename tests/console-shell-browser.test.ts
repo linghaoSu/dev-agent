@@ -24,6 +24,8 @@ const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle
 const verifiedToday = new Date();
 verifiedToday.setHours(9, 12, 0, 0);
 let interactiveStarts = 0;
+let releaseStarredQueue;
+const starredQueuePending = new Promise(resolve => { releaseStarredQueue = resolve; });
 const networkFetch = window.fetch.bind(window);
 const responses = {
   "/api/auth/gitlab/me": {
@@ -60,8 +62,12 @@ const responses = {
   "/api/skills/v1/sources": { sources: [] },
 };
 window.fetch = (input, options) => {
-  const pathname = new URL(input, location.origin).pathname;
+  const url = new URL(input, location.origin);
+  const pathname = url.pathname;
   if (!pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (lifecycle && pathname === "/api/task-groups" && url.searchParams.get("scope") === "starred") {
+    return starredQueuePending.then(() => Response.json(responses[pathname]));
+  }
   if (pathname === "/api/credentials/stopped/interactive-login") {
     if (options?.method !== "POST") return Promise.resolve(Response.json({}));
     interactiveStarts += 1;
@@ -110,6 +116,13 @@ try {
   more.click();
   await waitFor(() => system.getBoundingClientRect().width > 0 &&
     system.textContent.trim() === (manager ? "系统管理" : "部署状态"), "More did not show the role-specific system destination");
+  if (lifecycle) {
+    releaseStarredQueue();
+    await waitFor(() => new URL(location.href).searchParams.get("scope") === "all", "Empty starred scope did not fall back");
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    check(more.getAttribute("aria-expanded") === "true" && system.getBoundingClientRect().width > 0,
+      "Automatic queue fallback closed the More navigation");
+  }
   check(nav().querySelector("a.nav-profile")?.getBoundingClientRect().width > 0, "The GitLab profile link was lost");
   const beforeSystem = location.pathname + location.search + location.hash;
   system.click();
