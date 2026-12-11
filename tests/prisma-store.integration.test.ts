@@ -1374,7 +1374,7 @@ describePrisma("PrismaTaskStore", () => {
     await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
     await db.task.update({ where: { id: task.id }, data: { substrateReviewRunId: task.id } });
     await db.substrateReviewReceipt.update({ where: { runId: task.id },
-      data: { result: { targetSha: headSha, status: "planned", plan: "Synthetic fix plan" } } });
+      data: { result: { targetSha: headSha, status: "planned", markdown: "Synthetic fix plan" } } });
     await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
     await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
     await db.substrateReviewReceipt.update({ where: { runId: task.id }, data: { result: reviewResult } });
