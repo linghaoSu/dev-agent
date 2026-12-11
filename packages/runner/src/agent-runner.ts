@@ -137,6 +137,8 @@ export interface InteractiveProcessHandle extends EventEmitter {
   resize?(cols: number, rows: number, authorize?: () => Promise<void>): Promise<{ cols: number; rows: number }>;
   /** Binary terminal input remains bytes; wheel marks a single fallback up/down arrow. */
   write(input: string | Buffer, options?: { kind: "wheel" }): void;
+  /** An owned remote session can acknowledge user input through its durable close gate. */
+  writeUserInput?(input: string | Buffer): Promise<void>;
   terminate(): Promise<void>;
   confirmCredentialStopped?(): Promise<void>;
   readOwnedDockerCodexTurn?(turnId?: string): Promise<(DockerNativeCodexTurn & {

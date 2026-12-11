@@ -1975,13 +1975,17 @@ export class SessionManager {
         data = packet.data;
         wheel = packet.type === "wheel";
       }
-      try {
-        if (wheel) process.write(data, { kind: "wheel" });
-        else process.write(data);
-      } catch {
+      const closeInput = () => {
         // A closing handle can reject synchronously before its close event arrives.
         inputClosed = true;
         socket.close(1011, "Session input is closed or unconfirmed; reconnect");
+      };
+      try {
+        if (wheel) process.write(data, { kind: "wheel" });
+        else if (process.writeUserInput) void process.writeUserInput(data).catch(closeInput);
+        else process.write(data);
+      } catch {
+        closeInput();
       }
     });
     socket.on("close", () => {
