@@ -1,6 +1,6 @@
 type WireRecord = Record<string, unknown>;
 type Activity = "idle" | "active" | "unknown";
-type ChildState = "active" | "terminal" | "unknown";
+type ChildState = "active" | "seen-active" | "terminal" | "unknown";
 type TerminalStatus = "completed" | "interrupted" | "failed";
 
 export type CodexCensusRequest = (
@@ -199,8 +199,16 @@ export class CodexSessionCensus {
       for (const [childId, state] of this.children) {
         if (state === "terminal") {
           if (!ids.has(childId)) this.children.delete(childId);
-        } else if (state === "active") children.push("active");
-        else if (!ids.has(childId)) children.push("unknown");
+        } else if (state === "active" || state === "seen-active") {
+          const live = threads.get(childId)?.activity;
+          // An idle read before observing this occurrence run cannot disprove queued work.
+          // After seeing it run, the same live descendant can confirm completion without an event.
+          if (state === "seen-active" && live === "idle") this.children.delete(childId);
+          else {
+            if (live === "active") this.children.set(childId, "seen-active");
+            children.push("active");
+          }
+        } else if (!ids.has(childId)) children.push("unknown");
       }
       return { main: this.mainTurn || this.pendingStart !== undefined ? "active" : main.activity,
         descendants: children.includes("active") ? "active" : children.includes("unknown") ? "unknown" : "idle" };
