@@ -224,6 +224,33 @@ describePrisma("Substrate review intake receipts", () => {
     await tasks.updateTask(task.id, { status: "SUPERSEDED" });
     expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("missing");
   });
+  it("requires the pinned Issue and exact default branch claim for native Issue receipts", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const headSha = "d".repeat(40);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const task = await tasks.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project,
+      issue: { iid: 9, title: "Plan export" }, payload: {} });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z",
+      headSha, payload: { substrateIssueBranch: "main" } });
+    const input = { targetSha: headSha, baseSha: headSha, targetBranch: "main", prompt: "Write an Issue plan",
+      repositoryUrl: "https://git.example.test/sample/project.git", outputKind: "issue-plan" as const, issueIid: 9 };
+    expect(await receipts.stageInput(task.id, "former-owner", task.id, input)).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, issueIid: 8 })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, targetBranch: "stable" })).toBe(false);
+    expect(() => receipts.stageInput(task.id, "owner", task.id, { ...input, baseSha: "e".repeat(40) })).toThrow();
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toEqual(input);
+    const actor = { atespace: "ci", name: "issue-plan-actor", uid: randomUUID() };
+    const runs = new PrismaActorRunStore(db);
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "starting", actorUid: actor.uid });
+    expect(await receipts.input(actor)).toMatchObject({ issueIid: 9, actorUid: actor.uid, targetSha: headSha });
+    await tasks.updateTask(task.id, { payload: { substrateIssueBranch: "stable" } });
+    expect(await receipts.input(actor)).toBeUndefined();
+  });
   it("binds an initial MR plan to its typed signed output without approving it", async () => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);

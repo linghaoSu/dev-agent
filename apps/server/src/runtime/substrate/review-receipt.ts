@@ -10,12 +10,15 @@ const runnerRequestBytes = 1024 * 1024;
 const reviewInput = z.object({
   targetSha: sha, baseSha: sha, targetBranch: z.string().min(1).max(255),
   prompt: z.string().min(1).max(runnerRequestBytes),
-  outputKind: z.literal("mr-fix-plan").optional(),
+  outputKind: z.enum(["mr-fix-plan", "issue-plan"]).optional(),
+  issueIid: z.number().int().positive().max(2147483647).optional(),
   repositoryUrl: z.string().max(2048).refine(value => {
     const url = URL.parse(value);
     return !!url && url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
   }),
-}).strict().refine(({ targetSha, prompt }) =>
+}).strict().refine(({ outputKind, issueIid, baseSha, targetSha }) =>
+  outputKind === "issue-plan" ? issueIid !== undefined && baseSha === targetSha : issueIid === undefined,
+  "Issue plans must identify the issue and the exact single base commit").refine(({ targetSha, prompt }) =>
   Buffer.byteLength(JSON.stringify({ targetSha, prompt })) <= runnerRequestBytes, "Input exceeds the Coding Runner request limit");
 
 export const substrateReviewResult = z.discriminatedUnion("status", [
@@ -45,7 +48,10 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
     WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
       AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
-      AND task."targetBranch" = (receipt.input->>'targetBranch')
+      AND CASE WHEN receipt.input->>'outputKind' = 'issue-plan'
+        THEN task.trigger = 'ISSUE_ASSIGNED_PLAN' AND task."issueIid"::text = receipt.input->>'issueIid'
+          AND task."payloadJson"->>'substrateIssueBranch' = receipt.input->>'targetBranch'
+        ELSE task."targetBranch" = receipt.input->>'targetBranch' END
       ${runId === undefined ? Prisma.empty : Prisma.sql`AND receipt."runId" = ${runId}`}`;
 }
 
@@ -62,6 +68,7 @@ export class SubstrateReviewReceipts {
         AND task.agent = 'codex' AND (
           task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
           OR (task.trigger = 'MR_FIX_PLAN' AND receipt.input->>'outputKind' = 'mr-fix-plan')
+          OR (task.trigger = 'ISSUE_ASSIGNED_PLAN' AND receipt.input->>'outputKind' = 'issue-plan')
         )
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
         AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
@@ -79,10 +86,14 @@ export class SubstrateReviewReceipts {
     const input = reviewInput.parse(value);
     return this.db.$transaction(async tx => {
       const [task] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
-        SELECT id FROM "Task" WHERE id = ${taskId} AND "headSha" = ${input.targetSha} AND "targetBranch" = ${input.targetBranch}
+        SELECT id FROM "Task" WHERE id = ${taskId} AND "headSha" = ${input.targetSha}
           AND status = 'RUNNING' AND "runOwner" = ${runOwner}
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
-          AND ${input.outputKind ? Prisma.sql`trigger = 'MR_FIX_PLAN'` : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}
+          AND ${input.outputKind === "issue-plan"
+    ? Prisma.sql`trigger = 'ISSUE_ASSIGNED_PLAN' AND "issueIid" = ${input.issueIid!}
+      AND "payloadJson"->>'substrateIssueBranch' = ${input.targetBranch}`
+    : Prisma.sql`"targetBranch" = ${input.targetBranch}
+      AND ${input.outputKind ? Prisma.sql`trigger = 'MR_FIX_PLAN'` : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}`}
           AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)}) FOR UPDATE
       `);
       if (!task) return false;
@@ -137,7 +148,7 @@ export class SubstrateReviewReceipts {
       `);
       if (!row) return "missing";
       if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
-      if (result.status !== "failed" && (result.status === "planned") !== (row.outputKind === "mr-fix-plan")) return "conflict";
+      if (result.status !== "failed" && (result.status === "planned") !== (row.outputKind === "mr-fix-plan" || row.outputKind === "issue-plan")) return "conflict";
       if (row.result !== null) return isDeepStrictEqual(row.result, result) ? "accepted" : "conflict";
       await tx.substrateReviewReceipt.update({ where: { runId }, data: { result } });
       return "accepted";

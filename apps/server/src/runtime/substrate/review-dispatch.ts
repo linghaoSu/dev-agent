@@ -11,8 +11,9 @@ interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   project: { id: number; pathWithNamespace: string };
   allowMrFixPlan?: boolean;
+  allowIssuePlan?: boolean;
   gitlabOrigin: string;
-  gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject">;
+  gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject"> & Partial<Pick<GitLabClient, "getIssue" | "getBranchHeadSha">>;
   actors: Pick<SubstrateActorService, "start">;
   runs: Pick<ActorRunStore, "get">;
   receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result">;
@@ -39,11 +40,23 @@ export class SubstrateReviewDispatcher {
   supports(task: Task): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
-    return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
-      && task.agent === "codex" && Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
+    const issuePlan = task.trigger === "ISSUE_ASSIGNED_PLAN" && Boolean(task.issue && !task.mergeRequest
+      && this.deps.allowIssuePlan && this.modelProvider === "codex-native-oauth"
+      && this.deps.gitlab.getIssue && this.deps.gitlab.getBranchHeadSha);
+    const mergeRequest = Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW"
-        || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan && this.modelProvider === "codex-native-oauth"))
+        || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan && this.modelProvider === "codex-native-oauth"));
+    return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
+      && task.agent === "codex" && (issuePlan || mergeRequest)
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
+  }
+
+  async resolveIssueHead(task: Task, signal: AbortSignal): Promise<{ targetBranch: string; targetSha: string }> {
+    const { targetBranch } = await this.verifyIssueTarget(task, signal);
+    const targetSha = await this.deps.gitlab.getBranchHeadSha!(task.project.id, targetBranch);
+    signal.throwIfAborted();
+    if (!sha.test(targetSha)) throw new Error("GitLab default branch has no valid commit for the Substrate Issue plan");
+    return { targetBranch, targetSha };
   }
 
   async dispatch(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
@@ -52,24 +65,23 @@ export class SubstrateReviewDispatcher {
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
     const { receipts, runs, actors } = this.deps;
     const runId = task.id;
-    const outputKind = task.trigger === "MR_FIX_PLAN" ? "mr-fix-plan" as const : undefined;
+    const issuePlan = task.trigger === "ISSUE_ASSIGNED_PLAN";
+    const outputKind = issuePlan ? "issue-plan" as const : task.trigger === "MR_FIX_PLAN" ? "mr-fix-plan" as const : undefined;
     await assertClaim();
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
     if (!staged) {
-      const { baseSha, targetBranch } = await this.verifyMergeRequest(task, signal);
-      const project = await this.deps.gitlab.getProject(task.project.id, signal);
-      if (project.id !== task.project.id || project.path_with_namespace !== this.deps.project.pathWithNamespace) {
-        throw new Error("GitLab project changed before Substrate review");
-      }
+      const target = issuePlan ? await this.verifyIssueTarget(task, signal) : await this.verifyMergeRequest(task, signal);
+      const { baseSha, targetBranch } = target;
+      const project = "project" in target ? target.project : await this.verifyProject(task, signal);
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
       staged = { baseSha, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
-        ...(outputKind ? { outputKind } : {}) };
+        ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}) };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
     if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
-    await this.verifyMergeRequest(task, signal, staged);
+    await (issuePlan ? this.verifyIssueTarget(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
     let plan: ActorRunPlan | undefined;
     for (;;) {
       signal.throwIfAborted();
@@ -81,7 +93,7 @@ export class SubstrateReviewDispatcher {
         if (result.status !== "failed" && (result.status === "planned") !== Boolean(outputKind)) {
           throw new Error("Substrate task result does not match its pinned output kind");
         }
-        await this.verifyMergeRequest(task, signal, staged);
+        await (issuePlan ? this.verifyIssueTarget(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
         await assertClaim();
         return result;
       }
@@ -96,6 +108,31 @@ export class SubstrateReviewDispatcher {
       }
       await delay(1000, undefined, { signal });
     }
+  }
+
+  private async verifyProject(task: Task, signal: AbortSignal) {
+    const project = await this.deps.gitlab.getProject(task.project.id, signal);
+    if (project.id !== task.project.id || project.path_with_namespace !== this.deps.project.pathWithNamespace) {
+      throw new Error("GitLab project changed before Substrate review");
+    }
+    return project;
+  }
+
+  private async verifyIssueTarget(task: Task, signal: AbortSignal, staged?: SubstrateReviewInput) {
+    const iid = task.issue?.iid;
+    if (!iid || !this.deps.gitlab.getIssue) throw new Error("Substrate Issue plan requires an Issue target");
+    const [project, issue] = await Promise.all([
+      this.verifyProject(task, signal), this.deps.gitlab.getIssue(task.project.id, iid),
+    ]);
+    signal.throwIfAborted();
+    const targetBranch = project.default_branch;
+    const savedBranch = (task.payload as Record<string, unknown> | undefined)?.substrateIssueBranch;
+    if (issue.iid !== iid || issue.state !== "opened" || !targetBranch
+      || (savedBranch !== undefined && savedBranch !== targetBranch)
+      || (staged && (staged.issueIid !== iid || staged.targetBranch !== targetBranch || staged.targetSha !== task.headSha))) {
+      throw new Error("GitLab Issue or default branch no longer matches the pinned Substrate plan");
+    }
+    return { targetBranch, baseSha: task.headSha!, project };
   }
 
   private async verifyMergeRequest(task: Task, signal: AbortSignal, staged?: SubstrateReviewInput) {
