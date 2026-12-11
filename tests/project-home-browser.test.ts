@@ -78,11 +78,12 @@ window.fetch = (input, options) => {
     const totals = (totalTokens) => ({ totalTokens, inputTokens: totalTokens, outputTokens: 0, cachedInputTokens: 0 });
     const breakdowns = { model: [], agent: [], actor: [], project: [] };
     if (from) {
-      reads.push(["usage-range", id, from, url.searchParams.get("to")]);
+      const to = url.searchParams.get("to");
+      reads.push(["usage-range", id, from, to]);
       const totalTokens = from === "2026-11-22" || from === "2026-11-25" ? 0 : id === "123" ? 19 : 24;
       const failedWithoutUsage = from === "2026-11-25";
       const total = totals(totalTokens);
-      const day = { date: from, total, unpricedTokens: totalTokens, taskCount: 2 };
+      const day = { date: from === to ? from : from === "2026-01-01" ? "2026-06-15" : "2026-11-19", total, unpricedTokens: totalTokens, taskCount: 2 };
       const outcomes = totalTokens ? { taskCount: 2, completed: 1, failed: 1, successRate: 0.5 }
         : { taskCount: 0, completed: 0, failed: failedWithoutUsage ? 1 : 0, ...(failedWithoutUsage ? { successRate: 0 } : {}) };
       return Promise.resolve(Response.json({
@@ -213,7 +214,22 @@ try {
   await waitFor(() => document.querySelector('.token-custom-range input[name="from"]'), "Global usage filters did not load");
   await applyDates("2026-11-18", "2026-11-21");
   await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("24"), "Global usage range did not load");
+  const trendRows = () => [...document.querySelectorAll('.token-trend-panel tbody tr')].map((row) =>
+    [...row.children].map((cell) => cell.textContent.trim()));
+  await waitFor(() => document.querySelector('.token-trend-panel canvas'), "The sparse trend did not render");
+  const sparseTrend = trendRows().map(([date, tokens, , cost]) => [date, tokens, cost]);
   await capture("global-usage");
+  await capture("sparse-trend");
+  await applyDates("2026-12-15", "2026-12-15");
+  await waitFor(() => trendRows()[0]?.[0] === "2026-12-15" && trendRows().length === 1, "The single-day trend did not keep its date");
+  const singleTrend = trendRows()[0].slice(0, 2);
+  await capture("single-trend");
+  await applyDates("2026-01-01", "2026-12-31");
+  await waitFor(() => trendRows()[0]?.[0].startsWith("2026-01-01"), "The long trend did not keep its initial date");
+  const longPoints = trendRows();
+  const longTrend = [longPoints[0][0].slice(0, 10), longPoints.at(-1)[0].slice(-10),
+    longPoints.length <= 40, longPoints.reduce((sum, point) => sum + Number(point[1]), 0)];
+  await capture("long-trend");
   await applyDates("2026-11-22", "2026-11-23");
   await waitFor(() => document.querySelector('.token-range-empty'), "The date range did not show an empty card");
   const isolatedEmpty = !document.querySelector('[aria-label="区间指标"]');
@@ -221,7 +237,8 @@ try {
   await applyDates("2026-11-25", "2026-11-26");
   await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("0.0%"), "A failure without usage disappeared into the empty state");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, catalogSharedStar, starRemoved,
+    tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
+    catalogSharedStar, starRemoved,
     source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
   }) });
 } catch (error) {
@@ -248,6 +265,20 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
+    } else if (/^\/star-visual\/(sparse|single|long)-trend$/.test(request.url ?? "")) {
+      const name = request.url!.split("/").at(-1);
+      try {
+        await captureConsoleVisual(profile, origin, "usage", `${name}-narrow.png`, undefined, {
+          width: 390, height: 844, scrollTo: ".token-trend-panel",
+          check: `(() => {
+            const plot = document.querySelector('.token-trend-panel canvas')?.getBoundingClientRect();
+            return Boolean(plot && plot.width > 200 && plot.top >= 0 && plot.bottom <= innerHeight);
+          })()`,
+        });
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
     } else if (request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage" || request.url === "/star-visual/empty-usage") {
       const name = request.url.split("/").at(-1);
       try {
@@ -299,9 +330,12 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
       scoped: true, catalog: true, hasRange: true, unknownPrice: true, keepsValidReport: true, isolatedEmpty: true,
+      sparseTrend: [["2026-11-18", "0", "—"], ["2026-11-19", "24", "无法估算"], ["2026-11-20", "0", "—"], ["2026-11-21", "0", "—"]],
+      singleTrend: ["2026-12-15", "24"], longTrend: ["2026-01-01", "2026-12-31", true, 24],
       catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
       reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"],
-        ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-11-22", "2026-11-23"],
+        ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-12-15", "2026-12-15"],
+        ["usage-range", null, "2026-01-01", "2026-12-31"], ["usage-range", null, "2026-11-22", "2026-11-23"],
         ["usage-range", null, "2026-11-25", "2026-11-26"]],
     });
   } finally {

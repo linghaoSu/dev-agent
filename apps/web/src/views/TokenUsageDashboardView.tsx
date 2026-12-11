@@ -233,7 +233,9 @@ const shanghaiDay = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
 });
 
-function recentUsageDates(days: number) {
+type UsageDates = { from: string; to: string };
+
+function recentUsageDates(days: number): UsageDates {
   const today = new Date();
   const first = new Date(today.getTime() - (days - 1) * 86_400_000);
   return { from: shanghaiDay.format(first), to: shanghaiDay.format(today) };
@@ -324,7 +326,7 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
         </p>
         {requestState.kind === "error" && <p className="token-tz-note" role="alert">{requestState.message}</p>}
       </div>
-      {usage && rows && metrics && label ? (
+      {report && usage && rows && metrics && label ? (
         <section className="token-dashboard" aria-label="区间用量">
           {empty ? (
             <section className="token-period-card token-range-empty">
@@ -341,7 +343,7 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
               <KpiCard label="成功率" value={metrics.successRate === undefined ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`}
                 hint={`按完成时间 · ${metrics.completed} 完成 / ${metrics.completed + metrics.failed} 完成或失败`} />
             </div>
-            <TokenTrendPanel daily={usage.daily} rangeLabel={label} />
+            <TokenTrendPanel daily={usage.daily} range={report.dates} />
             <label className="token-custom-range-dimension">用量拆分
               <select value={dimension} onChange={(event) => {
                 const selected = rangeDimensions.find(({ id }) => id === event.target.value);
@@ -722,10 +724,42 @@ function PeriodSummaryCard({
  * the timezone note and a range segmented control, and a token + cost chart.
  * The chart stays on ECharts but takes every colour from `useChartTheme()`.
  */
-function TokenTrendPanel({ daily, rangeLabel }: { daily?: TokenUsageDailyPoint[]; rangeLabel?: string }) {
+type TrendPoint = TokenUsageDailyPoint & { endDate?: string };
+
+/** Expand the sparse report on Shanghai calendar dates. Keep long ranges bounded. */
+function usageTrendBuckets(daily: TokenUsageDailyPoint[], range: UsageDates): TrendPoint[] {
+  const dayMs = 86_400_000;
+  const start = Date.parse(range.from);
+  const days = (Date.parse(range.to) - start) / dayMs + 1;
+  const stride = Math.ceil(days / 40);
+  const dayAt = (offset: number) => new Date(start + offset * dayMs).toISOString().slice(0, 10);
+  const points: TrendPoint[] = Array.from({ length: Math.ceil(days / stride) }, (_, index) => ({
+    date: dayAt(index * stride),
+    ...(stride > 1 ? { endDate: dayAt(Math.min(days, (index + 1) * stride) - 1) } : {}),
+    total: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 0 },
+    unpricedTokens: 0,
+    taskCount: 0,
+  }));
+  for (const day of daily) {
+    const point = points[Math.floor((Date.parse(day.date) - start) / dayMs / stride)];
+    if (!point) continue;
+    for (const metric of ["inputTokens", "outputTokens", "cachedInputTokens", "totalTokens"] as const) point.total[metric] += day.total[metric];
+    point.taskCount += day.taskCount;
+    point.unpricedTokens += day.unpricedTokens;
+    if (day.estimatedCostUsd !== undefined) point.estimatedCostUsd = (point.estimatedCostUsd ?? 0) + day.estimatedCostUsd;
+  }
+  return points;
+}
+
+function trendPointLabel(point: TrendPoint): string {
+  return point.endDate && point.endDate !== point.date ? `${point.date} 至 ${point.endDate}` : point.date;
+}
+
+function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; range?: UsageDates }) {
   const chartTheme = useChartTheme();
   const [rangeDays, setRangeDays] = useState<(typeof rangeOptions)[number]>(30);
-  const points = useMemo(() => rangeLabel ? daily ?? [] : (daily ?? []).slice(-rangeDays), [daily, rangeDays, rangeLabel]);
+  const rangeLabel = range && `${range.from} 至 ${range.to}`;
+  const points = useMemo<TrendPoint[]>(() => range ? usageTrendBuckets(daily ?? [], range) : (daily ?? []).slice(-rangeDays), [daily, rangeDays, range]);
   const rangeTotal = points.reduce((sum, point) => sum + point.total.totalTokens, 0);
   const rangeCost = points.reduce<number | undefined>(
     (sum, point) => point.estimatedCostUsd === undefined ? sum : (sum ?? 0) + point.estimatedCostUsd,
@@ -738,10 +772,7 @@ function TokenTrendPanel({ daily, rangeLabel }: { daily?: TokenUsageDailyPoint[]
     if (points.length === 0) {
       return null;
     }
-    const seriesValue = (point: TokenUsageDailyPoint, value: number | null) =>
-      rangeLabel ? [point.date, value] : value;
     return {
-      useUTC: Boolean(rangeLabel),
       color: [chartTheme.accent, chartTheme.warn],
       tooltip: {
         trigger: "axis",
@@ -750,10 +781,18 @@ function TokenTrendPanel({ daily, rangeLabel }: { daily?: TokenUsageDailyPoint[]
       legend: { show: false },
       grid: { ...gridDefaults, top: 16 },
       xAxis: {
-        ...(rangeLabel ? { type: "time" as const } : {
-          type: "category" as const, boundaryGap: false, data: points.map((point) => point.date.slice(5)),
-        }),
-        axisLabel: chartTheme.axisLabel,
+        type: "category",
+        boundaryGap: Boolean(range),
+        data: points.map((point) => range ? trendPointLabel(point) : point.date.slice(5)),
+        axisLabel: range ? {
+          ...chartTheme.axisLabel, hideOverlap: true, showMinLabel: true, showMaxLabel: true,
+          interval: (index: number) => points.length <= 7 || index === 0 || index === points.length - 1,
+          formatter: (_label: string, index: number) => {
+            const point = points[index]!;
+            const date = index > 0 && index === points.length - 1 ? point.endDate ?? point.date : point.date;
+            return range.from.slice(0, 4) === range.to.slice(0, 4) ? date.slice(5) : date;
+          },
+        } : chartTheme.axisLabel,
         axisLine: { lineStyle: { color: chartTheme.splitLine.lineStyle.color } },
         axisTick: { show: false },
       },
@@ -772,34 +811,38 @@ function TokenTrendPanel({ daily, rangeLabel }: { daily?: TokenUsageDailyPoint[]
           : []),
       ],
       series: [
-        {
+        range ? {
+          name: "Token",
+          type: "bar",
+          barMaxWidth: 112,
+          data: points.map((point) => point.total.totalTokens),
+        } : {
           name: "Token",
           type: "line",
           smooth: true,
           showSymbol: points.length === 1,
           areaStyle: { opacity: 0.14 },
           lineStyle: { width: 2 },
-          data: points.map((point) => seriesValue(point, point.total.totalTokens)),
+          data: points.map((point) => point.total.totalTokens),
         },
         ...(hasCost
           ? [{
             name: "成本",
             type: "line" as const,
             smooth: true,
-            showSymbol: points.length === 1,
+            showSymbol: points.filter((point) => point.estimatedCostUsd !== undefined).length === 1,
             yAxisIndex: 1,
             lineStyle: { width: 2 },
             tooltip: {
               valueFormatter: (value: unknown) =>
                 typeof value === "number" ? formatCostUsd(value) : "—",
             },
-            data: points.map((point) => seriesValue(point, point.estimatedCostUsd === undefined
-              ? null : Number(point.estimatedCostUsd.toFixed(4)))),
+            data: points.map((point) => point.estimatedCostUsd === undefined ? null : Number(point.estimatedCostUsd.toFixed(4))),
           }]
           : []),
       ],
     };
-  }, [points, hasCost, chartTheme, rangeLabel]);
+  }, [points, hasCost, chartTheme, range]);
   const chartRef = useEChart(option);
 
   return (
@@ -831,17 +874,20 @@ function TokenTrendPanel({ daily, rangeLabel }: { daily?: TokenUsageDailyPoint[]
               ) : null}
             </div>
             <table className="sr-only-table">
-              <caption>{rangeLabel ?? `近 ${rangeDays} 天`}每日 Token 消耗</caption>
+              <caption>{rangeLabel ?? `近 ${rangeDays} 天`} Token 消耗</caption>
               <thead>
-                <tr><th scope="col">日期</th><th scope="col">Token</th><th scope="col">任务数</th><th scope="col">预估成本</th></tr>
+                <tr><th scope="col">日期</th><th scope="col">Token</th>
+                  <th scope="col">{points[0]?.endDate ? "日任务数合计" : "任务数"}</th><th scope="col">预估成本</th></tr>
               </thead>
               <tbody>
                 {points.map((point) => (
                   <tr key={point.date}>
-                    <th scope="row">{point.date}</th>
+                    <th scope="row">{trendPointLabel(point)}</th>
                     <td>{formatTokenCount(point.total.totalTokens)}</td>
                     <td>{point.taskCount}</td>
-                    <td>{point.estimatedCostUsd !== undefined ? formatCostUsd(point.estimatedCostUsd) : "—"}</td>
+                    <td>{range ? costLabel(point.estimatedCostUsd, point.unpricedTokens)
+                      ?? (point.total.totalTokens > 0 ? "无法估算" : "—")
+                      : point.estimatedCostUsd !== undefined ? formatCostUsd(point.estimatedCostUsd) : "—"}</td>
                   </tr>
                 ))}
               </tbody>
