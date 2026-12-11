@@ -6,6 +6,9 @@ import {
   registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier,
 } from "../apps/server/src/runtime/substrate/review-intake.ts";
 
+import { registerSubstrateDependencyScanIntake } from "../apps/server/src/runtime/substrate/dependency-scan-intake.ts";
+import { DEPENDENCY_SCAN_AUDIENCE, GO_SCAN_RESULT_MAX_BYTES } from "../packages/shared/src/dependency-go-refs.ts";
+
 const issuer = "https://idp.example.test";
 const identity = { atespace: "ci", name: "review-actor", uid: "049cf8ad-a19a-4a92-90d1-799affa6d161" };
 const runPath = "/internal/substrate/runs/review-run";
@@ -78,6 +81,39 @@ describe("authenticated Substrate review intake", () => {
       expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders,
         payload: { targetSha, status: "failed", output: jwt } })).statusCode).toBe(400);
       expect(recordResult).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+});
+
+
+describe("authenticated Substrate dependency scan intake", () => {
+  it("requires the scan audience and accepts only bounded typed results", async () => {
+    const app = Fastify();
+    const runId = "scan-run";
+    const staged = { runId, targetSha, repositoryUrl: "https://git.example.test/project.git", modules: ["example.test/api"] };
+    const input = vi.fn(async () => staged);
+    const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
+    registerSubstrateDependencyScanIntake(app, { input, recordResult }, issuer,
+      substrateActorVerifier(issuer, async () => signing.publicKey, DEPENDENCY_SCAN_AUDIENCE));
+    try {
+      const discovery = "/internal/substrate/scans/input";
+      const resultPath = `/internal/substrate/scans/${runId}/result`;
+      const reviewToken = { authorization: `Bearer ${await token()}` };
+      expect((await app.inject({ method: "GET", url: discovery, headers: reviewToken })).statusCode).toBe(401);
+      expect(input).not.toHaveBeenCalled();
+      const headers = { authorization: `Bearer ${await token({ aud: [DEPENDENCY_SCAN_AUDIENCE] })}` };
+      expect((await app.inject({ method: "GET", url: discovery, headers })).json()).toEqual(staged);
+      expect(input).toHaveBeenCalledWith(identity);
+      expect((await app.inject({ method: "PUT", url: resultPath, headers,
+        payload: { targetSha, status: "completed", files: { "client.go": [{}] } } })).statusCode).toBe(400);
+      expect((await app.inject({ method: "PUT", url: resultPath, headers: { ...headers, "content-type": "application/json" },
+        payload: " ".repeat(GO_SCAN_RESULT_MAX_BYTES + 1) })).statusCode).toBe(413);
+      expect(recordResult).not.toHaveBeenCalled();
+      const outcome = { targetSha, status: "completed", files: { "client.go": [
+        { spec: "example.test/api/v1", name: "List", line: 3 },
+      ] } };
+      expect((await app.inject({ method: "PUT", url: resultPath, headers, payload: outcome })).statusCode).toBe(204);
+      expect(recordResult).toHaveBeenCalledWith(identity, runId, outcome);
     } finally { await app.close(); }
   });
 });

@@ -5,6 +5,7 @@ interface ActorRef { atespace: string; name: string; }
 export interface ActorRunIntent {
   runId: string;
   taskId: string;
+  sessionId?: string;
   actor: ActorRef;
   actorTemplate: ActorRef;
   planHash: string;
@@ -35,9 +36,9 @@ export class PrismaActorRunStore implements ActorRunStore {
   constructor(private readonly db: ActorRunDb) {}
 
   async reserve(intent: ActorRunIntent): Promise<ActorRun> {
-    const { runId, taskId, actor, actorTemplate, planHash, templateVersion, targetSha } = intent;
+    const { runId, taskId, sessionId, actor, actorTemplate, planHash, templateVersion, targetSha } = intent;
     const data = {
-      runId, taskId, atespace: actor.atespace, actorName: actor.name, templateSpace: actorTemplate.atespace,
+      runId, taskId, sessionId: sessionId ?? null, atespace: actor.atespace, actorName: actor.name, templateSpace: actorTemplate.atespace,
       templateName: actorTemplate.name, planHash, templateVersion, targetSha,
     };
     try {
@@ -77,6 +78,7 @@ export class PrismaActorRunStore implements ActorRunStore {
 function toActorRun(row: SubstrateActorRun): ActorRun {
   return {
     runId: row.runId, taskId: row.taskId,
+    ...(row.sessionId !== null && { sessionId: row.sessionId }),
     actor: { atespace: row.atespace, name: row.actorName },
     actorTemplate: { atespace: row.templateSpace, name: row.templateName },
     planHash: row.planHash, templateVersion: row.templateVersion, targetSha: row.targetSha, revision: row.revision,

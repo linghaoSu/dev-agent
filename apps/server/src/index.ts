@@ -215,6 +215,13 @@ const workspaceProvider = new WorkspaceProvider({
   workspaceRoot: config.workspaceRoot,
   defaultBranch: config.defaultBranch,
 });
+const { substrateActorCleanupConfigFile } = config;
+const substrateRuntime = substrateActorCleanupConfigFile
+  ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
+    configFile: substrateActorCleanupConfigFile, db: prisma, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
+    issuer: config.substrateActorJwtIssuer,
+    onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
+  })) : undefined;
 // Task handlers by trigger (consolidation-plan-2026-11「1.3 的 MR 拆分」H1): the capability modules' handlers through the
 // composition root; every other trigger stays with the worker's own paths. Throws at startup on a conflict.
 // Phase-1 exit X2: one set of platform dependencies; the composition root (modules/index.ts moduleTaskHandlers) builds each
@@ -226,6 +233,7 @@ const taskHandlerRegistry = createTaskHandlerRegistry(
     hoverDiffPostgres,
     config,
     axProjectReferences: Boolean(loadedAxBackend?.worker.prepareProjectInputs),
+    ...(substrateRuntime?.dependencyGoScan ? { projectGoScan: substrateRuntime.dependencyGoScan } : {}),
     // project-profile-design §2.5.3: symbol scans check out the consumer's default branch (P2 待定 4: not a port).
     prepareDefaultBranchCheckout: (project, dir) =>
       workspaceProvider.prepareDefaultBranchSnapshot({ id: project.id, pathWithNamespace: project.pathWithNamespace, defaultBranch: project.defaultBranch }, dir),
@@ -398,13 +406,6 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
 const dockerLiveQuestion = config.runnerBackend === "docker" && !config.serverEgressProxy && reporter && userAuth.enabled
   ? createDockerLiveQuestionWorker({ db: prisma, store, config, sessions, userAuth,
     resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
-const { substrateActorCleanupConfigFile } = config;
-const substrateRuntime = substrateActorCleanupConfigFile
-  ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
-    configFile: substrateActorCleanupConfigFile, db: prisma, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
-    issuer: config.substrateActorJwtIssuer,
-    onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
-  })) : undefined;
 const worker = createWorkerForQueue({
   substrateReview: substrateRuntime?.dispatcher,
   dockerLiveQuestion,
@@ -511,6 +512,8 @@ const app = await createServerApp({
   copilotAuth,
   modelUpstream,
   nativeCodexRefreshDb: prisma,
+  ...(substrateRuntime?.dispatcher && !Object.keys(config.integrationParams ?? {}).length
+    ? { nativeReviewScope: substrateRuntime.dispatcher.supportsScope.bind(substrateRuntime.dispatcher) } : {}),
   ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject
     ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject } } : {}),
   profileOutputFilter,
@@ -522,6 +525,10 @@ const app = await createServerApp({
 if (config.substrateActorJwtIssuer) {
   const { registerConfiguredSubstrateReviewIntake } = await import("./runtime/substrate/review-intake.ts");
   registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer);
+  if (substrateRuntime?.scanReceipts) {
+    const { registerSubstrateDependencyScanIntake } = await import("./runtime/substrate/dependency-scan-intake.ts");
+    registerSubstrateDependencyScanIntake(app, substrateRuntime.scanReceipts, config.substrateActorJwtIssuer);
+  }
 }
 // AX only, every 30s: reconcile closed/expired AX Sessions (stop, archive
 // history, release credentials, delete the sandbox), then suspend the sandboxes
@@ -601,7 +608,7 @@ let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
 if (substrateRuntime) {
-  if (substrateRuntime.dispatcher && !loadedAxBackend) {
+  if ((substrateRuntime.dispatcher || substrateRuntime.dependencyGoScan) && !loadedAxBackend) {
     app.addHook("preClose", async () => { await worker.shutdown(); });
   }
   app.addHook("onClose", async () => {
