@@ -9,11 +9,11 @@ type SessionState = "none" | "open" | "closed";
 
 /** Chinese wording for the machine-readable reasons of /session/open|close (docs/guide/session.md). */
 const SESSION_ACTION_REASONS: Record<string, string> = {
-  oauth_ax_required: "当前部署未启用 AX 会话或 GitLab 登录",
+  oauth_ax_required: "当前部署未启用此任务的终端会话或 GitLab 登录",
   invalid_request: "请求格式不正确",
   merge_request_changed: "MR 已关闭或分支、提交已变化，请刷新任务",
   gitlab_unavailable: "暂时无法向 GitLab 核对 MR，请稍后重试",
-  task_not_resumable: "任务尚未结束或没有可接续的 AX 执行",
+  task_not_resumable: "任务尚未结束，或没有可开启终端的运行记录",
   task_retiring: "任务沙箱正在回收，暂不能开启会话",
   task_changed: "任务的执行结果已变化，请刷新任务",
   session_busy: "上一次开启或清理尚未结束，请稍后重试",
@@ -107,7 +107,7 @@ export function TerminalTab({
   const session = freshDetail?.session;
   const state = sessionState(session);
   const task = freshDetail?.task;
-  const axControls = Boolean(task && ["COMPLETED", "FAILED", "CANCELLED"].includes(task.status) &&
+  const sessionControls = freshDetail?.sessionTerminalOpen === true || Boolean(task && ["COMPLETED", "FAILED", "CANCELLED"].includes(task.status) &&
     task.trigger !== "SESSION_OPEN" && !task.runOwner?.startsWith("ax-retirement-") &&
     task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
   const otherOwner = Boolean(session?.gitlabUsername && currentUsername && session.gitlabUsername !== currentUsername);
@@ -173,7 +173,7 @@ export function TerminalTab({
   }, [identity, selectedTask.id]);
 
   const changeSession = useCallback(async (confirmCleanup = false) => {
-    if (!axControls || !onSessionChange || needsRefresh || (cleanupPending && !confirmCleanup) || mutationRequest.current ||
+    if (!sessionControls || !onSessionChange || needsRefresh || (cleanupPending && !confirmCleanup) || mutationRequest.current ||
       ((state === "open" || confirmCleanup) && otherOwner) || (confirmCleanup && !session)) return;
     const request = {};
     mutationRequest.current = request;
@@ -206,7 +206,7 @@ export function TerminalTab({
         setMutating(false);
       }
     }
-  }, [axControls, cleanupPending, needsRefresh, onSessionChange, otherOwner, selectedTask.id, session, sessionIdentity, state]);
+  }, [sessionControls, cleanupPending, needsRefresh, onSessionChange, otherOwner, selectedTask.id, session, sessionIdentity, state]);
 
   const refreshSessionState = useCallback(async () => {
     if (!onSessionChange || refreshing || mutating) return;
@@ -224,13 +224,13 @@ export function TerminalTab({
     }
   }, [mutating, onSessionChange, refreshing, sessionIdentity]);
 
-  if (state === "none" && !axControls) {
+  if (state === "none" && !sessionControls) {
     return (
       <EmptyPanel label="该任务尚未创建会话。在 MR 中使用 `/session open` 开启一个 Runner 会话后再接入终端。" />
     );
   }
 
-  if (state === "closed" && !axControls) {
+  if (state === "closed" && !sessionControls) {
     return (
       <EmptyPanel
         label="会话已关闭。重新执行 `/session open` 可再次接入。"
@@ -247,7 +247,7 @@ export function TerminalTab({
           {session?.gitlabUsername ? ` · @${session.gitlabUsername}` : ""}
         </span>
         {deadline ? <span className="session-expiry">{deadline}</span> : null}
-        {axControls ? (
+        {sessionControls ? (
           <button className="text-button" disabled={mutating || needsRefresh || cleanupPending || !onSessionChange || (state === "open" && otherOwner)}
             title={state === "open" && otherOwner ? "只能关闭当前登录用户的会话" : undefined}
             onClick={() => void changeSession()} type="button">
