@@ -1,5 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { chmod, lstat, mkdir, open, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseReviewPayload } from "./review-payload.ts";
 import { actorOrigin, checkoutReceipt, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
@@ -10,22 +10,37 @@ const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_0
 const runnerUrl = "http://127.0.0.1:8091";
 const tokenPath = "/run/ci-agent-control/token";
 const output = "/run/ci-agent-output";
-const keyPath = "/root/.ci-agent-review-manager.pem";
+const keyDirectory = "/run/ci-agent-manager";
+const keyPath = `${keyDirectory}/manager.pem`;
+
+async function readManagerKey() {
+  const info = await lstat(keyPath);
+  if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o400) throw new Error("Invalid manager key file");
+  return createPrivateKey(await readSmall(keyPath, 4096));
+}
 
 async function managerPrivateKey() {
+  const directoryInfo = await lstat(keyDirectory);
+  if (!directoryInfo.isDirectory() || directoryInfo.uid !== 0) throw new Error("Invalid manager key directory");
+  await chmod(keyDirectory, 0o700);
+  try { return await readManagerKey(); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+
+  // Publish a full key atomically without replacing a key bound by an earlier boot.
+  const temporaryPath = `${keyPath}.${randomBytes(16).toString("hex")}`;
+  const file = await open(temporaryPath, "wx", 0o400);
   try {
-    const file = await open(keyPath, "wx", 0o400);
     try {
       const { privateKey } = generateKeyPairSync("ed25519");
       await file.writeFile(privateKey.export({ type: "pkcs8", format: "pem" }));
       await file.sync();
     } finally { await file.close(); }
-    const directory = await open(dirname(keyPath), "r");
+    try { await link(temporaryPath, keyPath); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    const directory = await open(keyDirectory, "r");
     try { await directory.sync(); } finally { await directory.close(); }
-  } catch (error) { if (error.code !== "EEXIST") throw error; }
-  const info = await lstat(keyPath);
-  if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o400) throw new Error("Invalid manager key file");
-  return createPrivateKey(await readSmall(keyPath, 4096));
+    return await readManagerKey();
+  } finally { await unlink(temporaryPath); }
 }
 
 function resultSignature(key, input, body) {

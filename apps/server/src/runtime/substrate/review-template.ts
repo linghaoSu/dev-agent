@@ -17,6 +17,7 @@ const mounts = {
   checkout: { name: "checkout", mountPath: "/run/ci-agent-checkout" },
   control: { name: "control", mountPath: "/run/ci-agent-control" },
   output: { name: "output", mountPath: "/run/ci-agent-output" },
+  manager: { name: "manager-key", mountPath: "/run/ci-agent-manager" },
   trust: { name: "trust", mountPath: "/run/ci-agent-trust" },
 };
 
@@ -60,7 +61,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     // Volumes-only snapshots, automatic golden snapshots disabled.
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
-      ...["workspace", "checkout", "control", "output"].map(name => ({ name, durableDir: {} })),
+      ...["workspace", "checkout", "control", "output", mounts.manager.name].map(name => ({ name, durableDir: {} })),
       { name: "trust", systemInfo: { dataSources: [{ trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" } }] } },
     ],
     containers: [
@@ -76,7 +77,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
       {
         name: "management", image: manager, env: intakeEnv,
-        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust],
+        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager],
         securityContext: capabilities(),
       },
     ],

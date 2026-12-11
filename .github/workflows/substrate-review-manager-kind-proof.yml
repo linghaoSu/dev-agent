@@ -1,4 +1,4 @@
-name: Substrate review manager Kind proof
+name: Substrate review manager durable-key proof
 
 on:
   pull_request:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   signed-manager-result:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-review-manager-kind-proof'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-review-manager-resume-proof'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -43,7 +43,7 @@ jobs:
           go run ./cmd/ate-setup deploy ate-system --kind --kind-cluster-name ci-agent-smoke \
             --sandbox-classes=gvisor --image-repo ghcr.io/agent-substrate/substrate --image-tag v1.0.1 \
             --credential-provider='{"enabled":false}' --rollout-timeout=4m
-      - name: Prove the management image signs results inside a native Actor
+      - name: Prove the native Actor reuses its key after volumes-only restore
         run: bash scripts/substrate-review-manager-kind/run.sh
       - name: Collect isolated cluster diagnostics
         if: failure()

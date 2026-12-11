@@ -78,7 +78,7 @@ globalThis.fetch = async (url, options) => {
     ...container, command: ["/usr/local/bin/node", "--input-type=module", "-e"],
     args: runner ? [
       readFileSync(new URL("./runner.mjs", import.meta.url), "utf8"), origin,
-      readFileSync(new URL("./peer.mjs", import.meta.url), "utf8"),
+      readFileSync(new URL("./peer.mjs", import.meta.url), "utf8"), origin + path,
     ] : [checkout],
   };
 });
@@ -102,6 +102,26 @@ try {
   }]);
   assert.equal(started.actor.metadata.uid, uid);
   assert.equal(started.actor.status.state, 2);
+  let parked: { readyToSuspend?: boolean; accepted?: unknown } | undefined;
+  const parkingDeadline = Date.now() + 120_000;
+  while (Date.now() < parkingDeadline && !parked?.readyToSuspend) {
+    const response = await fixture("GET");
+    assert.equal(response.status, 200);
+    parked = response.evidence as typeof parked;
+    if (!parked?.readyToSuspend) await delay(1000);
+  }
+  assert.equal(parked?.readyToSuspend, true, "Manager registered before first Runner health check");
+  assert.equal(parked?.accepted, undefined, "First boot did not complete a review");
+  execFileSync(process.env.SMOKE_ATE!, [
+    "suspend", "actor", name, "--atespace", atespace, "--token-file", process.env.SMOKE_TOKEN!, "--mode=sync",
+  ], { timeout: 180_000, stdio: "inherit" });
+  const suspended = await api.getActor(ref);
+  assert.equal(suspended?.metadata.uid, uid);
+  assert.equal(suspended?.status.state, 4, "Actor suspended after durable checkpoint");
+  assert.equal((await fixture("POST")).status, 204);
+  const resumed = await api.resumeActor(ref);
+  assert.equal(resumed.actor.metadata.uid, uid);
+  assert.equal(resumed.actor.status.state, 2);
   let evidence: { accepted?: unknown } | undefined;
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline && !evidence?.accepted) {
@@ -111,13 +131,13 @@ try {
     if (!evidence?.accepted) await delay(1000);
   }
   assert.deepEqual(evidence, {
-    actorUid: uid, keyBound: true, accepted: {
+    actorUid: uid, keyBound: true, readyToSuspend: true, rebound: true, accepted: {
       targetSha, status: "completed", review: {
         changeSummary: "uid1000-discovery200-key409-unsigned403-invalid403-private-paths-denied", comments: [],
       },
     },
   });
-  console.log(JSON.stringify({ event: "gvisor-manager-signed-result", managerImage: process.env.SMOKE_MANAGER, ...evidence }));
+  console.log(JSON.stringify({ event: "gvisor-manager-reused-key-after-volume-restore", managerImage: process.env.SMOKE_MANAGER, ...evidence }));
 } catch (error) {
   if (uid && process.env.SMOKE_ATE) {
     for (const container of ["management", "gitlab-checkout", "coding-agent"]) {

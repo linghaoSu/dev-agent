@@ -11,6 +11,9 @@ const app = Fastify({ https: { key: cert, cert } });
 const fixture = "/fixture/" + process.env.SMOKE_NONCE;
 let binding: (SubstrateReviewDiscovery & { actorName: string; atespace: string }) | undefined;
 let managerKey: string | undefined;
+let readyToSuspend = false;
+let resumed = false;
+let rebound = false;
 let accepted: SubstrateReviewResult | undefined;
 const matches = (actor: SubstrateActorIdentity, runId?: string) => binding?.actorUid === actor.uid
   && binding.actorName === actor.name && binding.atespace === actor.atespace && (!runId || binding.runId === runId);
@@ -24,6 +27,7 @@ registerSubstrateReviewIntake(app, {
   async bindManagerKey(runId, actor, key) {
     if (!matches(actor, runId)) return "missing";
     if (managerKey && managerKey !== key) return "conflict";
+    if (resumed) rebound = managerKey === key;
     managerKey = key;
     return "accepted";
   },
@@ -47,5 +51,15 @@ app.put<{ Body: NonNullable<typeof binding> }>(fixture, async (request, reply) =
   binding = request.body;
   return reply.code(204).send();
 });
-app.get(fixture, () => ({ actorUid: binding?.actorUid, keyBound: Boolean(managerKey), accepted }));
+app.patch(fixture, (_request, reply) => {
+  if (!managerKey || resumed || accepted) return reply.code(409).send();
+  readyToSuspend = true;
+  return reply.code(204).send();
+});
+app.post(fixture, (_request, reply) => {
+  if (!readyToSuspend || resumed || accepted) return reply.code(409).send();
+  resumed = true;
+  return reply.code(204).send();
+});
+app.get(fixture, () => ({ actorUid: binding?.actorUid, keyBound: Boolean(managerKey), readyToSuspend, rebound, accepted }));
 await app.listen({ host: "0.0.0.0", port: 7070 });
