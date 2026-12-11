@@ -145,7 +145,7 @@ const FIXTURE_SCRIPT = String.raw`
       cols: terminal.cols, rows: terminal.rows, queued, initialCursor, initialPosition, resizedCursor, scrolledHorizontally, preservedHistory, preservedHistoryAfterQuery,
       preservedAfterRepaint, preservedAfterHorizontalQuery, restoredAfterKeyboard,
       restoredCursor: buffer.viewportY === buffer.baseY && cursorVisible(),
-      idleWarningVisibleAndCleared: !idleWarningFixture || await verifyIdleWarning() });
+      idleWarningVisibleAndCleared: idleWarningFixture ? await verifyIdleWarning() : undefined });
   }
 `;
 
@@ -183,7 +183,7 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
         const resetting = req.url === "/idle-reset";
         const now = Date.now();
         for (const socket of sockets.clients) socket.send(JSON.stringify({ type: "data", data: "fixture warning",
-          idleWarning: { generation: "fixture-native-boot", sequence: resetting ? 2 : 1,
+          idleWarning: { generation: "dc4e9d58-4ade-439e-84df-001360da7a90", sequence: resetting ? 2 : 1,
             now, closeAt: resetting ? null : now + 300_000 } }));
         res.writeHead(204).end();
       } else if (req.url === "/viewport-fixture") {
@@ -238,7 +238,8 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
       expect(observed).toMatchObject({ scale, cols, rows, queued: true, initialCursor: true,
         resizedCursor: true, scrolledHorizontally: true, preservedHistory: true, preservedHistoryAfterQuery: true,
         preservedAfterRepaint: true, preservedAfterHorizontalQuery: true, restoredAfterKeyboard: true, restoredCursor: true,
-        rawAnswerInitiallyVisible: true, rawAnswerAfterResize: true, idleWarningVisibleAndCleared: true });
+        rawAnswerInitiallyVisible: true, rawAnswerAfterResize: true });
+      if (verifyIdle) expect(observed.idleWarningVisibleAndCleared).toBe(true);
       if (exactViewport) {
         expect(observed.width).toBe(width);
         expect(observed.height).toBe(height);
