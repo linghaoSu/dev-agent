@@ -134,7 +134,7 @@ try {
     const checkout = path.join(root, scenario, "checkout");
     const control = path.join(root, scenario, "control");
     await Promise.all([workspace, output, checkout, control].map(dir => mkdir(dir, { recursive: true })));
-    await exec("sudo", ["chown", "0:0", control]);
+    await exec("sudo", ["chown", "0:0", workspace, control]);
     const trace = path.join(root, scenario, "git-diagnostics");
     await mkdir(path.join(trace, "bin"), { recursive: true });
     await writeFile(path.join(trace, "bin", "git"), [
