@@ -101,8 +101,10 @@ describe("prompt segments (slot-prompt-preview-plan stage A)", () => {
     }
   });
 
-  it("classifies exactly the block ids the prompt produces", () => {
-    expect([...seen].sort()).toEqual(Object.keys(PROMPT_BLOCKS).sort());
+  it("classifies exactly the block ids a new prompt produces", () => {
+    // Saved task provenance still recognizes the retired design-source block.
+    const activeBlocks = Object.keys(PROMPT_BLOCKS).filter((id) => id !== "artifact-workspace");
+    expect([...seen].sort()).toEqual(activeBlocks.sort());
   });
 
   it("puts a slot's own text in the methodology layer, nested in routed-skill", () => {

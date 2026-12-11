@@ -6614,9 +6614,13 @@ a.actor-badge:hover .actor-name {
   cursor: not-allowed;
 }
 
-.source-field-wide,
-.source-form-error {
-  grid-column: 1 / -1;
+.source-field input:disabled,
+.source-field select:disabled,
+.source-field textarea:disabled {
+  color: var(--text-faint);
+  background: var(--panel);
+  border-color: var(--border);
+  cursor: default;
 }
 
 .as-alias {
