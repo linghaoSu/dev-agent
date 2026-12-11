@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { goDependencyDigest } from "../docker/substrate-go-hover/dependency-digest.ts";
 import { extractPreparedGoHover } from "../docker/substrate-go-hover/extract.ts";
 import { goPrewarmEnvironment, prewarmGoSnapshots } from "../docker/substrate-go-hover/prewarm.ts";
 
@@ -70,6 +71,27 @@ describe("native Go dependency preparation", () => {
     }
   });
 
+  it("keys the durable Go cache by both pinned snapshots and their ancestor workspace descriptors", async () => {
+    const root = await mkdtemp(join(tmpdir(), "go-native-digest-"));
+    const modules = [{ side: "head", path: "packages/api" }, { side: "base", path: "." }] as const;
+    try {
+      await mkdir(join(root, "head/packages/api"), { recursive: true });
+      await mkdir(join(root, "base"), { recursive: true });
+      await writeFile(join(root, "head/packages/api/go.mod"), "module example.test/project/api\n");
+      await writeFile(join(root, "base/go.mod"), "module example.test/project\n");
+      const initial = await goDependencyDigest(root, modules);
+      expect(await goDependencyDigest(root, [...modules].reverse())).toEqual(initial);
+      await writeFile(join(root, "head/go.work"), "go 1.27\n\nuse ./packages/api\n");
+      const workspace = await goDependencyDigest(root, modules);
+      expect(workspace).not.toEqual(initial);
+      await writeFile(join(root, "base/go.sum"), "example.test/dep v1.0.0 h1:fixture\n");
+      expect(await goDependencyDigest(root, modules)).not.toEqual(workspace);
+      await expect(goDependencyDigest(root, [{ side: "head", path: "../base" }])).rejects.toThrow("outside the pinned snapshot");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("requires a credential-free HTTPS module proxy when preparing", () => {
     const config = { snapshotRoot: "/snapshots", cache: "/cache", tools: "/tools" };
     for (const proxy of ["direct", "off", "http://package.example.test", "https://user@package.example.test", "https://package.example.test/go|direct"]) {
@@ -111,6 +133,12 @@ describe("native Go hover Actor network", () => {
       gitlabReadCredentialUri: "ate-secret://ci/connector/gitlab-read" };
     const template = buildViewHoverActorTemplate({ ...input, goNetwork: { goProxy: "https://proxy.example.test/go,direct", goSumDb: "" } });
     expect(template.template.containers[0]?.env).toContainEqual({ name: "CI_AGENT_GO_PROXY", value: "https://proxy.example.test/go" });
+    const durable = buildViewHoverActorTemplate({ ...input, durableGoCache: true,
+      goNetwork: { goProxy: "https://proxy.example.test/go,direct", goSumDb: "" } });
+    expect(durable.template.metadata.name).not.toBe(template.template.metadata.name);
+    expect(template.template.volumes).toHaveLength(1);
+    expect(durable.template.volumes).toContainEqual({ name: "go-cache", durableDir: {} });
+    expect(durable.template.containers[0]?.securityContext).toEqual({ capabilities: { drop: ["ALL"], add: ["CHOWN", "SETGID", "SETUID"] } });
     expect(template.rules).toEqual([
       { https: { hostnames: ["agent.example.test"], ports: { numbers: [443] }, effects: { replaceHeaders: [expect.any(Object)] } } },
       { https: { hostnames: ["git.example.test"], ports: { numbers: [443] }, effects: { replaceHeaders: [expect.any(Object)] } } },

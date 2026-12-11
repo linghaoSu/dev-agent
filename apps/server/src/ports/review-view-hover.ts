@@ -44,6 +44,7 @@ export interface SubstrateViewPrewarmInput {
 export interface SubstrateViewPrewarmResult {
   status: "prewarmed" | "partial" | "failed";
   preparedRoots: number;
+  dependencyDigest?: string;
 }
 const sha = /^[a-f0-9]{40}$/;
 const runIdPattern = /^view-prewarm-[a-f0-9]{40}$/;
