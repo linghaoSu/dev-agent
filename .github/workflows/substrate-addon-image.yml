@@ -7,13 +7,19 @@ on:
         description: Substrate image to publish
         required: true
         type: choice
-        options: [codex, manager, checkout, review-index, playwright, profile-checkout, claude-review]
+        options: [codex, codex-session, manager, checkout, review-index, playwright, profile-checkout, claude-review]
       release-tag:
         description: Published Dev Agent release to receive the image receipt
         required: true
         type: string
       codex-version:
-        description: Exact Codex CLI version, required only for the Codex component
+        description: Exact CLI version for codex or codex-session
+        type: string
+      codex-base:
+        description: Approved signed Codex image by digest, required for codex-session
+        type: string
+      codex-base-recipe-commit:
+        description: Approved build commit for the Codex base, required for codex-session
         type: string
 
 jobs:
@@ -32,6 +38,8 @@ jobs:
       COMPONENT: ${{ inputs.component }}
       RELEASE_TAG: ${{ inputs.release-tag }}
       CODEX_VERSION: ${{ inputs.codex-version }}
+      CODEX_BASE: ${{ inputs.codex-base }}
+      CODEX_BASE_RECIPE_COMMIT: ${{ inputs.codex-base-recipe-commit }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +63,11 @@ jobs:
           BUILT: ${{ steps.prepare.outputs.built }}
         run: |
           set -euo pipefail
-          bash scripts/verify-substrate-addon-image.sh "$RECEIPT" "$COMPONENT" "$RELEASE_TAG" "$RELEASE_COMMIT" "$GITHUB_SHA" "$IMAGE_VERSION" "$IMAGE"
+          base=()
+          if [[ "$COMPONENT" == codex-session ]]; then
+            base=("$CODEX_BASE" "$CODEX_BASE_RECIPE_COMMIT")
+          fi
+          bash scripts/verify-substrate-addon-image.sh "$RECEIPT" "$COMPONENT" "$RELEASE_TAG" "$RELEASE_COMMIT" "$GITHUB_SHA" "$IMAGE_VERSION" "$IMAGE" "${base[@]}"
           if [[ "$BUILT" == true ]]; then
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$RECEIPT"
           fi

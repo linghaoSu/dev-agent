@@ -5,12 +5,30 @@ umask 077
 [[ "$GITHUB_REPOSITORY" == linghaoSu/dev-agent && "$GITHUB_REF" == refs/heads/main ]]
 [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
 [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.]+)*$ ]]
+base_image=${CODEX_BASE:-}
+base_recipe=${CODEX_BASE_RECIPE_COMMIT:-}
+base_labels=()
+if [[ "$COMPONENT" != codex-session ]]; then
+  [[ -z "$base_image" && -z "$base_recipe" ]]
+fi
 case "$COMPONENT" in
   codex)
     [[ "$CODEX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
     recipe=docker/substrate-codex-runner.Dockerfile
     image_version=$CODEX_VERSION
     build_args=(--build-arg "CODEX_CLI_VERSION=$CODEX_VERSION")
+    ;;
+  codex-session)
+    # Keep this version aligned with the Session observer and its stock Kind proof.
+    [[ "$CODEX_VERSION" == 0.174.0 ]]
+    [[ "$base_image" =~ ^ghcr\.io/linghaosu/dev-agent-substrate-codex@sha256:[a-f0-9]{64}$ && "$base_recipe" =~ ^[a-f0-9]{40}$ ]]
+    source "$(dirname "${BASH_SOURCE[0]}")/substrate-codex-base.sh"
+    verify_substrate_codex_base "$base_image" "$base_recipe" "$CODEX_VERSION"
+    recipe=docker/substrate-codex-session.Dockerfile
+    image_version=$CODEX_VERSION
+    build_args=(--build-arg "CODEX_BASE=$base_image")
+    base_labels=(--label "io.dev-agent.substrate.codex-base=$base_image" \
+      --label "io.dev-agent.substrate.codex-base-recipe-commit=$base_recipe")
     ;;
   manager|checkout)
     [[ -z "$CODEX_VERSION" ]]
@@ -72,16 +90,18 @@ else
     --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
     --label "org.opencontainers.image.revision=$GITHUB_SHA" \
     --label "org.opencontainers.image.version=$image_version" \
-    --label "io.dev-agent.substrate.component=$COMPONENT" \
+    --label "io.dev-agent.substrate.component=$COMPONENT" "${base_labels[@]}" \
     --attest type=provenance,mode=min,version=v0.2 \
     --metadata-file "$work/build.json" --tag "$repository:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --push .
   digest="$(jq -er '."containerimage.digest"' "$work/build.json")"
   image="$repository@$digest"
   jq -n --arg component "$COMPONENT" --arg repository "$GITHUB_REPOSITORY" --arg releaseTag "$RELEASE_TAG" \
-    --arg releaseCommit "$release_commit" --arg recipeCommit "$GITHUB_SHA" --arg imageVersion "$image_version" --arg image "$image" '
+    --arg releaseCommit "$release_commit" --arg recipeCommit "$GITHUB_SHA" --arg imageVersion "$image_version" --arg image "$image" \
+    --arg baseImage "$base_image" --arg baseRecipeCommit "$base_recipe" '
     { version: 1, platform: "linux/amd64", component: $component, repository: $repository,
       releaseTag: $releaseTag, releaseCommit: $releaseCommit, recipeCommit: $recipeCommit,
       imageVersion: $imageVersion, image: $image }
+    + if $baseImage == "" then {} else { baseImage: $baseImage, baseRecipeCommit: $baseRecipeCommit } end
   ' > "$receipt"
   built=true
 fi

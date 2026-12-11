@@ -140,15 +140,16 @@ The operator's approval identifies the trusted artifact. Image labels and
 BuildKit provenance can describe an artifact, but do not independently identify
 its publisher. The verifier does not run the add-on.
 
-## Publish and verify Substrate review images
+## Publish and verify Substrate review and session images
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
-Dev Agent release. Select `codex`, `manager`, `checkout`, `review-index`,
-`playwright`, or `profile-checkout`. The `playwright` component builds the dedicated browser sidecar
-target for review templates with browser access.
-Supply the exact CLI version for `codex`. The other components are versioned
-using the selected Dev Agent release tag. Each invocation builds one image and attaches
-one signed digest receipt. The core release image manifest stays separate.
+Dev Agent release. Select `codex`, `codex-session`, `manager`, `checkout`,
+`review-index`, `playwright`, `profile-checkout`, or `claude-review`. The
+`playwright` component builds the dedicated browser sidecar for review templates
+with browser access. Supply the exact CLI version for `codex` or `codex-session`.
+The Claude CLI version comes from the frozen npm lock. The remaining components
+use the selected Dev Agent release tag. Each invocation builds one image and
+attaches one signed digest receipt. The core release image manifest stays separate.
 
 Each receipt records the component, `linux/amd64` OCI reference, release tag and
 commit, build recipe commit, and image version. GitHub Actions signs the OCI
@@ -162,7 +163,15 @@ bash scripts/verify-substrate-addon-image.sh "$RECEIPT" "$COMPONENT" \
 
 The verifier checks the receipt, public registry image and labels, and signed
 provenance from the named GitHub-hosted workflow at the approved recipe commit.
-It prints the verified OCI reference. For a restricted runtime network, copy
+It prints the verified OCI reference. To publish `codex-session`, provide the
+approved signed `codex` image by digest and its approved recipe commit. The
+Session build accepts the CLI version tested with its pinned app-server
+observer. The receipt adds `baseImage` and `baseRecipeCommit`. Pass those
+independently approved values after `APPROVED_IMAGE` when verifying a Session
+receipt. The verifier checks both signatures and checks that the Session image
+includes the approved base layers in order.
+
+For a restricted runtime network, copy
 each approved reference through the authorized registry mirror with digest
 preservation. Compare the raw mirrored manifest digest before configuring the
 Actor template images. Configure the verified `review-index` image through
