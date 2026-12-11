@@ -21,7 +21,7 @@ const startupReasons = new Set([
   "Could not load Substrate deployment configuration", "Substrate Session router credentials could not be loaded",
   "Could not initialize Substrate runtime control client", "Substrate review requires distinct digest-pinned images",
   "Substrate Session requires durable GitLab model authorization", "Substrate Session requires the owned Task Store",
-  "Could not seed the completed synthetic review", "The Session proof requires its isolated database and TLS origin",
+  "Could not seed the completed synthetic review", "The Session proof requires its isolated database, TLS origin and runtime config",
 ]);
 
 function failureDetails(error: unknown) {

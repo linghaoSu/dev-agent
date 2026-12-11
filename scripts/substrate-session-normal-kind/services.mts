@@ -1,16 +1,17 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { GitLabClient } from "../../packages/gitlab/src/index.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
-import { createCodexNativeOAuthCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
+import { assertCredentialScopeConfig } from "../../apps/server/src/credential-injection.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
 import { createLaunchRunnerSupport, launchRouteConfig } from "../../apps/server/src/launch-runner-support.ts";
+import { authorizeAxSessionModel } from "../../apps/server/src/http/route-access.ts";
 import type { ModelUpstream } from "../../apps/server/src/outbound-http.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { createTaskPersistence } from "../../apps/server/src/store-factory.ts";
-import { createTaskHandlerRegistry } from "../../apps/server/src/task-handlers.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
 import { startNormalSessionProof } from "./application.mts";
@@ -30,9 +31,10 @@ interface FixtureServices {
 export async function startFixtureServices(input: FixtureServices) {
   if (process.env.GITHUB_ACTIONS !== "true" || !process.env.SMOKE_NONCE) throw new Error("Hosted Session fixture only");
   const database = URL.parse(input.config.databaseUrl ?? "");
-  if (database?.protocol !== "postgresql:" || database.hostname !== "127.0.0.1" ||
+  if (database?.protocol !== "postgresql:" || database.hostname !== "127.0.0.1" || input.config.runnerBackend !== "docker" ||
+      input.config.axProjects?.length ||
       new URL(input.config.publicBaseUrl).origin !== "https://proof.intake.session.ci.example.invalid") {
-    throw new Error("The Session proof requires its isolated database and TLS origin");
+    throw new Error("The Session proof requires its isolated database, TLS origin and runtime config");
   }
   input.stage("open-fixture-persistence");
   const credentialsRoot = await mkdtemp("/tmp/substrate-session-proof-");
@@ -46,6 +48,7 @@ export async function startFixtureServices(input: FixtureServices) {
     input.stage("seed-gitlab-oauth");
     const login = await seedFixtureGitLabAuth(store, { ...input.config, credentialsRoot, credentialsRootHost: credentialsRoot }, input.credentials);
     const { config, userAuth } = login;
+    assertCredentialScopeConfig(config);
     input.stage("seed-native-review-and-credential");
     const seeded = await seedNormalSessionReview({ store, db: prisma, credentialsRoot, targetSha: input.targetSha, gitlabOrigin: config.gitlabUrl });
     input.stage("assemble-session-services");
@@ -54,16 +57,18 @@ export async function startFixtureServices(input: FixtureServices) {
       async startInteractive() { throw new Error("Native Session escaped to the legacy runner"); },
     });
     const credentialGate = { config, store, gitlab, cache: createCredentialResolverCache() };
-    const taskHandlers = createTaskHandlerRegistry([]);
     const runnerSupport = createLaunchRunnerSupport({ store, routeConfig: () => launchRouteConfig(config),
-      handlers: () => taskHandlers, consoleSessions: () => userAuth.enabled });
-    const tokens = createProxyTaskTokenService(store);
-    const credentialDeliveries = createCredentialDeliveryRegistry([createCodexNativeOAuthCredentialDelivery({ tokens, config })]);
+      handlers: () => { throw new Error("The native Session proof cannot admit a legacy AX task"); },
+      consoleSessions: () => userAuth.enabled });
+    const tokens = createProxyTaskTokenService(store, { authorizeAxSession: authorizeAxSessionModel(store, userAuth) });
+    const credentialDelivery = createCopilotCredentialDelivery({ tokens, config });
+    const credentialDeliveries = createCredentialDeliveryRegistry([credentialDelivery, createCodexNativeOAuthCredentialDelivery({ tokens, config })]);
     const sessions = new SessionManager(store, config, runner, undefined,
       createCredentialAttributionResolver(credentialGate), createCredentialScopeGateRunner(credentialGate),
-      undefined, undefined, credentialDeliveries);
+      credentialDelivery, undefined, credentialDeliveries);
     const app = await startNormalSessionProof({ config, store, queue, runner, sessions, userAuth, gitlabClient: gitlab,
-      launchGate: createTaskLaunchGate({ ...credentialGate, runnerSupport }),
+      gitlabBot: gitlab, launchGate: createTaskLaunchGate({ ...credentialGate, runnerSupport }),
+      proxyTaskTokens: tokens, credentialDelivery, credentialCache: credentialGate.cache,
       nativeCodexRefreshDb: prisma, modelUpstream: { fetch: input.modelFetch(seeded.bearer), redactionSecrets: [seeded.bearer] },
     }, { configFile: input.configFile, issuer: input.issuer, gitlabBaseUrl: config.gitlabUrl, db: prisma, gitlab,
       onCleanupError() { console.error("Synthetic Session Actor cleanup failed"); } }, input.stage);
