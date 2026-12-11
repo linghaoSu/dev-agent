@@ -1,4 +1,4 @@
-import { savedRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
 // browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
 // prompt block, the rebuilt prompt segments, a browser artifact file, the
@@ -22,7 +22,8 @@ export interface TaskDetailRouteDeps {
   readSubagentThreads(task: Task, logs: AgentLog[], debug: (fields: Record<string, unknown>, message: string) => void): Promise<AgentSubagentThread[]>;
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
-  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize">;
+  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize"> &
+    Partial<Pick<NonNullable<ServerAppDependencies["sessions"]>, "acceptsSubstrateSession">>;
   taskForUser: RouteAccess["taskForUser"];
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
@@ -57,8 +58,11 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ? browserPreviewUrlForTask(config, task.id, Boolean(verifiedAxPreview)) : undefined);
     const browserPreviewStatus = playwrightPreview ? "ready" : preview ? await verifiedAxPreview?.previewStatus(task) : undefined;
     const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));
-    const session = await store.getSession(taskId);
+    const storedSession = await store.getSession(taskId);
     const gitlabUserId = oauthUserFromRequest(request)?.id;
+    const native = isPinnedSubstrateReview(task);
+    const session = !native || (gitlabUserId !== undefined && storedSession?.gitlabUserId === gitlabUserId)
+      ? storedSession : undefined;
     const sessionCleanupPending = gitlabUserId !== undefined && session?.status === "CLOSED" &&
       task.runnerExecution?.backend === "ax" && await store.hasAxSessionRuntime(taskId, session.id).catch(error => {
         // A replacement invalidates the closed session snapshot returned by this read.
@@ -85,9 +89,14 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ),
       browserPreviewUrl: !verifiedAxPreview || browserPreviewStatus === "ready" ? preview : undefined,
       ...(browserPreviewStatus ? { browserPreviewStatus } : {}),
-      auditEvents: (await store.listAuditEvents({ taskId })).map(auditForOperatorApi),
+      auditEvents: (await store.listAuditEvents({ taskId }))
+        .filter(event => !native || !event.action.startsWith("session_") || session !== undefined)
+        .map(event => auditForOperatorApi(native && event.action === "session_close" && event.result === "expired"
+          ? { ...event, detail: undefined } : event)),
       session,
       ...(sessionCleanupPending ? { sessionCleanupPending: true } : {}),
+      ...(gitlabUserId !== undefined && (!storedSession || session || storedSession.status === "CLOSED") &&
+        sessions.acceptsSubstrateSession?.(task) ? { sessionTerminalOpen: true } : {}),
       ...(sessionTerminalResize ? { sessionTerminalResize: true } : {}),
       // Frontmatter is parsed from the FULL content, not the preview: the
       // 240-character cut usually lands inside the block, before its closing
