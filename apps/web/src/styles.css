@@ -4710,7 +4710,8 @@ a.actor-badge:hover .actor-name {
 }
 .ax-worker-table thead :is(th, td) { color: var(--text-muted); font-size: 12px; }
 .ax-worker-table thead th:first-child { width: 20%; }
-.ax-worker-table thead th:nth-child(2) { width: 18%; }
+.ax-worker-table thead th:nth-child(2) { width: 16%; }
+.ax-worker-table thead th:last-child { width: 24%; }
 .ax-worker-table code { font-family: var(--mono); }
 .ax-worker-state { display: flex; align-items: center; gap: 6px; }
 .ax-worker-state::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
@@ -4718,7 +4719,8 @@ a.actor-badge:hover .actor-name {
 .ax-worker-state[data-tone="warn"] { color: var(--warn-fg); }
 .ax-worker-state-note, .ax-worker-since, .ax-worker-assignment dl { color: var(--text-muted); font-size: 12px; }
 .ax-worker-assignment { display: grid; gap: 4px; }
-.ax-worker-assignment + .ax-worker-assignment { margin-top: 8px; }
+.ax-worker-since { display: grid; gap: 3px; }
+.ax-worker-mobile-label { display: none; }
 .ax-worker-task, .ax-worker-assignment summary { color: var(--accent-strong); }
 .ax-worker-assignment summary { cursor: pointer; width: fit-content; }
 .ax-worker-assignment dl { display: grid; gap: 4px; margin: 5px 0 0 12px; }
@@ -4729,13 +4731,17 @@ a.actor-badge:hover .actor-name {
   .ax-worker-panel-head > div { justify-content: flex-start; }
   .ax-worker-table, .ax-worker-table tbody { display: grid; }
   .ax-worker-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ax-worker-table tbody { border-top: 1px solid var(--border); }
   .ax-worker-table tbody tr {
     display: grid; grid-template-columns: minmax(0, 1fr) auto;
-    padding-block: 5px; border-top: 1px solid var(--border);
+    padding-block: 5px;
   }
+  .ax-worker-table tbody tr + tr { border-top: 1px dashed var(--border); }
   .ax-worker-table tbody :is(th, td) { border: 0; padding: 4px 8px; }
-  .ax-worker-table tbody td:last-child { grid-column: 1 / -1; }
+  .ax-worker-table tbody :is(.ax-worker-assignee-cell, .ax-worker-start-cell) { grid-column: 1 / -1; }
   .ax-worker-table tbody .ax-worker-no-assignment { display: none; }
+  .ax-worker-since { display: flex; flex-wrap: wrap; gap: 4px 7px; }
+  .ax-worker-mobile-label { display: inline; }
 }
 
 .settings-card {

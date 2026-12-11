@@ -195,7 +195,7 @@ First choose a project or group under "Scope".
 
 ### System
 
-System administrators can view **AX Worker** in **更多 → 系统管理**. The panel shows desired replicas and observed counts for registered, ready, available, and occupied workers. Open a visible assignment to reach its task. Expand the identifiers for the recorded actor and execution, or refresh to read a new snapshot. Missing values appear as a dash.
+System administrators can view **AX Worker** in **更多 → 系统管理**. The panel shows desired replicas and observed counts for registered, ready, available, and occupied workers. Each assignment shows its start in Asia/Shanghai and its duration as of the snapshot. Open a visible assignment to reach its task. Expand the identifiers for the recorded actor and execution, or refresh to read a new snapshot. Missing values appear as a dash.
 
 Deployment-level information visible only to administrators: runner status (image, tool versions, default agent), auth sources, deployment default credentials and system-layer bindings, deployment variables, and the system-layer slot skills (editable by skill admins only). This content belongs to the [operations handbook](../operations/deploy.md).
 
