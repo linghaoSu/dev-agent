@@ -1,0 +1,28 @@
+name: Substrate review Worker proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/substrate-review-worker-proof.yml
+      - tests/substrate-review-oauth-worker.test.ts
+
+permissions:
+  contents: read
+
+jobs:
+  verify-worker-writeback:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-review-oauth-hosted'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - run: pnpm exec vitest run tests/substrate-review-dispatch.test.ts tests/substrate-review-runtime.test.ts tests/substrate-review-oauth-worker.test.ts tests/substrate-codex-gateway.test.ts tests/substrate-review-model-binding.test.ts
