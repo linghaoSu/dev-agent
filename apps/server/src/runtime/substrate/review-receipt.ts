@@ -13,6 +13,11 @@ const reviewInput = z.object({
   outputKind: z.enum(["mr-fix-plan", "issue-plan"]).optional(),
   issueIid: z.number().int().positive().max(2147483647).optional(),
   reviewMode: z.literal("updated").optional(),
+  workspaceKind: z.literal("project-reference").optional(),
+  changeNotice: z.object({
+    projectId: z.number().int().positive(), projectPath: z.string().max(1024),
+    mergeRequestIid: z.number().int().positive(), inputJson: z.string().max(2 * 1024 * 1024),
+  }).strict().optional(),
   repositoryUrl: z.string().max(2048).refine(value => {
     const url = URL.parse(value);
     return !!url && url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
@@ -21,7 +26,15 @@ const reviewInput = z.object({
   .refine(({ outputKind, issueIid, baseSha, targetSha }) =>
   outputKind === "issue-plan" ? issueIid !== undefined && baseSha === targetSha : issueIid === undefined,
   "Issue plans must identify the issue and the exact single base commit").refine(({ targetSha, prompt }) =>
-  Buffer.byteLength(JSON.stringify({ targetSha, prompt })) <= runnerRequestBytes, "Input exceeds the Coding Runner request limit");
+  Buffer.byteLength(JSON.stringify({ targetSha, prompt })) <= runnerRequestBytes, "Input exceeds the Coding Runner request limit")
+  .refine(({ workspaceKind, changeNotice, reviewMode, outputKind, targetSha, baseSha }) => {
+    if (!workspaceKind) return changeNotice === undefined;
+    if (!changeNotice || reviewMode || outputKind || targetSha !== baseSha || Buffer.byteLength(changeNotice.inputJson) > 2 * 1024 * 1024) return false;
+    try {
+      const value = JSON.parse(changeNotice.inputJson);
+      return value && value.mergeRequest?.iid === changeNotice.mergeRequestIid && Array.isArray(value.changes);
+    } catch { return false; }
+  }, "Invalid project reference input");
 
 export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("completed"), review: z.object({
@@ -56,7 +69,12 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
       AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
       AND (task.trigger = 'MR_UPDATED_REVIEW') = COALESCE(receipt.input->>'reviewMode' = 'updated', FALSE)
       AND (task.trigger = 'MR_FIX_PLAN') = COALESCE(receipt.input->>'outputKind' = 'mr-fix-plan', FALSE)
-      AND CASE WHEN receipt.input->>'outputKind' = 'issue-plan'
+      AND (task.trigger = 'PROFILE_CHANGE_NOTICE') = COALESCE(receipt.input->>'workspaceKind' = 'project-reference', FALSE)
+      AND CASE WHEN task.trigger = 'PROFILE_CHANGE_NOTICE' THEN task."projectDefaultBranch" = receipt.input->>'targetBranch'
+        AND task."projectId"::text = receipt.input#>>'{changeNotice,projectId}'
+        AND task."projectPath" = receipt.input#>>'{changeNotice,projectPath}'
+        AND task."payloadJson"#>>'{changeNotice,mergeRequestIid}' = receipt.input#>>'{changeNotice,mergeRequestIid}'
+        WHEN receipt.input->>'outputKind' = 'issue-plan'
         THEN task.trigger = 'ISSUE_ASSIGNED_PLAN' AND task."issueIid"::text = receipt.input->>'issueIid'
           AND task."payloadJson"->>'substrateIssueBranch' = receipt.input->>'targetBranch'
         ELSE task."targetBranch" = receipt.input->>'targetBranch' END
@@ -74,7 +92,7 @@ export class SubstrateReviewReceipts {
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         AND task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}
         AND task.agent = 'codex' AND (
-          task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')
+          task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE')
           OR (task.trigger = 'MR_FIX_PLAN' AND receipt.input->>'outputKind' = 'mr-fix-plan')
           OR (task.trigger = 'ISSUE_ASSIGNED_PLAN' AND receipt.input->>'outputKind' = 'issue-plan')
         )
@@ -92,7 +110,11 @@ export class SubstrateReviewReceipts {
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
     const input = reviewInput.parse(value);
-    const target = input.outputKind === "issue-plan"
+    const notice = input.changeNotice;
+    const target = notice ? Prisma.sql`trigger = 'PROFILE_CHANGE_NOTICE' AND "projectDefaultBranch" = ${input.targetBranch}
+      AND "projectId" = ${notice.projectId} AND "projectPath" = ${notice.projectPath}
+      AND "payloadJson"#>>'{changeNotice,mergeRequestIid}' = ${String(notice.mergeRequestIid)}`
+      : input.outputKind === "issue-plan"
       ? Prisma.sql`trigger = 'ISSUE_ASSIGNED_PLAN' AND "issueIid" = ${input.issueIid!}
         AND "payloadJson"->>'substrateIssueBranch' = ${input.targetBranch}`
       : Prisma.sql`"targetBranch" = ${input.targetBranch}
@@ -156,12 +178,13 @@ export class SubstrateReviewReceipts {
       const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string }[]>(Prisma.sql`
         SELECT receipt.result, receipt."managerKey", receipt.input->>'outputKind' AS "outputKind", task.trigger
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
-        AND (task.trigger NOT IN ('MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN')
+        AND (task.trigger NOT IN ('MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'PROFILE_CHANGE_NOTICE')
           OR task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
       if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
+      if (row.trigger === "PROFILE_CHANGE_NOTICE" && result.status !== "failed") return "conflict";
       if (result.status !== "failed" && (result.status === "planned") !== (row.outputKind === "mr-fix-plan" || row.outputKind === "issue-plan")) return "conflict";
       if (result.status === "completed" && result.review.resolvedDiscussions?.length
         && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";
