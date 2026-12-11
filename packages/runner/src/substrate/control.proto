@@ -40,7 +40,12 @@ message Volume {
 }
 message DurableDirVolumeSource {}
 message SystemInfoVolumeSource { repeated SystemInfoDataSource data_sources = 1; }
-message SystemInfoDataSource { TrustBundleDataSource trust_bundle = 2; }
+message SystemInfoDataSource {
+  ActorMetadataDataSource actor_metadata = 1;
+  TrustBundleDataSource trust_bundle = 2;
+}
+message ActorMetadataDataSource { repeated ActorMetadataItem items = 1; }
+message ActorMetadataItem { int32 field = 1; string path = 2; }
 message TrustBundleDataSource { repeated string names = 1; string path = 2; }
 message SnapshotConfig { int32 preferred_fidelity = 2; GoldenSnapshotConfig golden_snapshot_config = 3; }
 message GoldenSnapshotConfig { int32 mode = 1; }

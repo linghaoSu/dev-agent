@@ -29,7 +29,10 @@ export interface SubstrateActor extends ActorSpec {
 interface SubstrateVolume {
   name: string;
   durableDir?: Record<string, never>;
-  systemInfo?: { dataSources: Array<{ trustBundle: { names: string[]; path: string } }> };
+  systemInfo?: { dataSources: Array<
+    { trustBundle: { names: string[]; path: string }; actorMetadata?: never }
+    | { actorMetadata: { items: Array<{ field: number; path: string }> }; trustBundle?: never }
+  > };
 }
 
 interface SubstrateContainer {
