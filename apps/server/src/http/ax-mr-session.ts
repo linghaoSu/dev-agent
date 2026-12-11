@@ -138,14 +138,14 @@ export async function handleAxMrSessionCommand({
     const now = new Date().toISOString();
     const active = (await store.listOpenMergeRequestSessions(projectId, mergeRequestIid))
       .filter(({ session, task }) => session.gitlabUserId === user.id && session.expiresAt > now &&
-        (savedRunnerRoute(task) === "ax" || (native && isPinnedSubstrateReview(task))))
+        (savedRunnerRoute(task) === "ax" || isPinnedSubstrateReview(task)))
       .sort((left, right) => right.session.createdAt.localeCompare(left.session.createdAt))[0];
     if (!active) {
-      await post(native ? "当前 MR 没有属于你的会话。可用 `/session open` 或任务详情页开启。" : "当前 MR 没有属于你的 AX 会话。可用 `/session open` 或任务详情页开启。");
+      await post("当前 MR 没有属于你的会话。可用 `/session open` 或任务详情页开启。");
       return { status: "session_url_posted", active: false };
     }
     const webUrl = `${publicBaseUrl.replace(/\/$/, "")}/web/tasks/${encodeURIComponent(active.task.id)}/terminal`;
-    const activeRuntime = savedRunnerRoute(active.task) === "ax" ? "AX" : "Substrate";
+    const activeRuntime = isPinnedSubstrateReview(active.task) ? "Substrate" : "AX";
     await post(`[打开 ${activeRuntime} 终端](${webUrl})。此链接显示在 MR 评论中且不带 token，连接时须用发表评论的本人 GitLab 账号登录。`);
     return { status: "session_url_posted", taskId: active.task.id, webUrl };
   }

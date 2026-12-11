@@ -72,6 +72,8 @@ The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` hea
 
 `/session url` re-publishes the current OAuth WebTTY link. On AX this command requires a webhook secret. `/session close` terminates the process and closes a Docker session. To close an AX session, use the task’s Terminal tab as the session owner with current Developer access or higher.
 
+For a Substrate session, only the GitLab account that opened it can see its status, open its WebTTY link or close it. The owner can use `/session url` and `/session close` on deployments with signed GitLab webhooks, with GitLab write authorization and at least Developer project access. Turning off the Substrate rollout prevents new openings. Existing owners can still retrieve their link and close their session.
+
 AX may still be clearing remote resources after the session shows as closed. In the Terminal tab, refresh the session status to check whether cleanup has finished. The owner can also retry confirmation of the close. The task can reopen a session once cleanup is confirmed.
 
 On the console Terminal tab, the toolbar first shows that the connection is opening. Once connected, it shows that session verification and terminal preparation are still in progress. If preparation takes longer, keep waiting or try reconnecting to the same session. The terminal accepts input once ready and discards keys pressed during preparation. Older Docker servers fall back to the direct stream and accept input once connected.
