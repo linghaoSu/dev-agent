@@ -1365,13 +1365,19 @@ describePrisma("PrismaTaskStore", () => {
     await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
     await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
 
+    const reviewResult = { targetSha: headSha, status: "completed", review: { comments: [] } };
     await db.substrateReviewReceipt.create({ data: { runId: task.id, taskId: task.id, targetSha: headSha,
-      input: {}, managerKey: "validated-fixture-key", result: { targetSha: headSha, status: "completed", review: { comments: [] } } } });
+      input: {}, managerKey: "validated-fixture-key", result: reviewResult } });
     await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
     await db.task.update({ where: { id: task.id }, data: { substrateReviewRunId: "different-run" } });
     await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
     await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
     await db.task.update({ where: { id: task.id }, data: { substrateReviewRunId: task.id } });
+    await db.substrateReviewReceipt.update({ where: { runId: task.id },
+      data: { result: { targetSha: headSha, status: "planned", plan: "Synthetic fix plan" } } });
+    await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
+    await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
+    await db.substrateReviewReceipt.update({ where: { runId: task.id }, data: { result: reviewResult } });
     expect((await store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1))?.id).toBe(task.id);
     const opening = await store.createSession(task.id, "codex", undefined, expires, context);
     expect((await store.createSession(task.id, "codex", undefined, expires, context)).id).toBe(opening.id);
