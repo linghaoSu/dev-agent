@@ -110,6 +110,58 @@ describe("SessionManager runtime ownership", () => {
     await f.sessions.close(f.task.id);
   });
 
+  it("shares the native idle deadline with verified current and later terminal attachments", async () => {
+    const f = await resizeFixture(true, "docker");
+    const first = new FakeSocket(), later = new FakeSocket(), guest = new FakeSocket(), reconnect = new FakeSocket();
+    const user = oauthUser(1, "alice");
+    const protocol = { terminalProtocol: "ci-agent-terminal.v2" } as const;
+    const generation = "01912345-6789-7000-8080-000000000001";
+    const closeAt = Date.now() + 300_000;
+    let warning = { generation, sequence: 0, closeAt: null as number | null };
+    Object.assign(f.process, { getIdleWarning: () => warning });
+    try {
+      await f.sessions.attach(f.task.id, user, first, protocol);
+      warning = { generation, sequence: 1, closeAt };
+      f.process.emit("idleWarning");
+      await f.sessions.attach(f.task.id, user, later, protocol);
+      await f.sessions.attach(f.task.id, oauthUser(2, "guest"), guest, protocol);
+      for (const socket of [first, later]) {
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: "data", idleWarning: warning });
+      }
+      expect(guest.sent).toEqual([]);
+      warning = { generation, sequence: 2, closeAt: null };
+      f.process.emit("idleWarning");
+      for (const socket of [first, later]) {
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: "data", idleWarning: warning });
+      }
+      first.emit("close");
+      await f.sessions.attach(f.task.id, user, reconnect, protocol);
+      expect(reconnect.sent.map(message => JSON.parse(message))).toEqual([{ type: "ready" }]);
+      expect(f.process.listenerCount("idleWarning")).toBe(2);
+    } finally { await f.sessions.close(f.task.id); }
+  });
+
+  it("uses the owned async writer only for authorized terminal input", async () => {
+    const f = await resizeFixture(), socket = new FakeSocket();
+    const writeUserInput = vi.fn(async (_data: string | Buffer) => undefined);
+    Object.assign(f.process, { writeUserInput });
+    try {
+      await f.sessions.attach(f.task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true });
+      socket.emit("message", JSON.stringify({ type: "resize", sequence: 1, cols: 120, rows: 40 }), false);
+      await vi.waitFor(() => expect(socket.sent).toContain(JSON.stringify({ type: "resized", sequence: 1, cols: 120, rows: 40 })));
+      socket.emit("message", JSON.stringify({ type: "wheel", data: "\u001b[A" }), false);
+      socket.emit("message", JSON.stringify({ type: "input", data: "user text" }), false);
+      expect(writeUserInput).toHaveBeenCalledOnce();
+      expect(writeUserInput).toHaveBeenCalledWith("user text");
+      expect(f.process.write).toHaveBeenCalledOnce();
+      expect(f.process.write).toHaveBeenCalledWith("\u001b[A", { kind: "wheel" });
+      writeUserInput.mockRejectedValueOnce(new Error("lease ended"));
+      socket.emit("message", JSON.stringify({ type: "input", data: "rejected" }), false);
+      await vi.waitFor(() => expect(socket.close).toHaveBeenCalledWith(1011, "Session input is closed or unconfirmed; reconnect"));
+      expect(f.process.write).toHaveBeenCalledOnce();
+    } finally { await f.sessions.close(f.task.id); }
+  });
+
   it.each(["closed", "readback", "pending-input", "bounds"])("does not acknowledge %s resize and preserves the native process", async scenario => {
     const f = await resizeFixture(), socket = new FakeSocket();
     await f.sessions.attach(f.task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true });

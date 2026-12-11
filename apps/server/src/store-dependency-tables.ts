@@ -45,6 +45,12 @@ export interface ProjectPackageFlags {
   sourceProjectId: number | null;
 }
 
+export interface DependencySymbolTaskClaim { taskId: string; runOwner: string; }
+export interface DependencySymbolUsageGuard {
+  expectedManifestSha: string | null;
+  claim?: DependencySymbolTaskClaim;
+}
+
 export interface DependencyStore {
   getDependencyScanProject(projectId: number): Promise<DependencyScanProjectRecord | undefined>;
   /** All scanned projects, or only `projectIds`; ordered by projectId. */
@@ -86,7 +92,7 @@ export interface DependencyStore {
     consumerProjectId: number,
     rows: readonly DependencySymbolUsageRecord[],
     scan: { symbolStatus: "ok"; symbolSha: string; symbolScannedAt: string },
-    guard?: { expectedManifestSha: string | null },
+    guard?: DependencySymbolUsageGuard,
   ): Promise<boolean>;
   listDependencySymbolUsage(filter: { consumerProjectId?: number; packageName?: string }): Promise<DependencySymbolUsageRecord[]>;
   /** §2.5.4: one result per (project, base, head); a later call for the same pair replaces it. */
@@ -259,7 +265,7 @@ export class InMemoryDependencyTables implements DependencyStore {
     consumerProjectId: number,
     rows: readonly DependencySymbolUsageRecord[],
     scan: { symbolStatus: "ok"; symbolSha: string; symbolScannedAt: string },
-    guard?: { expectedManifestSha: string | null },
+    guard?: DependencySymbolUsageGuard,
   ): Promise<boolean> {
     const project = this.scans.get(consumerProjectId);
     if (guard && (!project || project.manifestSha !== guard.expectedManifestSha)) return false;

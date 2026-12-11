@@ -122,6 +122,13 @@ func startHTTPStatus(status supervisor.StartStatus) int {
 
 func main() {
 	r := supervisor.New("/workspace", "/run/ci-agent-output", "/usr/local/bin/codex")
+	switch os.Getenv("CI_AGENT_CODEX_PROJECT_REFERENCE") {
+	case "":
+	case "1":
+		r.UseProjectReference()
+	default:
+		log.Fatal("invalid Runner project reference configuration")
+	}
 	if err := r.ConfigureModelGateway(os.Getenv("CI_AGENT_CODEX_GATEWAY_ORIGIN"),
 		os.Getenv("CI_AGENT_CODEX_MODEL"), os.Getenv("CI_AGENT_CODEX_EFFORT")); err != nil {
 		log.Fatal("invalid Runner model gateway configuration")

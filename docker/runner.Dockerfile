@@ -84,6 +84,10 @@ COPY --chmod=0755 docker/ci-agent-playwright.mjs /usr/local/bin/ci-agent-playwri
 RUN --network=none --mount=type=bind,source=docker/playwright-runtime/smoke.mjs,target=/tmp/playwright-smoke.mjs \
   node /tmp/playwright-smoke.mjs
 
+FROM playwright-runtime AS substrate-playwright
+COPY docker/substrate-playwright-owner.mjs /opt/ci-agent/
+ENTRYPOINT ["/bin/bash", "-euc", "chown 1000:1000 /run/ci-agent-browser-command /run/ci-agent-browser-artifacts; exec setpriv --reuid=1000 --regid=1000 --clear-groups /usr/local/bin/node /opt/ci-agent/substrate-playwright-owner.mjs"]
+
 FROM playwright-dependencies AS runner
 
 # Keep native builds available on both task runtimes. The AX derivative

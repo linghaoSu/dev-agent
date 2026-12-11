@@ -20,6 +20,15 @@ export function WebTerminal(props: WebTerminalProps) {
   return <TaskWebTerminal key={`${props.taskId}:${props.backend ?? "docker"}:${Boolean(props.oauth)}`} {...props} />;
 }
 
+export function SessionIdleWarning({ seconds }: { seconds: number }) {
+  return <span role="status">
+    终端已空闲 15 分钟，继续输入可保持会话。
+    <span aria-live="off">{seconds > 0
+      ? ` ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} 后关闭`
+      : " 正在确认是否关闭"}</span>
+  </span>;
+}
+
 const terminalStatusMessage: Record<TerminalStatus, string> = {
   idle: "",
   connecting: "正在建立终端连接…",
@@ -43,6 +52,8 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   const [activeSocket, setActiveSocket] = useState<WebSocket | null>(null);
   const [status, setStatus] = useState<TerminalStatus>("idle");
   const [closeMessage, setCloseMessage] = useState("");
+  const [idleDeadline, setIdleDeadline] = useState<number | null>(null);
+  const [idleSeconds, setIdleSeconds] = useState(0);
   const [offerFixedReconnect, setOfferFixedReconnect] = useState(false);
   const [resizeSupported, setResizeSupported] = useState(false);
   const [canSelectTurn, setCanSelectTurn] = useState(false);
@@ -128,6 +139,14 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     return () => { activeSocket?.close(); };
   }, [activeSocket]);
 
+  useEffect(() => {
+    if (idleDeadline === null) return;
+    const update = () => setIdleSeconds(Math.max(0, Math.ceil((idleDeadline - performance.now()) / 1000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [idleDeadline]);
+
   const connect = useCallback((requestResize = false) => {
     if (!terminalRef.current) return;
     if (!oauth && !token) {
@@ -136,6 +155,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     }
     socketRef.current?.close();
     setCloseMessage("");
+    setIdleDeadline(null);
     setOfferFixedReconnect(false);
     resetTurnSelection();
     resizeSupportedRef.current = false;
@@ -147,7 +167,14 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     let firstFocus = true;
     inputRef.current = bindSessionTerminalSocket(socket, terminal, {
       isCurrent: () => socketRef.current === socket,
-      onStatus: setStatus,
+      onStatus: (next) => {
+        setStatus(next);
+        if (next === "error" || next === "disconnected") setIdleDeadline(null);
+      },
+      onIdleWarning: (remaining) => {
+        if (remaining !== null) setIdleSeconds(Math.ceil(remaining / 1000));
+        setIdleDeadline(remaining === null ? null : performance.now() + remaining);
+      },
       focusTerminal: () => {
         const focusPrompt = focusPromptRef.current;
         if (focusPrompt) focusPrompt(firstFocus || !resizeSupportedRef.current);
@@ -286,6 +313,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
         <span role="status">
           {closeMessage || (fixed && status === "ready" ? "固定尺寸终端已连接，请按屏幕提示操作。" : terminalStatusMessage[status])}
         </span>
+        {idleDeadline !== null ? <SessionIdleWarning seconds={idleSeconds} /> : null}
       </div>
       <div
         className={fixed ? "terminal-frame terminal-frame-fixed" : resizeSupported ? "terminal-frame terminal-frame-resizable" : "terminal-frame"}
