@@ -5,20 +5,20 @@ export const checkoutReceipt = "/run/ci-agent-checkout/checkout.json";
 const actorToken = "substrate-egress-placeholder";
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-export function actorOrigin() {
-  const configured = process.env.CI_AGENT_REVIEW_ORIGIN;
+export function actorOrigin(configured = process.env.CI_AGENT_REVIEW_ORIGIN) {
   const url = URL.parse(configured ?? "");
   if (!url || url.protocol !== "https:" || configured !== url.origin) throw new Error("Invalid review origin");
   return url.origin;
 }
 
-export async function request(url, { signal, token = actorToken, method = "GET", body, codeOnly = false, pending = [] }) {
+export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [], maxJsonBytes }) {
   let response;
   try {
     response = await fetch(url, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), redirect: "error", method,
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(signature ? { "x-dev-agent-manager-signature": signature } : {}) },
+      ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
     });
   } catch {
     signal.throwIfAborted();
@@ -27,7 +27,17 @@ export async function request(url, { signal, token = actorToken, method = "GET",
   if (!response.ok || codeOnly) await response.body?.cancel().catch(() => undefined);
   if ([429, 502, 503, 504, ...pending].includes(response.status)) return undefined;
   if (!response.ok) throw new Error(`Request failed with HTTP ${response.status}`);
-  return codeOnly ? response.status : response.json();
+  if (codeOnly) return response.status;
+  if (maxJsonBytes === undefined) return response.json();
+  if (!response.body) throw new Error("Missing JSON response");
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    if (length > maxJsonBytes) throw new Error("JSON response exceeds size limit");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks, length).toString("utf8"));
 }
 
 export async function poll(check, signal) {
@@ -43,6 +53,7 @@ export async function discoverReview(origin, signal) {
   const input = await poll(() => request(`${origin}/internal/substrate/run/input`, { signal, pending: [404] }), signal);
   const repo = typeof input?.repositoryUrl === "string" ? URL.parse(input.repositoryUrl) : null;
   if (typeof input?.runId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(input.runId)
+    || typeof input.actorUid !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(input.actorUid)
     || typeof input.targetSha !== "string" || !sha.test(input.targetSha)
     || typeof input.baseSha !== "string" || !sha.test(input.baseSha)
     || typeof input.targetBranch !== "string" || !input.targetBranch || input.targetBranch.length > 255

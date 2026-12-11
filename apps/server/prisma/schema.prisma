@@ -101,6 +101,7 @@ model Task {
   substrateReviewRunId String?
   substrateReviewReceipts SubstrateReviewReceipt[]
   substrateDependencyScanReceipts SubstrateDependencyScanReceipt[]
+  substrateViewDiffReceipts SubstrateViewDiffReceipt[]
   workerPhase      String?
   reportableGeneration Int?
   reportableHeadSha String?
@@ -978,6 +979,7 @@ model ReviewView {
   hoverIndex             ReviewViewHoverIndex?
   hoverHandoffs          ReviewViewHoverHandoff[]
   diffs                  ReviewViewDiff[]
+  substrateDiffReceipts  SubstrateViewDiffReceipt[]
 
   @@unique([projectId, mergeRequestIid, generation, headSha])
   @@index([projectId, mergeRequestIid, status])
@@ -1136,6 +1138,21 @@ model ReviewViewDiff {
   view      ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
 
   @@id([viewId, key])
+}
+
+model SubstrateViewDiffReceipt {
+  runId       String @id
+  taskId      String
+  viewId      String
+  runOwner    String
+  input       Json
+  outcomeHash String?
+  fileCount   Int?
+  task        Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  view        ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([viewId])
 }
 
 /// A GitLab webhook whose handling kept aborting with a transaction conflict
