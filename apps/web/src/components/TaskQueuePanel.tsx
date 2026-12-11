@@ -78,6 +78,7 @@ export function TaskQueuePanel({
   onFilterChange,
   onGroupClick,
   onLoadMore,
+  onOpenTaskDetail,
   onRetry,
   onSelectTask,
 }: {
@@ -105,6 +106,7 @@ export function TaskQueuePanel({
   onFilterChange: (filter: Filter) => void;
   onGroupClick: (group: TaskGroup) => void;
   onLoadMore: () => void;
+  onOpenTaskDetail: () => void;
   onRetry: () => void;
   onSelectTask: (taskId: string) => void;
 }) {
@@ -258,7 +260,9 @@ export function TaskQueuePanel({
         if (projectId !== undefined) params.set("project", String(projectId));
         const taskLink = `/tasks?${params}`;
         return <li className="queue-attention-auth" key={item.taskId}>
-          <Link to={taskLink}><AttentionEntry title={item.title ?? "等待授权的任务"} source={item.project.pathWithNamespace} />
+          <Link to={taskLink} onClick={(event) => {
+            if (event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) onOpenTaskDetail();
+          }}><AttentionEntry title={item.title ?? "等待授权的任务"} source={item.project.pathWithNamespace} />
             {item.waitingSince ? <time dateTime={item.waitingSince} title={formatTimestamp(item.waitingSince)}>{attentionTime(item.waitingSince)}</time> : null}
           </Link>
           <a href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(taskLink)}`}><AttentionAction>重新授权</AttentionAction></a>
