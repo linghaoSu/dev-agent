@@ -2604,6 +2604,14 @@ describe("Worker", () => {
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
       actors: { start }, runs: { get: async () => undefined },
     });
+    if (native) {
+      await store.saveGitLabContextSnapshot({
+        taskId: task.id, contextSnapshotId: "issue-fixture", trigger: task.trigger, selector: "issue-plan",
+        issue: { ...issue, state: "opened", description: "Include headers in every download." }, notes: [],
+        contextFetchedAt: "2026-12-11T00:00:00Z", maxItems: 10, maxBytes: 1000, includedBytes: 0,
+        truncated: false, omittedItemCount: 0, redaction: { applied: false, rules: [] },
+      });
+    }
     const executePrompt = vi.fn();
     const prepareIssue = vi.fn(async () => { throw new Error("ordinary Issue workspace selected"); });
     const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner, undefined, {
