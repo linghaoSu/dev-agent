@@ -116,6 +116,9 @@ async function readReply(channel: SessionActorChannel): Promise<void> {
 let actorUid: string | undefined;
 let channel: SessionActorChannel | undefined;
 let stage = "launch";
+let sawFolderConsent = false;
+let sawLoginChoice = false;
+let revision = 0;
 try {
   await api.createActorTemplate(template, signal);
   const created = await api.createActor({ metadata: ref, actorTemplate: template.metadata }, signal);
@@ -130,11 +133,23 @@ try {
   const binding = channelBinding(first);
   channel = new SessionActorChannel({ endpoint, binding, assertAccess: async () => {} });
   stage = "initial-census";
+  let terminalOffset = 0;
+  let startupText = "";
   await until(async () => {
     const state = await channel!.activity(signal).catch(() => undefined);
     if (state?.main === "idle" && state.descendants === "idle") return state;
-    if ((await channel!.output(0, signal).catch(() => undefined))?.exited) {
-      throw new Error("Stock Codex exited before the initial census");
+    const page = await channel!.output(terminalOffset, signal).catch(() => undefined);
+    if (!page) return;
+    if (page.exited) throw new Error("Stock Codex exited before the initial census");
+    terminalOffset = page.offset;
+    startupText = (startupText + Buffer.concat(page.chunks).toString("utf8")).slice(-32_768);
+    const visible = stripVTControlCharacters(startupText).replace(/\s+/gu, " ");
+    sawLoginChoice ||= visible.includes("Sign in with ChatGPT");
+    if (!sawFolderConsent && visible.includes("Trust this folder?") && visible.includes("Trust and continue")) {
+      // This Actor contains only the pinned, CI-generated fixture repository.
+      // Reproduce the explicit trust key a user presses in the terminal.
+      assert.equal((await channel!.input(++revision, Buffer.from("\r"), signal)).inputRevision, revision);
+      sawFolderConsent = true;
     }
   }, 90_000);
 
@@ -145,9 +160,9 @@ try {
   await assert.rejects(visitor.input(1, Buffer.from("Unexpected visitor message"), signal));
   visitor.close();
   assert.deepEqual(await channel.resize(133, 45, signal), { cols: 133, rows: 45 });
-  assert.equal((await channel.activity(signal)).inputRevision, 0);
-  assert.equal((await channel.input(1, Buffer.from("Session proof message"), signal)).inputRevision, 1);
-  assert.equal((await channel.input(2, Buffer.from("\r"), signal)).inputRevision, 2);
+  assert.equal((await channel.activity(signal)).inputRevision, revision);
+  assert.equal((await channel.input(++revision, Buffer.from("Session proof message"), signal)).inputRevision, revision);
+  assert.equal((await channel.input(++revision, Buffer.from("\r"), signal)).inputRevision, revision);
   await readReply(channel);
   stage = "child-census";
   await until(async () => {
@@ -158,7 +173,7 @@ try {
   assert.equal((await fixture("POST")).status, 204);
   const completed = await until(async () => {
     const state = await channel!.activity(signal);
-    return state.main === "idle" && state.descendants === "idle" && state.inputRevision === 2 && !state.pendingInput
+    return state.main === "idle" && state.descendants === "idle" && state.inputRevision === revision && !state.pendingInput
       ? state : undefined;
   });
   const modelCalls = (await fixture("GET")).evidence?.modelCalls;
@@ -183,7 +198,7 @@ try {
 
   writeFileSync(process.env.RUNNER_TEMP + "/substrate-session-sealed-kind.json", JSON.stringify({
     actorUid, inputRevision: completed.inputRevision, ownedTurnIdle: completed.main === "idle",
-    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, modelCalls,
+    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, modelCalls, sawFolderConsent,
     snapshotGeneration: suspended.status.lastAssignedGeneration,
   }, null, 2));
 } catch (error) {
@@ -201,7 +216,7 @@ try {
   ]) : undefined;
   const terminal = stripVTControlCharacters(Buffer.concat(output?.chunks ?? []).toString("utf8"));
   const terminalFailure = terminal.match(/Could not run the private Codex terminal peer (binding|app-server|terminal-relay|terminal)|Private Codex terminal exited (?:[0-9]{1,3})/u)?.[0];
-  console.error("Sealed Session proof stage", { stage, terminalFailure, exited: output?.exited,
+  console.error("Sealed Session proof stage", { stage, terminalFailure, exited: output?.exited, sawFolderConsent, sawLoginChoice,
     main: state?.main, descendants: state?.descendants, modelCalls: evidence?.modelCalls,
     actorState: actor?.status.state, checkoutStatus: evidence?.checkoutStatus,
     gitAdvertisementStatus: evidence?.gitAdvertisementStatus, gitPackStatus: evidence?.gitPackStatus, router: diagnostics });
