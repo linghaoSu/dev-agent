@@ -1,18 +1,14 @@
 name: Substrate profile reference isolation proof
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths:
-      - '.github/workflows/substrate-profile-reference-kind-proof.yml'
-      - 'scripts/substrate-profile-reference-kind/**'
+  push:
+    branches: [codex/substrate-profile-reference-kind-proof]
 
 permissions:
   contents: read
 
 jobs:
   sealed-project-reference:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-profile-reference-kind-proof'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
