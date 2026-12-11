@@ -64,12 +64,12 @@ export async function loadSubstrateRuntime(input: {
     const runs = new PrismaActorRunStore(input.db);
     const actors = new SubstrateActorService(runs, control);
     const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError);
-    if ((review?.allowMrFixPlan || review?.allowIssuePlan) && review.model.provider !== "codex-native-oauth") {
-      throw new Error("Substrate plans require native Codex OAuth");
+    if ((review?.allowMrFixPlan || review?.allowIssuePlan || review?.allowRebase) && review.model.provider !== "codex-native-oauth") {
+      throw new Error("Substrate plans and rebase require native Codex OAuth");
     }
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
-      modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+      modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan, allowRebase: review.allowRebase,
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;
     return {

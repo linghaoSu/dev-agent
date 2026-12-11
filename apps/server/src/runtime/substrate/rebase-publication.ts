@@ -16,6 +16,18 @@ interface RebasePublicationDependencies {
   readCurrentSource(task: Task, auth: PublishVerifiedRebaseInput["auth"], signal: AbortSignal): Promise<string>;
 }
 
+export function readPublishedSubstrateRebase(task: Task) {
+  const refs = frozenRebaseRefs(task);
+  const value = (task.payload as Record<string, unknown> | undefined)?.[publicationKey] as Record<string, unknown> | undefined;
+  if (!refs || !value || !task.generation || value.generation !== task.generation || value.published !== true ||
+    value.sourceSha !== refs.sourceSha || value.targetSha !== refs.targetSha ||
+    value.sourceBranch !== refs.sourceBranch || value.targetBranch !== refs.targetBranch ||
+    value.projectId !== refs.targetProject.id || typeof value.candidateSha !== "string" || !/^[a-f0-9]{40}$/.test(value.candidateSha)) {
+    return undefined;
+  }
+  return { ...refs, generation: task.generation, candidateSha: value.candidateSha, published: true } as const;
+}
+
 /** Call only with the persisted, authenticated result for this Task's native Actor. */
 export async function publishSubstrateRebaseCandidate(
   task: Task,
@@ -31,7 +43,9 @@ export async function publishSubstrateRebaseCandidate(
     throw new Error("Native rebase requires its frozen direct merge request");
   }
   const { candidateSha, candidateTree, bundleSha256 } = candidate;
-  const intent = { ...refs, generation: task.generation, candidateSha, candidateTree, bundleSha256 };
+  const intent = { projectId: refs.targetProject.id, projectPath: refs.targetProject.pathWithNamespace,
+    sourceBranch: refs.sourceBranch, targetBranch: refs.targetBranch, sourceSha: refs.sourceSha, targetSha: refs.targetSha,
+    generation: task.generation, candidateSha, candidateTree, bundleSha256 };
   const requireTask = async () => {
     signal.throwIfAborted();
     const current = await deps.store.getTask(task.id);

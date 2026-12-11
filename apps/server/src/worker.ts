@@ -127,6 +127,7 @@ import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, typ
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
+import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from "./runtime/substrate/rebase-publication.ts";
 import { readPinnedIssuePlanMarkdown, requireApprovedIssuePlanArtifact, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { ReportWritebackTimeoutError, StatusNoteCreationInProgressError, allowsReviewedHeadRerun, buildPlanArchiveUrl, codexSessionBindingForCurrentTask, generationForLegacyMergeRequestTask, invalidReportRetryPatch, isAutomaticMergeRequestReviewTask, isRecoverableReportStatus, isRunnerInfrastructureExitCode, isStandaloneMergeRequestFixTask, mergeRequestContainerName, mergeRequestContextPriorityNoteIds, mergeRequestContextSelector, messageFromError, nativeResumeBindingForTask, nativeResumeBindingInvalidReason, processDelayMs, processTaskRunOwner, redactPlanArtifactSecret, releaseProcessClaimPatch, runnerContextTargetForTask, summarizePlanAnnotationError, summarizeWorkerTask } from "./worker-support/misc.ts";
@@ -153,6 +154,7 @@ type WorkerWorkspaceProvider =
   Partial<Pick<
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
+    | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase"
   >>;
 
 function canUseRetainedDockerReviewTranscript(task: Task): boolean {
@@ -1365,6 +1367,9 @@ export class Worker {
     } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
     }
+    const gitIdentity = task.trigger === "CI_REBASE" ? resolveTaskGitIdentity(task, {
+      name: this.config.agentGitUserName, email: this.config.agentGitUserEmail,
+    }) : undefined;
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       const resolved = await this.refreshSkills(task);
       if (resolved?.packages.length || resolved?.roleSkill || this.unavailableRoleSkills.has(task.id)
@@ -1381,6 +1386,7 @@ export class Worker {
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
+        axRebaseCandidate: task.trigger === "CI_REBASE",
       });
       if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
       await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
@@ -1391,11 +1397,35 @@ export class Worker {
         await this.assertCredentialResolutionStillUsable(task, selected);
       }
       return current;
-    }, signal);
+    }, signal, gitIdentity && { name: gitIdentity.name, email: gitIdentity.email });
     if (result.status === "failed") return result.exitCode ?? 1;
     await this.ensureTaskRunnableForCompletion(task, runOwner);
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
-    const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id) : substrateReviewLog(result.review, task.id);
+    let message: string;
+    if (result.status === "git-candidate") {
+      const workspace = this.preparation.workspaceProvider;
+      if (!task.mergeRequest || !workspace?.prepareVerifiedRebaseReferences || !workspace.publishVerifiedRebase) {
+        throw new Error("Native rebase publisher is unavailable");
+      }
+      const refs = frozenAxRebase(task);
+      if (!refs || result.targetSha !== refs.sourceSha) throw new Error("Native rebase candidate targets another task");
+      await publishSubstrateRebaseCandidate(task, runOwner, result.candidate, {
+        store: this.store,
+        workspace: { prepareVerifiedRebaseReferences: workspace.prepareVerifiedRebaseReferences.bind(workspace),
+          publishVerifiedRebase: workspace.publishVerifiedRebase.bind(workspace) },
+        authorize: async current => {
+          const auth = await this.resolveFinalActorWriteAuthForTask(current);
+          if (!auth.ok) return undefined;
+          state.actorTokensForRedaction.push(auth.token);
+          state.rebuildPersistRedactor();
+          return { token: auth.token, username: "oauth2" };
+        },
+        readCurrentSource: (current, auth, proofSignal) => this.readRebaseSource(current, refs, auth.token, proofSignal),
+      }, signal);
+      message = substrateAssistantLog(`已完成 rebase: 已发布并确认提交 ${result.candidate.candidateSha}`, task.id);
+    } else {
+      message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id) : substrateReviewLog(result.review, task.id);
+    }
     if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
       await this.store.addLog(task.id, "stdout", message);
     }
@@ -6564,10 +6594,10 @@ export class Worker {
     }, { isolationLevel: "Serializable" });
   }
 
-  private async readAxRebaseSource(task: Task, scope: RebaseProjects, token: string) {
+  private async readRebaseSource(task: Task, scope: RebaseProjects, token: string, signal?: AbortSignal) {
     const { iid } = task.mergeRequest!;
     const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
-    const mr = await gitlab.getMergeRequest(scope.targetProject.id, iid);
+    const mr = await gitlab.getMergeRequest(scope.targetProject.id, iid, signal);
     if (mr.state !== "opened" || mr.iid !== iid || mr.source_project_id !== scope.sourceProject.id ||
         mr.target_project_id !== scope.targetProject.id || mr.source_branch !== scope.sourceBranch ||
         mr.target_branch !== scope.targetBranch) {
@@ -6593,7 +6623,7 @@ export class Worker {
     runState.actorTokensForRedaction.push(auth.token);
     runState.rebuildPersistRedactor();
     let intent = readAxRebasePublication(current);
-    const sourceBefore = await this.readAxRebaseSource(current, scope, auth.token);
+    const sourceBefore = await this.readRebaseSource(current, scope, auth.token);
     if (sourceBefore !== scope.sourceSha && sourceBefore !== intent?.candidateSha) {
       throw new AxDeterministicRefusalError("The AX rebase source branch changed before publication");
     }
@@ -6633,7 +6663,7 @@ export class Worker {
         throw new AxDeterministicRefusalError("AX rebase publication did not confirm the recorded candidate");
       }
     }
-    if (await this.readAxRebaseSource(current, scope, auth.token) !== intent.candidateSha) {
+    if (await this.readRebaseSource(current, scope, auth.token) !== intent.candidateSha) {
       throw new AxDeterministicRefusalError("The AX rebase candidate is not the current GitLab source revision");
     }
     if (!intent.published) await save({ ...intent, published: true });
@@ -6681,9 +6711,11 @@ export class Worker {
     // AX controlled writer: report against the generation and final HEAD its
     // postflight proved, after re-checking them against GitLab.
     const current = this.axFor(task) ? await this.store.getTask(task.id) : undefined;
-    if (current && current.trigger === "CI_REBASE" && input.status === "COMPLETED") {
-      const publication = readAxRebasePublication(current);
-      if (!publication?.published) throw new Error("AX rebase cannot complete before GitLab confirms its candidate");
+    if (task.trigger === "CI_REBASE" && input.status === "COMPLETED" && (this.axFor(task) || isPinnedSubstrateReview(task))) {
+      const latest = current ?? await this.store.getTask(task.id);
+      const publication = latest && (isPinnedSubstrateReview(latest)
+        ? readPublishedSubstrateRebase(latest) : readAxRebasePublication(latest));
+      if (!publication?.published) throw new Error("Rebase cannot complete before GitLab confirms its candidate");
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.candidateSha;
     }
@@ -8137,8 +8169,8 @@ export class Worker {
       return undefined;
     }
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-    if (task.status === "COMPLETED" && task.trigger === "CI_REBASE" && this.axFor(task)) {
-      const publication = readAxRebasePublication(task);
+    if (task.status === "COMPLETED" && task.trigger === "CI_REBASE" && (this.axFor(task) || isPinnedSubstrateReview(task))) {
+      const publication = isPinnedSubstrateReview(task) ? readPublishedSubstrateRebase(task) : readAxRebasePublication(task);
       if (!publication?.published || task.reportableHeadSha !== publication.candidateSha ||
           task.reportableGeneration !== publication.generation || lifecycle?.status !== "OPEN" ||
           lifecycle.generation !== publication.generation) {
@@ -8148,7 +8180,7 @@ export class Worker {
       const auth = resolver && await resolveActorWriteAuth(task, resolver, resolver.hasWriteScope, this.config.gitlabUrl);
       if (!auth?.ok) return "AX rebase actor authorization is unavailable";
       try {
-        if (await this.readAxRebaseSource(task, publication, auth.token) !== publication.candidateSha) {
+        if (await this.readRebaseSource(task, publication, auth.token) !== publication.candidateSha) {
           return "AX rebase source advanced before reporting";
         }
       } catch (error) {
