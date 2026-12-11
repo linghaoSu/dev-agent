@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
 import { SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
+import { playwrightPreviewOrigin } from "./review-template.ts";
 
 const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/);
 const reviewOptions = z.object({
@@ -18,6 +19,7 @@ const reviewOptions = z.object({
     memoryBytes: z.number().int().positive(),
   }).strict(),
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
+  playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string() }).strict().optional(),
   gitlabCredentialUri: z.string(),
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
@@ -131,5 +133,15 @@ export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBas
     authorizationRule(gitlab, credential(settings.gitlabCredentialUri), "Basic "),
   ];
   if (model && settings.model.provider === "openai-api-key-fixture") rules.push(authorizationRule(model, credential(settings.model.credentialUri)));
+  if (settings.playwright) {
+    const preview = playwrightPreviewOrigin(settings.playwright.previewOrigin);
+    if (preview.protocol === "https:") {
+      const url = httpsOrigin(preview.origin);
+      if ([...endpoints, httpsOrigin("https://api.openai.com")].some(endpoint => endpoint.hostname === url.hostname)) {
+        throw new Error("Substrate Playwright preview requires a hostname separate from review, GitLab and model endpoints");
+      }
+      rules.push({ tlsPassthrough: { hostnames: [url.hostname], ports: { numbers: [Number(url.port || "443")] } } });
+    }
+  }
   return { reviewOrigin: intake.origin, gitlabOrigin: gitlab.origin, rules };
 }
