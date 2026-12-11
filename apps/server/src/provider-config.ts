@@ -1409,6 +1409,7 @@ const SOURCE_TASK_RUNTIME_FIELDS = [
   "runnerControlledBootstrapFailureStop", "runnerControlledBackendStop", "runnerControlledMrPostflight",
   // 2.9 R2a: the route a Task was claimed on (runner-route.ts); a rerun decides its own.
   "runnerRoute",
+  "runnerSubstrateReview",
   // D-72 MR-3: the recovery retention count (worker.ts); a rerun starts from zero.
   "axRecoveryRetention", "axWorkerCapacityWait", "axBrowserPublisher",
 ] as const;
