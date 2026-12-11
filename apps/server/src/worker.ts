@@ -3962,6 +3962,7 @@ export class Worker {
       if (task.trigger !== "MR_FIX_PLAN_REVISED" || reuse.target !== "mr_fix_plan" || previous.source !== "plan_artifact" || reuse.nativeResume) {
         throw new Error("AX plan revision requires a pinned MR plan artifact without native resume");
       }
+      const backend = substrateTextOnly ? "Substrate" : "AX";
       const artifact = previous.artifactId ? await this.store.getMergeRequestPlanArtifact(previous.artifactId) : undefined;
       const revision = (task.payload as { mrFixPlan?: { previousArtifactId?: string; previousPlanHash?: string; previousTaskId?: string; previousContextSource?: string } } | undefined)?.mrFixPlan;
       if (!artifact || artifact.id !== previous.artifactId || artifact.taskId !== previous.taskId ||
@@ -3972,12 +3973,12 @@ export class Worker {
           (revision?.previousPlanHash !== undefined && revision.previousPlanHash !== artifact.planHash) ||
           (revision?.previousTaskId !== undefined && revision.previousTaskId !== artifact.taskId) ||
           (revision?.previousContextSource !== undefined && revision.previousContextSource !== previous.source)) {
-        throw new Error("Previous MR plan artifact does not match its pinned reference");
+        throw new Error(`${backend} previous MR plan artifact does not match its pinned reference`);
       }
       const markdown = await readFile(artifact.sourcePath, "utf8").catch(() => {
-        throw new Error("Previous MR plan source is unavailable");
+        throw new Error(`${backend} previous MR plan source is unavailable`);
       });
-      if (planHash(markdown) !== artifact.planHash) throw new Error("Previous MR plan source hash does not match its pinned reference");
+      if (planHash(markdown) !== artifact.planHash) throw new Error(`${backend} previous MR plan source hash does not match its pinned reference`);
       return { ...previous, sessionId: undefined, contextSnapshotId: undefined, contextFetchedAt: undefined,
         staleLifecycleReference: artifact.generation !== (task.generation ?? 1), planMarkdown: this.persistRedactorFor([]).redact(markdown) };
     }

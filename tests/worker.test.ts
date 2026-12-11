@@ -2432,7 +2432,7 @@ describe("Worker", () => {
         expect(staged?.prompt).toContain("Keep empty groups visible");
       } else expect(staged?.prompt).toContain("write a repair plan");
       if (mode === "changed archive") {
-        expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Previous MR plan source hash does not match its pinned reference" });
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Substrate previous MR plan source hash does not match its pinned reference" });
         expect(await store.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
         expect(reportSuccess).not.toHaveBeenCalled();
         expect(start).toHaveBeenCalledOnce();
