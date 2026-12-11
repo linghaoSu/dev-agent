@@ -21,7 +21,7 @@ export interface SubstrateApprovedImplementation {
 
 /** Load the actual source approved for this Task. Reuse the same guard before publishing its candidate. */
 export async function loadSubstrateApprovedImplementation(
-  store: ApprovedStore, taskId: string, owner: string,
+  store: ApprovedStore, taskId: string, owner: string, knownPublishedHead?: string,
 ): Promise<SubstrateApprovedImplementation> {
   const task = await store.getTask(taskId);
   if (!task || task.status !== "RUNNING" || task.runOwner !== owner || !task.headSha || !sha.test(task.headSha)
@@ -39,7 +39,8 @@ export async function loadSubstrateApprovedImplementation(
     if (!saved || saved.projectId !== task.project.id || saved.mergeRequestIid !== task.mergeRequest.iid
       || saved.headSha !== task.headSha || saved.generation !== (task.generation ?? 1)
       || saved.sourceBranch !== task.mergeRequest.sourceBranch || saved.targetBranch !== task.mergeRequest.targetBranch
-      || lifecycle?.status !== "OPEN" || lifecycle.generation !== saved.generation || lifecycle.headSha !== saved.headSha) {
+      || lifecycle?.status !== "OPEN" || lifecycle.generation !== saved.generation
+      || (lifecycle.headSha !== saved.headSha && (!knownPublishedHead || lifecycle.headSha !== knownPublishedHead))) {
       throw new Error("Approved MR plan no longer matches the original merge request");
     }
     artifact = saved;
