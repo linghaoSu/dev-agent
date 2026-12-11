@@ -175,7 +175,9 @@ try {
   catalogRow.querySelector(".project-star").click();
   await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
   catalogLink().click();
-  await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
+  await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123")
+    && reads.filter(([kind, id]) => kind === "usage" && id === "123").length === 4,
+    "Returning from the catalog did not reload usage for the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
     tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: sourceVisible, repositoryRequests, reads,
   }) });
@@ -242,7 +244,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
       scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
-      reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "123"], ["usage", "456"], ["usage", "123"]],
     });
   } finally {
     clearTimeout(timer);
