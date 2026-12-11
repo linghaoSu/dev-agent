@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createServerApp, type ServerAppDependencies } from "../../apps/server/src/app.ts";
+import { SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../../apps/server/src/http/gateway-proxy.ts";
+import { registerConfiguredSubstrateReviewIntake } from "../../apps/server/src/runtime/substrate/review-intake.ts";
 import { loadSubstrateRuntime } from "../../apps/server/src/runtime/substrate/review-runtime.ts";
 import type { SessionOpening } from "../../apps/server/src/store.ts";
 
@@ -20,15 +22,22 @@ export async function startNormalSessionProof(deps: Dependencies, config: Config
     const session = runtime.interactive;
     assert.ok(session, "The fixture must opt into the normal native Session installer");
     assert.ok(deps.userAuth?.enabled, "The proof must exercise the OAuth Session owner gate");
+    assert.ok(runtime.modelGatewayProject, "The proof must preserve the configured review model gateway");
     deps.sessions.installSubstrateSessions(session.sessions);
     stage("create-server-app");
-    const app = await createServerApp({ ...deps, substrateSessionIssuer: session.issuer });
+    const app = await createServerApp({ ...deps, substrateSessionIssuer: session.issuer,
+      substrateCodexModel: { issuer: session.issuer, project: runtime.modelGatewayProject } });
     app.addHook("onClose", close);
     try {
       stage("register-native-routes");
       session.register(app);
+      registerConfiguredSubstrateReviewIntake(app, config.db, session.issuer);
       stage("ready-server-app");
       await app.ready();
+      stage("independent-native-model-lanes");
+      for (const url of [`${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`, "/internal/substrate/session/model/v1/responses"]) {
+        assert.equal((await app.inject({ method: "POST", url })).statusCode, 401);
+      }
       return app;
     } catch (error) { await app.close(); throw error; }
   } catch (error) { await close(); throw error; }

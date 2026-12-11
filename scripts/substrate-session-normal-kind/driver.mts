@@ -121,7 +121,7 @@ async function prove() {
     assert.equal(closed.statusCode, 200);
     assert.equal((await services.store.getSession(opening.taskId))?.status, "CLOSED");
     await writeFile("/proof/substrate-session-normal-kind.json", JSON.stringify({
-      normalOpening: true, signedAlias: true, foreignDenied: true, terminal: true, model: model.evidence,
+      normalOpening: true, signedAlias: true, foreignDenied: true, terminal: true, model: model.evidence, separateModelLanes: true,
       childObservedActiveThenIdle: true, proxyPing: terminal.pings > 0, confirmedIdleWarning: true,
       warningResetByAcceptedInput: true, ownerClosed: true,
     }, null, 2), { mode: 0o600 });
