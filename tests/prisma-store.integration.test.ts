@@ -2390,7 +2390,18 @@ describePrisma("Substrate dependency scan receipts", () => {
     expect(await receipts.recordResult(actor, runId, { ...result, files: {} })).toBe("conflict");
     expect(await receipts.result(resume, runId)).toEqual(result);
     expect(await receipts.result(claim, runId)).toBeUndefined();
+    const scannedAt = "2026-12-11T00:00:00.000Z";
+    await tasks.upsertDependencyScanProject({
+      projectId: 1, pathWithNamespace: "sample/project", scopeGroup: "sample", visibility: "internal",
+      repositoryAccess: "enabled", forkedFromId: null, defaultBranch: "main", manifestStatus: "ok", manifestSha: previous,
+      manifestScannedAt: scannedAt, rawDeps: [], resolvedCatalogVersion: null, symbolStatus: null, symbolSha: null,
+      symbolScannedAt: null, lastError: null,
+    });
+    const scan = { symbolStatus: "ok" as const, symbolSha: previous, symbolScannedAt: scannedAt };
+    expect(await tasks.replaceDependencySymbolUsage(1, [], scan, { expectedManifestSha: previous, claim })).toBe(false);
+    expect(await tasks.replaceDependencySymbolUsage(1, [], scan, { expectedManifestSha: previous, claim: resume })).toBe(true);
     await tasks.updateTask(task.id, { status: "CANCELLED" });
+    expect(await tasks.replaceDependencySymbolUsage(1, [], scan, { expectedManifestSha: previous, claim: resume })).toBe(false);
     expect(await receipts.recordResult(actor, runId, result)).toBe("missing");
   });
 });
