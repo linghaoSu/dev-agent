@@ -14,6 +14,7 @@ import { GitLabClient, GitLabRequestError } from "../packages/gitlab/src/client.
 import { AxAgentExecutionPendingError, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { expireAxOwnedTerminalClaim } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
+import { ensureTaskAxControlledBackend } from "../apps/server/src/runtime/ax/task/task-controlled-backend.ts";
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskControlStore, registerTaskControlInitialTurn, claimTaskControlInitialTurn, reduceTaskControl, reduceTaskControlUsage,
   taskControlHash, type TaskControlState } from "../apps/server/src/task-control.ts";
@@ -33,6 +34,7 @@ import { takePlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import type { AxTask } from "../packages/runner/src/ax/client.ts";
+import type { AxSubstrateReader } from "../packages/runner/src/ax/substrate-read.ts";
 import type { AgentLog, Task } from "../packages/shared/src/index.ts";
 import { enforceCredentialId } from "./helpers/enforce-fixture.ts";
 import { GIT_CREDENTIAL_PATH, GIT_CREDENTIAL_URL_ENV, taskGitCredentialEnv } from "../apps/server/src/git-credential-grant.ts";
@@ -516,6 +518,41 @@ describe("private AX review question worker", () => {
 });
 
 describe("Worker public controlled AX execution", () => {
+  it("fails an OAuth rollout review before executing when AX confirms the original startup failed", async () => {
+    const f = await controlledFixture("SLASH_REVIEW", "oauth", "rollout");
+    const image = `registry.test/runner@sha256:${"a".repeat(64)}`;
+    const substrate = { getActor: vi.fn(async () => undefined) } as unknown as AxSubstrateReader;
+    const confirmNoControlledStartupState = vi.fn(async (_taskId: string) => true);
+    let observer: AxTask | undefined;
+    vi.mocked(f.ax.client.getTask).mockImplementation(async () => observer);
+    const ensure = vi.mocked(f.ax.client.ensureTask).mockImplementation(async (launch, options) => {
+      expect(launch.spec.command?.[0]).toBe("/usr/local/bin/node");
+      const created: AxTask = { ...launch, metadata: { ...launch.metadata, creationTimestamp: { seconds: "1796688000", nanos: 0 } },
+        status: { id: "original-controlled-startup", phase: "Suspended" } };
+      options?.onCreated?.(created);
+      observer = { ...created, status: { id: "original-controlled-startup", phase: "Failed",
+        conditions: [{ type: "ResumeFailureConfirmed", status: "True", reason: "OriginalActorReleased" }] } };
+      return created;
+    });
+    vi.mocked(f.ax.client.resumeTask).mockRejectedValue(new Error("opaque AX Resume error"));
+    f.controlled.ensure.mockImplementation(claim => ensureTaskAxControlledBackend({ ...claim, store: f.store,
+      db: f.ax.db, client: f.ax.client, guest: f.ax.guest, image, atespace: f.ax.atespace, timeoutMs: f.ax.timeoutMs,
+      substrate, confirmNoControlledStartupState }));
+
+    await f.worker.processTask(f.task.id);
+
+    expect(await f.store.getTask(f.task.id)).toMatchObject({ status: "FAILED", errorMessage: expect.stringContaining("AX 控制面确认原工位启动失败"),
+      payload: { runnerRoute: "ax", runnerControlledBackend: { state: "create-intent" } } });
+    const task = (await f.store.getTask(f.task.id))!;
+    expect(task.payload).not.toHaveProperty("axRecoveryRetention");
+    expect(task.runnerExecution).toBeUndefined();
+    expect(confirmNoControlledStartupState.mock.calls).toEqual([[f.task.id]]);
+    expect(remote.prepare).not.toHaveBeenCalled();
+    expect(remote.controlledRun).not.toHaveBeenCalled();
+    await f.worker.processTask(f.task.id);
+    expect(ensure).toHaveBeenCalledOnce();
+  });
+
   it("finishes a synthetic controlled turn on the explicitly configured rollout", async () => {
     const f = await controlledFixture("SLASH_REVIEW", "oauth", "rollout");
     remote.controlledRun.mockImplementationOnce(async (input) => {
