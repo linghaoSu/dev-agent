@@ -1,0 +1,203 @@
+import { createHash } from "node:crypto";
+import {
+  SubstrateControlError, type SubstrateActor, type SubstrateControlClient,
+  type SubstrateEgressPolicy, type SubstrateEgressRule, type SubstrateRef,
+} from "@ci-agent/runner/src/substrate/control.ts";
+import type { ActorRun, ActorRunProgress, ActorRunStore } from "./actor-run-store.ts";
+
+type Control = Pick<SubstrateControlClient,
+  "getActor" | "createActor" | "getActorEgressPolicy" | "createActorEgressPolicy" | "resumeActor" | "deleteActor">;
+
+export interface ActorRunPlan {
+  runId: string;
+  taskId: string;
+  atespace: string;
+  actorTemplate: SubstrateRef;
+  templateVersion: string;
+  targetSha: string;
+  rules: readonly SubstrateEgressRule[];
+}
+
+const RESOURCE_EXHAUSTED = 8;
+const ALREADY_EXISTS = 6;
+const NOT_FOUND = 5;
+const RESUMING = 1;
+const RUNNING = 2;
+const SUSPENDED = 4;
+
+function sameRef(left: SubstrateRef, right: SubstrateRef): boolean {
+  return left.atespace === right.atespace && left.name === right.name;
+}
+
+function grpcCode(error: unknown, code: number): boolean {
+  return error instanceof SubstrateControlError && error.code === code;
+}
+
+function digest(input: string): string {
+  return createHash("sha256").update(input).digest("hex");
+}
+
+// The v1.0.1 API fills missing HTTP(S) ports and proto-loader emits default
+// fields. Compare effective policies using the supported wire fields.
+function policyKey(rules: readonly SubstrateEgressRule[]): string {
+  const keys = rules.map(rule => {
+    const http = rule.http ?? rule.https;
+    const target = http ?? rule.tlsPassthrough;
+    if (!target) throw new Error("Substrate egress rule has no protocol");
+    const protocol = rule.http ? "http" : rule.https ? "https" : "tls_passthrough";
+    const ports = target.ports?.all ? "*" : target.ports
+      ? [...(target.ports.numbers ?? [])].sort((a, b) => a - b)
+      : http ? [protocol === "http" ? 80 : 443] : [];
+    const headers = (http?.effects?.replaceHeaders ?? []).map(header => JSON.stringify([
+      header.header.toLowerCase(), header.prefix ?? "", header.credentialUri ?? "",
+      header.actorJwt ? [[...header.actorJwt.audiences].sort(), header.actorJwt.expirationSeconds ?? "0"] : null,
+    ])).sort();
+    return JSON.stringify([protocol, [...target.hostnames].sort(), ports, headers]);
+  });
+  return JSON.stringify(keys.sort());
+}
+
+function assertActor(run: ActorRun, actor: SubstrateActor): void {
+  if (!actor.metadata.uid || !sameRef(run.actor, actor.metadata) ||
+    !sameRef(run.actorTemplate, actor.actorTemplate) ||
+    (run.progress.actorUid && run.progress.actorUid !== actor.metadata.uid)) {
+    throw new Error("Substrate Actor identity conflicts with the saved run");
+  }
+}
+
+function assertPolicy(run: ActorRun, policy: SubstrateEgressPolicy, expectedRules: string): void {
+  const identity = policy.metadata;
+  if (!identity?.uid || identity.name !== "default" || identity.atespace !== run.actor.atespace ||
+    (run.progress.policyUid && run.progress.policyUid !== identity.uid) || policyKey(policy.rules) !== expectedRules) {
+    throw new Error("Substrate Actor egress policy conflicts with the saved run");
+  }
+}
+
+export class SubstrateActorService {
+  constructor(private readonly store: ActorRunStore, private readonly control: Control) {}
+
+  async start(plan: ActorRunPlan, signal?: AbortSignal): Promise<ActorRun> {
+    signal?.throwIfAborted();
+    const { atespace, rules, ...input } = plan;
+    // Stable across process restarts and independent for every new run.
+    const actor = { atespace, name: `ci-agent-${digest(input.runId).slice(0, 40)}` };
+    const expectedRules = policyKey(rules);
+    let run = await this.store.reserve({ ...input, actor, planHash: digest(expectedRules) });
+    if (run.progress.state === "planned") {
+      run = await this.advance(run, { state: "creating" });
+    }
+    if (run.progress.state === "creating") {
+      // Retry only an active run, using the same unique remote name after a
+      // missing read. CreateActor uses insert semantics and never replaces it.
+      let created = await this.control.getActor(run.actor, signal);
+      if (!created) {
+        const latest = await this.requireRun(run.runId);
+        if (latest.revision !== run.revision) return latest;
+        created = await this.createActor(run, signal);
+      }
+      assertActor(run, created);
+      run = await this.advance(run, { state: "policy", actorUid: created.metadata.uid });
+    }
+    if (run.progress.state === "policy") {
+      const current = await this.requireActor(run, signal);
+      const latest = await this.requireRun(run.runId);
+      if (latest.revision !== run.revision) return latest;
+      const policy = await this.ensurePolicy(run, rules, signal);
+      assertPolicy(run, policy, expectedRules);
+      run = await this.advance(run, { state: "starting", actorUid: current.metadata.uid, policyUid: policy.metadata.uid });
+    }
+    if (run.progress.state === "starting") {
+      run = await this.resume(run, expectedRules, signal);
+    }
+    return run;
+  }
+
+  async cleanup(runId: string, signal?: AbortSignal): Promise<ActorRun | undefined> {
+    let run = await this.store.get(runId);
+    if (!run || run.progress.state === "released") return run;
+    if (run.progress.state === "planned") {
+      run = await this.advance(run, { state: "released" });
+      if (run.progress.state === "released") return run;
+    }
+    if (run.progress.state !== "cleanup") run = await this.advance(run, { ...run.progress, state: "cleanup" });
+    if (run.progress.state !== "cleanup") return run;
+    const existing = await this.control.getActor(run.actor, signal);
+    // An absent name is inconclusive when creation was sent without a saved UID.
+    if (!existing) return run.progress.actorUid ? this.advance(run, { ...run.progress, state: "released" }) : run;
+    assertActor(run, existing);
+    if (!run.progress.actorUid) {
+      run = await this.advance(run, { ...run.progress, actorUid: existing.metadata.uid });
+      if (run.progress.state !== "cleanup" || run.progress.actorUid !== existing.metadata.uid) return run;
+    }
+    try {
+      const deleted = await this.control.deleteActor(existing.metadata, signal);
+      assertActor(run, deleted);
+    } catch (error) {
+      if (!grpcCode(error, NOT_FOUND)) throw error;
+    }
+    const remaining = await this.control.getActor(run.actor, signal);
+    if (!remaining) return this.advance(run, { ...run.progress, state: "released" });
+    assertActor(run, remaining);
+    return run;
+  }
+
+  private async createActor(run: ActorRun, signal?: AbortSignal): Promise<SubstrateActor> {
+    try {
+      return await this.control.createActor({ metadata: run.actor, actorTemplate: run.actorTemplate }, signal);
+    } catch (error) {
+      if (!grpcCode(error, ALREADY_EXISTS)) throw error;
+      return this.requireActor(run, signal);
+    }
+  }
+
+  private async ensurePolicy(run: ActorRun, rules: readonly SubstrateEgressRule[], signal?: AbortSignal): Promise<SubstrateEgressPolicy> {
+    const existing = await this.control.getActorEgressPolicy(run.actor, signal);
+    if (existing) return existing;
+    try {
+      return await this.control.createActorEgressPolicy(run.actor, rules, signal);
+    } catch (error) {
+      if (!grpcCode(error, ALREADY_EXISTS)) throw error;
+      const committed = await this.control.getActorEgressPolicy(run.actor, signal);
+      if (!committed) throw error;
+      return committed;
+    }
+  }
+
+  private async requireActor(run: ActorRun, signal?: AbortSignal): Promise<SubstrateActor> {
+    const actor = await this.control.getActor(run.actor, signal);
+    if (!actor) throw new Error("Substrate Actor was not found for the saved run");
+    assertActor(run, actor);
+    return actor;
+  }
+
+  private async resume(run: ActorRun, expectedRules: string, signal?: AbortSignal): Promise<ActorRun> {
+    const current = await this.requireActor(run, signal);
+    const policy = await this.control.getActorEgressPolicy(run.actor, signal);
+    if (!policy) throw new Error("Saved Substrate Actor egress policy was not found");
+    assertPolicy(run, policy, expectedRules);
+    if (current.status.state === RUNNING) return this.advance(run, { ...run.progress, state: "running" });
+    if (current.status.state === RESUMING) return run;
+    if (current.status.state !== SUSPENDED) throw new Error("Substrate Actor cannot be started from its current state");
+    const latest = await this.requireRun(run.runId);
+    if (latest.revision !== run.revision) return latest;
+    try {
+      const result = await this.control.resumeActor(run.actor, signal);
+      assertActor(run, result.actor);
+      return result.actor.status.state === RUNNING ? this.advance(run, { ...run.progress, state: "running" }) : run;
+    } catch (error) {
+      // Capacity is a queue wait, so the original Actor and policy remain bound.
+      if (grpcCode(error, RESOURCE_EXHAUSTED)) return run;
+      throw error;
+    }
+  }
+
+  private async advance(run: ActorRun, next: ActorRunProgress): Promise<ActorRun> {
+    return await this.store.compareAndSet(run.runId, run.revision, next) ?? this.requireRun(run.runId);
+  }
+
+  private async requireRun(runId: string): Promise<ActorRun> {
+    const current = await this.store.get(runId);
+    if (!current) throw new Error("Substrate Actor run disappeared while reconciling");
+    return current;
+  }
+}
