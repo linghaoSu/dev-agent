@@ -1,8 +1,9 @@
 import { ChevronRight, ChevronUp, Crosshair, X } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { ApprovalItem, GitLabAuthorizationWait } from "../api.ts";
+import type { ProfileAttentionView } from "@ci-agent/shared";
+import { fetchProfileAttention, type ApprovalItem, type GitLabAuthorizationWait } from "../api.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
 import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
@@ -33,6 +34,7 @@ export function TaskQueuePanel({
   loadMoreFailed,
   locatedNotice,
   projectScope,
+  projectId,
   rowsByKey,
   selectedId,
   selectedRowTaskId,
@@ -56,6 +58,7 @@ export function TaskQueuePanel({
   loadMoreFailed: boolean;
   locatedNotice?: TaskGroup;
   projectScope?: QueueProjectScope;
+  projectId?: number;
   rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
   selectedId: string | null;
   selectedRowTaskId?: string;
@@ -72,11 +75,30 @@ export function TaskQueuePanel({
 }) {
   const [attentionOpen, setAttentionOpen] = useState(false);
   const [showAllAttention, setShowAllAttention] = useState(false);
+  const [profileAttention, setProfileAttention] = useState<{
+    projectId: number | undefined; data?: ProfileAttentionView; error?: string;
+  }>();
   const attentionId = useId();
   const attentionToggle = useRef<HTMLButtonElement>(null);
   const known = state === "ready" || groups.length > 0;
+  useEffect(() => {
+    if (!attentionOpen) return;
+    let current = true;
+    void fetchProfileAttention(projectId).then(
+      (data) => { if (current) setProfileAttention({ projectId, data }); },
+      (error: unknown) => {
+        if (current) setProfileAttention({ projectId, error: error instanceof Error ? error.message : "无法读取项目待处理事项" });
+      },
+    );
+    return () => { current = false; };
+  }, [attentionOpen, projectId]);
   const plans = showAllAttention ? attention : attention.filter((item) => item.needsYourReview);
-  const attentionCount = plans.length + authorizationWaits.length;
+  const profile = profileAttention?.projectId === projectId ? profileAttention : undefined;
+  const candidates = profile?.data?.candidates.filter((item) => showAllAttention || item.mine) ?? [];
+  const drafts = profile?.data?.drafts.filter((item) => showAllAttention || item.mine) ?? [];
+  const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length;
+  const completeCount = Boolean(profile?.data && !profile.data.truncated);
+  const countLabel = completeCount ? String(attentionCount) : attentionCount ? `${attentionCount}+` : "—";
   function closeAttention() {
     setAttentionOpen(false);
     attentionToggle.current?.focus();
@@ -89,7 +111,7 @@ export function TaskQueuePanel({
     }}>
       <div className="queue-attention-header">
         <button className="queue-attention-close" onClick={closeAttention} type="button" aria-label="收起待我处理">
-          <ChevronUp aria-hidden="true" size={15} /><strong>待我处理</strong><span>{attentionCount}</span>
+          <ChevronUp aria-hidden="true" size={15} /><strong>待我处理</strong><span>{countLabel}</span>
         </button>
         <div className="segmented" role="group" aria-label="待处理事项范围">
           <button aria-pressed={!showAllAttention} className={!showAllAttention ? "selected" : ""}
@@ -112,6 +134,28 @@ export function TaskQueuePanel({
           </li>
         ))}</ul>
       </section> : null}
+      {candidates.length ? <section className="queue-attention-group">
+        <h3>画像规则候选 <span>{candidates.length}</span></h3>
+        <ul>{candidates.map(({ project, seq, title }) => (
+          <li key={`${project.id}:${seq}`}>
+            <Link to={`/profile/${project.id}/rules/${seq}`}>
+              <span className="queue-attention-entry"><strong>P-{seq} · {title}</strong><small>{project.path}</small></span>
+              <ChevronRight aria-hidden="true" size={14} />
+            </Link>
+          </li>
+        ))}</ul>
+      </section> : null}
+      {drafts.length ? <section className="queue-attention-group">
+        <h3>变更须知草稿 <span>{drafts.length}</span></h3>
+        <ul>{drafts.map(({ project, id, mergeRequestIid, packageName }) => (
+          <li key={id}>
+            <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
+              <span className="queue-attention-entry"><strong>!{mergeRequestIid} · {packageName}</strong><small>{project.path}</small></span>
+              <ChevronRight aria-hidden="true" size={14} />
+            </Link>
+          </li>
+        ))}</ul>
+      </section> : null}
       {authorizationWaits.length ? <section className="queue-attention-group">
         <h3>认证阻塞的任务 <span>{authorizationWaits.length}</span></h3>
         <ul>{authorizationWaits.map((item) => {
@@ -125,7 +169,10 @@ export function TaskQueuePanel({
           </li>;
         })}</ul>
       </section> : null}
-      {attentionCount === 0 ? <p>没有可以处理的事项。</p> : null}
+      {profile?.error ? <p role="status">{profile.error}</p> : null}
+      {profile?.data?.truncated ? <p>仅显示本次检查到的项目。可从单个项目查看其待处理事项。</p> : null}
+      {!profile ? <p role="status">正在读取项目待处理事项…</p> : null}
+      {!attentionCount && completeCount ? <p>没有可以处理的事项。</p> : null}
     </section>
   ) : undefined;
   return (
@@ -137,7 +184,9 @@ export function TaskQueuePanel({
             {known ? groups.length : "—"} 个对象 · {totalCount ?? "—"} 次运行
           </span>
           <button aria-controls={attentionOpen ? attentionId : undefined} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
-            onClick={() => setAttentionOpen((open) => !open)} ref={attentionToggle} type="button">待我处理 <strong>{attentionCount}</strong></button>
+            onClick={() => setAttentionOpen((open) => !open)} ref={attentionToggle} type="button">
+            待我处理 <strong title={completeCount ? undefined : "还有事项待检查"}>{countLabel}</strong>
+          </button>
         </div>
         {projectScope ? <div className="segmented" role="group" aria-label="任务项目范围">
           <button aria-pressed={projectScope.starredOnly} className={projectScope.starredOnly ? "selected" : ""}

@@ -3217,6 +3217,9 @@ export interface ProfileNoticesView {
   canEdit: boolean;
 }
 
+export const fetchProfileAttention = (projectId?: number) =>
+  profileJson<ProfileAttentionView>(`/api/profile/attention${projectId === undefined ? "" : `?projectId=${projectId}`}`, "无法读取项目待处理事项");
+
 export const fetchProfileNotices = (projectId: string | number) =>
   profileJson<ProfileNoticesView>(`${profileBase(projectId)}/notices`, "无法读取变更须知");
 

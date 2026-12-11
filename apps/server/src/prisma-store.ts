@@ -3312,6 +3312,17 @@ export class PrismaTaskStore implements TaskStore {
       .sort((a, b) => (b.publishedAt ?? b.createdAt).localeCompare(a.publishedAt ?? a.createdAt));
   }
 
+  async listProfileAttentionCandidates(projectIds?: readonly number[]) {
+    const rows = await this.prisma.profileRule.findMany({
+      where: { scopeKind: "project", status: "candidate", ...(projectIds ? { scopeRef: { in: projectIds.map(String) } } : {}) },
+      orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+    });
+    return rows.map(({ scopeRef, seq, title, createdByUsername }) => ({
+      scopeRef, seq, title,
+      ...(createdByUsername === null ? {} : { createdByUsername }),
+    }));
+  }
+
   async listProfileCandidatesForMaintenance(input: { staleBefore: string; dueBy: string; limit: number }): Promise<ProfileRule[]> {
     if (input.limit <= 0) return [];
     const rows = await this.prisma.profileRule.findMany({

@@ -115,6 +115,7 @@ import { App } from "./src/App.tsx";
 import { ProjectRelatedTasks } from "./src/views/profile/ProjectRelatedTasks.tsx";
 
 const requests = [];
+const attentionRequests = [];
 let visualScenario = false;
 const networkFetch = window.fetch.bind(window);
 const projectData = { id: 123, pathWithNamespace: "sample/project" };
@@ -203,6 +204,14 @@ window.fetch = (input, options) => {
     authorizationWaits: visualScenario ? [{ taskId: galleryBlocked.id, project: gateway, title: blockedTitle }]
       : [{ taskId: "pending-own", project: projectData, title: "Own GitLab wait" }],
   }));
+  if (url.pathname === "/api/profile/attention") {
+    attentionRequests.push(url.searchParams.get("projectId"));
+    return Promise.resolve(Response.json({
+      candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true }],
+      drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false }],
+      truncated: false,
+    }));
+  }
   if (url.pathname === "/api/task-groups/locate") {
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
     return Promise.resolve(Response.json({ groupKey, rowTaskId: visualScenario ? galleryReview.id : recent.id,
@@ -310,6 +319,7 @@ try {
   parents()[0].click();
   await waitFor(() => parents()[0].getAttribute("aria-expanded") === "true", "Whole-row click did not expand");
   if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
+  await waitFor(() => document.querySelector(".queue-attention-toggle strong").textContent === "2+", "Closed drawer did not mark the incomplete total");
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
@@ -513,6 +523,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       ownAttention: true,
       allAttention: true,
       authWait: true,
+      attentionRequests: ["123", null],
       emptyStatus: true,
       empty: true,
       recoveredDetail: true,
