@@ -110,6 +110,37 @@ describe("SessionManager runtime ownership", () => {
     await f.sessions.close(f.task.id);
   });
 
+  it("shares the native idle deadline with verified current and later terminal attachments", async () => {
+    const f = await resizeFixture(true, "docker");
+    const first = new FakeSocket(), later = new FakeSocket(), guest = new FakeSocket(), reconnect = new FakeSocket();
+    const user = oauthUser(1, "alice");
+    const protocol = { terminalProtocol: "ci-agent-terminal.v2" } as const;
+    const generation = "01912345-6789-7000-8080-000000000001";
+    const closeAt = Date.now() + 300_000;
+    let warning = { generation, sequence: 0, closeAt: null as number | null };
+    Object.assign(f.process, { getIdleWarning: () => warning });
+    try {
+      await f.sessions.attach(f.task.id, user, first, protocol);
+      warning = { generation, sequence: 1, closeAt };
+      f.process.emit("idleWarning");
+      await f.sessions.attach(f.task.id, user, later, protocol);
+      await f.sessions.attach(f.task.id, oauthUser(2, "guest"), guest, protocol);
+      for (const socket of [first, later]) {
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: "data", idleWarning: warning });
+      }
+      expect(guest.sent).toEqual([]);
+      warning = { generation, sequence: 2, closeAt: null };
+      f.process.emit("idleWarning");
+      for (const socket of [first, later]) {
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: "data", idleWarning: warning });
+      }
+      first.emit("close");
+      await f.sessions.attach(f.task.id, user, reconnect, protocol);
+      expect(reconnect.sent.map(message => JSON.parse(message))).toEqual([{ type: "ready" }]);
+      expect(f.process.listenerCount("idleWarning")).toBe(2);
+    } finally { await f.sessions.close(f.task.id); }
+  });
+
   it("uses the owned async writer only for authorized terminal input", async () => {
     const f = await resizeFixture(), socket = new FakeSocket();
     const writeUserInput = vi.fn(async (_data: string | Buffer) => undefined);
