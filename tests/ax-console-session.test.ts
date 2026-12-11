@@ -126,6 +126,57 @@ describe("Substrate task console and GitLab Session alias", () => {
       expect(f.runner.startInteractive).not.toHaveBeenCalled();
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
   });
+  it("keeps native close, status and URL private after rollout is disabled", async () => {
+    const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      const opening = (await f.store.getSession(f.task.id))!;
+      const authHeaders = { cookie: "synthetic-test-cookie" };
+      const taskUrl = `/api/tasks/${f.task.id}`;
+      const terminalUrl = `/web/tasks/${f.task.id}/terminal`;
+      vi.spyOn(f.sessions, "substrateSessionsAvailable").mockReturnValue(false);
+      const priorOpeningId = "dc4e9d58-4ade-439e-84df-001360da7a90";
+      await f.store.createAuditEvent({ taskId: f.task.id, projectId: f.task.project.id,
+        action: "session_close", source: "system", result: "expired", detail: JSON.stringify({ sessionId: priorOpeningId }) });
+
+      f.setUser(user(2, "bob"));
+      const deniedClose = await f.command("/session close", 2);
+      expect(deniedClose.json()).toEqual({ status: "session_close_skipped", reason: "oauth_session_owner_required" });
+      const deniedUrl = await f.command("/session url", 2);
+      expect(deniedUrl.json()).toEqual({ status: "session_url_posted", active: false });
+      const deniedConsoleClose = await f.post("close", { sessionId: opening.id });
+      expect(deniedConsoleClose.statusCode).toBe(403);
+      const deniedTerminal = await f.app.inject({ url: terminalUrl, headers: authHeaders });
+      expect(deniedTerminal.statusCode).toBe(404);
+      const status = await f.app.inject({ url: taskUrl, headers: authHeaders });
+      expect(status.statusCode).toBe(200);
+      expect(status.json()).not.toHaveProperty("session");
+      expect(status.json()).not.toHaveProperty("sessionTerminalOpen");
+      for (const response of [deniedClose, deniedUrl, deniedConsoleClose, deniedTerminal, status]) {
+        expect(response.body).not.toContain(opening.id);
+        expect(response.body).not.toContain(priorOpeningId);
+      }
+      expect(await f.store.getSession(f.task.id)).toMatchObject({ id: opening.id, status: "OPEN" });
+
+      f.setUser(user());
+      const ownerStatus = await f.app.inject({ url: taskUrl, headers: authHeaders });
+      expect(ownerStatus.json().session).toMatchObject({ id: opening.id, status: "OPEN" });
+      expect(ownerStatus.body).not.toContain(priorOpeningId);
+      const ownerUrl = await f.command("/session url");
+      expect(ownerUrl.json()).toEqual({ status: "session_url_posted", taskId: f.task.id, webUrl: `https://ci-agent.example${terminalUrl}` });
+      expect((await f.app.inject({ url: terminalUrl, headers: authHeaders })).statusCode).toBe(200);
+
+      const disabledNativeRuntime = new Socket();
+      await f.sessions.attach(f.task.id, user(), disabledNativeRuntime);
+      expect(disabledNativeRuntime.close).toHaveBeenCalledWith(1011, "Substrate Session runtime is unavailable");
+      expect(f.runner.startInteractive).not.toHaveBeenCalled();
+      expect(f.start).not.toHaveBeenCalled();
+
+      expect((await f.command("/session close")).json()).toEqual({ status: "session_closed", taskId: f.task.id });
+      expect(await f.store.getSession(f.task.id)).toMatchObject({ id: opening.id, status: "CLOSED" });
+      expect((await f.command("/session url")).json()).not.toHaveProperty("webUrl");
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
 });
 
 describe("MR AX /session open", () => {

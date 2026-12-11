@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type {} from "@fastify/websocket";
 import { openAxTaskSession } from "./ax-session-open.ts";
 import type { ServerAppDependencies } from "../app.ts";
+import { isPinnedSubstrateReview } from "../runner-route.ts";
 import { type TaskStore, SessionActionError } from "../store.ts";
 import { XTERM_CSS_PATH, XTERM_JS_PATH, renderTerminalLinkErrorPage, renderTerminalPage, validateTerminalSessionLink } from "./operator-auth.ts";
 import { oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
@@ -65,7 +66,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, DEVELOPER_ACCESS);
     if (!task) return reply;
-    if (!sessions.axSessionsAvailable() && !sessions.substrateSessionsAvailable(task.project.id)) {
+    if (!isPinnedSubstrateReview(task) && !sessions.axSessionsAvailable() && !sessions.substrateSessionsAvailable(task.project.id)) {
       return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "oauth_ax_required" });
     }
     try {
@@ -149,8 +150,13 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
 
   fastify.get("/web/tasks/:taskId/terminal", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
-    const task = userAuth.enabled ? await taskForUser(request, reply, taskId, DEVELOPER_ACCESS) : undefined;
+    const task = userAuth.enabled ? await taskForUser(request, reply, taskId, DEVELOPER_ACCESS) : await store.getTask(taskId);
     if (userAuth.enabled && !task) return reply;
+    const userId = oauthUserFromRequest(request)?.id;
+    if (task && isPinnedSubstrateReview(task) &&
+        (userId === undefined || (await store.getSession(taskId))?.gitlabUserId !== userId)) {
+      return reply.code(404).type("text/html").send(renderTerminalLinkErrorPage("Session unavailable", "No terminal session is available."));
+    }
     const token = (request.query as { token?: string }).token ?? "";
     const linkError = userAuth.enabled ? undefined : await validateTerminalSessionLink(store, taskId, token);
     if (linkError) {
@@ -159,7 +165,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
         .type("text/html")
         .send(renderTerminalLinkErrorPage(linkError.title, linkError.message));
     }
-    const geometry = task ? await sessions.webTerminalGeometry(task, oauthUserFromRequest(request)?.id) : undefined;
+    const geometry = task && userAuth.enabled ? await sessions.webTerminalGeometry(task, userId) : undefined;
     return reply
       .header("Cache-Control", "no-store")
       .type("text/html")
