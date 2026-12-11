@@ -32,12 +32,13 @@ describe("the private Codex session observer", () => {
   });
 
   it("drops in-flight census results after disconnect and shields late replies from the TUI", async () => {
-    const sent = Promise.withResolvers<string>();
-    const observer = new CodexSessionObserver(workspace, async line => sent.resolve(JSON.parse(line).id));
+    let sentId!: (id: string) => void;
+    const sent = new Promise<string>(resolve => { sentId = resolve; });
+    const observer = new CodexSessionObserver(workspace, async line => sentId(JSON.parse(line).id));
     observer.tuiFrame({ id: 1, method: "thread/resume", params: { threadId: root } });
     observer.nativeFrame({ id: 1, result: { thread } });
     const result = observer.snapshot(new AbortController().signal);
-    const id = await sent.promise;
+    const id = await sent;
     observer.disconnect();
     expect(observer.ownedRootThreadId()).toBeUndefined();
     expect(observer.nativeFrame({ id, result: { data: [root], nextCursor: null } })).toBe(false);
