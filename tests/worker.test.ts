@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
 import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
@@ -2420,15 +2421,37 @@ describe("Worker", () => {
     }
   });
 
-  it.each([false, true])("uses the saved Issue context and applies freshness before publishing (stale: %s)", async stale => {
+  it.each([
+    { stale: false, revised: false, changedSource: false }, { stale: true, revised: false, changedSource: false },
+    { stale: false, revised: true, changedSource: false }, { stale: false, revised: true, changedSource: true },
+  ])("uses the saved Issue context before publishing (stale: $stale / revised: $revised / source changed: $changedSource)", async ({ stale, revised, changedSource }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-issue-plan-"));
     const store = new InMemoryStore();
     const headSha = "a".repeat(40);
     const issue = { iid: 9, title: "Plan CSV export" };
+    const project = createStatusInput().project;
+    const previousPlan = revised ? await (async () => {
+      const previous = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project, issue, payload: {} });
+      await store.updateTask(previous.id, { status: "COMPLETED" });
+      const original = "# Original export plan\n\nNormal CSV with UTF-8 output.";
+      const sourcePath = path.join(tempDir, "previous.md");
+      await writeFile(sourcePath, original);
+      const artifact = await store.createIssuePlanArtifact({
+        id: "previous-artifact", taskId: previous.id, projectId: project.id, issueIid: issue.iid, planHash: planHash(original),
+        sourcePath, sourceTokenHash: "old-token-hash", publicSourceUrl: "https://ci-agent.example/source",
+        plannotatorUrl: "https://ci-agent.example/previous",
+      });
+      return { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
+        projectId: project.id, issueIid: issue.iid };
+    })() : undefined;
     const task = await store.createTask({
-      ...createStatusInput(), trigger: "ISSUE_ASSIGNED_PLAN", command: undefined, issue,
-      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+      ...createStatusInput(), trigger: revised ? "ISSUE_PLAN_REVISED" : "ISSUE_ASSIGNED_PLAN",
+      command: revised ? { kind: "plan", action: "revise", feedback: "Add a streaming variant" } : undefined, issue,
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+        ...(previousPlan ? { runnerContextReuse: { inheritContext: true, target: "issue_plan", previous: previousPlan } } : {}),
+      },
     });
+    expect(task.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth" } });
     let staged: SubstrateReviewInput | undefined;
     const start = vi.fn();
     const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
@@ -2447,9 +2470,16 @@ describe("Worker", () => {
       receipts: { stagedInput: async () => staged, stageInput: async (_taskId, _owner, _runId, input) => {
         staged = input;
         return true;
-      }, result: async () => start.mock.calls.length ? {
-        targetSha: headSha, status: "planned", markdown: "# Issue Plan: CSV export\n\nImplement a CSV download and verify validation.",
-      } : undefined },
+      }, result: async () => {
+        if (!start.mock.calls.length) return undefined;
+        if (changedSource) {
+          const current = await store.getTask(task.id);
+          await store.updateTask(task.id, { payload: { ...current?.payload as Record<string, unknown>, runnerContextReuse: {
+            inheritContext: true, target: "issue_plan", previous: { ...previousPlan, planHash: "another-plan-hash" },
+          } } });
+        }
+        return { targetSha: headSha, status: "planned", markdown: "# Issue Plan: CSV export\n\nImplement a CSV download and verify validation." };
+      } },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
       actors: { start }, runs: { get: async () => undefined },
     });
@@ -2476,9 +2506,20 @@ describe("Worker", () => {
     try {
       await worker.processTask(task.id);
       const stored = await store.getTask(task.id);
-      expect(stored).toMatchObject({ status: "COMPLETED", headSha });
+      if (changedSource) {
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Native Substrate plan revision source changed before completion" });
+        expect(await store.getIssuePlanArtifactForTask(task.id)).toBeUndefined();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        expect(start).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(stored, stored?.errorMessage).toMatchObject({ status: "COMPLETED", headSha });
       expect(staged).toMatchObject({ outputKind: "issue-plan", issueIid: 9, targetSha: headSha,
         baseSha: headSha, targetBranch: "main", prompt: expect.stringContaining("Include headers in every download.") });
+      if (revised) {
+        expect(staged?.prompt).toContain("Original export plan");
+        expect(staged?.prompt).toContain("Add a streaming variant");
+      }
       expect(hasNewerRelevantIssueNote).toHaveBeenCalledWith(expect.objectContaining({ contextSnapshotId: "issue-fixture" }));
       expect(start).toHaveBeenCalledTimes(1);
       const artifact = await store.getIssuePlanArtifactForTask(task.id);
@@ -2490,6 +2531,47 @@ describe("Worker", () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    { mode: "provider", payload: { providerRequest: { provider: "custom" } },
+      error: "Native Substrate plan requires its selected Codex OAuth provider", native: true },
+    { mode: "context", payload: { runnerContextReuse: { inheritContext: true, target: "issue_plan" } },
+      error: "Native Substrate plan context or fixed target is unsupported", native: true },
+    { mode: "out of scope", payload: {}, error: "ordinary Issue workspace selected", native: false },
+  ])("checks the $mode condition before any planned Runner starts", async ({ payload, error, native }) => {
+    const store = new InMemoryStore();
+    const issue = { iid: 9, title: "Plan CSV export" };
+    const task = await store.createTask({ ...createStatusInput(), command: undefined, trigger: "ISSUE_ASSIGNED_PLAN", issue,
+      payload: { ...payload, providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+        credentialId: "fixture-credential", model: "fixture-model" } },
+    });
+    const headSha = "b".repeat(40);
+    const start = vi.fn();
+    const stageInput = vi.fn(async () => true);
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: native ? task.project : { ...task.project, id: task.project.id + 1 },
+      gitlabOrigin: "https://gitlab.example", allowIssuePlan: true, modelProvider: "codex-native-oauth",
+      gitlab: { getProject: async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace, default_branch: "main" }),
+        getMergeRequest: vi.fn(), getIssue: async () => ({ iid: issue.iid, state: "opened" }), getBranchHeadSha: async () => headSha },
+      receipts: { stagedInput: async () => undefined, stageInput, result: async () => undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
+    });
+    const executePrompt = vi.fn();
+    const prepareIssue = vi.fn(async () => { throw new Error("ordinary Issue workspace selected"); });
+    const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner, undefined, {
+      substrateReview: dispatcher,
+      workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+    });
+
+    await worker.processTask(task.id);
+
+    expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED", errorMessage: error });
+    expect(prepareIssue).toHaveBeenCalledTimes(native ? 0 : 1);
+    expect(executePrompt).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(stageInput).not.toHaveBeenCalled();
   });
 
   it("waits for late runner stdout before publishing MR plan artifacts", async () => {

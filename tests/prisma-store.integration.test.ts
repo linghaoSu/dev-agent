@@ -400,14 +400,14 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("accepted");
     expect(await receipts.result(task.id, task.id)).toEqual(result);
   });
-  it("binds an initial MR plan to its typed signed output without approving it", async () => {
+  it.each(["MR_FIX_PLAN", "MR_FIX_PLAN_REVISED"] as const)("binds %s to its typed signed output without approving it", async trigger => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const runs = new PrismaActorRunStore(db);
     const receipts = new SubstrateReviewReceipts(db);
     const headSha = "b".repeat(40);
     const project = { id: 1, pathWithNamespace: "sample/project" };
-    const task = await tasks.createTask({ trigger: "MR_FIX_PLAN", agent: "codex", project, headSha,
+    const task = await tasks.createTask({ trigger, agent: "codex", project, headSha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" }, payload: {} });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const input = { targetSha: headSha, baseSha: "a".repeat(40), targetBranch: "main", prompt: "Write a repair plan",
