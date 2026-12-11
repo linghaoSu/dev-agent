@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
@@ -93,9 +94,40 @@ try {
   } catch (error) {
     const actor = await api.getActor(ref, AbortSignal.timeout(8000));
     const receipt = await fixture("GET");
+    const direct = async (method: "activity" | "output") => new Promise(resolve => {
+      const args = { actorUid, sessionId: binding.sessionId, generation: binding.generation,
+        ...(method === "output" ? { after: 0 } : {}) };
+      const body = JSON.stringify(args);
+      const req = request("https://atenet-router.ate-system.svc:19443/ci-agent/session/" + method, {
+        method: "POST", ca, cert, key: cert, signal: AbortSignal.timeout(5000),
+        headers: { "ate-target-actor": atespace + "/" + ref.name, authorization: "Bearer " + binding.capability,
+          "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      }, res => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => { if (chunks.length < 8) chunks.push(chunk); });
+        res.on("end", () => {
+          let value;
+          try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* Router error is never quoted. */ }
+          const stdout = typeof value?.chunks?.[0] === "string" ? Buffer.from(value.chunks[0], "base64").toString("utf8") : "";
+          resolve({ status: res.statusCode, validIdentity: value?.actorUid === actorUid && value?.generation === binding.generation,
+            ...(method === "activity" && value ? { sequence: value.sequence, main: value.main, descendants: value.descendants } : {}),
+            ...(method === "output" && value ? { exited: value.exited, knownPeerFailure: stdout.includes("Could not run the private Codex terminal peer") } : {}),
+          });
+        });
+        res.on("error", () => resolve("response unavailable"));
+      });
+      req.on("error", (error: NodeJS.ErrnoException) => resolve({ transportCode: error.code }));
+      req.end(body);
+    });
     console.error("Session readiness evidence", {
       actorState: actor?.status.state, bindingServed: receipt.evidence?.bindingServed, observation,
+      activity: await direct("activity"), output: await direct("output"),
     });
+    if (process.env.SMOKE_ATE) {
+      try { execFileSync(process.env.SMOKE_ATE, ["--token-file", process.env.SMOKE_TOKEN!,
+        "logs", "actor", ref.name, "--atespace", atespace, "--container", "session"], { timeout: 10_000, stdio: "inherit" }); }
+      catch { console.error("Synthetic Session Actor container logs unavailable"); }
+    }
     throw error;
   }
 
