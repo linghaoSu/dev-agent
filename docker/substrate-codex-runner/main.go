@@ -113,6 +113,8 @@ func startHTTPStatus(status supervisor.StartStatus) int {
 		return http.StatusConflict
 	case supervisor.InvalidHead:
 		return http.StatusUnprocessableEntity
+	case supervisor.BrowserPending:
+		return http.StatusTooEarly
 	case supervisor.Closed:
 		return http.StatusServiceUnavailable
 	default:
@@ -125,6 +127,9 @@ func main() {
 	if err := r.ConfigureModelGateway(os.Getenv("CI_AGENT_CODEX_GATEWAY_ORIGIN"),
 		os.Getenv("CI_AGENT_CODEX_MODEL"), os.Getenv("CI_AGENT_CODEX_EFFORT")); err != nil {
 		log.Fatal("invalid Runner model gateway configuration")
+	}
+	if err := r.ConfigureBrowser(os.Getenv("CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE")); err != nil {
+		log.Fatal("invalid Runner browser configuration")
 	}
 	if err := r.Prepare(); err != nil {
 		log.Fatal("could not prepare Runner output")
