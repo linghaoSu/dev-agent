@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import type { SubstrateActorTemplateSpec, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
-import { DEPENDENCY_SCAN_AUDIENCE } from "@ci-agent/shared";
+import { DEPENDENCY_SCAN_AUDIENCE, type IndexScanAnalysis } from "@ci-agent/shared";
 
 export interface DependencyScanActorTemplateInput {
   atespace: string;
   workerSelector: Record<string, string>;
   resources: { cpuMillicores: number; memoryBytes: number };
   image: string;
+  analysis?: IndexScanAnalysis;
   scanOrigin: string;
   repositoryOrigin: string;
   /** Base64(username:token) for a project read_repository credential from Substrate's credential provider. */
@@ -25,7 +26,7 @@ function httpsOrigin(value: string): URL {
 export function buildDependencyScanActorTemplate(input: DependencyScanActorTemplateInput): {
   template: SubstrateActorTemplateSpec; rules: SubstrateEgressRule[]; templateVersion: string;
 } {
-  const { atespace, workerSelector, resources: { cpuMillicores, memoryBytes }, image, gitlabReadCredentialUri } = input;
+  const { atespace, workerSelector, resources: { cpuMillicores, memoryBytes }, image, analysis, gitlabReadCredentialUri } = input;
   const scan = httpsOrigin(input.scanOrigin);
   const repository = httpsOrigin(input.repositoryOrigin);
   if (scan.hostname === repository.hostname || !gitlabReadCredentialUri.startsWith("ate-secret://")) {
@@ -44,12 +45,13 @@ export function buildDependencyScanActorTemplate(input: DependencyScanActorTempl
       trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" },
     }] } }],
     containers: [{
-      name: "go-symbols", image, securityContext: { capabilities: { drop: ["ALL"] } },
+      name: analysis ? "index-symbols" : "go-symbols", image, securityContext: { capabilities: { drop: ["ALL"] } },
       env: [
         { name: "NODE_EXTRA_CA_CERTS", value: `${trustPath}/roots.pem` },
         { name: "GIT_SSL_CAINFO", value: `${trustPath}/roots.pem` },
         { name: "CI_AGENT_SCAN_ORIGIN", value: scan.origin },
         { name: "CI_AGENT_SCAN_REPOSITORY_ORIGIN", value: repository.origin },
+        ...(analysis ? [{ name: "CI_AGENT_SCAN_ANALYSIS", value: analysis }] : []),
       ],
       volumeMounts: [{ name: "trust", mountPath: trustPath }],
     }],
@@ -66,5 +68,5 @@ export function buildDependencyScanActorTemplate(input: DependencyScanActorTempl
       effects: { replaceHeaders: [{ header: "Authorization", prefix: "Basic ", credentialUri: gitlabReadCredentialUri }] },
     } },
   ];
-  return { template: { ...template, metadata: { atespace, name: `ci-go-symbols-${templateVersion}` } }, rules, templateVersion };
+  return { template: { ...template, metadata: { atespace, name: `ci-${analysis ?? "go"}-symbols-${templateVersion}` } }, rules, templateVersion };
 }

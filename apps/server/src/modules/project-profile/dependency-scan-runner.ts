@@ -50,10 +50,15 @@ export function profileDependencyScanRunner(deps: ProfileDependencyScanDeps) {
     symbols ??= { value: profileSymbolScanDeps(deps, ports, gitlab) };
     const goScan = context && deps.goScan?.supports(task) ? deps.goScan : undefined;
     const symbolScanDeps = symbols.value && goScan && context ? {
-      ...symbols.value, projectGoOnlyScan: (project: SymbolConsumer) => ({
+      ...symbols.value,
+      projectGoOnlyScan: (project: SymbolConsumer) => ({
         ...goScan.forProject(context, project),
         claim: { taskId: context.task.id, runOwner: context.runOwner },
       }),
+      projectNativeIndexScan: (project: SymbolConsumer) => {
+        const scan = goScan.forIndex?.(context, project);
+        return scan && { ...scan, claim: { taskId: context.task.id, runOwner: context.runOwner } };
+      },
     } : symbols.value;
     return runDependencyScanTask(
       {
