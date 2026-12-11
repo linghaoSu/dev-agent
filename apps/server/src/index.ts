@@ -524,7 +524,7 @@ const app = await createServerApp({
   gitlabBot: gitlabClient,
 });
 if (config.substrateActorJwtIssuer) {
-  const { registerConfiguredSubstrateReviewIntake } = await import("./runtime/substrate/review-intake.ts");
+  const { registerConfiguredSubstrateReviewIntake, substrateActorVerifier } = await import("./runtime/substrate/review-intake.ts");
   registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer);
   if (substrateRuntime?.scanReceipts) {
     const { registerSubstrateDependencyScanIntake } = await import("./runtime/substrate/dependency-scan-intake.ts");
@@ -533,6 +533,16 @@ if (config.substrateActorJwtIssuer) {
   if (substrateRuntime?.reviewIndexReceipts) {
     const { registerSubstrateReviewIndexIntake } = await import("./runtime/substrate/review-index-intake.ts");
     registerSubstrateReviewIndexIntake(app, substrateRuntime.reviewIndexReceipts, config.substrateActorJwtIssuer);
+  }
+  if (substrateRuntime?.claudeGatewayProject) {
+    const { registerSubstrateClaudeGateway } = await import("./http/gateway-proxy.ts");
+    const { SubstrateReviewReceipts } = await import("./runtime/substrate/review-receipt.ts");
+    const { authorizeSubstrateClaudeReview } = await import("./runtime/substrate/review-claude-binding.ts");
+    await registerSubstrateClaudeGateway(app, {
+      modelUpstream,
+      authorize: authorizeSubstrateClaudeReview({ config, store, project: substrateRuntime.claudeGatewayProject,
+        receipts: new SubstrateReviewReceipts(prisma), verify: substrateActorVerifier(config.substrateActorJwtIssuer) }),
+    });
   }
 }
 // AX only, every 30s: reconcile closed/expired AX Sessions (stop, archive
