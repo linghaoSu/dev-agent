@@ -62,6 +62,12 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
             selected: run.getAttribute('aria-current') };
           const drawer = panel.querySelector('.queue-attention');
           const caption = panel.querySelector('.queue-caption');
+          const plans = drawer?.querySelector('.queue-attention-group')?.querySelectorAll('.queue-attention-entry') ?? [];
+          const planText = [...plans].map((plan) => {
+            const title = plan.querySelector('strong').getClientRects()[0];
+            const source = plan.querySelector('small').getClientRects()[0];
+            return [Math.round(title.x), Math.round(title.top), Math.round(source.top)];
+          });
           resolve({ viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth,
             queue: [bounds.x, bounds.y, bounds.width, bounds.height], scopes: [...panel.querySelectorAll('[aria-label="任务项目范围"] button')].map(e => [e.textContent, e.getAttribute('aria-pressed')]),
             groups: [...panel.querySelectorAll('.queue-object-grid.group-parent')].map(e => [e.innerText, e.getAttribute('aria-expanded'), e.classList.contains('contains-current')]),
@@ -70,16 +76,24 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
             drawer: drawer && { belowCaption: drawer.previousElementSibling === caption && drawer.getBoundingClientRect().top >= caption.getBoundingClientRect().bottom,
               scroll: drawer.parentElement.classList.contains('task-table'),
               insideViewport: drawer.getBoundingClientRect().right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
-              groups: [...drawer.querySelectorAll('h3')].map(h => h.textContent) } });
+              groups: [...drawer.querySelectorAll('h3')].map(h => h.textContent),
+              activeScope: drawer.querySelector('[aria-pressed="true"]')?.textContent, planText,
+              fromHeading: Math.round(drawer.getBoundingClientRect().top - panel.querySelector('h2').getBoundingClientRect().top) } });
         }))))` });
       const observation = (dom.result as { value?: {
         flow: { topbarGap: number; runIconX: number; viewIconX: number; nestedGap: number; selectedRun: [number, number]; selected: string | null;
           empty?: boolean; bottomGap?: number };
-        drawer?: { belowCaption: boolean; scroll: boolean; insideViewport: boolean; groups: string[] };
+        drawer?: { belowCaption: boolean; scroll: boolean; insideViewport: boolean; groups: string[]; activeScope: string; planText: number[][]; fromHeading: number };
       } }).value;
       if (scenario === "attention" && (!observation?.drawer?.belowCaption || !observation.drawer.scroll ||
-          !observation.drawer.insideViewport || observation.drawer.groups.length !== 5)) {
+          !observation.drawer.insideViewport || observation.drawer.groups.length !== 5 || observation.drawer.activeScope !== "全部人")) {
         throw new Error(`Task attention did not fit below the queue columns: ${JSON.stringify(observation?.drawer)}`);
+      }
+      if (scenario === "attention" && name === "narrow") {
+        const plans = observation?.drawer?.planText;
+        if (plans?.length !== 2 || plans.some(([x, titleTop, pathTop]) => x! < 43 || x! > 52 || Math.abs(pathTop! - titleTop!) > 3)) {
+          throw new Error(`Narrow attention paths should start inline at the design inset: ${JSON.stringify(plans)}`);
+        }
       }
       if (empty) {
         const flow = observation?.flow;
@@ -100,6 +114,29 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
       frames.push({ name, observation });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
       await writeFile(path.join(directory, `${prefix}${name}.png`), Buffer.from(String(screenshot.data), "base64"));
+      if (scenario === "attention") {
+        const lower = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+          (() => {
+            const section = document.querySelector(".queue-attention");
+            const last = section.querySelector(".queue-attention-group:last-of-type");
+            const list = section.closest(".task-table");
+            window.restoreAttentionCapture = { list, innerTop: list.scrollTop, windowTop: scrollY };
+            last.scrollIntoView({ block: "end" });
+            return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+              const bounds = last.getBoundingClientRect();
+              resolve(bounds.top >= 0 && bounds.bottom <= innerHeight + 1);
+            })));
+          })()` });
+        if ((lower.result as { value?: boolean }).value !== true) throw new Error("Last attention category is not visible after scrolling");
+        const scrolled = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
+        await writeFile(path.join(directory, `${prefix}lower-${name}.png`), Buffer.from(String(scrolled.data), "base64"));
+        await cdp("Runtime.evaluate", { expression: `(() => {
+          const { list, innerTop, windowTop } = window.restoreAttentionCapture;
+          list.scrollTop = innerTop;
+          window.scrollTo(0, windowTop);
+          delete window.restoreAttentionCapture;
+        })()` });
+      }
     }
     await writeFile(path.join(directory, `${prefix}observations.json`), JSON.stringify(frames, null, 2));
   } finally {
@@ -118,6 +155,7 @@ const requests = [];
 const attentionRequests = [];
 const pinRequests = [];
 let visualScenario = false;
+let designAttention = false;
 const networkFetch = window.fetch.bind(window);
 const projectData = { id: 123, pathWithNamespace: "sample/project" };
 const mr = { iid: 10, title: "fix(table): 修复空数据时的列宽抖动", sourceBranch: "fix", targetBranch: "main" };
@@ -189,6 +227,18 @@ let queueUnavailable = false;
 let runningDetailReads = 0;
 let scopeScenario;
 const headReads = [];
+const designProject = (project) => ({ id: project.id, path: project.pathWithNamespace });
+const designCli = { id: 204, pathWithNamespace: "ndx/frontend-engineering/vue-cli-plugins/cli-tools" };
+const designPlan = (id, type, task, target, minutesAgo) => ({
+  ...plan, id, type, task, target, project: task.project, createdAt: new Date(Date.now() - minutesAgo * 60000).toISOString(),
+  links: { planArchiveUrl: "/web/plans/" + id, plannotatorUrl: "/web/plans/" + id + "/review" },
+});
+const sameDay = new Date().toISOString();
+const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString();
+const referenceApprovals = [
+  designPlan("issue-88-plan", "issue", galleryRunning, { kind: "issue", iid: 88, title: "实施计划" }, 180),
+  designPlan("mr-205-plan", "merge_request", galleryReview, { kind: "merge_request", iid: 205, title: "修复计划" }, 1440),
+];
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
@@ -197,12 +247,16 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/skills/v1/binding-attention") {
     const projectId = url.searchParams.get("projectId");
     pinRequests.push(projectId);
+    if (designAttention) return Promise.resolve(Response.json({
+      items: [{ skill: "fe-review:vue-strict", scope: { kind: "project", ref: "203" }, label: frontend.pathWithNamespace,
+        slot: "review", version: "1234567890abcdef", mine: true }], truncated: false,
+    }));
     return Promise.resolve(Response.json({ items: projectId === null ? [
       { skill: "frontend:vue-review", scope: { kind: "group", ref: "sample" }, label: "sample", slot: "review", version: "1234567890abcdef", mine: false },
     ] : [], truncated: false }));
   }
   if (url.pathname === "/api/skills/v1/sources") return Promise.resolve(Response.json({
-    sources: [
+    sources: designAttention ? [] : [
       { name: "own-skill-failure", scope: "personal", owner: "alice", status: "active", canManage: true, lastError: "sync failed" },
       { name: "shared-skill-failure", scope: "group", owner: "team", status: "active", canManage: true, lastError: "sync failed" },
       { name: "read-only-skill", scope: "group", owner: "team", status: "active", canManage: false, lastError: "sync failed" },
@@ -213,29 +267,24 @@ window.fetch = (input, options) => {
     projectIds: scopeScenario?.stars ?? (visualScenario ? [201, 202, 203] : [123]),
   }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
-    approvals: visualScenario ? [
-      { ...plan, id: "fix-plan", project: frontend, type: "merge_request", target: { kind: "merge_request", iid: 205, title: "修复计划" } },
-      { ...plan, id: "issue-plan", project: admin, target: { kind: "issue", iid: 88, title: "表单校验计划" } },
-    ] : [plan,
+    approvals: designAttention ? referenceApprovals : [plan,
       { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } },
       { ...plan, id: "reader-plan", canReview: false, needsYourReview: false, target: { ...plan.target, title: "Read-only plan" } }],
-    authorizationWaits: visualScenario ? [{ taskId: galleryBlocked.id, project: gateway, title: blockedTitle, waitingSince: galleryBlocked.createdAt }]
+    authorizationWaits: visualScenario ? [{ taskId: galleryBlocked.id, project: gateway, title: "MR !214 评审",
+      waitingSince: new Date(Date.now() - 10 * 60_000).toISOString() }]
       : [{ taskId: pendingOwn.id, project: projectData, title: pendingOwn.issue.title, waitingSince: pendingOwn.createdAt }],
   }));
   if (url.pathname === "/api/profile/attention") {
     attentionRequests.push(url.searchParams.get("projectId"));
-    const updatedAt = new Date().toISOString();
-    const project = { id: 123, path: "sample/project" };
-    const visualProject = { id: admin.id, path: admin.pathWithNamespace };
-    const cli = { id: 204, path: "ndx/frontend-engineering/vue-cli-plugins/cli-tools" };
+    if (designAttention) return Promise.resolve(Response.json({
+      candidates: ["金额一律用 Decimal", "表单校验复用 useRules", "接口错误统一提示"].map((title, i) =>
+        ({ project: designProject(admin), seq: i + 1, title, mine: true, updatedAt: sameDay })),
+      drafts: [{ project: designProject(designCli), id: "acme-ui", mergeRequestIid: 198, packageName: "@acme/ui", version: "2.0", mine: false, updatedAt: twoDaysAgo }],
+      truncated: false,
+    }));
     return Promise.resolve(Response.json({
-      candidates: visualScenario
-        ? ["金额一律用 Decimal", "表单校验复用 useRules", "接口错误统一提示"].map((title, index) =>
-          ({ project: visualProject, seq: index + 1, title, mine: true, updatedAt }))
-        : [{ project, seq: 7, title: "Own rule", mine: true, updatedAt }],
-      drafts: visualScenario
-        ? [{ project: cli, id: "acme-ui", mergeRequestIid: 198, packageName: "@acme/ui", mine: true, updatedAt }]
-        : [{ project, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false, updatedAt }],
+      candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true, updatedAt: sameDay }],
+      drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", version: null, mine: false, updatedAt: twoDaysAgo }],
       truncated: false,
     }));
   }
@@ -411,16 +460,33 @@ try {
   if (!visual.ok) throw new Error(await visual.text());
   document.querySelector('button[aria-label="刷新"]').click();
   document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("修复计划") && link("表单校验计划") && link("重新授权") && link("金额一律用 Decimal") && link("@acme/ui") && link("own-skill-failure"),
-    "The visual drawer did not load all five source categories");
-  const ownSkill = !link("frontend:vue-review") && !link("shared-skill-failure") && link("own-skill-failure").getAttribute("href") === "/skills/own-skill-failure";
-  const visualAttention = await fetch("/queue-capture/attention");
-  if (!visualAttention.ok) throw new Error(await visualAttention.text());
+  await waitFor(() => link("Own plan") && link("重新授权") && link("own-skill-failure"),
+    "The global drawer did not load the functional actions");
+  const ownSkill = !link("frontend 有新版本") && !link("shared-skill-failure") &&
+    link("own-skill-failure").getAttribute("href") === "/skills/own-skill-failure";
   [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
-  await waitFor(() => link("shared-skill-failure") && link("frontend:vue-review"), "Shared skill actions requiring a manager did not appear");
+  await waitFor(() => link("shared-skill-failure") && link("frontend 有新版本"), "Shared skill actions requiring a manager did not appear");
   const skillActions = ownSkill && !link("read-only-skill") && !link("delisted-skill") &&
     link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure" &&
-    link("frontend:vue-review").getAttribute("href") === "/settings/project?scope=group%3Asample&label=sample&slot=review#skill-binding";
+    link("frontend 有新版本").getAttribute("href") === "/settings/project?scope=group%3Asample&label=sample&slot=review#skill-binding";
+  document.querySelector(".queue-attention-close").click();
+  await waitFor(() => !document.querySelector(".queue-attention"), "Functional attention scenario did not close");
+  designAttention = true;
+  document.querySelector('[aria-label="刷新"]').click();
+  document.querySelector(".queue-attention-toggle").click();
+  await waitFor(() => {
+    const count = document.querySelector(".queue-attention-toggle strong").textContent;
+    const counts = Array.from(document.querySelectorAll(".queue-attention h3 span"), (number) => number.textContent);
+    return count === "8" && counts.join("/") === "2/3/1/1/1" &&
+      link("Issue #88 实施计划")?.querySelector("time")?.textContent === "3 小时前" &&
+      link("MR !205 修复计划")?.querySelector("time")?.textContent === "昨天" &&
+      link("「金额一律用 Decimal」等 3 条")?.getAttribute("href") === "/profile/201/queue" &&
+      link("「金额一律用 Decimal」等 3 条")?.querySelector("time")?.textContent === "今天" &&
+      link("@acme/ui 2.0 的变更须知")?.querySelector("time")?.textContent === "2 天前" &&
+      link("fe-review 有新版本") && link("MR !214 评审");
+  }, "The data from the design scenario did not load");
+  const visualAttention = await fetch("/queue-capture/attention");
+  if (!visualAttention.ok) throw new Error(await visualAttention.text());
   const globalWait = document.querySelector('.queue-attention a[href="/tasks?task=gallery-blocked"]');
   const globalReturn = new URL(link("重新授权").href).searchParams.get("returnTo");
   if (!globalWait || globalReturn !== globalWait.getAttribute("href")) throw new Error("Global wait target and OAuth return location disagree");
@@ -581,8 +647,8 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       ownRule: true,
       sharedNotice: true,
       skillActions: true,
-      attentionRequests: ["123", null],
-      pinRequests: ["123", null],
+      attentionRequests: ["123", null, null],
+      pinRequests: ["123", null, null],
       emptyStatus: true,
       empty: true,
       recoveredDetail: true,

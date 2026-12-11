@@ -995,6 +995,6 @@ export interface ProfileBackfillEstimate {
 
 export interface ProfileAttentionView {
   candidates: Array<{ project: { id: number; path: string }; seq: number; title: string; mine: boolean; updatedAt: string }>;
-  drafts: Array<{ project: { id: number; path: string }; id: string; mergeRequestIid: number; packageName: string; mine: boolean; updatedAt: string }>;
+  drafts: Array<{ project: { id: number; path: string }; id: string; mergeRequestIid: number; packageName: string; version: string | null; mine: boolean; updatedAt: string }>;
   truncated: boolean;
 }

@@ -61,7 +61,7 @@ export function registerProfileAttentionRoute(
       })),
       drafts: notices.map((notice) => ({
         project: project(notice.providerProjectId), id: notice.id, mergeRequestIid: notice.mergeRequestIid,
-        packageName: notice.packageName, updatedAt: notice.updatedAt, mine: notice.editedByUserId === user.id,
+        packageName: notice.packageName, version: notice.version, updatedAt: notice.updatedAt, mine: notice.editedByUserId === user.id,
       })),
       truncated,
     } satisfies ProfileAttentionView;

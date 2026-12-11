@@ -1,5 +1,5 @@
-import { ChevronRight, ChevronUp, Crosshair, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { ArrowRight, ChevronUp, Crosshair, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { ProfileAttentionView } from "@ci-agent/shared";
@@ -8,7 +8,7 @@ import { packageState, settingsLink } from "../views/skills/model.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { formatTimestamp, relativeTime } from "./shared.ts";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
-import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
+import type { Filter } from "../task-status.ts";
 
 const FILTER_ORDER = ["all", "running", "blocked", "failed", "completed"] satisfies Filter[];
 
@@ -23,6 +23,35 @@ const FILTER_LABELS: Record<Filter, string> = {
 export interface QueueProjectScope {
   starredOnly: boolean;
   change: (starred: boolean) => void;
+}
+
+function AttentionGroup({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+  if (!count) return null;
+  return (
+    <div className="queue-attention-group">
+      <h3>{title} <span>{count}</span></h3>
+      <ul>{children}</ul>
+    </div>
+  );
+}
+
+function AttentionAction({ children }: { children: ReactNode }) {
+  return <span className="queue-attention-action">{children}<ArrowRight aria-hidden="true" size={13} /></span>;
+}
+
+function AttentionEntry({ title, source }: { title: string; source: string }) {
+  const pathParts = source.split("/");
+  const sourceLabel = pathParts.length > 2 && !source.includes(" · ") ? `…/${pathParts.slice(-2).join("/")}` : source;
+  return <span className="queue-attention-entry"><strong>{title}</strong>{" "}<small title={source}>{sourceLabel}</small></span>;
+}
+
+function attentionTime(iso: string, showToday = false): string {
+  if (showToday && new Date(iso).toDateString() === new Date().toDateString()) return "今天";
+  const relative = relativeTime(iso);
+  if (relative !== "1 天前") return relative;
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  return new Date(iso).toDateString() === yesterday.toDateString() ? "昨天" : relative;
 }
 
 export function TaskQueuePanel({
@@ -141,11 +170,16 @@ export function TaskQueuePanel({
   const plans = showAllAttention ? attention : attention.filter((item) => item.needsYourReview);
   const profile = profileAttention?.projectId === projectId ? profileAttention : undefined;
   const candidates = profile?.data?.candidates.filter((item) => showAllAttention || item.mine) ?? [];
+  const candidatesByProject = new Map<number, ProfileAttentionView["candidates"]>();
+  for (const candidate of candidates) {
+    const items = candidatesByProject.get(candidate.project.id) ?? [];
+    items.push(candidate);
+    candidatesByProject.set(candidate.project.id, items);
+  }
   const drafts = profile?.data?.drafts.filter((item) => showAllAttention || item.mine) ?? [];
   const attentionCount = plans.length + authorizationWaits.length + candidates.length + drafts.length + failedPackages.length + outdatedSlots.length;
   const completeCount = Boolean(profile?.data && !profile.data.truncated && (!skillAttentionOwner
     || (pins?.items && !pins.truncated && (projectId !== undefined || skills?.failed))));
-  const skillCount = failedPackages.length + outdatedSlots.length;
   const countLabel = completeCount ? String(attentionCount) : attentionCount ? `${attentionCount}+` : "—";
   function closeAttention() {
     setAttentionOpen(false);
@@ -157,10 +191,11 @@ export function TaskQueuePanel({
       event.stopPropagation();
       closeAttention();
     }}>
+      <button className="queue-attention-close" onClick={closeAttention} type="button" aria-label="收起待我处理">
+        <strong>待我处理</strong><span>{countLabel}</span><ChevronUp aria-hidden="true" size={13} />收起
+      </button>
       <div className="queue-attention-header">
-        <button className="queue-attention-close" onClick={closeAttention} type="button" aria-label="收起待我处理">
-          <ChevronUp aria-hidden="true" size={15} /><strong>待我处理</strong><span>{countLabel}</span>
-        </button>
+        <p>选择事项，前往对应页面处理。</p>
         <div className="segmented" role="group" aria-label="待处理事项范围">
           <button aria-pressed={!showAllAttention} className={!showAllAttention ? "selected" : ""}
             onClick={() => setShowAllAttention(false)} type="button">与我有关</button>
@@ -168,86 +203,67 @@ export function TaskQueuePanel({
             onClick={() => setShowAllAttention(true)} type="button">全部人</button>
         </div>
       </div>
-      {plans.length ? <section className="queue-attention-group">
-        <h3>计划审批 <span>{plans.length}</span></h3>
-        <ul>{plans.map((item) => (
-          <li key={item.id}>
-            <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
-              <span className="queue-attention-entry">
-                <strong>{approvalPlanTypeLabel(item.type)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
-                <small>{item.project.pathWithNamespace}</small>
-              </span>
-              <span className="queue-attention-action">
-                <time dateTime={item.updatedAt} title={formatTimestamp(item.updatedAt)}>{relativeTime(item.updatedAt)}</time>
-                <ChevronRight aria-hidden="true" size={14} />
-              </span>
-            </a>
-          </li>
-        ))}</ul>
-      </section> : null}
-      {candidates.length ? <section className="queue-attention-group">
-        <h3>画像规则候选 <span>{candidates.length}</span></h3>
-        <ul>{candidates.map(({ project, seq, title, updatedAt }) => (
-          <li key={`${project.id}:${seq}`}>
-            <Link to={`/profile/${project.id}/rules/${seq}`}>
-              <span className="queue-attention-entry"><strong>P-{seq} · {title}</strong><small>{project.path}</small></span>
-              <span className="queue-attention-action">
-                <time dateTime={updatedAt} title={formatTimestamp(updatedAt)}>{relativeTime(updatedAt)}</time>
-                <ChevronRight aria-hidden="true" size={14} />
-              </span>
+      <AttentionGroup title="计划审批" count={plans.length}>{plans.map((item) => (
+        <li key={item.id}>
+          <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
+            <AttentionEntry title={`${item.target.kind === "issue" ? "Issue #" : "MR !"}${item.target.iid}${item.target.title ? ` ${item.target.title}` : ""}`}
+              source={item.project.pathWithNamespace} />
+            {item.createdAt ? <time dateTime={item.createdAt}>{attentionTime(item.createdAt)}</time> : null}
+            <AttentionAction>{item.links.plannotatorUrl ? "去 Plannotator 审阅" : "查看实施计划"}</AttentionAction>
+          </a>
+        </li>
+      ))}</AttentionGroup>
+      <AttentionGroup title="画像规则候选" count={candidates.length}>{Array.from(candidatesByProject.values(), (items) => {
+        const { project, seq, title, updatedAt } = items[0]!;
+        const grouped = items.length > 1;
+        return (
+          <li key={project.id}>
+            <Link to={`/profile/${project.id}/${grouped ? "queue" : `rules/${seq}`}`}>
+              <AttentionEntry title={grouped ? `「${title}」等 ${items.length} 条` : `P-${seq} · ${title}`} source={project.path} />
+              <time dateTime={updatedAt} title="最近更新">{attentionTime(updatedAt, true)}</time>
+              <AttentionAction>去确认</AttentionAction>
             </Link>
           </li>
-        ))}</ul>
-      </section> : null}
-      {drafts.length ? <section className="queue-attention-group">
-        <h3>变更须知草稿 <span>{drafts.length}</span></h3>
-        <ul>{drafts.map(({ project, id, mergeRequestIid, packageName, updatedAt }) => (
-          <li key={id}>
-            <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
-              <span className="queue-attention-entry"><strong>!{mergeRequestIid} · {packageName}</strong><small>{project.path}</small></span>
-              <span className="queue-attention-action">
-                <time dateTime={updatedAt} title={formatTimestamp(updatedAt)}>{relativeTime(updatedAt)}</time>
-                <ChevronRight aria-hidden="true" size={14} />
-              </span>
-            </Link>
-          </li>
-        ))}</ul>
-      </section> : null}
-      {skillCount ? <section className="queue-attention-group">
-        <h3>技能包需要处理 <span>{skillCount}</span></h3>
-        <ul>{failedPackages.map((item) => (
+        );
+      })}</AttentionGroup>
+      <AttentionGroup title="变更须知草稿" count={drafts.length}>{drafts.map(({ project, id, packageName, version, updatedAt }) => (
+        <li key={id}>
+          <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
+            <AttentionEntry title={`${packageName}${version ? ` ${version}` : ""} 的变更须知`} source={project.path} />
+            <time dateTime={updatedAt} title="最近更新">{attentionTime(updatedAt, true)}</time>
+            <AttentionAction>去确认发布</AttentionAction>
+          </Link>
+        </li>
+      ))}</AttentionGroup>
+      <AttentionGroup title="技能包需要处理" count={failedPackages.length + outdatedSlots.length}>
+        {failedPackages.map((item) => (
           <li key={item.name}>
             <Link to={`/skills/${encodeURIComponent(item.name)}`}>
-              <span className="queue-attention-entry"><strong>{item.name}</strong><small>同步失败</small></span>
-              <ChevronRight aria-hidden="true" size={14} />
+              <AttentionEntry title={item.name} source="同步失败" /><AttentionAction>查看同步</AttentionAction>
             </Link>
           </li>
-        ))}{outdatedSlots.map((item) => (
+        ))}
+        {outdatedSlots.map((item) => (
           <li key={`${item.scope.kind}:${"ref" in item.scope ? item.scope.ref : ""}:${item.slot}:${item.skill}`}>
             <Link to={settingsLink(item.scope, { label: item.label, slot: item.slot })}>
-              <span className="queue-attention-entry">
-                <strong>{item.skill}</strong><small>{item.label} · 可升级至 {item.version.slice(0, 12)}</small>
-              </span>
-              <ChevronRight aria-hidden="true" size={14} />
+              <AttentionEntry title={`${item.skill.split(":")[0]} 有新版本`}
+                source={`${item.skill} · ${item.label} · 可升级至 ${item.version.slice(0, 12)}`} />
+              <AttentionAction>去升级</AttentionAction>
             </Link>
           </li>
-        ))}</ul>
-      </section> : null}
-      {authorizationWaits.length ? <section className="queue-attention-group">
-        <h3>认证阻塞的任务 <span>{authorizationWaits.length}</span></h3>
-        <ul>{authorizationWaits.map((item) => {
-          const params = new URLSearchParams({ task: item.taskId });
-          if (projectId !== undefined) params.set("project", String(projectId));
-          const taskLink = `/tasks?${params}`;
-          return <li className="queue-attention-auth" key={item.taskId}>
-            <Link to={taskLink}><span className="queue-attention-entry"><strong>{item.title ?? "等待授权的任务"}</strong>
-              <small>{item.project.pathWithNamespace}</small></span>
-              {item.waitingSince ? <time dateTime={item.waitingSince} title={formatTimestamp(item.waitingSince)}>{relativeTime(item.waitingSince)}</time> : null}
-            </Link>
-            <a href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(taskLink)}`}>重新授权</a>
-          </li>;
-        })}</ul>
-      </section> : null}
+        ))}
+      </AttentionGroup>
+      <AttentionGroup title="认证阻塞的任务" count={authorizationWaits.length}>{authorizationWaits.map((item) => {
+        const params = new URLSearchParams({ task: item.taskId });
+        if (projectId !== undefined) params.set("project", String(projectId));
+        const taskLink = `/tasks?${params}`;
+        return <li className="queue-attention-auth" key={item.taskId}>
+          <Link to={taskLink}><AttentionEntry title={item.title ?? "等待授权的任务"} source={item.project.pathWithNamespace} />
+            {item.waitingSince ? <time dateTime={item.waitingSince} title={formatTimestamp(item.waitingSince)}>{attentionTime(item.waitingSince)}</time> : null}
+          </Link>
+          <a href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(taskLink)}`}><AttentionAction>重新授权</AttentionAction></a>
+        </li>;
+      })}</AttentionGroup>
       {profile?.error ? <p role="status">{profile.error}</p> : null}
       {profile?.data?.truncated ? <p>仅显示本次检查到的项目。可从单个项目查看其待处理事项。</p> : null}
       {!profile ? <p role="status">正在读取项目待处理事项…</p> : null}
