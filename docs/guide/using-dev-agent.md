@@ -15,6 +15,10 @@ GitLab comments from your own account.
   and source information depends on the language, installed dependencies, and
   which revision the task analyzed.
 
+If the status comment says AX confirmed a worker startup failure, the review did
+not start. Check the task log and ask the operator to check worker startup before
+requesting another review.
+
 ## Request and approve a change
 
 Post `/fix <request>` on a merge request to request a fix plan. Use
