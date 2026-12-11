@@ -154,13 +154,14 @@ try {
       const action = button("扩容");
       check(action && !action.disabled, "Enabled scope has no expansion entry");
       action.click();
+      await waitFor(() => editor()?.querySelector("input"), "Expansion editor did not open");
       const input = editor().querySelector("input");
       const enter = (value) => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
         input.dispatchEvent(new Event("input", { bubbles: true }));
       };
       enter("11");
-      await waitFor(() => button("提交扩容").disabled && editor().textContent.includes("13 至 16"), "Shrink was accepted");
+      await waitFor(() => button("提交扩容")?.disabled && editor()?.textContent.includes("13 至 16"), "Shrink was accepted");
       enter("17");
       check(button("提交扩容").disabled && scaleRequests === 0, "Pool ceiling was bypassed");
       enter("14");
@@ -223,7 +224,7 @@ try {
   }
   await networkFetch("/receipt", { method: "POST", body: JSON.stringify({ mode }) });
 } catch (error) {
-  await networkFetch("/receipt", { method: "POST", body: JSON.stringify({ mode, error: String(error) }) });
+  await networkFetch("/receipt", { method: "POST", body: JSON.stringify({ mode, error: error instanceof Error ? error.stack ?? error.message : String(error) }) });
 }
 `;
 
