@@ -14,7 +14,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-async function captureQueue(profile: string, root: string): Promise<void> {
+async function captureQueue(profile: string, root: string, empty: boolean): Promise<void> {
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{
     type: string; url: string; webSocketDebuggerUrl: string;
@@ -50,10 +50,12 @@ async function captureQueue(profile: string, root: string): Promise<void> {
           const topbar = document.querySelector('.topbar').getBoundingClientRect();
           const run = panel.querySelector('[data-task-id="gallery-review"]');
           const view = panel.querySelector('[data-task-id="gallery-view"]');
-          const activeRun = run.getBoundingClientRect();
-          const flow = { topbarGap: Math.round(topbar.top - nav.bottom),
+          const activeRun = run?.getBoundingClientRect();
+          const flow = ${empty} ? { empty: Boolean(panel.querySelector('.queue-empty')), bottomGap: Math.round(innerHeight - bounds.bottom) }
+            : { topbarGap: Math.round(topbar.top - nav.bottom),
             runIconX: Math.round(run.querySelector('.queue-object-status').getBoundingClientRect().x),
             viewIconX: Math.round(view.querySelector('.queue-object-status').getBoundingClientRect().x),
+            nestedGap: Math.round(view.nextElementSibling.getBoundingClientRect().top - view.getBoundingClientRect().bottom),
             selectedRun: [Math.round(activeRun.x), Math.round(activeRun.width)],
             selected: run.getAttribute('aria-current') };
           resolve({ viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth,
@@ -63,9 +65,17 @@ async function captureQueue(profile: string, root: string): Promise<void> {
             attention: panel.querySelector('.queue-attention-toggle').innerText, flow });
         }))))` });
       const observation = (dom.result as { value?: {
-        flow: { topbarGap: number; runIconX: number; viewIconX: number; selectedRun: [number, number]; selected: string | null };
+        flow: { topbarGap: number; runIconX: number; viewIconX: number; nestedGap: number; selectedRun: [number, number]; selected: string | null;
+          empty?: boolean; bottomGap?: number };
       } }).value;
-      if (name === "narrow") {
+      if (empty) {
+        const flow = observation?.flow;
+        if (!flow?.empty || Math.abs(flow.bottomGap ?? Infinity) > 2) {
+          throw new Error(`Empty queue did not fill the viewport: ${JSON.stringify(flow)}`);
+        }
+      } else if (!observation?.flow || observation.flow.nestedGap < 5) {
+        throw new Error(`Review view rows are missing spacing: ${JSON.stringify(observation?.flow)}`);
+      } else if (name === "narrow") {
         const flow = observation?.flow;
         if (!flow || flow.topbarGap > 8 || flow.runIconX < 37 || flow.runIconX > 50 || flow.viewIconX < 55 ||
             flow.viewIconX > 70 || flow.selectedRun[0] < 30 || flow.selectedRun[1] >= 350 || flow.selected !== "true") {
@@ -74,10 +84,11 @@ async function captureQueue(profile: string, root: string): Promise<void> {
       }
       frames.push({ name, observation });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
-      await writeFile(path.join(directory, `${name}.png`), Buffer.from(String(screenshot.data), "base64"));
+      await writeFile(path.join(directory, `${empty ? "empty-" : ""}${name}.png`), Buffer.from(String(screenshot.data), "base64"));
     }
-    await writeFile(path.join(directory, "observations.json"), JSON.stringify(frames, null, 2));
+    await writeFile(path.join(directory, empty ? "empty-observations.json" : "observations.json"), JSON.stringify(frames, null, 2));
   } finally {
+    await cdp("Emulation.clearDeviceMetricsOverride");
     socket.close();
   }
 }
@@ -156,12 +167,16 @@ const plan = {
 let detailUnavailable = false;
 let queueUnavailable = false;
 let runningDetailReads = 0;
+let scopeScenario;
+const headReads = [];
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
     user: { id: 42, username: "alice" }, canWrite: true, skillRegistryEnabled: true, docsUrl: "https://example.com/docs",
   }));
-  if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({ projectIds: visualScenario ? [201, 202, 203] : [123] }));
+  if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({
+    projectIds: scopeScenario?.stars ?? (visualScenario ? [201, 202, 203] : [123]),
+  }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
     approvals: [plan, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
   }));
@@ -201,6 +216,19 @@ window.fetch = (input, options) => {
   if (queueUnavailable) return Promise.resolve(Response.json({ error: "Fixture queue temporarily unavailable" }, { status: 503 }));
   const project = url.searchParams.get("project");
   const kind = url.searchParams.get("kind");
+  if (!kind && scopeScenario) {
+    const starred = url.searchParams.get("scope") === "starred";
+    const selectedFilter = url.searchParams.get("filter");
+    headReads.push([scopeScenario.name, starred, selectedFilter]);
+    if (scopeScenario.failed) return Promise.resolve(Response.json({ error: "Starred queue unavailable" }, { status: 503 }));
+    const groups = selectedFilter ? [] : starred ? galleryGroups.filter((group) => scopeScenario.stars.includes(group.project.id)) : galleryGroups;
+    const response = Response.json({
+      groups,
+      statusCounts: starred ? { all: 0, failed: 0, running: 0, blocked: 0, completed: 0 }
+        : { all: 7, failed: 1, running: 1, blocked: 1, completed: 3 },
+    });
+    return scopeScenario.gate && starred ? scopeScenario.gate.then(() => response) : Promise.resolve(response);
+  }
   if (!kind) return Promise.resolve(Response.json({
     groups: summaries(url.searchParams.get("filter")), statusCounts: visualScenario
       ? { all: 7, failed: 1, running: 1, blocked: 1, completed: 3 }
@@ -288,6 +316,10 @@ try {
   await waitFor(() => document.querySelector('[aria-label="任务项目范围"] button[aria-pressed="true"]')?.textContent === "星标项目" &&
     document.querySelector('[data-task-id="gallery-view"]') && document.querySelector('[data-task-id="gallery-compare"]'),
     "Starred queue, selected review or its nested comparison missing in visual state");
+  const arrow = reviewObject.querySelector(".group-chevron");
+  if (getComputedStyle(arrow).pointerEvents !== "none" || arrow.parentElement.hasAttribute("title")) {
+    throw new Error("The disclosure arrow intercepted the row or inherited the timestamp tooltip");
+  }
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
   parents()[0].click();
@@ -309,7 +341,58 @@ try {
   refreshDetailPoll();
   await waitFor(() => runningDetailReads > beforeSuccess, "Recovered task detail stopped refreshing");
   const queueErrorPreserved = notice() === "Fixture queue temporarily unavailable";
-  await send({ issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
+  queueUnavailable = false;
+  const go = (search = "") => {
+    history.pushState(null, "", "/tasks" + search);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  };
+  const scope = () => new URL(location.href).searchParams.get("scope");
+  const emptyStars = () => document.body.textContent.includes("星标项目暂无匹配任务");
+  const scopeButton = (name) => [...document.querySelectorAll('[aria-label="任务项目范围"] button')]
+    .find((button) => button.textContent === name);
+  let releaseStars;
+  const pendingStars = new Promise(resolve => { releaseStars = resolve; });
+  scopeScenario = { name: "new-user", stars: [], gate: pendingStars };
+  go("?scope=all");
+  await waitFor(() => scopeButton("全部项目").getAttribute("aria-pressed") === "true" &&
+    headReads.some(([name, starred]) => name === "new-user" && !starred), "Could not start from the all-project page");
+  go();
+  await waitFor(() => headReads.some(([name, starred]) => name === "new-user" && starred), "Did not query the default starred scope");
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  if (scope() !== null || headReads.filter(([name, starred]) => name === "new-user" && !starred).length > 1) {
+    throw new Error("Fell back while the starred request was still loading");
+  }
+  releaseStars();
+  await waitFor(() => scope() === "all" && parents().length === 4 &&
+    scopeButton("全部项目").getAttribute("aria-pressed") === "true", "A new user did not see all available tasks");
+  filter("失败").click();
+  await waitFor(() => headReads.some(([name, starred, status]) => name === "new-user" && !starred && status === "failed"),
+    "Status filtering changed the automatic all-project scope");
+  scopeScenario = { name: "empty-stars", stars: [999] };
+  go();
+  await waitFor(() => scope() === "all" && parents().length === 4, "Starred projects without tasks did not fall back");
+  scopeButton("星标项目").click();
+  await waitFor(() => scope() === "starred" && emptyStars(), "An explicit starred selection did not stay empty");
+  const emptyVisual = await fetch("/queue-capture/empty");
+  if (!emptyVisual.ok) throw new Error(await emptyVisual.text());
+
+  go("?filter=failed");
+  await waitFor(() => headReads.some(([name, starred, status]) => name === "empty-stars" && starred && status === "failed") && emptyStars(),
+    "Explicit status filtering did not stay in the starred scope");
+  if (scope() !== null) throw new Error("An empty status filter changed the project scope");
+  go("?scope=starred");
+  await waitFor(() => scopeButton("星标项目").getAttribute("aria-pressed") === "true" && emptyStars(), "The starred deep link fell back");
+  if (scope() !== "starred") throw new Error("The explicit starred URL changed");
+  go("?scope=all");
+  await waitFor(() => scopeButton("全部项目").getAttribute("aria-pressed") === "true" && parents().length === 4, "The all-project deep link did not load");
+  scopeScenario = { name: "failed-stars", stars: [], failed: true };
+  go();
+  await waitFor(() => headReads.some(([name, starred]) => name === "failed-stars" && starred) &&
+    document.body.textContent.includes("任务队列加载失败"), "A starred queue error did not stay visible");
+  if (scope() !== null || headReads.some(([name, starred]) => name === "failed-stars" && !starred)) {
+    throw new Error("A failed request changed the project scope");
+  }
+  await send({ checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -333,9 +416,9 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
-    } else if (request.url === "/queue-capture") {
+    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/empty") {
       try {
-        if (visualRoot) await captureQueue(profile, visualRoot);
+        if (visualRoot) await captureQueue(profile, visualRoot, request.url.endsWith("/empty"));
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
@@ -366,6 +449,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project browser receipt")), 20_000); }),
     ]);
     expect(observed).toEqual({
+      checkedDefaultScope: true,
       issue: "?project=123&task=issue-latest",
       mergeRequest: "?project=123&task=mr-latest",
       initial: ["MR !10", "Issue #10"],

@@ -59,6 +59,7 @@ export function useTaskGroupQueue({
   projectId,
   starred = false,
   starRevision = 0,
+  onEmptyHead,
   selectedId,
   selectTask,
   onUnauthorized,
@@ -68,6 +69,7 @@ export function useTaskGroupQueue({
   projectId?: number;
   starred?: boolean;
   starRevision?: number;
+  onEmptyHead?: () => void;
   selectedId: string | null;
   selectTask: (taskId: string, options?: { replace?: boolean }) => void;
   /** Returns true when it handled the error (a 401). */
@@ -131,6 +133,10 @@ export function useTaskGroupQueue({
 
   const applyHead = useCallback(({ key, page }: { key: string; page: TaskGroupPage }) => {
     if (key !== queryKeyRef.current) return;
+    if (onEmptyHead && page.groups.length === 0 && !page.nextCursor) {
+      onEmptyHead();
+      return;
+    }
     setPageState({ filter: key, groups: page.groups });
     setStatusCounts(page.statusCounts);
     nextCursorRef.current = page.nextCursor ?? null;
@@ -146,7 +152,7 @@ export function useTaskGroupQueue({
       selectTask(first.latestTask.id, { replace: true });
     }
     // A direct task link can remain open even when the queue filter has no matches.
-  }, [filter, selectTask]);
+  }, [filter, onEmptyHead, selectTask]);
 
   const loadHead = useCallback(async () => ({ key: queryKey, page: await fetchTaskGroupPage({ filter, projectId, starred }) }), [filter, projectId, queryKey, starred]);
   usePolling({ enabled, intervalMs: 60_000, load: loadHead, onData: applyHead, onError: handleError });

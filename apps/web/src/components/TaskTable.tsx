@@ -300,8 +300,9 @@ function GroupBlock({
           </span>
           <span className="queue-object-id">{group.kind === "mr" ? "MR " : group.kind === "issue" ? "Issue " : ""}<code>{label}</code></span>
           <span className="queue-object-count">{group.taskCount} 次</span>
-          <span className="queue-object-activity" title={formatTimestamp(group.lastActivityAt)}>
-            {relativeTime(group.lastActivityAt)}<ChevronRight aria-hidden="true" className="group-chevron" size={14} />
+          <span className="queue-object-activity">
+            <span title={formatTimestamp(group.lastActivityAt)}>{relativeTime(group.lastActivityAt)}</span>
+            <ChevronRight aria-hidden="true" className="group-chevron" size={14} />
           </span>
         </button>
         <div className="group-children" hidden={!expanded} id={childrenId}>

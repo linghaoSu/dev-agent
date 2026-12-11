@@ -17,7 +17,7 @@ If it reports an AX sandbox startup timeout, check the AX Worker startup logs fo
 
 Every review, fix, or plan the bot has run is a task. From a project profile, select **查看项目任务** to open its queue. The status totals and the Issue and Merge Request groups follow the selected project. Select **查看全部项目任务** to return to the full queue.
 
-Use the star in the project list or project header to add or remove a project from your personal stars. The main task queue opens in **星标项目** (Starred projects) and **全部项目** (All projects) switches to all projects you can read, including when there are no matches among your stars. Status filters and totals follow the selected scope. A direct task link can open any task that you have permission to read.
+Use the star in the project list or project header to add or remove a project from your personal stars. The main task queue opens in **星标项目** (Starred projects) when starred projects have tasks. If the initial starred queue is empty, it opens **全部项目** (All projects). You can choose either scope at any time. An explicit scope or status filter stays active when it has no matches. Totals follow the selected scope. A direct task link can open any task that you have permission to read.
 
 - The queue header shows the number of loaded objects and the total matching runs. Select a status to find matching runs, even when an object has newer runs with a different status.
 - Click an object row to reveal its runs or to collapse them again. The columns show the object, its MR or Issue identifier, the matching run count, and the latest matching activity. Select a run to view its technical details.

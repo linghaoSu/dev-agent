@@ -188,7 +188,8 @@ export function App() {
   const projectId = projectParam && /^[1-9]\d*$/.test(projectParam) && Number(projectParam) <= 2_147_483_647
     ? Number(projectParam)
     : undefined;
-  const starredOnly = projectId === undefined && searchParams.get("scope") !== "all";
+  const queueScope = searchParams.get("scope");
+  const starredOnly = projectId === undefined && queueScope !== "all";
   const visibleDetail = projectId === undefined || detail?.task.project.id === projectId ? detail : null;
   const filter = readParam(searchParams, "filter", filterValues, "all");
   const approvalProjectFilter = searchParams.get("aproject") ?? "all";
@@ -277,19 +278,25 @@ export function App() {
   }, []);
 
   const changeProjectScope = useCallback((starred: boolean) => {
-    selectedIdRef.current = null;
+    const scope = starred ? "starred" : "all";
+    if (scope === queueScope) return;
+    if (starred !== starredOnly) selectedIdRef.current = null;
     updateParams((params) => {
-      params.delete("task");
-      if (starred) params.delete("scope");
-      else params.set("scope", "all");
+      if (starred !== starredOnly) params.delete("task");
+      params.set("scope", scope);
     });
-  }, [updateParams]);
+  }, [queueScope, starredOnly, updateParams]);
 
+  const defaultStarredIsEmpty = useCallback(() => {
+    updateParams((params) => params.set("scope", "all"), { replace: true });
+  }, [updateParams]);
   const queue = useTaskGroupQueue({
     enabled: Boolean(auth),
     filter,
     projectId,
     starred: starredOnly,
+    onEmptyHead: activeView === "tasks" && starredOnly && queueScope === null && filter === "all"
+      ? defaultStarredIsEmpty : undefined,
     starRevision: projectStars.revision,
     selectedId,
     selectTask,

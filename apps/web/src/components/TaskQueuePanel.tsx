@@ -83,7 +83,7 @@ export function TaskQueuePanel({
         </div>
         {projectScope ? <div className="segmented" role="group" aria-label="任务项目范围">
           <button aria-pressed={projectScope.starredOnly} className={projectScope.starredOnly ? "selected" : ""}
-            onClick={() => { if (!projectScope.starredOnly) projectScope.change(true); }} type="button">星标项目</button>
+            onClick={() => projectScope.change(true)} type="button">星标项目</button>
           <button aria-pressed={!projectScope.starredOnly} className={!projectScope.starredOnly ? "selected" : ""}
             onClick={() => { if (projectScope.starredOnly) projectScope.change(false); }} type="button">全部项目</button>
         </div> : null}

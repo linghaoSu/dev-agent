@@ -1862,7 +1862,7 @@ a.token-top-ref:hover {
 .queue-object-status.blocked_auth, .queue-object-status.blocked_credential_scope,
 .queue-object-status.report_warning, .queue-object-status.completed_with_policy_violation { color: var(--warn-fg); }
 .queue-object-status.failed, .queue-object-status.failed_policy, .queue-object-status.report_failed { color: var(--danger-fg); }
-.task-row .queue-object-activity .group-chevron { flex: none; margin-top: 0; margin-inline-start: auto; }
+.task-row .queue-object-activity .group-chevron { flex: none; margin-top: 0; margin-inline-start: auto; pointer-events: none; }
 .task-row.group-parent.queue-object-grid.contains-current { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
 .task-table .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -1871,7 +1871,7 @@ a.token-top-ref:hover {
   .task-row.group-parent.queue-object-grid {
     grid-template-columns: minmax(0, 1fr) 58px 32px 72px;
     gap: 5px;
-    padding-inline: 10px;
+    padding-inline: 14px 25px;
   }
   .task-row .queue-object-main { justify-content: flex-start; }
   .task-row.group-parent .queue-object-id { display: block; }
@@ -2025,6 +2025,14 @@ a.token-top-ref:hover {
   border-radius: 50%;
   background: var(--accent);
 }
+
+.group-children,
+.nested-view-rows {
+  display: grid;
+  gap: 5px;
+}
+
+.nested-view-rows { margin-top: 5px; }
 
 .group-children {
   position: relative;
@@ -7384,6 +7392,11 @@ a.actor-badge:hover .actor-name {
   }
 }
 
+@media (max-width: 800px) {
+  .view-scroll:has(> .tasks-view) { display: flex; }
+  .tasks-view { flex: 1 1 auto; }
+}
+
 @media (max-width: 860px) {
   .runner-grid,
   .gc-metrics,
@@ -7486,8 +7499,8 @@ a.actor-badge:hover .actor-name {
   .task-row.child-row {
     display: grid;
     gap: 6px;
-    width: calc(100% - 63px);
-    margin-inline: 35px 28px;
+    width: calc(100% - 74px);
+    margin-inline: 35px 39px;
     padding: 7px 6px;
   }
 
@@ -7497,7 +7510,7 @@ a.actor-badge:hover .actor-name {
 
   .task-row.child-row.nested-view-row {
     grid-template-columns: minmax(0, 1fr) auto;
-    width: calc(100% - 71px);
+    width: calc(100% - 82px);
     margin-inline-start: 43px;
     padding-inline-start: 16px;
     border-inline-start: 1px solid var(--border-strong);
