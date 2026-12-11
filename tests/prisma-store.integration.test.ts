@@ -25,6 +25,7 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/
 import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
+import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
@@ -200,6 +201,33 @@ describePrisma("Substrate Actor run reservations", () => {
     expect(cleanup.mock.calls.map(([runId]) => runId)).toEqual(["review-finished", "session-closed", "session-expired", "session-orphan"]);
     expect((await runs.get("session-open"))?.progress).toEqual(saved?.progress);
     expect((await runs.get("session-new-owner"))?.progress.state).toBe("running");
+  });
+
+  it("projects only the native Session owner's frozen model while the original opening remains live", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const models = new SubstrateSessionModelStore(db);
+    const targetSha = "a".repeat(40);
+    const source = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW", headSha: targetSha,
+      project: { id: 9, pathWithNamespace: "sample/review-session" }, payload: {} });
+    const opening = await tasks.createSession(source.id, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    await db.agentSession.update({ where: { id: opening.id }, data: { gitlabUserId: 17 } });
+    const binding = { sessionId: opening.id, taskId: source.id, targetSha, gitlabUserId: 17,
+      credentialId: "synthetic-user-binding", model: "fixture-model", authorizedUntil: new Date("2100-01-01T00:00:00.000Z") };
+    await expect(models.stage({ ...binding, gitlabUserId: 18 })).resolves.toBe(false);
+    await expect(models.stage(binding)).resolves.toBe(true);
+    await expect(models.stage({ ...binding, credentialId: "unrelated-user-binding" })).resolves.toBe(false);
+    const actor = { ...intent.actor, uid: randomUUID() };
+    const run = await runs.reserve({ ...intent, taskId: source.id, sessionId: opening.id, targetSha });
+    await runs.compareAndSet(run.runId, 0, { state: "starting", actorUid: actor.uid });
+    await expect(models.active(actor)).resolves.toBeUndefined();
+    const bootId = randomUUID();
+    await db.substrateActorRun.update({ where: { runId: run.runId }, data: { sessionBootId: bootId } });
+    await expect(models.active(actor)).resolves.toMatchObject({ ...binding, bootId });
+    await expect(models.active({ ...actor, uid: randomUUID() })).resolves.toBeUndefined();
+    await tasks.closeSession(source.id, opening.id, 17);
+    await expect(models.active(actor)).resolves.toBeUndefined();
   });
 
   it("retains the cleanup intent when a closed opening's native Actor name reports another UID", async () => {
