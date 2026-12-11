@@ -1,0 +1,153 @@
+diff --git a/internal/server/resume_failure_test.go b/internal/server/resume_failure_test.go
+index ad4fe91..0522764 100644
+--- a/internal/server/resume_failure_test.go
++++ b/internal/server/resume_failure_test.go
+@@ -29,9 +29,11 @@ import (
+ 
+ type controlledResumeFailure struct {
+ 	confirm func(context.Context) bool
++	cause   error
+ }
+ 
+ func (e controlledResumeFailure) Error() string { return "fixture resume waiter cancelled" }
++func (e controlledResumeFailure) Unwrap() error { return e.cause }
+ func (e controlledResumeFailure) ConfirmedResumeFailure(ctx context.Context) bool {
+ 	return e.confirm(ctx)
+ }
+@@ -44,27 +46,36 @@ func TestCancelledResumeSettlesOnlyConfirmedOriginalTransition(t *testing.T) {
+ 				st, _, _ = strictRedis(t)
+ 			}
+ 			for _, tc := range []struct {
+-				name               string
+-				confirmed, replace bool
+-				want               string
++				name                     string
++				confirmed, replace, live bool
++				want                     string
+ 			}{
+ 				{name: "confirmed", confirmed: true, want: "Failed"},
+ 				{name: "unknown", want: "Resuming"},
+ 				{name: "replacement", confirmed: true, replace: true, want: "Resuming"},
++				{name: "nested deadline confirmed", confirmed: true, live: true, want: "Failed"},
++				{name: "nested deadline unknown", live: true, want: "Failed"},
+ 			} {
+ 				t.Run(tc.name, func(t *testing.T) {
+ 					ctx, cancel := context.WithCancel(t.Context())
+ 					defer cancel()
+ 					task := &v1alpha1.Task{
+ 						Metadata: &v1alpha1.ObjectMeta{Atespace: "default", Name: tc.name},
+-						Status:   &v1alpha1.TaskStatus{Id: "same-external-id", Phase: "Suspended"},
++						Status: &v1alpha1.TaskStatus{Id: "same-external-id", Phase: "Suspended", Conditions: []*v1alpha1.Condition{
++							{Type: "ResumeFailureConfirmed", Status: "True", Reason: "PreviousAttempt"},
++						}},
+ 					}
+ 					if err := st.SaveTask(ctx, task); err != nil {
+ 						t.Fatal(err)
+ 					}
+ 					rec := &transitionReconciler{onReconcile: func(context.Context, *v1alpha1.Task) (*v1alpha1.Task, error) {
+-						cancel()
+-						return nil, controlledResumeFailure{confirm: func(probe context.Context) bool {
++						var cause error
++						if tc.live {
++							cause = status.Error(codes.DeadlineExceeded, "remote deadline")
++						} else {
++							cancel()
++						}
++						return nil, controlledResumeFailure{cause: cause, confirm: func(probe context.Context) bool {
+ 							if probe.Err() != nil {
+ 								t.Fatalf("failure proof inherited the cancelled request: %v", probe.Err())
+ 							}
+@@ -93,10 +104,22 @@ func TestCancelledResumeSettlesOnlyConfirmedOriginalTransition(t *testing.T) {
+ 					if err != nil || saved.GetStatus().GetPhase() != tc.want {
+ 						t.Fatalf("phase = %q, want %q; get error: %v", saved.GetStatus().GetPhase(), tc.want, err)
+ 					}
++					markers := 0
++					for _, condition := range saved.GetStatus().GetConditions() {
++						if condition.GetType() == "ResumeFailureConfirmed" {
++							if condition.GetStatus() != "True" || condition.GetReason() != "OriginalActorReleased" {
++								t.Fatalf("invalid confirmation: %v", condition)
++							}
++							markers++
++						}
++					}
++					if tc.confirmed && !tc.replace && markers != 1 || (!tc.confirmed || tc.replace) && markers != 0 {
++						t.Fatalf("phase %q has %d confirmed failure markers", tc.want, markers)
++					}
+ 					if tc.replace && saved.GetStatus().GetConditions()[0].GetMessage() != "other-transition" {
+ 						t.Fatal("late failure replaced another transition")
+ 					}
+-					if !tc.confirmed {
++					if !tc.confirmed && !tc.live {
+ 						if _, err := srv.ResumeTask(t.Context(), &v1alpha1.ResumeTaskRequest{Name: tc.name}); status.Code(err) != codes.FailedPrecondition {
+ 							t.Fatalf("unknown transition allowed redispatch: %v", err)
+ 						}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 214e828..49e48e5 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -20,6 +20,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"net/http"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -648,6 +649,9 @@ func (s *Server) resumeTask(ctx context.Context, atespace, taskName, expectedAct
+ 		task.Status.RequireStrictStopWorker = true
+ 	}
+ 	task.Status.Phase = "Resuming"
++	task.Status.Conditions = slices.DeleteFunc(task.Status.Conditions, func(condition *v1alpha1.Condition) bool {
++		return condition.GetType() == confirmedResumeFailureCondition
++	})
+ 	expected := proto.Clone(task).(*v1alpha1.Task)
+ 	expected.Status.Conditions = append(expected.Status.Conditions, &v1alpha1.Condition{
+ 		Type: "ResumeTransition", Status: "True", Reason: "ResumeDispatched", Message: uuid.NewString(),
+@@ -663,7 +667,12 @@ func (s *Server) resumeTask(ctx context.Context, atespace, taskName, expectedAct
+ 		if err != nil {
+ 			task.Status.Phase = "Failed"
+ 			if ctx.Err() == nil {
+-				// Keep ordinary reconcile errors (including capacity errors) on the live-context path.
++				// A nested deadline can expire while this RPC is still live.
++				if status.Code(err) == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
++					probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
++					markConfirmedResumeFailure(probeCtx, task.Status, err)
++					cancel()
++				}
+ 				_ = s.store.CompareTaskStatus(ctx, atespace, taskName, expected, task.Status)
+ 			}
+ 			if ctx.Err() != nil {
+@@ -684,18 +693,27 @@ func (s *Server) resumeTask(ctx context.Context, atespace, taskName, expectedAct
+ 	return task, nil
+ }
+ 
+-// The request no longer owns a live context. End only the matching transition,
+-// and only after a fresh terminal backend observation, never by retrying resume.
+-func (s *Server) finishCancelledResume(ctx context.Context, atespace, name string, expected *v1alpha1.Task, failed *v1alpha1.TaskStatus, err error) {
++const confirmedResumeFailureCondition = "ResumeFailureConfirmed"
++
++func markConfirmedResumeFailure(ctx context.Context, failed *v1alpha1.TaskStatus, err error) bool {
+ 	var proof interface {
+ 		ConfirmedResumeFailure(context.Context) bool
+ 	}
+-	if !errors.As(err, &proof) {
+-		return
++	if !errors.As(err, &proof) || !proof.ConfirmedResumeFailure(ctx) {
++		return false
+ 	}
++	failed.Conditions = append(failed.Conditions, &v1alpha1.Condition{
++		Type: confirmedResumeFailureCondition, Status: "True", Reason: "OriginalActorReleased",
++	})
++	return true
++}
++
++// The request no longer owns a live context. End only the matching transition,
++// and only after a fresh terminal backend observation, never by retrying resume.
++func (s *Server) finishCancelledResume(ctx context.Context, atespace, name string, expected *v1alpha1.Task, failed *v1alpha1.TaskStatus, err error) {
+ 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+ 	defer cancel()
+-	if !proof.ConfirmedResumeFailure(settleCtx) {
++	if !markConfirmedResumeFailure(settleCtx, failed, err) {
+ 		return
+ 	}
+ 	if err := s.store.CompareTaskStatus(settleCtx, atespace, name, expected, failed); err != nil {
