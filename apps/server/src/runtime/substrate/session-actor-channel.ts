@@ -21,8 +21,10 @@ const activity = reply.extend({
 });
 const inputReceipt = reply.extend({ inputRevision: counter });
 const stopReceipt = reply.extend({ stopped: z.literal(true) });
+const size = z.object({ cols: z.number().int().min(2).max(500), rows: z.number().int().min(2).max(400) });
+const resizeReceipt = reply.extend(size.shape);
 
-type Operation = "output" | "input" | "activity" | "stop";
+type Operation = "output" | "input" | "activity" | "resize" | "stop";
 
 export interface SessionActorEndpoint {
   origin: string;
@@ -84,6 +86,13 @@ export class SessionActorChannel {
 
   async activity(signal: AbortSignal) {
     return activity.parse(await this.call("activity", {}, signal));
+  }
+
+  async resize(cols: number, rows: number, signal: AbortSignal) {
+    const requested = size.parse({ cols, rows });
+    const receipt = resizeReceipt.parse(await this.call("resize", requested, signal));
+    if (receipt.cols !== requested.cols || receipt.rows !== requested.rows) throw new Error("Invalid Session PTY geometry");
+    return { cols: receipt.cols, rows: receipt.rows };
   }
 
   async stop(signal: AbortSignal) {
