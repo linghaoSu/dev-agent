@@ -4213,7 +4213,7 @@ describe("webhook async preparation", () => {
     expect(formatNoResumableSessionOpenNote()).not.toContain("AX");
   });
 
-  it("posts existing MR session details for /session url without queueing runner work", async () => {
+  it.each([false, true])("posts an existing Docker /session url without queueing when native Sessions are enabled=%s", async (native) => {
     const store = new InMemoryStore();
     const task = await store.createTask(createReviewInput({ headSha: "session-url-active" }));
     await store.createSession(task.id, "codex", "hashed-token", new Date(Date.now() + 60_000).toISOString());
@@ -4223,6 +4223,7 @@ describe("webhook async preparation", () => {
       stopPersistentContainer: vi.fn(),
     };
     const sessions = createSessions({
+      substrateSessionsAvailable: vi.fn(() => native),
       getAttachDetails: vi.fn((taskId) => taskId === task.id
         ? {
             webUrl: `https://ci-agent.example/web/tasks/${task.id}/terminal?token=existing-token`,
@@ -7460,9 +7461,10 @@ function createQueue(): TaskQueueAdapter {
   };
 }
 
-function createSessions(
-  overrides: Partial<Pick<SessionManager, "open" | "close" | "getAttachDetails" | "hasActiveProcess" | "hasPendingProcess" | "closeExpired">> = {},
-): Pick<SessionManager, "open" | "close" | "getAttachDetails" | "hasActiveProcess" | "hasPendingProcess" | "closeExpired"> {
+type MockSessions = Pick<SessionManager, "open" | "close" | "getAttachDetails" | "hasActiveProcess" | "hasPendingProcess"
+  | "closeExpired" | "substrateSessionsAvailable">;
+
+function createSessions(overrides: Partial<MockSessions> = {}): MockSessions {
   return {
     open: vi.fn(async () => ({
       token: "session-token",
@@ -7475,6 +7477,7 @@ function createSessions(
     hasActiveProcess: vi.fn(() => false),
     hasPendingProcess: vi.fn(() => false),
     closeExpired: vi.fn(async () => []),
+    substrateSessionsAvailable: vi.fn(() => false),
     ...overrides,
   };
 }

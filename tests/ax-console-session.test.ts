@@ -8,6 +8,7 @@ import type { InteractiveSessionRuntime } from "../apps/server/src/ports/interac
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
+import { SessionManager } from "../apps/server/src/session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
@@ -43,7 +44,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: boolean } = {}) {
+async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: boolean; native?: boolean } = {}) {
   const receipts = new Set<string>();
   const consumeAxMrSessionNote = vi.fn(async (projectId: number, iid: number, noteId: number) => {
     const key = JSON.stringify([projectId, iid, noteId]);
@@ -53,13 +54,22 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
   });
   const cfg = config(overrides);
   const store = Object.assign(new InMemoryStore(), { consumeAxMrSessionNote });
-  const task = await confirmedAxBusinessTask(store);
+  const source = options.native ? await store.createTask({
+    trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/ax" },
+    mergeRequest: { iid: 45, title: "Synthetic business task", sourceBranch: "feature", targetBranch: "main" },
+    headSha: "a".repeat(40), payload: { runnerSubstrateReview: true },
+  }) : undefined;
+  const task = source ? await store.updateTask(source.id, { status: "COMPLETED", startedAt: new Date().toISOString() })
+    : await confirmedAxBusinessTask(store);
   const process = new Process(), runner = { startInteractive: vi.fn() } as unknown as AgentRunner;
   const proxy = createProxyTaskTokenService(store);
   const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]) }));
   const readTerminalSize = vi.fn<NonNullable<InteractiveSessionRuntime["readTerminalSize"]>>()
     .mockResolvedValue(undefined);
-  const sessions = createEnforceSessionManager(store, cfg, runner, undefined, undefined, undefined, proxy,
+  const sessions = options.native ? new SessionManager(store, cfg, runner,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+      acceptsProject: id => id === 123, start, close: vi.fn(async () => {}),
+    }) : createEnforceSessionManager(store, cfg, runner, undefined, undefined, undefined, proxy,
     options.adapter === false ? undefined : { start, readTerminalSize });
   const userAuth = new GitLabUserAuth(cfg, store);
   let signedIn: AuthenticatedGitLabUser | undefined = user();
@@ -97,6 +107,26 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
     command, commandPayload, authenticateUserId, createMergeRequestNote, getMergeRequestNote, listMergeRequestDiffVersions, diffVersion, readTerminalSize,
     setUser: (next: AuthenticatedGitLabUser | undefined) => { signedIn = next; } };
 }
+
+describe("Substrate task console and GitLab Session alias", () => {
+  it("reuse one opening for the same owner and reject a different user before attach", async () => {
+    const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      const original = await f.store.getSession(f.task.id);
+      expect(original).toMatchObject({ status: "OPEN", gitlabUserId: 1 });
+      expect((await f.command("/session open")).json()).toMatchObject({ status: "session_opened", taskId: f.task.id });
+      expect((await f.store.getSession(f.task.id))?.id).toBe(original?.id);
+      const unauthorized = new Socket();
+      await f.sessions.attach(f.task.id, user(2, "bob"), unauthorized);
+      expect(unauthorized.close).toHaveBeenCalledWith(4403, "Session belongs to another GitLab user");
+      expect(f.start).not.toHaveBeenCalled();
+      await f.sessions.attach(f.task.id, user(), new Socket());
+      expect(f.start).toHaveBeenCalledTimes(1);
+      expect(f.runner.startInteractive).not.toHaveBeenCalled();
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+});
 
 describe("MR AX /session open", () => {
   const realNote = { id: 301, body: "/session open", author: { id: 1, username: "alice" }, system: false };
