@@ -75,6 +75,39 @@ async function handle(request, response) {
   response.writeHead(204).end();
 }
 
+async function diagnosticOverlay() {
+  const source = await readFile(new URL("../../docker/substrate-review-index/extract.mjs", import.meta.url), "utf8");
+  let instrumented = source.replace("export async function extractIndex", "async function extractIndexOriginal");
+  for (const [line, phase] of [
+    ['  await git(["init"', "git-init"],
+    ['  await git(["-c", "http.extraHeader', "git-fetch"],
+    ['  for (const sha of [input.headSha', "git-exact-refs"],
+    ['  await git(["merge-base"', "git-ancestry"],
+    ['    const entries =', "archive-enumerate"],
+    ['    await git(["archive"', "archive-create"],
+    ['    await exec("tar"', "archive-extract"],
+    ['    await exec("node"', "compiler"],
+    ['    const info =', "artifact"],
+  ]) {
+    assert.ok(instrumented.includes(line));
+    instrumented = instrumented.replace(line, "  phase = " + JSON.stringify(phase) + ";\n" + line);
+  }
+  instrumented += `
+let phase = "before-git";
+export async function extractIndex(input) {
+  try { return await extractIndexOriginal(input); }
+  catch (error) {
+    const code = typeof error.code === "number" ? error.code : "none";
+    console.error("index-proof-phase=" + phase + " exit=" + code);
+    throw error;
+  }
+}
+`;
+  const output = join(root, "index-diagnostic.mjs");
+  await writeFile(output, instrumented);
+  return output;
+}
+
 try {
   await exec("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=scan.fixture",
     "-addext", "subjectAltName=DNS:scan.fixture,DNS:git.fixture", "-keyout", key, "-out", cert]);
@@ -119,11 +152,12 @@ try {
     { name: "oversized-input", headSha, previousHeadSha, oversized: true },
   ]) {
     scenario = { ...test, gitReads: 0 };
-    const outcome = await exec("docker", ["run", "--rm", "--name", name, "--network", "host",
+    const dockerArgs = ["run", "--rm", "--name", name, "--network", "host",
       "--add-host", "scan.fixture:127.0.0.1", "--add-host", "git.fixture:127.0.0.1",
       "-v", cert + ":/fixture-ca.pem:ro", "-e", "NODE_EXTRA_CA_CERTS=/fixture-ca.pem", "-e", "GIT_SSL_CAINFO=/fixture-ca.pem",
-      "-e", `CI_AGENT_REVIEW_INDEX_ORIGIN=${scan}`, "-e", `CI_AGENT_REVIEW_INDEX_REPOSITORY_ORIGIN=${gitOrigin}`,
-      "substrate-review-index"], { timeout: 40_000 }).then(result => ({ ok: true, result }), error => ({ ok: false, error }));
+      "-e", `CI_AGENT_REVIEW_INDEX_ORIGIN=${scan}`, "-e", `CI_AGENT_REVIEW_INDEX_REPOSITORY_ORIGIN=${gitOrigin}`];
+    const outcome = await exec("docker", [...dockerArgs, "substrate-review-index"], { timeout: 40_000 })
+      .then(result => ({ ok: true, result }), error => ({ ok: false, error }));
     if (scenario.error) throw scenario.error;
     if (test.invalidOrigin || test.oversized) {
       assert.equal(outcome.ok, false);
@@ -137,6 +171,13 @@ try {
         previousHeadSha: test.previousHeadSha, commits: [test.headSha, test.previousHeadSha],
       });
       if (test.name === "pinned-two-heads") {
+        if (result?.status !== "completed") {
+          const overlay = (await diagnosticOverlay()) + ":/opt/review-index/extract.mjs:ro";
+          const diagnostic = await exec("docker", [...dockerArgs, "-v", overlay, "substrate-review-index"], { timeout: 40_000 })
+            .then(value => value.stderr, error => error.stderr ?? "");
+          const phase = diagnostic.match(/index-proof-phase=[a-z-]+ exit=(?:\d+|none)/)?.[0];
+          console.error(JSON.stringify({ event: "review-index-phase-diagnostic", gitReads: scenario.gitReads, phase }));
+        }
         assert.equal(result?.status, "completed");
         const [current, previous] = result.indexes.map(index => JSON.parse(gunzipSync(Buffer.from(index.gzip, "base64"))));
         const symbols = index => index.files["src.ts"].symbols.map(symbol => symbol.id);
