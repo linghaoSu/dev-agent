@@ -145,7 +145,8 @@ export async function handleAxMrSessionCommand({
       return { status: "session_url_posted", active: false };
     }
     const webUrl = `${publicBaseUrl.replace(/\/$/, "")}/web/tasks/${encodeURIComponent(active.task.id)}/terminal`;
-    await post(`[打开 ${runtime} 终端](${webUrl})。此链接显示在 MR 评论中且不带 token，连接时须用发表评论的本人 GitLab 账号登录。`);
+    const activeRuntime = savedRunnerRoute(active.task) === "ax" ? "AX" : "Substrate";
+    await post(`[打开 ${activeRuntime} 终端](${webUrl})。此链接显示在 MR 评论中且不带 token，连接时须用发表评论的本人 GitLab 账号登录。`);
     return { status: "session_url_posted", taskId: active.task.id, webUrl };
   }
 
