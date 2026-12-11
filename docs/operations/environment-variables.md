@@ -259,5 +259,14 @@ Pilot enablement requires a verified manager image with manager-key result autho
 
 The active template identity includes image digests and runtime configuration. Let already started Actors return their results before changing the trial. A pending start whose configured template version changed fails explicitly and can be rerun on a new task. Malformed review settings or a missing issuer fail startup. A task with an existing Substrate route requires its trial runtime to recover.
 
+A private `session` object enables the native terminal on the configured
+Codex OAuth review project. Set `images.session` and `images.checkout` to
+distinct approved SHA-256 OCI references. Set `routerOrigin` to the exact
+HTTPS origin of the private Substrate router. `routerCaFile`, `routerCertFile`,
+and `routerKeyFile` point to the server TLS trust and mTLS client identity
+files. Only the CI Agent client's SPIFFE identity needs Actor ingress access.
+`capabilityKeyFile` points to a stable 32-byte secret shared by CI Agent replicas.
+Leave the `session` object absent until those files and both images are ready.
+
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
