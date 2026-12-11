@@ -2,8 +2,8 @@ ARG GO_IMAGE=docker.io/library/golang:1.27-bookworm
 ARG NODE_IMAGE=docker.io/library/node:26-bookworm-slim
 FROM ${GO_IMAGE} AS supervisor
 WORKDIR /src
-COPY docker/substrate-codex-runner/main.go .
-RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/ci-agent-runner main.go
+COPY docker/substrate-codex-runner/ .
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/ci-agent-runner .
 
 FROM ${NODE_IMAGE}
 ARG NPM_REGISTRY=https://registry.npmjs.org
