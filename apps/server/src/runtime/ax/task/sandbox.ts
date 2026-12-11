@@ -70,6 +70,7 @@ export async function ensureTaskAxSandbox(input: {
   workerOptIn?: string;
   /** The controlled caller owns its startup and retirement protocol. */
   controlledLaunch?: true;
+  confirmControlledStartupUnstarted?: (task: Task) => Promise<boolean>;
   /** Save the first acknowledged incarnation under the current live Worker claim. */
   saveIncarnation?: (binding: SandboxBinding) => Promise<boolean>;
 } & ({ pinnedTemplate?: undefined } | { pinnedTemplate: PinnedTemplate;
@@ -92,7 +93,7 @@ export async function ensureTaskAxSandbox(input: {
   let task = await claimed();
   let binding = readBinding(task);
   const saveIncarnation = !binding && task.mergeRequest && !task.privateReviewQuestion && task.trigger !== "SESSION_ASK" &&
-    !input.controlledLaunch && !input.pinnedTemplate ? input.saveIncarnation : undefined;
+    !input.pinnedTemplate ? input.saveIncarnation : undefined;
   if (!binding) {
     if (task.runnerExecution || task.containerId) throw new Error("AX refuses to create a replacement for an existing execution or Docker container");
     binding = { version: 1, backend: "ax", name: sandboxName(task.id), atespace: input.atespace, image: input.image,
@@ -172,7 +173,8 @@ export async function ensureTaskAxSandbox(input: {
     }
   }
   const startupBinding = binding;
-  const canCheckStartupFailure = beforeExecution && Boolean(startupBinding.incarnation) && !input.controlledLaunch && !input.pinnedTemplate;
+  const canCheckStartupFailure = beforeExecution && Boolean(startupBinding.incarnation) && !input.pinnedTemplate &&
+    (!input.controlledLaunch || Boolean(input.confirmControlledStartupUnstarted));
   if (canCheckStartupFailure) await refuseConfirmedStartupFailure(sandbox);
   if (sandbox.status?.phase === "Suspended" || capacityFailureBeforeExecution) {
     const wait = beforeExecution ? readAxWorkerCapacityWait(task.payload) : undefined;
@@ -230,6 +232,7 @@ export async function ensureTaskAxSandbox(input: {
     // Re-read under this claim. A newly saved checkpoint or changed launch owns its recovery.
     const current = await claimed();
     if (current.runnerExecution || current.workspacePath || current.containerId || !isDeepStrictEqual(readBinding(current), startupBinding)) return;
+    if (input.controlledLaunch && !await input.confirmControlledStartupUnstarted?.(current).catch(() => false)) return;
     throw axRefusal("AX 控制面确认原工位启动失败，任务尚未启动。请查看 AX 工位启动日志",
       "AX confirmed the original startup failure");
   }

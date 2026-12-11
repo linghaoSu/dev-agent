@@ -3,7 +3,8 @@ import fs from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime, hasTaskAxControlledBackend } from "../apps/server/src/runtime/ax/task/task-controlled-backend.ts";
-import type { AxTask, AxTaskRef } from "../packages/runner/src/ax/client.ts";
+import { AxDeterministicRefusalError } from "../apps/server/src/runtime/ax/task/refusal.ts";
+import type { AxClient, AxTask, AxTaskRef } from "../packages/runner/src/ax/client.ts";
 import type { SubstrateActor, SubstrateActorTemplate } from "../packages/runner/src/ax/substrate-read.ts";
 import { prepareControlledRuntime, ControlledTaskRuntimeFactory, assertControlledRuntimeTransition, type ControlledRuntimePlan,
   type ControlledRuntimeSnapshot, type ControlledRuntimePersistence, type ControlledRuntimeTransport } from "../apps/server/src/task-control-runtime.ts";
@@ -17,9 +18,10 @@ const nextImage = `registry.test/ax@sha256:${"b".repeat(64)}`;
 const owner = "backend-owner";
 const native = "/pnpm/global/5/.pnpm/@openai+codex-linux-x64@1/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex/codex";
 const manifestPath = "/opt/ci-agent/codex-controlled-image-pins.json";
-async function fixture(nativePath = native, arch = "amd64", workerOptIn?: string) {
+async function fixture(nativePath = native, arch = "amd64", workerOptIn?: string, mergeRequest = false) {
   const store = new InMemoryStore();
-  const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "synthetic/backend" }, payload: { retained: "business" } });
+  const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "synthetic/backend" },
+    ...(mergeRequest ? { mergeRequest: { iid: 1, sourceBranch: "source", targetBranch: "main" } } : {}), payload: { retained: "business" } });
   await store.claimProcessTask({ taskId: task.id, runOwner: owner, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
   const ref = { name: `ci-agent-${hash(task.id).slice(0, 40)}`, atespace: "controlled-test" };
   const template: SubstrateActorTemplate = { metadata: { name: `${ref.name}-tmpl-1234abcd`, atespace: ref.atespace, uid: "22222222-2222-4222-8222-222222222222", version: "1" },
@@ -36,7 +38,7 @@ async function fixture(nativePath = native, arch = "amd64", workerOptIn?: string
   }, helpers }) + "\n"));
   let sandbox: AxTask | undefined;
   const getTask = vi.fn(async (_ref: AxTaskRef) => sandbox);
-  const ensureTask = vi.fn(async (launch: AxTask): Promise<AxTask> => {
+  const ensureTask = vi.fn(async (launch: AxTask, _options?: Parameters<AxClient["ensureTask"]>[1]): Promise<AxTask> => {
     const before = await store.getTask(task.id);
     expect(hasTaskAxControlledBackend(before!)).toBe(true);
     expect(before?.workspacePath).toBeUndefined();
@@ -82,6 +84,39 @@ function streamNative(f: Awaited<ReturnType<typeof fixture>>, bytes: number): st
 }
 
 describe("AX controlled backend creation authority", () => {
+  it.each(["confirmed", "control or credential state", "unavailable state", "missing marker"] as const)(
+    "recognizes a failed startup without treating an existing controlled execution as unstarted (%s)", async mode => {
+      const f = await fixture(native, "amd64", undefined, true);
+      const incarnation = { id: "original-controlled-task", created: { seconds: "1796688000", nanos: 0 } };
+      let failed: AxTask;
+      f.client.ensureTask.mockImplementationOnce(async (launch, options) => {
+        expect(launch.spec.command).toEqual(["/usr/local/bin/node", "-e", "setInterval(()=>{},2147483647)"]);
+        expect((await f.saved()).runnerControlledBackend.state).toBe("create-intent");
+        const created = { ...launch, metadata: { ...launch.metadata, creationTimestamp: incarnation.created }, status: { id: incarnation.id, phase: "Suspended" } };
+        failed = { ...created, status: { id: incarnation.id, phase: "Failed", conditions: mode === "missing marker" ? []
+          : [{ type: "ResumeFailureConfirmed", status: "True", reason: "OriginalActorReleased" }] } };
+        options?.onCreated?.(created);
+        return created;
+      });
+      f.client.resumeTask.mockImplementationOnce(async () => {
+        f.setSandbox(failed);
+        throw new Error("opaque AX Resume error");
+      });
+      const confirmNoControlledStartupState = vi.fn(async () => {
+        if (mode === "unavailable state") throw new Error("synthetic state read unavailable");
+        return mode !== "control or credential state";
+      });
+      const result = ensureTaskAxControlledBackend({ ...f.input, confirmNoControlledStartupState });
+      if (mode === "confirmed") await expect(result).rejects.toBeInstanceOf(AxDeterministicRefusalError);
+      else await expect(result).rejects.toThrow("opaque AX Resume error");
+      expect((await f.saved()).runnerSandbox.incarnation).toEqual(incarnation);
+      expect((await f.saved()).runnerControlledBackend.state).toBe("create-intent");
+      expect(confirmNoControlledStartupState).toHaveBeenCalledTimes(mode === "missing marker" ? 0 : 1);
+      expect(f.guest.readFile).not.toHaveBeenCalled();
+      expect(f.client.resumeTask).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([undefined, "strict-business-1"])("retains the saved worker opt-in %s across uncertain creation and configuration upgrades", async workerOptIn => {
     const f = await fixture(native, "amd64", workerOptIn), original = f.client.ensureTask.getMockImplementation()!;
     f.client.ensureTask.mockImplementationOnce(async launch => { await original(launch); throw new Error("uncertain CreateTask"); });

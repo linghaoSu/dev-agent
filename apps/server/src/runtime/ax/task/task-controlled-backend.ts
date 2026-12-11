@@ -93,6 +93,7 @@ export function failedTaskAxControlledCreation(task: Task): AxTask | undefined {
  * resource. A legacy or previously started Actor cannot be promoted here. */
 export async function ensureTaskAxControlledBackend(input: Scope & {
   atespace: string; resources?: AxTask["spec"]["resources"]; timeoutMs: number;
+  confirmNoControlledStartupState?: (taskId: string) => Promise<boolean>;
 }): Promise<AxTaskRef> {
   assertImage(input.image);
   validateAxWorkerOptIn(input.workerOptIn);
@@ -122,8 +123,21 @@ export async function ensureTaskAxControlledBackend(input: Scope & {
   if (task.workspacePath || task.runnerExecution || task.containerId) fail("early_creation_receipt_missing");
   const sandbox = (task.payload as { runnerSandbox?: { workerOptIn?: string } } | undefined)?.runnerSandbox;
   if (sandbox && (sandbox.workerOptIn ?? "") !== (intent.workerOptIn ?? "")) fail("saved_sandbox_worker_opt_in_changed");
+  const original = intent;
+  const confirmNoStartupState = input.confirmNoControlledStartupState;
+  const stillUnstarted = (current: Task) => same(readIntent(current), original) && !current.runnerExecution && !current.workspacePath && !current.containerId;
   const ref = await ensureTaskAxSandbox({
-    ...input, image: intent.image, workerOptIn: intent.workerOptIn, command: ANCHOR, controlledLaunch: true,
+    ...input, image: original.image, workerOptIn: original.workerOptIn, command: ANCHOR, controlledLaunch: true,
+    ...(confirmNoStartupState ? {
+      saveIncarnation: async binding => {
+        const current = await claimed(input);
+        if (!stillUnstarted(current)) return false;
+        return Boolean(await input.store.updateTaskIfStatusAndRunOwner(current.id, "RUNNING", input.runOwner, {
+          payload: { ...current.payload as object, runnerSandbox: binding },
+        }));
+      },
+      confirmControlledStartupUnstarted: async (current: Task) => stillUnstarted(current) && await confirmNoStartupState(current.id),
+    } : {}),
   });
   if (!same(ref, intent.ref)) fail("created_route_changed");
   task = await claimed(input);
