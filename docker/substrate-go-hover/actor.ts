@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { actorOrigin, poll, request } from "../substrate-review/actor-io.mjs";
 import { parseSubstrateViewHoverInput, supportsGoHover } from "../../apps/server/src/modules/review-view/hover-workload-contract.ts";
-import { VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES } from "../../apps/server/src/ports/review-view-hover.ts";
+import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES } from "../../apps/server/src/ports/review-view-hover.ts";
 import { prewarmGoSnapshots } from "./prewarm.ts";
 import { extractPreparedGoHover } from "./extract.ts";
+import { runHoverPrewarm } from "../substrate-review/hover-prewarm.ts";
 import { materializeHoverSnapshots } from "../substrate-review/hover-snapshots.ts";
 
 const signal = AbortSignal.timeout(10 * 60_000);
@@ -26,43 +27,64 @@ try {
   const value = await poll(() => request(`${origin}/internal/substrate/view-hover/input`, {
     signal, pending: [404], maxJsonBytes: VIEW_HOVER_INPUT_MAX_BYTES,
   }), signal);
-  const input = parseSubstrateViewHoverInput(value, repositoryOrigin, supportsGoHover);
-  if (!input) throw new Error("Invalid pinned native Go hover input");
-  const workspace = await mkdtemp(join(tmpdir(), "go-actor-hover-"));
-  const identity = { headSha: input.headSha, baseSha: input.baseSha };
-  const start = performance.now();
-  try {
-    const work = async () => {
-      const remaining = () => Math.floor(input.budgetMs - (performance.now() - start));
-      const config = { snapshotRoot: workspace, cache: join(workspace, "go-cache"), tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
-        sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE };
-      const baseSha = input.targets.some(target => target.oldPath) ? input.baseSha : undefined;
-      await materializeHoverSnapshots({ headSha: input.headSha, baseSha, repositoryUrl: input.repositoryUrl },
-        repositoryOrigin, workspace, AbortSignal.any([signal, AbortSignal.timeout(input.budgetMs)]));
+  const prewarm = parseSubstrateViewPrewarmInput(value, repositoryOrigin);
+  if (prewarm) {
+    if (prewarm.language !== "go") throw new Error("Wrong native prewarm workload");
+    await runHoverPrewarm(prewarm, origin, repositoryOrigin, signal, async (workspace, changed, deadline) => {
       const modules = new Map<string, { side: "head" | "base"; path: string }>();
-      for (const target of input.targets) {
-        for (const [side, file] of [["head", target.path], ["base", target.oldPath]] as const) {
-          if (!file) continue;
+      for (const side of ["head", "base"] as const) {
+        for (const file of changed[side].filter(file => file.endsWith(".go"))) {
           const path = await goModuleAt(join(workspace, side), file);
           if (path !== undefined) modules.set(`${side}:${path}`, { side, path });
         }
       }
-      if (modules.size === 0) return { status: "ready", result: {
-        head: { files: {}, diagnostics: [], unindexed: input.targets.map(target => ({ path: target.path, reason: "没有 go.mod" })) },
-      } };
-      const prepared = await prewarmGoSnapshots({
-        headSha: input.headSha, baseSha, modules: [...modules.values()], timeoutMs: remaining(),
-      }, config);
-      const result = await extractPreparedGoHover({ ...input, baseSha, timeoutMs: remaining(),
-        targets: input.targets.map(target => ({ ...target, oldPath: target.oldPath ?? undefined })) }, prepared, config);
-      return { status: "ready", result };
-    };
-    const failure = JSON.stringify({ ...identity, status: "failed" });
-    const result = JSON.stringify({ ...identity, ...await work().catch(() => ({ status: "failed" })) });
-    await poll(() => request(`${origin}/internal/substrate/view-hover/${input.runId}/result`, {
-      method: "PUT", signal, codeOnly: true, body: Buffer.byteLength(result) <= VIEW_HOVER_RESULT_MAX_BYTES ? result : failure,
-    }), signal);
-  } finally { await rm(workspace, { recursive: true, force: true }); }
+      if (modules.size === 0) return { status: "prewarmed", preparedRoots: 0 };
+      const prepared = await prewarmGoSnapshots({ ...prewarm, modules: [...modules.values()], timeoutMs: Math.floor(deadline - performance.now()) }, {
+        snapshotRoot: workspace, cache: join(workspace, "go-cache"), tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
+        sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE,
+      });
+      return { status: prepared.state === "ready" ? "prewarmed" : "partial",
+        preparedRoots: prepared.modules.filter(module => module.state === "ready").length };
+    });
+  } else {
+    const input = parseSubstrateViewHoverInput(value, repositoryOrigin, supportsGoHover);
+    if (!input) throw new Error("Invalid pinned native Go hover input");
+    const workspace = await mkdtemp(join(tmpdir(), "go-actor-hover-"));
+    const identity = { headSha: input.headSha, baseSha: input.baseSha };
+    const start = performance.now();
+    try {
+      const work = async () => {
+        const remaining = () => Math.floor(input.budgetMs - (performance.now() - start));
+        const config = { snapshotRoot: workspace, cache: join(workspace, "go-cache"), tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
+          sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE };
+        const baseSha = input.targets.some(target => target.oldPath) ? input.baseSha : undefined;
+        await materializeHoverSnapshots({ headSha: input.headSha, baseSha, repositoryUrl: input.repositoryUrl },
+          repositoryOrigin, workspace, AbortSignal.any([signal, AbortSignal.timeout(input.budgetMs)]));
+        const modules = new Map<string, { side: "head" | "base"; path: string }>();
+        for (const target of input.targets) {
+          for (const [side, file] of [["head", target.path], ["base", target.oldPath]] as const) {
+            if (!file) continue;
+            const path = await goModuleAt(join(workspace, side), file);
+            if (path !== undefined) modules.set(`${side}:${path}`, { side, path });
+          }
+        }
+        if (modules.size === 0) return { status: "ready", result: {
+          head: { files: {}, diagnostics: [], unindexed: input.targets.map(target => ({ path: target.path, reason: "没有 go.mod" })) },
+        } };
+        const prepared = await prewarmGoSnapshots({
+          headSha: input.headSha, baseSha, modules: [...modules.values()], timeoutMs: remaining(),
+        }, config);
+        const result = await extractPreparedGoHover({ ...input, baseSha, timeoutMs: remaining(),
+          targets: input.targets.map(target => ({ ...target, oldPath: target.oldPath ?? undefined })) }, prepared, config);
+        return { status: "ready", result };
+      };
+      const failure = JSON.stringify({ ...identity, status: "failed" });
+      const result = JSON.stringify({ ...identity, ...await work().catch(() => ({ status: "failed" })) });
+      await poll(() => request(`${origin}/internal/substrate/view-hover/${input.runId}/result`, {
+        method: "PUT", signal, codeOnly: true, body: Buffer.byteLength(result) <= VIEW_HOVER_RESULT_MAX_BYTES ? result : failure,
+      }), signal);
+    } finally { await rm(workspace, { recursive: true, force: true }); }
+  }
 } catch {
   process.stderr.write("Native Go hover did not return its result\n");
   process.exitCode = 1;

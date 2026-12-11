@@ -120,6 +120,17 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
     prewarmExtra: Pick<ReviewViewHoverDeps, "signal" | "run">,
   ): Promise<TaskSettlement> {
     try {
+      const native = deps.nativeViewHover;
+      const hover = reviewViewHoverConfig(config);
+      if (hover && native?.runPrewarm && (native.language === "go" || native.language === "vue") && native.supports(prewarmTask)) {
+        const budgetMs = Math.min(300_000, hover.installTimeoutMs);
+        await ctx.markExecuting();
+        const result = await native.runPrewarm(ctx, { ...prewarmPayload, budgetMs });
+        if (ctx.signal.aborted) return { endedElsewhere: true };
+        const log = result.status === "prewarmed" ? `包代理预热完成（${result.preparedRoots} 处）`
+          : `包代理预热未全部完成（${result.preparedRoots} 处）`;
+        return { status: "COMPLETED", log };
+      }
       const prewarmSnapshot = await ctx.snapshotWorkspace({ shas: [prewarmPayload.baseSha, prewarmPayload.startSha], readOnly: false });
       const limits = reviewViewConfig(config);
       const prewarmDiff = await computeDiffSnapshot({

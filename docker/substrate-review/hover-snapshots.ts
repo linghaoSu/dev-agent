@@ -10,12 +10,12 @@ const sha = /^[0-9a-f]{40}$/;
 const archiveLimit = 256 * 1024 * 1024;
 
 /** Materialize exact files, ignoring repository export filters and never invoking checkout hooks. */
-export async function materializeHoverSnapshots(input: { repositoryUrl: string; headSha: string; baseSha?: string },
+export async function materializeHoverSnapshots(input: { repositoryUrl: string; headSha: string; baseSha?: string; startSha?: string },
   repositoryOrigin: string, directory: string, signal: AbortSignal) {
   const url = URL.parse(input.repositoryUrl);
   if (!url || url.protocol !== "https:" || url.origin !== repositoryOrigin || url.username || url.password
     || url.search || url.hash || !url.pathname.endsWith(".git") || !sha.test(input.headSha)
-    || (input.baseSha !== undefined && !sha.test(input.baseSha))) throw new Error("Invalid pinned hover snapshot source");
+    || (input.baseSha !== undefined && !sha.test(input.baseSha)) || (input.startSha !== undefined && !sha.test(input.startSha))) throw new Error("Invalid pinned hover snapshot source");
   const repo = join(directory, "pinned.git");
   const archiveRepo = join(directory, "archive.git");
   const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, GIT_CONFIG_NOSYSTEM: "1",
@@ -35,12 +35,16 @@ export async function materializeHoverSnapshots(input: { repositoryUrl: string; 
   const fetch = (commit: string) => git(["--git-dir", repo, "-c", "http.extraHeader=Authorization: Bearer substrate-egress-placeholder",
     "fetch", "--no-tags", "--recurse-submodules=no", "--", url.href, commit]);
   await fetch(input.headSha);
-  for (const [side, commit] of [["head", input.headSha], ["base", input.baseSha]] as const) {
-    if (!commit) continue;
-    signal.throwIfAborted();
+  const verify = async (commit: string) => {
     const read = () => git(["--git-dir", repo, "rev-parse", "--verify", `${commit}^{commit}`]);
     if (!await read().catch(() => undefined)) await fetch(commit);
     if ((await read()).stdout.trim() !== commit) throw new Error("GitLab returned another hover commit");
+  };
+  if (input.startSha) await verify(input.startSha);
+  for (const [side, commit] of [["head", input.headSha], ["base", input.baseSha]] as const) {
+    if (!commit) continue;
+    signal.throwIfAborted();
+    await verify(commit);
     const snapshot = join(directory, side);
     await mkdir(snapshot, { mode: 0o700 });
     const src = spawn("git", [...gitArgs, "--git-dir", archiveRepo, "archive", "--format=tar", commit], {
@@ -69,6 +73,33 @@ export async function materializeHoverSnapshots(input: { repositoryUrl: string; 
     }
     await removeSnapshotLinks(snapshot, signal);
   }
+  if (input.baseSha && input.startSha) {
+    const { stdout } = await git(["--git-dir", repo, "diff", "--name-status", "-z", "--find-renames",
+      input.baseSha, input.headSha, "--"]);
+    return changedSnapshotFiles(stdout);
+  }
+  return { head: [], base: [] };
+}
+
+export function changedSnapshotFiles(output: string) {
+  const fields = output.split("\0");
+  const head = new Set<string>();
+  const base = new Set<string>();
+  for (let offset = 0; offset < fields.length - 1;) {
+    const status = fields[offset++];
+    const from = fields[offset++];
+    if (!from || !status) throw new Error("Invalid pinned hover file list");
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const to = fields[offset++];
+      if (!to) throw new Error("Invalid pinned hover file rename");
+      base.add(from);
+      head.add(to);
+    } else {
+      if (status !== "A") base.add(from);
+      if (status !== "D") head.add(from);
+    }
+  }
+  return { head: [...head], base: [...base] };
 }
 
 async function removeSnapshotLinks(directory: string, signal: AbortSignal) {
