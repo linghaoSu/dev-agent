@@ -805,7 +805,7 @@ describe("buildPrompt", () => {
   });
 
   it("tracks runtime warnings as an auditable prompt-composition block", () => {
-    const warning = "[artifact-warning:missing] Sketch Artifact context is unavailable.";
+    const warning = "An optional context snapshot is unavailable.";
     const { prompt, composition } = buildPromptWithComposition(
       createReviewTask("MR_ASSIGNED_REVIEW"),
       [],

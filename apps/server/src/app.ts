@@ -39,8 +39,6 @@ import { registerGitCredentialRoute } from "./http/git-credential.ts";
 import type { ActorTokenFeed } from "./git-credential-grant.ts";
 import { createProviderAssembly } from "./http/provider-assembly.ts";
 import type { ModelUpstream } from "./outbound-http.ts";
-import type { ArtifactService } from "./artifacts/service.ts";
-import { registerArtifactRoutes } from "./http/artifacts-api.ts";
 import { registerCredentialBindingRoutes } from "./http/credential-bindings.ts";
 import { createModuleOutputFilter, moduleEffectiveSettings, moduleLifecycleHooks, moduleRequestHooks, moduleTaskConsoleHooks, registerCapabilityModules } from "./modules/index.ts";
 import type { CapabilityModuleAssemblyDeps } from "./modules/index.ts";
@@ -116,7 +114,6 @@ export interface ServerAppDependencies {
   axConfirmLoginStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
   axNativeCredentialAgents?: readonly ("codex" | "claude" | "opencode")[];
   axConfirmProbeStopped?: (resourceName: string) => Promise<void>;
-  artifacts?: ArtifactService;
   /** Skill package registry; absent only when SKILL_REGISTRY_ENABLED=0. */
   skillRegistry?: SkillRegistry;
   /** Published skill versions; binding saves read pinned manifests from it, and the binding preview checks versions in it. */
@@ -266,7 +263,6 @@ export async function createServerApp({
   axConfirmLoginStopped,
   axNativeCredentialAgents,
   axConfirmProbeStopped,
-  artifacts,
   skillRegistry,
   skillStore,
   skillResolver,
@@ -394,7 +390,7 @@ export async function createServerApp({
     });
   }
 
-  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, artifacts, skillRegistry });
+  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });
 
   registerPlanArchiveRoutes(fastify, {
     config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, hasProjectAccess,
@@ -486,11 +482,6 @@ export async function createServerApp({
 
   registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser, dockerLiveQuestionWorker });
 
-  registerArtifactRoutes(fastify, {
-    artifacts,
-    store,
-    gitlabUrl: config.gitlabUrl,
-  });
   if (skillRegistry) {
     registerSkillRoutes(fastify, {
       registry: skillRegistry,

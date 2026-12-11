@@ -9,7 +9,6 @@ import type { AppConfig } from "./config.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import { credentialIdFromLabels, RETAINED_CREDENTIAL_LABEL } from "./retained-credential-label.ts";
 import {
-  artifactVolumeMounts,
   credentialAxisDestinations,
   credentialContainerDir,
   managedMountDestinations,
@@ -256,7 +255,6 @@ export async function reconcileOpenMergeRequestLifecycles({
       // paths do not exist inside it — is recreated rather than reused.
       volumeMounts: [
         ...runnerVolumeMounts(config, { agent: config.defaultAgent }),
-        ...artifactVolumeMounts(config),
       ],
       managedMountDestinations: managedMountDestinations(config),
       // Startup may inspect a retained container before the next task resolves

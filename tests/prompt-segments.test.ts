@@ -18,7 +18,6 @@ import { MODULE_PROMPT_OPTIONS } from "./helpers/module-prompts.ts";
 const fullEnv = {
   SELENIUM_REMOTE_URL: "http://s",
   VUE_APP_API_URL: "http://a",
-  AGENT_CAPABILITIES_FILE: "/run/caps.json",
 };
 const contextReuse = { inheritContext: false, target: { kind: "merge_request", projectId: 7, mergeRequestIid: 12 }, disabledReason: "no_inherit_context_flag" } as unknown as ResolvedRunnerContextReuse;
 

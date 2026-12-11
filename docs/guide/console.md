@@ -2,7 +2,7 @@
 
 The console address is provided by your administrator (in the form `https://<host>/`). Log in with your GitLab account; what you see depends on your permissions in the corresponding GitLab project: **Reporter and above can view, Developer and above can operate**.
 
-The main navigation opens Tasks, Projects, Usage and Skill packages. On narrow screens, **更多导航** opens Approvals, Settings and any additional destinations available to your account. Skill packages and Artifact sources appear when the deployment and your permissions allow them. Administrators see **系统管理**. Other users can check the read-only **部署状态**.
+The main navigation opens Tasks, Projects, Usage and Skill packages. On narrow screens, **更多导航** opens Approvals, Settings and any additional destinations available to your account. Skill packages appear when the deployment enables the registry. Administrators see **系统管理**. Other users can check the read-only **部署状态**.
 
 Open your avatar menu to jump directly to **偏好** or **凭证**. Use **返回** in Settings to return to the page and filters you were viewing. On **我的凭证**, **新建凭证** starts registration. The credential state determines the action on its row. Open the row's more actions for additional operations. Removing a credential requires confirmation. Viewing your own credential list works with read-only authorization. Choose **提升授权** before making changes.
 
@@ -100,10 +100,6 @@ All plans waiting for `/plan approve`: Issue implementation plans and MR fix pla
 - **Plan archive**: Dev Agent's own archive page. Headings, lists, tables, and code blocks in the plan body are rendered, and it shows the approval state and history with feedback / approve buttons. Images in the plan appear only as "Image: &lt;description&gt;" links that open when clicked; the page never loads external addresses on its own, and raw HTML in the plan is shown as text. Expand "Markdown source" to see the original; `source.md?token=…` is the raw Markdown address for tools. Feedback submitted here is written back to a GitLab comment before execution, equivalent to typing `/plan revise` / `/plan approve` in GitLab.
 - **GitLab target**: jumps to the corresponding Issue / MR.
 - **Archive and close**: neither approves nor sends feedback, just removes it from the to-do list; the Plannotator page is no longer restored. A plan can still be regenerated later.
-
-## Artifact sources
-
-Sync sources for design files such as Sketch, used for visual regression. Tasks only pin sources that are "enabled and already have a current digest". You need to be on the `ARTIFACT_MANAGER_USERS` list to add / edit / sync / delete / GC; otherwise you can only view.
 
 ## Skill packages
 

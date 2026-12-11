@@ -19,7 +19,9 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./src/App.tsx";
 
-const manager = location.pathname === "/skills";
+const retiredSource = location.pathname === "/sources";
+const manager = retiredSource || location.pathname === "/skills";
+const skillsEnabled = retiredSource || !manager;
 const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle");
 const verifiedToday = new Date();
 verifiedToday.setHours(9, 12, 0, 0);
@@ -28,7 +30,7 @@ const networkFetch = window.fetch.bind(window);
 const responses = {
   "/api/auth/gitlab/me": {
     user: { id: 42, username: "alice", profileUrl: "https://gitlab.example.com/alice" },
-    canWrite: manager, canManageAgentAuth: manager, canManageArtifacts: manager, skillRegistryEnabled: !manager,
+    canWrite: manager, canManageAgentAuth: manager, skillRegistryEnabled: skillsEnabled,
     docsUrl: "https://example.com/docs",
   },
   "/api/approvals": { approvals: [] },
@@ -89,11 +91,23 @@ const pathname = () => location.pathname;
 const returnLink = () => document.querySelector(".settings-return");
 const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
+async function runFixture() {
 try {
   await waitFor(() => nav() && pathname() === "/tasks" && navLink("/tasks")?.getAttribute("aria-current") === "page",
     "Task navigation did not commit after opening the console");
-  check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
-  check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
+  check(Boolean(navLink("/skills")) === skillsEnabled, "Optional skill registry link did not follow runtime support");
+  check(!navLink("/sources") && !document.querySelector(".artifact-sources-view"),
+    "Retired design sources appeared in the console");
+  if (retiredSource) {
+    await capture("retired-source-desktop");
+    document.querySelector(".nav-more").click();
+    await waitFor(() => document.querySelector(".nav-more").getAttribute("aria-expanded") === "true",
+      "More navigation did not open");
+    check(!navLink("/sources"), "More navigation exposed the retired design-source link");
+    await capture("retired-source-narrow");
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+    return;
+  }
   nav().querySelector(".nav-parent").click();
   await waitFor(() => navLink("/settings/system")?.textContent.trim() === (manager ? "系统管理" : "部署状态"), "System navigation did not show the role-specific destination");
   nav().querySelector(".nav-parent").click();
@@ -203,12 +217,15 @@ try {
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
+}
+await runFixture();
 `;
 
 it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/skills", true],
   ["/skills?credentials-lifecycle=1", true],
+  ["/sources", true],
 ] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
@@ -248,12 +265,18 @@ it.skipIf(!chrome).each([
           const links = [...document.querySelectorAll(".nav-list > a")];
           const positions = links.map((link) => link.getBoundingClientRect().top);
           const nav = document.querySelector(".nav-list").getBoundingClientRect();
+          if (${JSON.stringify(frame.startsWith("retired-source"))}) {
+            const extras = document.querySelector("#nav-extras");
+            return innerWidth === 390 && extras.dataset.open === "true" &&
+              extras.getBoundingClientRect().height > 0 && !document.querySelector(".nav-list a[href^='/sources']") &&
+              document.documentElement.scrollWidth <= innerWidth;
+          }
           return innerWidth === 390 && links.length === 4 && nav.y >= 0 && nav.height <= 48 &&
             positions.every((top) => top === positions[0]);
         })()`,
       } : { width: 1440, height: 900 };
       try {
-        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : "shell", frame + ".png", undefined, viewport);
+        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : frame.startsWith("retired-source") ? "artifact-source-retirement" : "shell", frame + ".png", undefined, viewport);
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));

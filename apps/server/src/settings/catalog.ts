@@ -1,4 +1,3 @@
-import { artifactSettings } from "./entries/artifacts.ts";
 import { codeIndexSettings } from "./entries/code-index.ts";
 import { credentialSettings } from "./entries/credential.ts";
 import { fixSettings } from "./entries/fix.ts";
@@ -44,5 +43,4 @@ export const settingsRegistry = defineSettingsRegistry([
   ...reviewViewSettings,
   ...profileSettings,
   ...codeIndexSettings,
-  ...artifactSettings,
 ]);

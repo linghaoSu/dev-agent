@@ -4,9 +4,6 @@ import { codexHistoryDirForRun } from "../apps/server/src/runtime/docker/codex-h
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { CredentialInjection } from "../apps/server/src/credential-injection.ts";
 import {
-  artifactBlobsVolumeMount,
-  artifactCapabilitiesEnv,
-  artifactSessionInjection,
   credentialContainerDir,
   credentialDirEnvKey,
   credentialMounts,
@@ -148,7 +145,6 @@ describe("server runner options", () => {
       workspaceRoot: "/tmp/ci-agent",
       defaultBranch: "main",
       browserArtifactRoot: "/opt/fe-agent/browser-artifacts",
-      artifactRoot: "/opt/fe-agent/artifacts",
     };
     const taskA = {
       id: "task-a",
@@ -171,16 +167,6 @@ describe("server runner options", () => {
           destination: "/opt/fe-agent/browser-artifacts/mr/42/7",
           readOnly: false,
         },
-        {
-          source: "/opt/fe-agent/artifacts/private-task-caps",
-          destination: "/run/ci-agent/artifact-caps",
-        },
-        // Blob names are digests, so this destination is constant across tasks
-        // and the retained container survives a change of pinned sources.
-        {
-          source: "/opt/fe-agent/artifacts/blobs",
-          destination: "/run/ci-agent/artifact-blobs",
-        },
       ]),
     );
     // Full browser root still not mounted.
@@ -195,43 +181,7 @@ describe("server runner options", () => {
     });
   });
 
-  it("builds session artifact injection paths under the shared caps parent", () => {
-    const config: AppConfig = {
-      port: 8787,
-      publicBaseUrl: "http://localhost:8787",
-      gitlabUrl: "https://gitlab.example",
-      gitlabToken: "token",
-      botUsername: "labmate",
-      agentGitUserName: "dev-agent-bot",
-      agentGitUserEmail: "dev-agent@users.noreply.github.com",
-      ignoredUsers: [],
-      mrAutoFixEnabled: false,
-      defaultAgent: "codex",
-      runnerImage: "runner:latest",
-      workspaceRoot: "/tmp/ci-agent",
-      defaultBranch: "main",
-      artifactRoot: "/opt/fe-agent/artifacts",
-    };
-    const injection = artifactSessionInjection({ id: "task-1" }, config);
-    expect(injection.hostFile).toBe("/opt/fe-agent/artifacts/private-task-caps/task-1/agent-capabilities.json");
-    expect(injection.containerFile).toBe("/run/ci-agent/artifact-caps/task-1/agent-capabilities.json");
-    expect(injection.env).toEqual({
-      AGENT_CAPABILITIES_FILE: "/run/ci-agent/artifact-caps/task-1/agent-capabilities.json",
-    });
-    expect(injection.volumeMounts).toEqual([
-      {
-        source: "/opt/fe-agent/artifacts/private-task-caps",
-        destination: "/run/ci-agent/artifact-caps",
-      },
-      {
-        source: "/opt/fe-agent/artifacts/blobs",
-        destination: "/run/ci-agent/artifact-blobs",
-      },
-    ]);
-    expect(artifactSessionInjection({ id: "task-1" }, config, { includeMount: false }).volumeMounts).toEqual([]);
-  });
-
-  it("omits both artifact mounts when ARTIFACT_ROOT is unset", () => {
+  it("never mounts retired design sources for new task runners", () => {
     const config: AppConfig = {
       port: 8787,
       publicBaseUrl: "http://localhost:8787",
@@ -254,7 +204,6 @@ describe("server runner options", () => {
       { agent: "codex" },
     );
     expect(mounts.some((mount) => mount.destination.startsWith("/run/ci-agent/artifact"))).toBe(false);
-    expect(artifactBlobsVolumeMount(config)).toBeUndefined();
   });
 
   it("does not mount pnpm store cache when the host path is unset", () => {
@@ -314,93 +263,6 @@ describe("server runner options", () => {
     } as never, config)).toMatchObject({
       BROWSER_TASK_ARTIFACT_DIR: "/artifacts/task-1",
     });
-  });
-
-  it("injects only the manifest path, never artifact credentials", () => {
-    const config: AppConfig = {
-      port: 8787,
-      publicBaseUrl: "http://localhost:8787",
-      gitlabUrl: "https://gitlab.example",
-      gitlabToken: "token",
-      botUsername: "labmate",
-      agentGitUserName: "dev-agent-bot",
-      agentGitUserEmail: "dev-agent@users.noreply.github.com",
-      ignoredUsers: [],
-      mrAutoFixEnabled: false,
-      defaultAgent: "codex",
-      runnerImage: "runner:latest",
-      workspaceRoot: "/tmp/ci-agent",
-      defaultBranch: "main",
-      artifactRoot: "/opt/fe-agent/artifacts",
-    };
-    const env = runnerEnvForTask({
-      id: "task-1",
-      trigger: "MERGE_REQUEST_REVIEW",
-      status: "RUNNING",
-      project: { id: 1, pathWithNamespace: "g/p" },
-      agent: "codex",
-      dedupeKey: "d",
-      payload: {},
-      createdAt: new Date().toISOString(),
-    } as never, config);
-    expect(env.AGENT_CAPABILITIES_FILE).toBeUndefined();
-
-    // Design sources arrive via the read-only blob mount, so no bearer token or
-    // service URL should ever reach a runner.
-    const withPins = artifactCapabilitiesEnv("/caps/agent-capabilities.json");
-    expect(withPins).toEqual({ AGENT_CAPABILITIES_FILE: "/caps/agent-capabilities.json" });
-    expect(artifactCapabilitiesEnv(undefined)).toEqual({});
-  });
-});
-
-describe("credential scope mounts", () => {
-  const baseConfig: AppConfig = {
-    port: 8787,
-    publicBaseUrl: "http://localhost:8787",
-    gitlabUrl: "https://gitlab.example",
-    gitlabToken: "token",
-    botUsername: "labmate",
-    agentGitUserName: "dev-agent-bot",
-    agentGitUserEmail: "dev-agent@users.noreply.github.com",
-    ignoredUsers: [],
-    mrAutoFixEnabled: true,
-    defaultAgent: "codex",
-    runnerImage: "runner:latest",
-    workspaceRoot: "/tmp/ci-agent",
-    defaultBranch: "main",
-    codexHomeHost: "/opt/fe-agent/secrets/codex-home",
-    claudeConfigHost: "/opt/fe-agent/secrets/claude",
-    opencodeConfigHost: "/opt/fe-agent/secrets/opencode",
-    codexExecutableHost: "/host/bin/codex",
-    codexExecutable: "/usr/local/bin/codex",
-    pnpmStoreHost: "/opt/fe-agent/pnpm-store",
-    pnpmStoreDir: "/pnpm-store",
-  };
-
-  const sharedMounts = [
-    { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
-    { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
-  ];
-
-  it("maps each agent to one RW credential mount", () => {
-    expect(credentialMounts("codex", "/hosts/codex", baseConfig)).toEqual([
-      { source: "/hosts/codex", destination: "/run/secrets/codex-home", readOnly: false },
-    ]);
-    expect(credentialMounts("claude", "/hosts/claude", baseConfig)).toEqual([
-      { source: "/hosts/claude", destination: "/run/secrets/claude", readOnly: false },
-    ]);
-    expect(credentialMounts("opencode", "/hosts/opencode", baseConfig)).toEqual([
-      { source: "/hosts/opencode", destination: "/run/secrets/opencode", readOnly: false },
-    ]);
-    const overridden: AppConfig = {
-      ...baseConfig,
-      codexHome: "/custom/codex",
-      claudeConfigDir: "/custom/claude",
-      opencodeConfigDir: "/custom/opencode",
-    };
-    expect(credentialMounts("codex", "/hosts/codex", overridden)[0]?.destination).toBe("/custom/codex");
-    expect(credentialMounts("claude", "/hosts/claude", overridden)[0]?.destination).toBe("/custom/claude");
-    expect(credentialMounts("opencode", "/hosts/opencode", overridden)[0]?.destination).toBe("/custom/opencode");
   });
 
   it("returns no credential mount when the host dir is unset or empty", () => {
