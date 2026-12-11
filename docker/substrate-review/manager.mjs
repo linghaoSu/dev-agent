@@ -1,5 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, writeFile } from "node:fs/promises";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { chmod, lstat, mkdir, open, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseReviewPayload } from "./review-payload.ts";
 import { actorOrigin, checkoutReceipt, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
@@ -10,6 +10,28 @@ const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_0
 const runnerUrl = "http://127.0.0.1:8091";
 const tokenPath = "/run/ci-agent-control/token";
 const output = "/run/ci-agent-output";
+const keyPath = "/root/.ci-agent-review-manager.pem";
+
+async function managerPrivateKey() {
+  try {
+    const file = await open(keyPath, "wx", 0o400);
+    try {
+      const { privateKey } = generateKeyPairSync("ed25519");
+      await file.writeFile(privateKey.export({ type: "pkcs8", format: "pem" }));
+      await file.sync();
+    } finally { await file.close(); }
+    const directory = await open(dirname(keyPath), "r");
+    try { await directory.sync(); } finally { await directory.close(); }
+  } catch (error) { if (error.code !== "EEXIST") throw error; }
+  const info = await lstat(keyPath);
+  if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o400) throw new Error("Invalid manager key file");
+  return createPrivateKey(await readSmall(keyPath, 4096));
+}
+
+function resultSignature(key, input, body) {
+  const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${input.runId}\n${input.actorUid}\n`);
+  return sign(null, Buffer.concat([context, createHash("sha256").update(body).digest()]), key).toString("base64url");
+}
 
 async function provisionToken() {
   const directory = dirname(tokenPath);
@@ -87,6 +109,11 @@ try {
   const origin = actorOrigin();
   const token = await provisionToken();
   const input = await discoverReview(origin, signal);
+  const key = await managerPrivateKey();
+  const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
+  const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
+  await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
+    codeOnly: true, pending: [404] }), signal);
   let result;
   try { result = await runReview(input, token); }
   catch {
@@ -97,7 +124,9 @@ try {
     result = { targetSha: input.targetSha, status: "failed" };
   }
   const resultSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-  await poll(() => request(`${origin}/internal/substrate/runs/${input.runId}/result`, {
-    method: "PUT", body: result, signal: resultSignal, codeOnly: true,
+  const body = JSON.stringify(result);
+  const signature = resultSignature(key, input, body);
+  await poll(() => request(`${runPath}/result`, {
+    method: "PUT", body, signature, signal: resultSignal, codeOnly: true,
   }), resultSignal);
 } catch { console.error("Review manager failed"); process.exitCode = 1; }
