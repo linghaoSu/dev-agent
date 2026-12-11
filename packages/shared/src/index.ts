@@ -17,3 +17,4 @@ export * from "./path-glob.ts";
 export * from "./project-profile.ts";
 export * from "./project-dependency.ts";
 export * from "./dependency-go-refs.ts";
+export * from "./substrate-review-index.ts";
