@@ -9,7 +9,7 @@ import type { SubstrateIdleOwner, SubstrateSessionIdleStore } from "./session-id
 import { createSubstrateSessionInput } from "./session-terminal-input.ts";
 
 type Store = Pick<SubstrateSessionIdleStore, "claim" | "observe" | "closeWhenIdle" | "view" | "invalidate" | "acceptInput">;
-type Channel = Pick<SessionActorChannel, "output" | "input" | "activity" | "stop" | "close">;
+type Channel = Pick<SessionActorChannel, "output" | "input" | "activity" | "resize" | "stop" | "close">;
 
 interface NativeSessionProcessOptions {
   store: Store;
@@ -44,6 +44,15 @@ export class SubstrateSessionProcess extends EventEmitter implements Interactive
 
   /** Browser scrolling does not write to the native stdin. */
   write(_input: string | Buffer): void {}
+
+  async prepareTerminalResize(signal?: AbortSignal): Promise<boolean> {
+    return !signal?.aborted && !this.lifetime.signal.aborted;
+  }
+
+  async resize(cols: number, rows: number, authorize?: () => Promise<void>) {
+    await authorize?.();
+    return this.options.channel.resize(cols, rows, this.lifetime.signal);
+  }
 
   resumeOutput(): void {
     if (this.running || this.lifetime.signal.aborted) return;

@@ -18,6 +18,7 @@ const effortPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 const capabilityPattern = /^[a-zA-Z0-9_-]{43}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const counter = value => Number.isSafeInteger(value) && value >= 0;
+const dimension = (value, limit) => Number.isSafeInteger(value) && value >= 2 && value <= limit;
 
 async function binding() {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -145,7 +146,7 @@ async function run() {
       response.writeHead(401).end();
       return;
     }
-    if (request.method !== "POST" || !/^\/ci-agent\/session\/(output|input|activity|stop)$/.test(request.url)) {
+    if (request.method !== "POST" || !/^\/ci-agent\/session\/(output|input|activity|resize|stop)$/.test(request.url)) {
       response.writeHead(404).end();
       return;
     }
@@ -165,6 +166,9 @@ async function run() {
               && Buffer.from(input.data, "base64").length <= 64 * 1024) result = await pty.input(input.inputRevision, input.data);
           break;
         case "/ci-agent/session/activity": result = await pty.activity(); break;
+        case "/ci-agent/session/resize":
+          if (dimension(input.cols, 500) && dimension(input.rows, 400)) result = await pty.resize(input.cols, input.rows);
+          break;
         case "/ci-agent/session/stop": result = await pty.stop(); break;
       }
       if (!result) { response.writeHead(400).end(); return; }

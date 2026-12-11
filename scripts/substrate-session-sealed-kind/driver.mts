@@ -107,8 +107,11 @@ try {
 
   const visitor = new SessionActorChannel({ endpoint, binding: { ...binding, capability: randomBytes(32).toString("base64url") },
     assertAccess: async () => {} });
+  await assert.rejects(visitor.resize(133, 45, signal));
   await assert.rejects(visitor.input(1, Buffer.from("Unexpected visitor message"), signal));
   visitor.close();
+  assert.deepEqual(await channel.resize(133, 45, signal), { cols: 133, rows: 45 });
+  assert.equal((await channel.activity(signal)).inputRevision, 0);
   assert.equal((await channel.input(1, Buffer.from("Session proof message"), signal)).inputRevision, 1);
   assert.equal((await channel.input(2, Buffer.from("\r"), signal)).inputRevision, 2);
   await readReply(channel);

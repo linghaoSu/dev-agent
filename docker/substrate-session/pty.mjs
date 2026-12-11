@@ -48,7 +48,11 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
         const { main, descendants, rootThreadId } = receipt;
         waiter.resolve({ activity: { main, descendants },
           rootThreadId: typeof rootThreadId === "string" && uuid.test(rootThreadId) ? rootThreadId : undefined });
-      } else if (waiter.type === "input" && !peer && receipt.type === "input-confirmed") waiter.resolve(undefined);
+      } else if (waiter.type === "input" && !peer && receipt.type === "input-confirmed") {
+        waiter.resolve(undefined);
+      } else if (waiter.type === "resize" && !peer && receipt.type === "resized") {
+        waiter.resolve({ cols: receipt.cols, rows: receipt.rows });
+      }
     } catch { /* The PTY may report sanitized startup messages on stderr. */ }
   });
 
@@ -82,6 +86,11 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
         inputUnknown = true;
         throw error;
       } finally { inputQueued = false; }
+    },
+    async resize(cols, rows) {
+      const dimensions = await command("resize", { cols, rows });
+      if (dimensions.cols !== cols || dimensions.rows !== rows) throw new Error("Session PTY resize was not confirmed");
+      return dimensions;
     },
     async activity() {
       const observedInput = inputRevision;
