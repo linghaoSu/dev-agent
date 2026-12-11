@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
 import type { AxTaskRef } from "./client.ts";
-import { unaryRpc } from "./grpc.ts";
+import { unaryRpc } from "../grpc.ts";
 
 export interface WorkerRegistration {
   metadata: { name: string; uid: string };

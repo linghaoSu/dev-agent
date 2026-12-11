@@ -5,7 +5,7 @@ import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
 
 import { axChannelSettings, validateAxTaskRef, type AxClientOptions, type AxTaskRef } from "./client.ts";
-import { unaryRpc } from "./grpc.ts";
+import { unaryRpc } from "../grpc.ts";
 
 export interface AxProcess {
   processId: string;

@@ -1,0 +1,204 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import * as grpc from "@grpc/grpc-js";
+import { loadSync } from "@grpc/proto-loader";
+import { unaryRpc } from "../grpc.ts";
+
+export interface SubstrateRef { atespace: string; name: string; }
+export interface SubstrateMetadata extends SubstrateRef { uid: string; version: string; }
+
+type Selector = { matchLabels: Record<string, string> };
+interface ActorSpec {
+  metadata: SubstrateRef;
+  actorTemplate: SubstrateRef;
+  workerSelector?: Selector;
+  sourceTag?: SubstrateRef;
+}
+
+export interface SubstrateActor extends ActorSpec {
+  metadata: SubstrateMetadata;
+  status: {
+    state: number;
+    assignedNode: string;
+    workerAssignment?: { workerPod: string; workerPodUid: string; workerPool: string; workerNamespace: string; worker?: SubstrateRef };
+  };
+}
+
+interface ActorTemplateSpec {
+  metadata: SubstrateRef;
+  workerSelector?: Selector;
+  containers: Array<{ name: string; image: string; command?: string[]; args?: string[]; env?: Array<{ name: string; value: string }> }>;
+  resources?: { limits: { cpuMillicores?: string; memoryBytes?: string } };
+}
+
+export interface SubstrateActorTemplate extends ActorTemplateSpec { metadata: SubstrateMetadata; }
+
+type Ports = { all: Record<string, never>; numbers?: never } | { numbers: number[]; all?: never };
+type Hosts = { hostnames: string[]; ports?: Ports };
+type CredentialHeader = { header: string; prefix?: string } & (
+  { credentialUri: string; actorJwt?: never } |
+  { actorJwt: { audiences: string[]; expirationSeconds?: string }; credentialUri?: never }
+);
+type HttpRule = Hosts & { effects?: { replaceHeaders: CredentialHeader[] } };
+
+export type SubstrateEgressRule =
+  | { http: HttpRule; https?: never; tlsPassthrough?: never }
+  | { https: HttpRule; http?: never; tlsPassthrough?: never }
+  | { tlsPassthrough: Hosts; http?: never; https?: never };
+
+export interface SubstrateEgressPolicy { metadata: SubstrateMetadata; rules: SubstrateEgressRule[]; }
+export interface SubstrateResumeResult { actor: SubstrateActor; resumed: boolean; }
+
+interface SubstrateControlOptions {
+  address: string;
+  insecure?: boolean;
+  rpcTimeoutMs?: number;
+  caFile?: string;
+  certFile?: string;
+  keyFile?: string;
+  tokenFile?: string;
+  authority?: string;
+}
+
+export class SubstrateControlError extends Error {
+  constructor(readonly method: string, readonly code: grpc.status) {
+    super(`Substrate ${method} failed (${grpc.status[code] ?? code})`);
+    this.name = "SubstrateControlError";
+  }
+}
+
+const resourceName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const maxVersion = 9_223_372_036_854_775_807n;
+const defaultPolicy = "default";
+
+function objectRef({ atespace, name }: SubstrateRef): SubstrateRef {
+  if (!resourceName.test(atespace) || !resourceName.test(name)) throw new Error("Invalid Substrate resource reference");
+  return { atespace, name };
+}
+
+function deletionOptions({ uid, version }: SubstrateMetadata): { uid: string; version: string } {
+  if (!uuid.test(uid) || typeof version !== "string" || !/^[1-9][0-9]{0,18}$/.test(version) || BigInt(version) > maxVersion) {
+    throw new Error("Substrate deletion requires a UID and positive int64 version");
+  }
+  return { uid, version };
+}
+
+export function loadSubstrateControlServiceDefinition(): grpc.ServiceDefinition {
+  const filename = fileURLToPath(new URL("./control.proto", import.meta.url));
+  return loadSync(filename, { defaults: true, longs: String })["substrate.ateapi.v1.Control"] as grpc.ServiceDefinition;
+}
+
+export class SubstrateControlClient {
+  private readonly client: grpc.Client;
+  private readonly service = loadSubstrateControlServiceDefinition();
+  private readonly timeoutMs: number;
+
+  constructor(private readonly options: SubstrateControlOptions) {
+    this.timeoutMs = options.rpcTimeoutMs ?? 30_000;
+    if (!options.address.trim() || !Number.isSafeInteger(this.timeoutMs) || this.timeoutMs <= 0) {
+      throw new Error("Invalid Substrate Control connection");
+    }
+    if (options.insecure && (options.caFile || options.certFile || options.keyFile || options.authority)) {
+      throw new Error("Substrate plaintext channel cannot use TLS options");
+    }
+    if (Boolean(options.certFile) !== Boolean(options.keyFile)) throw new Error("Substrate mTLS requires a certificate and key");
+    const read = (file?: string) => file ? readFileSync(file) : undefined;
+    const credentials = options.insecure ? grpc.credentials.createInsecure()
+      : grpc.credentials.createSsl(read(options.caFile), read(options.keyFile), read(options.certFile));
+    const channelOptions = options.authority ? {
+      "grpc.ssl_target_name_override": options.authority, "grpc.default_authority": options.authority,
+    } : undefined;
+    const Control = grpc.makeGenericClientConstructor(this.service, "Control");
+    this.client = new Control(options.address, credentials, channelOptions);
+  }
+
+  close(): void { this.client.close(); }
+
+  createActorTemplate(template: ActorTemplateSpec, signal?: AbortSignal): Promise<SubstrateActorTemplate> {
+    return this.call("CreateActorTemplate", { actorTemplate: { ...template, metadata: objectRef(template.metadata) } }, signal);
+  }
+
+  getActorTemplate(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateActorTemplate | undefined> {
+    return this.read("GetActorTemplate", { actorTemplate: objectRef(ref) }, signal);
+  }
+
+  deleteActorTemplate(template: SubstrateMetadata, signal?: AbortSignal): Promise<SubstrateActorTemplate> {
+    return this.call("DeleteActorTemplate", { actorTemplate: objectRef(template), options: deletionOptions(template) }, signal);
+  }
+
+  createActor(actor: ActorSpec, signal?: AbortSignal): Promise<SubstrateActor> {
+    return this.call("CreateActor", {
+      actor: {
+        ...actor, metadata: objectRef(actor.metadata), actorTemplate: objectRef(actor.actorTemplate),
+        ...(actor.sourceTag && { sourceTag: objectRef(actor.sourceTag) }),
+      },
+    }, signal);
+  }
+
+  getActor(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateActor | undefined> {
+    return this.read("GetActor", { actor: objectRef(ref) }, signal);
+  }
+
+  createActorEgressPolicy(ref: SubstrateRef, rules: readonly SubstrateEgressRule[], signal?: AbortSignal): Promise<SubstrateEgressPolicy> {
+    const actor = objectRef(ref);
+    return this.call("CreateActorEgressPolicy", {
+      actor, egressPolicy: { metadata: { atespace: actor.atespace, name: defaultPolicy }, rules },
+    }, signal);
+  }
+
+  getActorEgressPolicy(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateEgressPolicy | undefined> {
+    return this.read("GetActorEgressPolicy", { actor: objectRef(ref), name: defaultPolicy }, signal);
+  }
+
+  /** ResumeActor uses a name-only reference. Allocate a unique name per run and never reuse it. */
+  resumeActor(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateResumeResult> {
+    return this.call("ResumeActor", { actor: objectRef(ref) }, signal);
+  }
+
+  async startActor(identity: SubstrateMetadata, rules: readonly SubstrateEgressRule[], signal?: AbortSignal): Promise<SubstrateResumeResult> {
+    const actor = await this.getActor(identity, signal);
+    if (!actor || actor.metadata.uid !== identity.uid) throw new Error("Substrate Actor identity changed before start");
+    // v1.0.1 returns the persisted policy from CreateActorEgressPolicy after insertion.
+    const { metadata } = await this.createActorEgressPolicy(identity, rules, signal);
+    if (!metadata || metadata.atespace !== identity.atespace || metadata.name !== defaultPolicy ||
+      !uuid.test(metadata.uid) || !/^[1-9][0-9]*$/.test(metadata.version)) {
+      throw new Error("Substrate Actor egress policy creation was not confirmed");
+    }
+    const result = await this.resumeActor(identity, signal);
+    if (result.actor.metadata.uid !== identity.uid) throw new Error("Substrate Actor identity changed during start");
+    return result;
+  }
+
+  deleteActor(actor: SubstrateMetadata, signal?: AbortSignal): Promise<SubstrateActor> {
+    return this.call("DeleteActor", { actor: objectRef(actor), options: deletionOptions(actor) }, signal);
+  }
+
+  private async read<T>(method: string, request: unknown, signal?: AbortSignal): Promise<T | undefined> {
+    try { return await this.call<T>(method, request, signal); }
+    catch (error) {
+      if (error instanceof SubstrateControlError && error.code === grpc.status.NOT_FOUND) return undefined;
+      throw error;
+    }
+  }
+
+  private async call<T>(method: string, request: unknown, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    const metadata = new grpc.Metadata();
+    if (this.options.tokenFile) {
+      const token = readFileSync(this.options.tokenFile, "utf8").trim();
+      if (!token || Buffer.byteLength(token) > 64 * 1024 || /[^\x21-\x7e]/.test(token)) {
+        throw new Error("Invalid Substrate Control credential");
+      }
+      metadata.set("authorization", `Bearer ${token}`);
+    }
+    try {
+      return await unaryRpc<T>(this.client, this.service[method]!, request, { timeoutMs: this.timeoutMs, metadata, signal });
+    } catch (error) {
+      signal?.throwIfAborted();
+      const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "number"
+        ? error.code : grpc.status.UNKNOWN;
+      throw new SubstrateControlError(method, code);
+    }
+  }
+}

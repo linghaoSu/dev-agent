@@ -1,0 +1,171 @@
+import * as grpc from "@grpc/grpc-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  SubstrateControlClient,
+  loadSubstrateControlServiceDefinition,
+} from "../packages/runner/src/substrate/control.ts";
+
+const ref = { atespace: "ci", name: "actor" };
+const actorTemplate = { atespace: "ci", name: "template-v1" };
+const metadata = {
+  ...ref,
+  uid: "4d70ab11-c54e-4f20-ac06-72ef4e7f9fb8",
+  version: "9007199254740993",
+};
+const actor = { metadata, actorTemplate };
+const pathPrefix = "/substrate.ateapi.v1.Control/";
+const policyRef = { atespace: "ci", name: "default" };
+const rules = [{ https: { hostnames: ["results.example.test"], ports: { numbers: [443] }, effects: {
+  replaceHeaders: [{ header: "authorization", prefix: "Bearer ", actorJwt: { audiences: ["ci-results"], expirationSeconds: "300" } }],
+} } }];
+const policy = { metadata: { ...policyRef, uid: "c7a7d2ad-1a54-4316-915e-0fac4d0feaaf", version: "1" }, rules };
+
+describe("Substrate v1.0.1 Control API over gRPC", () => {
+  let server: grpc.Server;
+  let client: SubstrateControlClient;
+  let currentActor: typeof actor | undefined;
+  let currentPolicy: typeof policy | undefined;
+  let policyBlocked: boolean;
+  let unconfirmedPolicy: boolean;
+  const calls = vi.fn();
+  const deleted = vi.fn();
+  const service = loadSubstrateControlServiceDefinition();
+
+  beforeEach(async () => {
+    currentActor = undefined;
+    currentPolicy = undefined;
+    policyBlocked = false;
+    unconfirmedPolicy = false;
+    calls.mockReset();
+    deleted.mockReset();
+    server = new grpc.Server();
+    server.addService(service, {
+      CreateActor: (call: grpc.ServerUnaryCall<{ actor: typeof actor }, typeof actor>, done: grpc.sendUnaryData<typeof actor>) => {
+        calls("create", call.request);
+        currentActor = actor;
+        done(null, currentActor);
+      },
+      GetActor: (call: grpc.ServerUnaryCall<{ actor: typeof ref }, typeof actor>, done: grpc.sendUnaryData<typeof actor>) => {
+        calls("get", call.request);
+        if (!currentActor) return done({ code: grpc.status.NOT_FOUND });
+        done(null, currentActor);
+      },
+      CreateActorEgressPolicy: (
+        call: grpc.ServerUnaryCall<{ actor: typeof ref; egressPolicy: typeof policy }, typeof policy>,
+        done: grpc.sendUnaryData<typeof policy>,
+      ) => {
+        calls("create-policy", call.request);
+        if (policyBlocked) return done({ code: grpc.status.PERMISSION_DENIED });
+        if (unconfirmedPolicy) return done(null, { metadata: { ...policyRef, uid: "", version: "0" }, rules });
+        currentPolicy = policy;
+        done(null, currentPolicy);
+      },
+      GetActorEgressPolicy: (call: grpc.ServerUnaryCall<unknown, typeof policy>, done: grpc.sendUnaryData<typeof policy>) => {
+        calls("get-policy", call.request);
+        if (!currentPolicy) return done({ code: grpc.status.NOT_FOUND });
+        done(null, currentPolicy);
+      },
+      ResumeActor: (call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) => {
+        calls("resume", call.request);
+        if (!currentPolicy) return done({ code: grpc.status.FAILED_PRECONDITION });
+        done(null, { actor: currentActor, resumed: true });
+      },
+      DeleteActor: (
+        call: grpc.ServerUnaryCall<{ actor: typeof ref; options: { uid?: string; version?: string } }, typeof actor>,
+        done: grpc.sendUnaryData<typeof actor>,
+      ) => {
+        deleted(call.request);
+        if (call.request.options?.uid !== metadata.uid || call.request.options?.version !== metadata.version) {
+          return done({ code: grpc.status.FAILED_PRECONDITION, details: "private upstream detail" });
+        }
+        currentActor = undefined;
+        done(null, actor);
+      },
+    });
+    const port = await new Promise<number>((resolve, reject) => {
+      server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, port) => {
+        if (error) reject(error);
+        else resolve(port);
+      });
+    });
+    client = new SubstrateControlClient({ address: `127.0.0.1:${port}`, insecure: true, rpcTimeoutMs: 1_000 });
+  });
+
+  afterEach(() => {
+    client?.close();
+    server?.forceShutdown();
+  });
+
+  it("uses the released request paths and DeleteOptions wire fields", () => {
+    // substrate v1.0.1 DeleteActorRequest: actor=1; options=2 with version=1 and uid=2.
+    const methods = Object.values(service);
+    for (const rpc of ["GetActor", "CreateActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "ResumeActor", "DeleteActor"]) {
+      expect(methods.some(method => method.path === `${pathPrefix}${rpc}`)).toBe(true);
+    }
+    const method = methods.find(method => method.path === `${pathPrefix}DeleteActor`)!;
+    const request = { actor: { atespace: "a", name: "b" }, options: { version: "1", uid: "u" } };
+    expect(method.requestSerialize(request).toString("hex")).toBe("0a060a016112016212050801120175");
+  });
+
+  it("round-trips the actor and binds its singleton policy before resume", async () => {
+    expect(await client.getActor(ref)).toBeUndefined();
+    expect(await client.createActor({ metadata: ref, actorTemplate })).toMatchObject(actor);
+    expect(await client.getActorEgressPolicy(ref)).toBeUndefined();
+    expect(await client.startActor(metadata, rules)).toMatchObject({ actor, resumed: true });
+    expect(await client.getActorEgressPolicy(ref)).toMatchObject({ metadata: policy.metadata });
+    expect(await client.getActor(ref)).toMatchObject(actor);
+
+    expect(calls.mock.calls[1]).toMatchObject(["create", { actor: { metadata: ref, actorTemplate } }]);
+    expect(calls.mock.calls[4]).toMatchObject(["create-policy", {
+      actor: ref,
+      egressPolicy: { metadata: policyRef, rules },
+    }]);
+    expect(calls).toHaveBeenNthCalledWith(6, "resume", { actor: ref });
+    expect(calls).toHaveBeenNthCalledWith(7, "get-policy", { actor: ref, name: "default" });
+  });
+
+  it("never resumes the actor when policy creation fails", async () => {
+    await client.createActor({ metadata: ref, actorTemplate });
+    policyBlocked = true;
+
+    await expect(client.startActor(metadata, [])).rejects.toMatchObject({ code: grpc.status.PERMISSION_DENIED });
+    expect(calls.mock.calls.map(([operation]) => operation)).toEqual(["create", "get", "create-policy"]);
+  });
+
+  it("never resumes the actor when policy creation lacks a persistent identity", async () => {
+    await client.createActor({ metadata: ref, actorTemplate });
+    unconfirmedPolicy = true;
+
+    await expect(client.startActor(metadata, rules)).rejects.toThrow("egress policy creation was not confirmed");
+    expect(calls.mock.calls.map(([operation]) => operation)).toEqual(["create", "get", "create-policy"]);
+  });
+
+  it("does not attach a policy or resume a different actor under the same name", async () => {
+    await client.createActor({ metadata: ref, actorTemplate });
+
+    await expect(client.startActor({ ...metadata, uid: "fa6ed313-f5df-443e-9ce1-31b20d408bb3" }, []))
+      .rejects.toThrow("identity changed before start");
+    expect(calls.mock.calls.map(([operation]) => operation)).toEqual(["create", "get"]);
+  });
+
+  it("keeps both delete guards and propagates rejected preconditions without retrying", async () => {
+    await client.createActor({ metadata: ref, actorTemplate });
+    const oldUid = "4985aa00-5352-42c4-9346-caa7dcb11930";
+    let rejection: unknown;
+    try {
+      await client.deleteActor({ ...metadata, uid: oldUid });
+    } catch (error) {
+      rejection = error;
+    }
+    expect(rejection).toMatchObject({ code: grpc.status.FAILED_PRECONDITION });
+    expect(String(rejection)).not.toContain("private upstream detail");
+    expect(deleted).toHaveBeenCalledTimes(1);
+    expect(deleted).toHaveBeenCalledWith({ actor: ref, options: { uid: oldUid, version: metadata.version } });
+    expect(await client.getActor(ref)).toMatchObject(actor);
+
+    await client.deleteActor(metadata);
+    expect(deleted).toHaveBeenNthCalledWith(2, { actor: ref, options: { uid: metadata.uid, version: metadata.version } });
+    expect(await client.getActor(ref)).toBeUndefined();
+  });
+});
