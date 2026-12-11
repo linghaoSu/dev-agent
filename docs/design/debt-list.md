@@ -6,3 +6,4 @@
 - The direct Substrate migration was approved during consolidation. Its opt-in maintenance connection file belongs to `kernel.runner` and is registered as `runner.substrate.actorCleanupConfigFile`.
 - The same migration registers the trusted review Actor JWT issuer as `runner.substrate.actorJwtIssuer` in `kernel.runner`.
 - The approved Substrate migration keeps new-head reviews explicitly scoped during trial. The private review option belongs to `kernel.runner`, with registry keys `runner.substrate.review.allowUpdatedReview` and `runner.substrate.review.indexImage`.
+- The approved Substrate migration keeps project change notices private and opt-in while the isolated read-only reference is verified. Its profile image fields belong to `kernel.runner` under `runner.substrate.review.changeNotice`.
