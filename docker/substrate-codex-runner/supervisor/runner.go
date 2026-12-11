@@ -47,8 +47,10 @@ type Receipt struct {
 type Runner struct {
 	mu          sync.Mutex
 	workdir     string
+	reference   string
 	output      string
-	codex       string
+	executable  string
+	claude      *claudeReview
 	gatewayArgs []string
 	current     *Receipt
 	process     *os.Process
@@ -121,6 +123,52 @@ func childAttributes() *syscall.SysProcAttr {
 	}
 }
 
+// UseProjectReference is configured by the trusted ActorTemplate before serving traffic.
+func (r *Runner) UseProjectReference() {
+	r.reference = "/run/ci-agent-project-reference"
+}
+
+func readOnlyRootDirectory(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir() && info.Mode().Perm()&0222 == 0 && info.Sys().(*syscall.Stat_t).Uid == 0
+}
+
+func (r *Runner) verifyHead(ctx context.Context, target string) bool {
+	path := r.workdir
+	args := []string{"rev-parse", "--verify", "HEAD"}
+	if r.reference != "" {
+		path = r.reference
+		if !readOnlyRootDirectory(path) || !readOnlyRootDirectory(filepath.Join(path, ".git")) {
+			return false
+		}
+		args = append([]string{"-c", "safe.directory=" + path}, args...)
+	}
+	git := exec.CommandContext(ctx, "git", args...)
+	git.Dir, git.SysProcAttr = path, childAttributes()
+	if r.reference != "" {
+		git.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/node", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	}
+	head, err := git.Output()
+	return err == nil && strings.TrimSpace(string(head)) == target
+}
+
+func (r *Runner) agentCommand() *exec.Cmd {
+	answer := filepath.Join(r.output, "answer", "final.txt")
+	if r.claude != nil {
+		return r.claude.command(r.executable, answer)
+	}
+	args := append([]string{"-a", "never"}, r.gatewayArgs...)
+	args = append(args, "exec")
+	if r.reference != "" {
+		// start verifies the separate read-only reference before launching in scratch.
+		args = append(args, "--skip-git-repo-check")
+	}
+	args = append(args, "--sandbox", "workspace-write", "--json", "--output-last-message", answer, "-")
+	cmd := exec.Command(r.executable, args...)
+	cmd.Env = append(os.Environ(), "HOME=/home/node")
+	return cmd
+}
+
 func (r *Runner) start(id string, input StartRequest) StartStatus {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))
 	if r.current != nil {
@@ -131,10 +179,7 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	git := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD")
-	git.Dir, git.SysProcAttr = r.workdir, childAttributes()
-	head, err := git.Output()
-	if err != nil || strings.TrimSpace(string(head)) != input.TargetSHA {
+	if !r.verifyHead(ctx, input.TargetSHA) {
 		return InvalidHead
 	}
 	stdout, err := os.OpenFile(filepath.Join(r.output, "stdout.jsonl"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0640)
@@ -153,14 +198,9 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		r.current.State, r.current.Error = "failed", "result_unavailable"
 		return StartFailed
 	}
-	args := []string{"-a", "never"}
-	args = append(args, r.gatewayArgs...)
-	args = append(args, "exec", "--sandbox", "workspace-write", "--json",
-		"--output-last-message", filepath.Join(r.output, "answer", "final.txt"), "-")
-	cmd := exec.Command(r.codex, args...)
+	cmd := r.agentCommand()
 	cmd.Dir, cmd.SysProcAttr = r.workdir, childAttributes()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input.Prompt), stdout, stderr
-	cmd.Env = append(os.Environ(), "HOME=/home/node")
 	if err := cmd.Start(); err != nil {
 		stdout.Close()
 		stderr.Close()
@@ -243,8 +283,8 @@ func (r *Runner) stop() {
 }
 
 // New creates a one-run supervisor. Call Prepare before exposing its controls.
-func New(workdir, output, codex string) *Runner {
-	return &Runner{workdir: workdir, output: output, codex: codex}
+func New(workdir, output, executable string) *Runner {
+	return &Runner{workdir: workdir, output: output, executable: executable}
 }
 
 func (r *Runner) Start(id string, input StartRequest) (Receipt, StartStatus) {

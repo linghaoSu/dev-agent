@@ -2,6 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, ran
 import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseReviewPayload } from "./review-payload.ts";
+import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
 const controller = new AbortController();
@@ -72,7 +73,10 @@ async function waitForCheckout(input) {
     });
     if (!receipt) return undefined;
     if (receipt.runId !== input.runId || receipt.targetSha !== input.targetSha || receipt.baseSha !== input.baseSha
-      || receipt.state !== "ready") throw new Error("Workspace checkout failed or did not match the run");
+      || receipt.state !== "ready" || (input.workspaceKind === "project-reference" && (receipt.actorUid !== input.actorUid
+        || receipt.repositoryUrl !== input.repositoryUrl || receipt.targetBranch !== input.targetBranch))) {
+      throw new Error("Workspace checkout failed or did not match the run");
+    }
     return receipt;
   }, signal);
 }
@@ -85,6 +89,7 @@ function validateReceipt(receipt, input, digest) {
 
 async function runReview(input, token) {
   await waitForCheckout(input);
+  if (input.workspaceKind === "project-reference") await prepareProjectNotice(input);
   await poll(() => request(`${runnerUrl}/healthz`, { signal, token, codeOnly: true }), signal);
   const { runId, targetSha, prompt } = input;
   const runUrl = `${runnerUrl}/runs/${runId}`;
@@ -106,7 +111,21 @@ async function runReview(input, token) {
     ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
+  if (input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
+    const plan = { targetSha, status: "planned", markdown: answer };
+    if (!answer || answer.length > 256 * 1024 || Buffer.byteLength(JSON.stringify(plan)) > 512 * 1024) {
+      throw new Error("Invalid plan result");
+    }
+    return plan;
+  }
   const json = answer.replace(/^```(?:json)?\s*\n([\s\S]+)\n```$/i, "$1");
+  if (input.workspaceKind === "project-reference") {
+    const draft = JSON.parse(json);
+    if (!draft || !Array.isArray(draft.items)) throw new Error("Invalid project notice JSON");
+    const result = { targetSha, status: "profile-draft", draft: json };
+    if (Buffer.byteLength(JSON.stringify(result)) > 512 * 1024) throw new Error("Project notice result exceeds limit");
+    return result;
+  }
   const review = parseReviewPayload(json);
   const raw = JSON.parse(json);
   const findings = raw?.comments ?? raw?.findings ?? raw?.reviewComments ?? raw?.review_comments;
@@ -133,7 +152,12 @@ try {
   const origin = actorOrigin();
   const token = await provisionToken();
   const input = await discoverReview(origin, signal);
-  if (input.reviewMode !== undefined && input.reviewMode !== "updated") throw new Error("Invalid review input");
+  if ((input.reviewMode !== undefined && input.reviewMode !== "updated")
+    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && input.outputKind !== "issue-plan")
+    || (input.outputKind !== undefined && input.reviewMode !== undefined)
+    || (input.outputKind === "issue-plan"
+      ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha
+      : input.issueIid !== undefined)) throw new Error("Invalid manager input");
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;

@@ -102,6 +102,7 @@ model Task {
   substrateReviewReceipts SubstrateReviewReceipt[]
   substrateDependencyScanReceipts SubstrateDependencyScanReceipt[]
   substrateReviewIndexReceipts     SubstrateReviewIndexReceipt[]
+  substrateSessionModels SubstrateSessionModel[]
   workerPhase      String?
   reportableGeneration Int?
   reportableHeadSha String?
@@ -799,6 +800,10 @@ model SubstrateActorRun {
   taskId          String
   /// Scalar opening identity. TTL may remove the opening while Actor cleanup is pending.
   sessionId       String?                @unique
+  sessionBootPublicKey String?
+  sessionBootId   String?
+  sessionBootIssuedAt DateTime?
+  sessionTeardownUntil DateTime?
   atespace        String
   actorName       String
   actorUid        String?                @unique
@@ -815,6 +820,19 @@ model SubstrateActorRun {
 
   @@unique([atespace, actorName])
   @@index([taskId])
+}
+
+/// The session owner's scoped model selection. Raw OAuth credentials are never stored here.
+model SubstrateSessionModel {
+  sessionId       String       @id
+  taskId          String
+  targetSha       String
+  gitlabUserId    Int
+  credentialId    String
+  model           String
+  effort          String?
+  authorizedUntil DateTime
+  task            Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
 }
 
 model SubstrateReviewReceipt {

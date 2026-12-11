@@ -120,11 +120,31 @@ func startHTTPStatus(status supervisor.StartStatus) int {
 	}
 }
 
+func runner() (*supervisor.Runner, error) {
+	const workdir, output = "/workspace", "/run/ci-agent-output"
+	if len(os.Args) == 2 && os.Args[1] == "claude-review" {
+		return supervisor.NewClaudeReview(workdir, output, os.Getenv("CI_AGENT_CLAUDE_GATEWAY_ORIGIN"),
+			os.Getenv("CI_AGENT_CLAUDE_MODEL"), os.Getenv("CI_AGENT_CLAUDE_EFFORT"))
+	}
+	if len(os.Args) != 1 {
+		return nil, errors.New("unsupported coding agent")
+	}
+	r := supervisor.New(workdir, output, "/usr/local/bin/codex")
+	switch os.Getenv("CI_AGENT_CODEX_PROJECT_REFERENCE") {
+	case "":
+	case "1":
+		r.UseProjectReference()
+	default:
+		return nil, errors.New("invalid Runner project reference configuration")
+	}
+	return r, r.ConfigureModelGateway(os.Getenv("CI_AGENT_CODEX_GATEWAY_ORIGIN"),
+		os.Getenv("CI_AGENT_CODEX_MODEL"), os.Getenv("CI_AGENT_CODEX_EFFORT"))
+}
+
 func main() {
-	r := supervisor.New("/workspace", "/run/ci-agent-output", "/usr/local/bin/codex")
-	if err := r.ConfigureModelGateway(os.Getenv("CI_AGENT_CODEX_GATEWAY_ORIGIN"),
-		os.Getenv("CI_AGENT_CODEX_MODEL"), os.Getenv("CI_AGENT_CODEX_EFFORT")); err != nil {
-		log.Fatal("invalid Runner model gateway configuration")
+	r, err := runner()
+	if err != nil {
+		log.Fatal("invalid Runner agent configuration")
 	}
 	if err := r.Prepare(); err != nil {
 		log.Fatal("could not prepare Runner output")

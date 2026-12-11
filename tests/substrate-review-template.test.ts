@@ -32,6 +32,19 @@ describe("Substrate review ActorTemplate", () => {
       .toEqual({ names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" });
   });
 
+  it("keeps the profile reference, scratch space and management input on their intended containers", () => {
+    const { template, templateVersion } = buildReviewActorTemplate({ ...input, projectReferenceOrigin: "https://git.example.test" });
+    expect(templateVersion).not.toBe(buildReviewActorTemplate(input).templateVersion);
+    expect(template.containers.map(container => [container.name, container.volumeMounts?.map(mount => mount.name)])).toEqual([
+      ["coding-agent", ["workspace", "control", "output", "trust", "project-reference", "project-input"]],
+      ["gitlab-checkout", ["project-reference", "checkout", "trust"]],
+      ["management", ["checkout", "control", "output", "trust", "manager-key", "project-input"]],
+    ]);
+    expect(template.containers[0]?.env).toContainEqual({ name: "CI_AGENT_CODEX_PROJECT_REFERENCE", value: "1" });
+    expect(template.containers[1]?.env).toContainEqual({ name: "CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN", value: "https://git.example.test" });
+    expect(template.containers[1]?.securityContext?.capabilities?.add).toEqual([]);
+  });
+
   it("changes the immutable template version for a changed image and tolerates selector key order", () => {
     const current = buildReviewActorTemplate(input);
     const reordered = buildReviewActorTemplate({ ...input, workerSelector: { runtime: "gvisor", workload: "review" } });
