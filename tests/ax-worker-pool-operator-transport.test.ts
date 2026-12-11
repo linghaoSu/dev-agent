@@ -2,15 +2,20 @@ import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import type { PrismaClient } from "@prisma/client";
 import * as grpc from "@grpc/grpc-js";
-import { loadSync } from "@grpc/proto-loader";
 import Fastify from "fastify";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { loadConfig } from "../apps/server/src/config.ts";
 import { registerAxWorkerPoolRoutes } from "../apps/server/src/http/ax-worker-pools.ts";
-import { createAxWorkerPoolOperator } from "../apps/server/src/runtime/ax/worker-pool-operator.ts";
+import { createAxWorkerPoolOperator, loadAxWorkerPoolOperator } from "../apps/server/src/runtime/ax/worker-pool-operator.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+import { DockerAgentRunner } from "../packages/runner/src/docker-runner.ts";
+import { loadSubstrateWorkerPoolService } from "../packages/runner/src/ax/substrate-worker-pools.ts";
 import { createAxMtlsFixture } from "./helpers/ax-mtls-fixture.ts";
+import { createEnforceServerAppWithoutCredentials } from "./helpers/enforce-app.ts";
+
+type QueryRaw = Parameters<typeof createAxWorkerPoolOperator>[1]["db"]["$queryRaw"];
+const scope = { db: { $queryRaw: (async () => []) as unknown as QueryRaw }, client: { getTask: async () => undefined }, atespace: "ours" };
 
 it("reads a manager snapshot over separately authenticated TLS connections", async () => {
   const identity = createAxMtlsFixture("127.0.0.1");
@@ -33,8 +38,7 @@ it("reads a manager snapshot over separately authenticated TLS connections", asy
     }, spec: { replicas: 1 }, status: { selector: "ate.dev/worker-pool=pool" } }));
   });
   const relay = new grpc.Server();
-  const service = loadSync(fileURLToPath(new URL("../packages/runner/src/ax/substrate-worker-pools.proto", import.meta.url)))
-    ["ateapi.Control"] as grpc.ServiceDefinition;
+  const service = loadSubstrateWorkerPoolService();
   relay.addService({ ListWorkers: service.ListWorkers! }, {
     ListWorkers(call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) {
       if (call.metadata.get("authorization")[0] !== "Bearer fixture-relay-access") {
@@ -57,8 +61,6 @@ it("reads a manager snapshot over separately authenticated TLS connections", asy
     writeFileSync(file, JSON.stringify({ pools: [{ namespace: "scoped", name: "pool" }],
       kubernetes: { origin: `https://127.0.0.1:${(kube.address() as AddressInfo).port}`, caFile: ca, tokenFile: kubeToken },
       substrate: { address: `127.0.0.1:${relayPort}`, caFile: ca, tokenFile: relayToken } }));
-    const scope = { db: { $queryRaw: (async () => []) as unknown as PrismaClient["$queryRaw"] },
-      client: { getTask: async () => undefined }, atespace: "ours" };
     expect(() => createAxWorkerPoolOperator(file, scope, relayToken)).toThrow("credentials must be separate");
     assembled = createAxWorkerPoolOperator(file, scope);
     registerAxWorkerPoolRoutes(app, { isSystemManager: () => true, hasProjectAccess: async () => false }, assembled.operator);
@@ -72,5 +74,27 @@ it("reads a manager snapshot over separately authenticated TLS connections", asy
     relay.forceShutdown();
     kube.close();
     identity.close();
+  }
+});
+
+it("keeps the task API and health probe available when operator configuration cannot be loaded", async () => {
+  const configFile = "relative-path-is-not-operator-config";
+  const config = loadConfig({ AX_WORKER_OPERATOR_CONFIG_FILE: configFile });
+  const warn = vi.fn();
+  const operator = loadAxWorkerPoolOperator(config.axWorkerOperatorConfigFile!, scope, undefined, warn);
+  expect(operator).toBeUndefined();
+  expect(warn.mock.calls).toEqual([["AX WorkerPool operator configuration could not be loaded"]]);
+  const store = new InMemoryStore();
+  const task = await store.createTask({ project: { id: 41, pathWithNamespace: "synthetic/project" },
+    agent: "codex", trigger: "SLASH_REVIEW", payload: {} });
+  const app = await createEnforceServerAppWithoutCredentials({ config, store, runner: new DockerAgentRunner(), axWorkerPoolOperator: operator?.operator,
+    queue: { enqueue: async () => {}, enqueueReportRetry: async () => {}, start: () => {}, close: async () => {} } });
+  try {
+    expect((await app.inject("/healthz")).json()).toEqual({ ok: true });
+    const response = await app.inject(`/api/tasks/${task.id}`);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ task: { id: task.id } });
+  } finally {
+    await app.close();
   }
 });
