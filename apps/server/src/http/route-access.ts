@@ -35,11 +35,13 @@ export function authorizeAxSessionModel(store: Pick<TaskStore, "getTask" | "getM
 }
 
 export function authorizeChatGptSessionModel(store: Pick<TaskStore, "getTask" | "getSession" | "getMergeRequestLifecycle">,
-  userAuth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess">) {
+  userAuth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess">,
+  checkBackend: (task: Task) => boolean = task =>
+    (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend === undefined) {
   return async ({ taskId, sessionId, gitlabUserId }: { taskId: string; sessionId: string; gitlabUserId: number }) => {
     const [task, opening] = await Promise.all([store.getTask(taskId), store.getSession(taskId)]);
     if (task?.agent !== "codex" || !task.mergeRequest ||
-        (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined || opening?.id !== sessionId || opening.gitlabUserId !== gitlabUserId ||
+        !checkBackend(task) || opening?.id !== sessionId || opening.gitlabUserId !== gitlabUserId ||
         opening.status !== "OPEN" || !await developerOAuthExpiry(userAuth, gitlabUserId, task.project.id)) return false;
     const [lifecycle, session] = await Promise.all([
       store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid), store.getSession(taskId),
