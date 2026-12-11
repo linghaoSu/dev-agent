@@ -11,6 +11,7 @@ import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResu
 
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
+  claudeEnabled?: boolean;
   project: { id: number; pathWithNamespace: string };
   allowMrFixPlan?: boolean;
   allowIssuePlan?: boolean;
@@ -34,8 +35,11 @@ export function substrateAssistantLog(text: string, runId: string): string {
   return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text } });
 }
 
-export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string): string {
-  return substrateAssistantLog(JSON.stringify(review), runId);
+export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string,
+  agent: Task["agent"] = "codex"): string {
+  const text = JSON.stringify(review);
+  return agent === "claude" ? JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text })
+    : substrateAssistantLog(text, runId);
 }
 
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
@@ -44,6 +48,10 @@ export class SubstrateReviewDispatcher {
 
   get modelProvider() { return this.deps.modelProvider; }
   get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
+
+  modelProviderFor(task: Task) {
+    return task.agent === "claude" && this.deps.claudeEnabled ? "claude-apikey" : this.modelProvider;
+  }
 
   supports(task: Task): boolean {
     return (task.trigger === "ISSUE_ASSIGNED_PLAN" || Boolean(task.headSha && sha.test(task.headSha))) && this.supportsScope(task);
@@ -70,8 +78,12 @@ export class SubstrateReviewDispatcher {
     const mergeRequest = Boolean(task.mergeRequest)
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task)
         || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
+    const supportedAgentTask = task.agent === "codex"
+      ? issuePlan || mergeRequest || this.requiresProjectChangeNotice(task)
+      : task.agent === "claude" && this.deps.claudeEnabled === true && Boolean(task.mergeRequest)
+        && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
-      && task.agent === "codex" && (issuePlan || mergeRequest || this.requiresProjectChangeNotice(task))
+      && supportedAgentTask
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
   }
 
