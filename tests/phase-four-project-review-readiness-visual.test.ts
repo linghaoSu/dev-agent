@@ -127,7 +127,7 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
 }
 
 const browserScript = String.raw`
-const scenario = new URLSearchParams(location.search).get("visual");
+const scenario = document.currentScript.dataset.scenario;
 const find = (selector) => document.querySelector(selector);
 const byText = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
 async function waitFor(check, description) {
@@ -152,12 +152,19 @@ async function finish() {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "fe");
     input.dispatchEvent(new Event("input", { bubbles: true }));
     const choice = (path) => find('input[aria-label="选择 ' + path + '"]');
-    await waitFor(() => choice("sample/frontend/fe-sdk") && choice("sample/ui/fe-icons"), "Search did not show the projects");
-    choice("sample/frontend/fe-sdk").click();
-    choice("sample/ui/fe-icons").click();
-    byText("button", "接入所选项目").click();
-    await waitFor(() => byText("dialog button", "确认接入 2 个"), "Exact confirmation did not render");
-    byText("dialog button", "确认接入 2 个").click();
+    const enabled = (control) => control && !control.disabled;
+    for (const path of ["sample/frontend/fe-sdk", "sample/ui/fe-icons"]) {
+      await waitFor(() => enabled(choice(path)), "Search did not enable selection for " + path);
+      choice(path).click();
+      await waitFor(() => choice(path)?.checked, "Project selection did not apply for " + path);
+    }
+    const connectSelected = () => byText("dialog[open] .repo-foot button", "接入所选项目");
+    await waitFor(() => byText("dialog[open] .repo-selection .repo-selected", "已选 2 个项目")
+      && enabled(connectSelected()), "Connect action did not become ready for exactly two selected projects");
+    connectSelected().click();
+    const confirmSelected = () => byText("dialog[open] button", "确认接入 2 个");
+    await waitFor(() => enabled(confirmSelected()), "Exact confirmation did not render");
+    confirmSelected().click();
     await waitFor(() => byText(".repo-other-results a", "检查缺失项"), "Partial result did not show a project link");
     if (scenario.includes("ready") || scenario.includes("credentials")) {
       byText(".repo-other-results a", "检查首评审").click();
@@ -209,7 +216,18 @@ async function finish() {
     }
     await finish();
   } catch (error) {
-    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario, error: String(error) }) });
+    const pattern = find("#repo-pattern");
+    const rows = [...document.querySelectorAll(".repo-table tbody tr")].slice(0, 8).map(row => {
+      const control = row.querySelector("input[aria-label]");
+      return { status: row.getAttribute("data-status"), label: control?.getAttribute("aria-label"),
+        disabled: control?.disabled, checked: control?.checked };
+    });
+    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({
+      scenario, error: String(error), state: {
+        route: location.pathname, query: pattern?.value, dialogOpen: Boolean(find("dialog[open]")),
+        matchingTable: Boolean(find(".repo-table")), rows,
+      },
+    }) });
   }
 })();
 `;
@@ -219,23 +237,35 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
   const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
   const vite = await createViteServer({
     root: webRoot,
-    server: { middlewareMode: true, hmr: false, watch: null },
+    // Vite middleware still binds a standalone HMR socket unless WS itself is disabled.
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: "custom",
   });
-  const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
-    .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
+  const html = await readFile(path.join(webRoot, "index.html"), "utf8");
   let receive: ((value: unknown) => void) | undefined;
+  let projectRequests: Array<{ path: string; scenario: string; query: string | null; projectIds?: unknown; submitted: boolean }> = [];
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (url.pathname.startsWith("/api/")) {
       let body = "";
       for await (const chunk of request) body += chunk;
+      if (url.pathname.startsWith("/api/gitlab/projects/connect") && projectRequests.length < 24) {
+        const projectIds = url.pathname.endsWith("/connect-status") && body
+          ? (JSON.parse(body) as { projectIds?: unknown }).projectIds : undefined;
+        projectRequests.push({ path: url.pathname, scenario: activeScenario, query: url.searchParams.get("pattern"), projectIds, submitted });
+      }
       const fixture = fixtureApi(url, body);
       response.writeHead(fixture.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(fixture.value));
     } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
-      receive?.(JSON.parse(body));
+      const receipt = JSON.parse(body) as { scenario?: string };
+      if (!receive || receipt?.scenario !== activeScenario) {
+        response.writeHead(409).end();
+        return;
+      }
+      receive(receipt);
+      receive = undefined;
       response.writeHead(204).end();
     } else if (url.pathname === "/move-fixture-project" && request.method === "POST") {
       projectMoved = true;
@@ -243,7 +273,11 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
     } else if (url.pathname.startsWith("/profile/") || url.pathname === "/projects") {
-      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, html));
+      const scenario = scenarios.find(item => item.route === url.pathname && item.name === url.searchParams.get("visual"));
+      const page = scenario
+        ? html.replace("</body>", `<script defer src="/visual-fixture.js" data-scenario="${scenario.name}"></script></body>`)
+        : html;
+      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, page));
     } else {
       vite.middlewares(request, response);
     }
@@ -260,6 +294,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
       writes = 0;
       bindingReads = 0;
       projectMoved = false;
+      projectRequests = [];
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-review-readiness-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
@@ -268,11 +303,17 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
       const closed = once(child, "close");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        expect(await Promise.race([
+        const observed = await Promise.race([
           receipt,
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
-        ])).toEqual({ scenario: name });
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`No receipt for ${name}: ${JSON.stringify(projectRequests)}`)), 30_000);
+          }),
+        ]);
+        if (observed && typeof observed === "object" && "error" in observed) {
+          await captureConsoleVisual(profile, origin, area, `${name}-failure.png`, undefined, { width, height }).catch(() => undefined);
+        }
+        expect(observed, JSON.stringify(projectRequests)).toEqual({ scenario: name });
         expect(writes).toBe(1);
         if (name.includes("forbidden") || name.includes("ready")) expect(bindingReads).toBe(1);
         if (name.includes("transferred")) expect(bindingReads).toBe(0);
@@ -282,6 +323,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
         });
       } finally {
         clearTimeout(timer);
+        receive = undefined;
         child.kill();
         await closed.catch(() => undefined);
         await rm(profile, { force: true, recursive: true, maxRetries: 5 });
