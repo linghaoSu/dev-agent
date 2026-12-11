@@ -551,7 +551,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>
             session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id &&
             session.expiresAt > now && savedRunnerRoute(task) === "ax");
-        if (route === "ax" || ownerWithAxSession) {
+        if (route === "ax" || ownerWithAxSession || sessions.substrateSessionsAvailable(project.id)) {
           const unsignedOpen = !webhookAuthenticated && command.action === "open";
           const release = unsignedOpen ? tryAdmitUnsignedAxMrSession() : undefined;
           if (unsignedOpen && !release) return commandReply.send({ status: "session_open_failed", reason: "session_note_rate_limited" });
