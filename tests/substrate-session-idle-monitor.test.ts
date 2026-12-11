@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { SubstrateSessionProcess } from "../apps/server/src/runtime/substrate/session-process.ts";
 import { monitorSubstrateSessionIdle } from "../apps/server/src/runtime/substrate/session-idle-monitor.ts";
 
 const owner = { taskId: "task", sessionId: "opening", actorUid: "actor", gitlabUserId: 17,
@@ -25,6 +26,42 @@ describe("Substrate Session idle monitor", () => {
     expect(store.closeWhenIdle).toHaveBeenCalledWith(owner, activity, expect.any(Number));
     expect(store.closeWhenIdle.mock.invocationCallOrder[0]).toBeLessThan(finishIdleClose.mock.invocationCallOrder[0]!);
     expect(finishIdleClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("cannot restore a warning based on activity observed before another attachment's accepted input", async () => {
+    vi.useFakeTimers();
+    const closeAt = Date.now() + 300_000;
+    const warning = { phase: "warning" as const, closeAt };
+    let resolveWarning!: (view: typeof warning) => void;
+    const pending = new Promise<typeof warning>(resolve => { resolveWarning = resolve; });
+    const store = {
+      claim: vi.fn(async () => true), view: vi.fn(async () => undefined),
+      invalidate: vi.fn(async () => undefined), closeWhenIdle: vi.fn(async () => false),
+      acceptInput: vi.fn(async () => 3),
+      observe: vi.fn(async () => pending),
+    };
+    const identity = { actorUid: owner.actorUid, sessionId: owner.sessionId, generation };
+    const channel = {
+      activity: vi.fn(async () => ({ ...identity, ...activity })),
+      output: vi.fn(async () => ({ ...identity, chunks: [], exited: false, offset: 0 })),
+      input: vi.fn(async () => ({ ...identity, inputRevision: 3 })),
+      resize: vi.fn(async () => ({ cols: 80, rows: 24 })),
+      stop: vi.fn(async () => ({ ...identity, stopped: true as const })), close: vi.fn(),
+    };
+    const process = new SubstrateSessionProcess({ store, channel, owner, generation,
+      checkpointAndSuspend: async () => {}, reserveTeardown: async () => true });
+    const changed = vi.fn();
+    process.on("idleWarning", changed);
+    try {
+      process.resumeOutput();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.observe).toHaveBeenCalledWith(owner, { ...identity, ...activity }, expect.any(Number));
+      await process.writeUserInput("keep this session");
+      resolveWarning(warning);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(process.getIdleWarning()).toEqual({ generation, sequence: 0, closeAt: null });
+      expect(changed).not.toHaveBeenCalled();
+    } finally { await process.detach(); vi.useRealTimers(); }
   });
 
   it("never attempts to close on a lost Actor response or cancelled attachment", async () => {
