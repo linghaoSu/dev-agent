@@ -5,14 +5,13 @@ export const checkoutReceipt = "/run/ci-agent-checkout/checkout.json";
 const actorToken = "substrate-egress-placeholder";
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-export function actorOrigin() {
-  const configured = process.env.CI_AGENT_REVIEW_ORIGIN;
+export function actorOrigin(configured = process.env.CI_AGENT_REVIEW_ORIGIN) {
   const url = URL.parse(configured ?? "");
   if (!url || url.protocol !== "https:" || configured !== url.origin) throw new Error("Invalid review origin");
   return url.origin;
 }
 
-export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [] }) {
+export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [], maxJsonBytes }) {
   let response;
   try {
     response = await fetch(url, {
@@ -28,7 +27,17 @@ export async function request(url, { signal, token = actorToken, method = "GET",
   if (!response.ok || codeOnly) await response.body?.cancel().catch(() => undefined);
   if ([429, 502, 503, 504, ...pending].includes(response.status)) return undefined;
   if (!response.ok) throw new Error(`Request failed with HTTP ${response.status}`);
-  return codeOnly ? response.status : response.json();
+  if (codeOnly) return response.status;
+  if (maxJsonBytes === undefined) return response.json();
+  if (!response.body) throw new Error("Missing JSON response");
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    if (length > maxJsonBytes) throw new Error("JSON response exceeds size limit");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks, length).toString("utf8"));
 }
 
 export async function poll(check, signal) {
