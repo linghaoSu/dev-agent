@@ -34,6 +34,10 @@ jobs:
         with:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
+      - name: Prepare the review dispatcher database client
+        run: |
+          pnpm --filter @ci-agent/server prisma:generate
+          node --input-type=module -e 'import { Prisma } from "./apps/server/node_modules/@prisma/client/index.js"; if (typeof Prisma.sql !== "function") throw new Error("Prisma client did not generate")'
       - name: Start an isolated gVisor cluster
         working-directory: .substrate-upstream
         run: |
