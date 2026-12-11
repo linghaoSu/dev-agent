@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: { namespace: scoped, name: worker-pool-reader }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { namespace: scoped, name: worker-pool-scale }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { namespace: scoped, name: worker-pool-reader }
+rules:
+  - apiGroups: [ate.dev]
+    resources: [workerpools]
+    resourceNames: [pool]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { namespace: scoped, name: worker-pool-scale }
+rules:
+  - apiGroups: [ate.dev]
+    resources: [workerpools/scale]
+    resourceNames: [pool]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { namespace: scoped, name: worker-pool-reader }
+subjects: [{ kind: ServiceAccount, name: worker-pool-reader, namespace: scoped }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: worker-pool-reader }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { namespace: scoped, name: worker-pool-scale }
+subjects: [{ kind: ServiceAccount, name: worker-pool-scale, namespace: scoped }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: worker-pool-scale }

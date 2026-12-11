@@ -28,26 +28,32 @@ export function registerAxWorkerPoolScaleRoute(fastify: FastifyInstance, access:
     if (!operator || maxReplicas === undefined) return reply.code(404).send({ code: "AX_WORKER_POOL_SCALE_UNAVAILABLE" });
     const change = changeRequest.safeParse(request.body);
     if (!change.success) return reply.code(400).send({ code: "AX_WORKER_POOL_SCALE_INVALID" });
+    const operationId = randomUUID();
     let recorded: ScaleAuditScope | undefined;
     const finish = async (result: "accepted" | "conflict" | "unconfirmed") => {
-      if (recorded) await audit(request, recorded, result).catch(() => request.log.warn("AX WorkerPool scale audit result was not recorded"));
+      if (recorded) await audit(request, recorded, result).catch(() => request.log.warn({ operationId }, "AX WorkerPool scale audit result was not recorded"));
     };
     try {
       const result = await increaseWorkerPoolReplicas({ pool, maxReplicas, change: change.data, transport: operator.transport,
         signal: AbortSignal.timeout(10_000), recordIntent: async currentReplicas => {
-          const scope = { ...pool, operationId: randomUUID(), poolUid: change.data.poolUid, targetReplicas: change.data.targetReplicas, currentReplicas };
+          const scope = { ...pool, operationId, poolUid: change.data.poolUid, targetReplicas: change.data.targetReplicas, currentReplicas };
           await audit(request, scope, "requested");
           recorded = scope;
         } });
-      if (result.state === "accepted") await finish("accepted");
-      return reply.code(result.state === "accepted" ? 202 : 200).send(result);
+      if (result.state === "accepted") {
+        await finish("accepted");
+        return reply.code(202).send({ ...result, operationId });
+      }
+      return reply.code(200).send(result);
     } catch (error) {
       await finish(error instanceof WorkerPoolScaleError && error.code === "AX_WORKER_POOL_CHANGED" ? "conflict" : "unconfirmed");
       if (error instanceof WorkerPoolScaleError) {
-        if (error.code === "AX_WORKER_POOL_CHANGED" || error.code === "AX_WORKER_POOL_SHRINK_UNAVAILABLE") return reply.code(409).send({ code: error.code });
+        if (error.code === "AX_WORKER_POOL_CHANGED" || error.code === "AX_WORKER_POOL_SHRINK_UNAVAILABLE") {
+          return reply.code(409).send({ code: error.code, ...(recorded ? { operationId } : {}) });
+        }
         if (error.code === "AX_WORKER_POOL_SCALE_LIMIT") return reply.code(400).send({ code: error.code });
       }
-      return reply.code(503).send({ code: "AX_WORKER_POOL_SCALE_UNCONFIRMED" });
+      return reply.code(503).send({ code: "AX_WORKER_POOL_SCALE_UNCONFIRMED", ...(recorded ? { operationId } : {}) });
     }
   });
 }
