@@ -82,6 +82,7 @@ export function ProjectReviewReadiness({ projectId, connection }: {
   useEffect(() => {
     let current = true;
     const target = credential && bindingId ? bindingTarget(String(projectId), credential.source) : undefined;
+    setBinding(undefined);
     if (target) {
       void fetchCredentialBindings(target).then(
         ({ bindings }) => { if (current) setBinding(bindings.find(({ id }) => id === bindingId)); },

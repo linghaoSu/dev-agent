@@ -24,6 +24,7 @@ const scenarios = [
   { area: "readiness", name: "first-review-credentials-unknown", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-credentials-forbidden", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-credentials-transferred", route: "/projects", width: 1440, height: 900 },
+  { area: "readiness", name: "first-review-ready-moved-on-recheck", route: "/projects", width: 390, height: 844 },
 ] as const;
 
 const actor = {
@@ -44,6 +45,7 @@ let activeScenario = "";
 let submitted = false;
 let writes = 0;
 let bindingReads = 0;
+let singleProjectChecks = 0;
 
 function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
   switch (url.pathname) {
@@ -102,9 +104,14 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
     }
     case "/api/gitlab/projects/connect-status": {
       const { projectIds } = JSON.parse(body) as { projectIds: number[] };
+      if (submitted && projectIds.length === 1 && projectIds[0] === 43) singleProjectChecks += 1;
+      const moved = activeScenario.includes("moved-on-recheck") && singleProjectChecks > 1;
       return { value: { projects: repositories.filter((repo) => projectIds.includes(repo.id)).map((repo) => {
         const configured = repo.id === 42 || (submitted && repo.id === 43);
-        return { ...repo, status: configured ? "configured" : repo.id === 43 || submitted ? "partial" : "unconfigured",
+        const identity = moved && repo.id === 43
+          ? { ...repo, pathWithNamespace: "sample/moved/fe-sdk", webUrl: "https://gitlab.example/sample/moved/fe-sdk" }
+          : repo;
+        return { ...identity, status: configured ? "configured" : repo.id === 43 || submitted ? "partial" : "unconfigured",
           botAccessLevel: configured || submitted ? 30 : 0, missing: configured ? [] : ["webhook"] };
       }) } };
     }
@@ -177,6 +184,14 @@ async function finish() {
           && byText(".project-review-readiness", "设为评审人")
           && find('.project-first-review a[href="https://gitlab.example/sample/frontend/fe-sdk/-/merge_requests"]'),
           "Ready project did not show all three settings and the review path");
+        if (scenario.includes("moved-on-recheck")) {
+          byText("button", "重新检测").click();
+          await waitFor(() => find('.project-readiness-gitlab a[href="https://gitlab.example/sample/moved/fe-sdk/-/merge_requests"]')
+            && byText(".project-review-readiness dl > div:nth-child(2)", "暂无法确认"), "Recheck did not use the live namespace");
+          if (byText(".project-review-readiness", "fe-codex") || find(".project-first-review")) {
+            throw new Error("The previous group's verified credential remained after moving the repository");
+          }
+        }
       }
     } else if (scenario.includes("partial") || scenario.includes("repair")) {
       byText(".repo-other-results a", "检查缺失项").click();
@@ -238,6 +253,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
       submitted = false;
       writes = 0;
       bindingReads = 0;
+      singleProjectChecks = 0;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-review-readiness-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
