@@ -95,6 +95,7 @@ import {
   type TriggerType,
   GITLAB_REVIEW_NOTE_RERUN_REASON,
   REVIEW_RE_REQUESTED_RERUN_REASON,
+  REVIEW_VIEW_CHILD_TRIGGERS,
   REVIEW_VIEW_HOVER_TRIGGER,
   REVIEW_VIEW_TRIGGER,
   summarizeTaskGroup,
@@ -1448,15 +1449,36 @@ export class PrismaTaskStore implements TaskStore {
         bucket.groupKey !== null && bucket._max.createdAt !== null);
     // Each group's newest matching task in one read: its createdAt is the
     // aggregate just computed, so the lookup is an index hit per group.
-    const latestRows = page.length === 0 ? [] : await this.prisma.task.findMany({
-      where: {
-        AND: [
-          rowWhere,
-          { OR: page.map((bucket) => ({ groupKey: bucket.groupKey, createdAt: bucket._max.createdAt })) },
-        ],
-      },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    });
+    const singleObjectKeys = page
+      .filter((bucket) => bucket._count._all === 1 && /^(mr|issue):/.test(bucket.groupKey))
+      .map((bucket) => bucket.groupKey);
+    // Under "all" an extra public view task is displayed even if its parent
+    // was deleted. Under a status filter the same presence is only a hint:
+    // the detail read resolves the owner before attaching non-matching views.
+    const [latestRows, viewBuckets] = await Promise.all([
+      page.length === 0 ? [] : this.prisma.task.findMany({
+        where: {
+          AND: [
+            rowWhere,
+            { OR: page.map((bucket) => ({ groupKey: bucket.groupKey, createdAt: bucket._max.createdAt })) },
+          ],
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      }),
+      singleObjectKeys.length === 0 ? [] : groupByKey.call(this.prisma.task, {
+        by: ["groupKey"],
+        _count: { _all: true },
+        _max: { createdAt: true },
+        where: { AND: [scope, {
+          groupKey: { in: singleObjectKeys },
+          privateReviewQuestion: false,
+          trigger: { in: [...REVIEW_VIEW_CHILD_TRIGGERS] },
+        }] },
+        orderBy: [{ groupKey: "desc" }],
+      }),
+    ]);
+    const viewCountsByKey = new Map(viewBuckets.map(({ groupKey, _count }) => [groupKey, _count._all]));
+    const singleObjects = new Set(singleObjectKeys);
     const latestByKey = new Map<string, PrismaTaskRow>();
     for (const row of latestRows) {
       if (row.groupKey && !latestByKey.has(row.groupKey)) {
@@ -1466,7 +1488,15 @@ export class PrismaTaskStore implements TaskStore {
     const groups = page.flatMap((bucket) => {
       const latest = latestByKey.get(bucket.groupKey);
       // Absent only if the task was deleted between the two reads.
-      return latest ? [summarizeTaskGroup(bucket.groupKey, [taskFromRow(latest)], bucket._count._all)] : [];
+      if (!latest) return [];
+      const summary = summarizeTaskGroup(bucket.groupKey, [taskFromRow(latest)], bucket._count._all);
+      if (singleObjects.has(bucket.groupKey)) {
+        const viewCount = viewCountsByKey.get(bucket.groupKey) ?? 0;
+        const additional = viewCount > (REVIEW_VIEW_CHILD_TRIGGERS.some((trigger) => trigger === latest.trigger) ? 1 : 0);
+        if (!additional) summary.expandable = false;
+        else if (filter === "all") summary.expandable = true;
+      }
+      return [summary];
     });
     const last = page.at(-1);
     return {

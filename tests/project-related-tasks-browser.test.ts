@@ -14,7 +14,9 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-async function captureQueue(profile: string, root: string, empty: boolean): Promise<void> {
+async function captureQueue(profile: string, root: string, scenario: "starred" | "all" | "empty"): Promise<void> {
+  const empty = scenario === "empty";
+  const prefix = scenario === "starred" ? "" : `${scenario}-`;
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{
     type: string; url: string; webSocketDebuggerUrl: string;
@@ -56,7 +58,7 @@ async function captureQueue(profile: string, root: string, empty: boolean): Prom
             runIconX: Math.round(run.querySelector('.queue-object-status').getBoundingClientRect().x),
             viewIconX: Math.round(view.querySelector('.queue-object-status').getBoundingClientRect().x),
             nestedGap: Math.round(view.nextElementSibling.getBoundingClientRect().top - view.getBoundingClientRect().bottom),
-            selectedRun: [Math.round(activeRun.x), Math.round(activeRun.width)],
+            selectedRun: [Math.round(activeRun.x - bounds.x), Math.round(bounds.right - activeRun.right)],
             selected: run.getAttribute('aria-current') };
           resolve({ viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth,
             queue: [bounds.x, bounds.y, bounds.width, bounds.height], scopes: [...panel.querySelectorAll('[aria-label="任务项目范围"] button')].map(e => [e.textContent, e.getAttribute('aria-pressed')]),
@@ -78,15 +80,17 @@ async function captureQueue(profile: string, root: string, empty: boolean): Prom
       } else if (name === "narrow") {
         const flow = observation?.flow;
         if (!flow || flow.topbarGap > 8 || flow.runIconX < 37 || flow.runIconX > 50 || flow.viewIconX < 55 ||
-            flow.viewIconX > 70 || flow.selectedRun[0] < 30 || flow.selectedRun[1] >= 350 || flow.selected !== "true") {
+            flow.viewIconX > 70 || flow.selectedRun[0] !== 35 || flow.selectedRun[1] !== 39 || flow.selected !== "true") {
           throw new Error(`Narrow queue geometry did not fit the design: ${JSON.stringify(flow)}`);
         }
+      } else if (observation.flow.selectedRun[0] !== 43 || observation.flow.selectedRun[1] < 38 || observation.flow.selectedRun[1] > 41) {
+        throw new Error(`Desktop child selection did not keep its inset: ${JSON.stringify(observation.flow)}`);
       }
       frames.push({ name, observation });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
-      await writeFile(path.join(directory, `${empty ? "empty-" : ""}${name}.png`), Buffer.from(String(screenshot.data), "base64"));
+      await writeFile(path.join(directory, `${prefix}${name}.png`), Buffer.from(String(screenshot.data), "base64"));
     }
-    await writeFile(path.join(directory, empty ? "empty-observations.json" : "observations.json"), JSON.stringify(frames, null, 2));
+    await writeFile(path.join(directory, `${prefix}observations.json`), JSON.stringify(frames, null, 2));
   } finally {
     await cdp("Emulation.clearDeviceMetricsOverride");
     socket.close();
@@ -147,7 +151,8 @@ const galleryGroups = gallery.map((runs) => {
   const kind = task.mergeRequest ? "mr" : "issue";
   const object = task.mergeRequest ?? task.issue;
   return { key: kind + ":" + task.project.id + ":" + object.iid, kind, iid: object.iid,
-    title: object.title, project: task.project, latestTask: task, taskCount: runs.length, lastActivityAt: task.createdAt };
+    title: object.title, project: task.project, latestTask: task, taskCount: runs.length, lastActivityAt: task.createdAt,
+    expandable: runs.length > 1 };
 });
 const summaries = (filter) => {
   if (visualScenario) return galleryGroups;
@@ -312,7 +317,9 @@ try {
   const reviewObject = parents()[2];
   if (reviewObject.getAttribute("aria-expanded") !== "true") reviewObject.click();
   await waitFor(() => reviewObject.classList.contains("contains-current"), "The expanded selected object did not keep its highlight");
-  if (parents()[0].getAttribute("aria-expanded") === "true") parents()[0].click();
+  if (parents()[0].hasAttribute("aria-expanded") || parents()[0].querySelector(".group-chevron")) {
+    throw new Error("A single Issue run with no related work showed disclosure");
+  }
   await waitFor(() => document.querySelector('[aria-label="任务项目范围"] button[aria-pressed="true"]')?.textContent === "星标项目" &&
     document.querySelector('[data-task-id="gallery-view"]') && document.querySelector('[data-task-id="gallery-compare"]'),
     "Starred queue, selected review or its nested comparison missing in visual state");
@@ -324,6 +331,7 @@ try {
   if (!visual.ok) throw new Error(await visual.text());
   parents()[0].click();
   await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
+  if (!document.querySelector(".tasks-body.mobile-detail-open")) throw new Error("A single-run target did not open its detail");
   await new Promise(resolve => requestAnimationFrame(resolve));
   const notice = () => document.querySelector(".topbar-notice")?.textContent;
   const refreshDetailPoll = () => document.dispatchEvent(new Event("visibilitychange"));
@@ -341,6 +349,7 @@ try {
   refreshDetailPoll();
   await waitFor(() => runningDetailReads > beforeSuccess, "Recovered task detail stopped refreshing");
   const queueErrorPreserved = notice() === "Fixture queue temporarily unavailable";
+  document.querySelector(".task-mobile-return").click();
   queueUnavailable = false;
   const go = (search = "") => {
     history.pushState(null, "", "/tasks" + search);
@@ -365,6 +374,13 @@ try {
   releaseStars();
   await waitFor(() => scope() === "all" && parents().length === 4 &&
     scopeButton("全部项目").getAttribute("aria-pressed") === "true", "A new user did not see all available tasks");
+  const fallbackReview = parents()[2];
+  if (fallbackReview.getAttribute("aria-expanded") === "true") fallbackReview.click();
+  fallbackReview.click();
+  await waitFor(() => location.search.includes("task=gallery-review") && fallbackReview.classList.contains("contains-current") &&
+    document.querySelector('[data-task-id="gallery-view"]'), "The fallback queue could not expand its review details");
+  const allVisual = await fetch("/queue-capture/all");
+  if (!allVisual.ok) throw new Error(await allVisual.text());
   filter("失败").click();
   await waitFor(() => headReads.some(([name, starred, status]) => name === "new-user" && !starred && status === "failed"),
     "Status filtering changed the automatic all-project scope");
@@ -416,9 +432,10 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
-    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/empty") {
+    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/empty" || request.url === "/queue-capture/all") {
       try {
-        if (visualRoot) await captureQueue(profile, visualRoot, request.url.endsWith("/empty"));
+        const scenario = request.url.endsWith("/empty") ? "empty" : request.url.endsWith("/all") ? "all" : "starred";
+        if (visualRoot) await captureQueue(profile, visualRoot, scenario);
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
