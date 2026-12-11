@@ -18,7 +18,7 @@ prefix="ghcr.io/linghaosu/dev-agent-substrate-$component@sha256:"
 [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.]+)*$ ]]
 [[ "$release_commit" =~ ^[a-f0-9]{40}$ && "$recipe_commit" =~ ^[a-f0-9]{40}$ ]]
 case "$component" in
-  codex|claude-review) [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
+  codex|claude-review|codex-playwright) [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
   codex-session)
     [[ "$image_version" == 0.174.0 ]]
     [[ "$base_image" =~ ^ghcr\.io/linghaosu/dev-agent-substrate-codex@sha256:[a-f0-9]{64}$ && "$base_recipe" =~ ^[a-f0-9]{40}$ ]]
@@ -50,7 +50,7 @@ if [[ "$schema_only" == false ]]; then
   [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$approved_image")" == "$recipe_commit" ]]
   [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$approved_image")" == "$image_version" ]]
   [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.component" }}' "$approved_image")" == "$component" ]]
-  if [[ "$component" == codex || "$component" == codex-session ]]; then
+  if [[ "$component" == codex || "$component" == codex-session || "$component" == codex-playwright ]]; then
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$approved_image")" == "$image_version" ]]
   elif [[ "$component" == claude-review ]]; then
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.claude-cli.version" }}' "$approved_image")" == "$image_version" ]]

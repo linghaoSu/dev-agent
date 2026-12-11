@@ -51,14 +51,17 @@ describe("public release workflow", () => {
   it.each([
     { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile", cliVersion: undefined },
     { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
+    { component: "codex-playwright", recipe: "docker/substrate-codex-runner.Dockerfile", cliVersion: "0.174.0" },
     { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
     { component: "codex-session", recipe: "docker/substrate-codex-session.Dockerfile", cliVersion: "0.174.0" },
   ])("publishes a $component receipt only for the approved recipe, release and digest", ({ component, recipe, cliVersion }) => {
     const addon = yaml.load(read(".github/workflows/substrate-addon-image.yml"));
     expect(addon.on.workflow_dispatch.inputs.component.options).toContain(component);
     expect(addon.jobs.publish.if).toContain("github.ref == 'refs/heads/main'");
-    const roleSource = read("scripts/publish-substrate-addon-image.sh").split(`  ${component})`)[1]?.split(";;")[0];
+    const caseLabel = component === "codex-playwright" ? "codex|codex-playwright" : component;
+    const roleSource = read("scripts/publish-substrate-addon-image.sh").split(`  ${caseLabel})`)[1]?.split(";;")[0];
     expect(roleSource).toContain(`recipe=${recipe}`);
+    if (component === "codex-playwright") expect(roleSource).toContain("--target substrate-codex-playwright-client");
 
     const directory = mkdtempSync(join(tmpdir(), "substrate-addon-receipt-"));
     const receipt = join(directory, "receipt.json");
