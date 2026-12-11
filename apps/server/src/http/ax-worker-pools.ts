@@ -1,10 +1,15 @@
+import type { PrismaClient } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { readAxWorkerPoolSnapshot, type WorkerPoolSnapshotSource } from "../runtime/ax/worker-pool-snapshot.ts";
 import { findAxWorkerTaskLinks } from "../runtime/ax/worker-pool-task-links.ts";
 import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import type { AxControlledBackendStopAdapter } from "../runtime/ax/task/ax-controlled-backend-stop.ts";
 
 type LinkInputs = Parameters<typeof findAxWorkerTaskLinks>[0];
-export type AxWorkerPoolOperator = Omit<WorkerPoolSnapshotSource, "findTasks"> & Pick<LinkInputs, "db" | "client">;
+export type AxWorkerPoolOperator = Omit<WorkerPoolSnapshotSource, "findTasks"> & Pick<LinkInputs, "db" | "client"> & {
+  controlledStopPools?: ReadonlySet<string>;
+  controlledStop?: { db: PrismaClient; adapter: AxControlledBackendStopAdapter };
+};
 
 export function registerAxWorkerPoolRoutes(fastify: FastifyInstance, access: Pick<RouteAccess, "isSystemManager" | "hasProjectAccess">,
   operator?: AxWorkerPoolOperator): void {

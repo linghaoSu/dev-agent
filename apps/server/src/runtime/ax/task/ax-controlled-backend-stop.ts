@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { RunnerExecutionCheckpoint, Task } from "@ci-agent/shared";
-import { isNonZeroAxUuid, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
+import { isAxTaskIncarnation, isNonZeroAxUuid, type AxTaskIncarnation, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AppConfig } from "../../../config.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { credentialFingerprintForFiles } from "../../../credential-storage.ts";
@@ -38,6 +38,15 @@ interface NativeCredentialIdentity {
 type CredentialIdentity = NativeCredentialIdentity | { id: string; gateway: "codex-native-oauth" };
 interface ReservationIdentity { key: string; token: string; taskId: string; attemptId: string; executionHash: string }
 type AxBackendStopReason = "backend_stopped_before_initial_dispatch" | "backend_stopped_after_failed_auto_review";
+export type ControlledStopPool = { namespace: string; name: string; incarnation: AxTaskIncarnation };
+export interface ControlledOperatorStop {
+  pool: ControlledStopPool;
+  executionId: string;
+  assignment: Omit<AxBackendStopIdentity, "operationId" | "actorTemplateUid">;
+  operationId: string;
+  resumeOnly?: true;
+  verifyIncarnation(ref: AxTaskRef): Promise<void>;
+}
 export interface AxControlledBackendStop {
   version: 1; taskId: string; reason: AxBackendStopReason;
   state: "DISPATCHING" | "UNKNOWN" | "ACKNOWLEDGED";
@@ -46,6 +55,7 @@ export interface AxControlledBackendStop {
   record: ControlledRuntimeRecord; bindingHash: string; controlStateHash: string; controlRevision: number;
   backendReceiptHash: string; credential: CredentialIdentity; reservations: ReservationIdentity[];
   receipt?: AxBackendStopReceipt; authRefresh?: "discarded_without_writeback" | "server_owned"; hash: string;
+  operatorPool?: ControlledStopPool;
 }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
@@ -78,7 +88,8 @@ function creation(task: Task, record: ControlledRuntimeRecord): { actorUid: stri
     || backend.receipt.hash !== record.plan.isolationPolicy.receiptHash || !digest(backend.receipt.hash)) fail();
   const { hash, ...body } = backend.receipt;
   if (hash !== taskControlHash({ version: 1, taskId: task.id, ref: backend.ref, image: backend.image,
-    anchorCommand: backend.anchorCommand, creationNonce: backend.creationNonce, ...body })) fail();
+    anchorCommand: backend.anchorCommand, creationNonce: backend.creationNonce, ...body,
+    ...(backend.workerOptIn ? { workerOptIn: backend.workerOptIn } : {}) })) fail();
   const saved = backend.receipt.creation;
   if (!uuid(saved.actorUid) || !uuid(saved.templateUid) || saved.currentTemplateUid !== saved.templateUid) fail();
   return { actorUid: saved.actorUid, actorTemplateUid: saved.templateUid, receiptHash: hash };
@@ -165,7 +176,10 @@ export function assertAxControlledBackendStop(task: Task, row: TaskControlledRet
   if (!object(marker) || marker.version !== 1 || marker.taskId !== task.id || marker.reason !== stopReason(task)
     || !["DISPATCHING", "UNKNOWN", "ACKNOWLEDGED"].includes(marker.state) || !marker.checkpoint || !marker.record
     || !equal(Object.keys(marker).sort(), ["version", "taskId", "reason", "state", "ref", "identity", "checkpoint", "checkpointHash", "record", "bindingHash",
-      "controlStateHash", "controlRevision", "backendReceiptHash", "credential", "reservations", "hash", ...(marker.state === "ACKNOWLEDGED" ? ["receipt", "authRefresh"] : [])].sort())) fail();
+      "controlStateHash", "controlRevision", "backendReceiptHash", "credential", "reservations", "hash", ...(marker.operatorPool ? ["operatorPool"] : []),
+      ...(marker.state === "ACKNOWLEDGED" ? ["receipt", "authRefresh"] : [])].sort())) fail();
+  if (marker.operatorPool && (task.status !== "FAILED" || !marker.operatorPool.name || !marker.operatorPool.namespace ||
+    !isAxTaskIncarnation(marker.operatorPool.incarnation))) fail();
   const { hash, ...body } = marker;
   if (!digest(hash) || !equal(marker, seal(body)) || marker.checkpointHash !== taskControlHash(marker.checkpoint)) fail();
   const originalPayload = { ...task.payload };
@@ -203,16 +217,24 @@ export function assertAxControlledBackendStop(task: Task, row: TaskControlledRet
   return marker;
 }
 
-type StopInput = { db: PrismaClient; config: AppConfig; taskId: string; runOwner: string; adapter: AxControlledBackendStopAdapter };
+type StopInput = { db: PrismaClient; config: AppConfig; taskId: string; runOwner: string; adapter: AxControlledBackendStopAdapter; operator?: ControlledOperatorStop };
+
+export function matchesControlledOperatorStop(marker: AxControlledBackendStop, operator: ControlledOperatorStop): boolean {
+  return equal(marker.operatorPool, operator.pool) && marker.checkpoint.execution.executionId === operator.executionId &&
+    marker.identity.operationId === operator.operationId &&
+    Object.entries(operator.assignment).every(([field, value]) => marker.identity[field as keyof AxBackendStopIdentity] === value);
+}
 /** A committed intent is a one-shot dispatch permit. Existing/unknown intents
  * only read the remote durable receipt. Unknown ACKs never release or re-send. */
 export async function stopAxTerminalControlledBackend(input: StopInput): Promise<void> {
   const candidateRow = await input.db.task.findUnique({ where: { id: input.taskId } });
   if (!candidateRow) fail();
   const candidate = taskFromRow(candidateRow);
+  if (input.operator && (candidate.status !== "FAILED" || candidate.runnerExecution?.execution.executionId !== input.operator.executionId)) fail();
   const saved = object(candidate.payload) && Object.prototype.hasOwnProperty.call(candidate.payload, AX_CONTROLLED_BACKEND_STOP_FIELD);
   let hosting: Omit<AxBackendStopIdentity, "operationId"> | undefined;
   if (!saved) {
+    if (input.operator?.resumeOnly) fail();
     const controls = await input.db.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${input.taskId}`);
     const facts = stopFacts(candidate, controls[0]);
     hosting = await input.adapter.inspect(facts.record.plan.execution.task, { actorUid: facts.creation.actorUid, actorTemplateUid: facts.creation.actorTemplateUid });
@@ -222,18 +244,21 @@ export async function stopAxTerminalControlledBackend(input: StopInput): Promise
   const dispatch = await input.db.$transaction(async tx => {
     const snapshot = await locked(tx, input);
     if (Object.prototype.hasOwnProperty.call(snapshot.task.payload as object, AX_CONTROLLED_BACKEND_STOP_FIELD)) {
-      return { fresh: false, marker: assertAxControlledBackendStop(snapshot.task, snapshot.control, false) };
+      const marker = assertAxControlledBackendStop(snapshot.task, snapshot.control, false);
+      if (input.operator && !matchesControlledOperatorStop(marker, input.operator)) fail();
+      return { fresh: false, marker };
     }
-    if (!hosting) fail();
+    if (!hosting || input.operator?.resumeOnly) fail();
     const facts = stopFacts(snapshot.task, snapshot.control);
     if (hosting.actorUid !== facts.creation.actorUid || hosting.actorTemplateUid !== facts.creation.actorTemplateUid) fail();
     const credential = await credentialSnapshot(tx, snapshot.task, input.config);
     const reservations = await reservationSnapshot(tx, snapshot.task, credential.id);
     const marker = seal({ version: 1, taskId: input.taskId, reason: stopReason(snapshot.task), state: "DISPATCHING",
-      ref: { ...facts.record.plan.execution.task }, identity: { ...hosting, operationId: randomUUID() },
+      ref: { ...facts.record.plan.execution.task }, identity: { ...hosting, operationId: input.operator?.operationId ?? randomUUID() },
       checkpoint: structuredClone(snapshot.task.runnerExecution!), checkpointHash: taskControlHash(snapshot.task.runnerExecution), record: structuredClone(facts.record),
       bindingHash: facts.state.bindingHash, controlStateHash: taskControlHash(facts.state), controlRevision: facts.state.revision,
-      backendReceiptHash: facts.creation.receiptHash, credential, reservations });
+      backendReceiptHash: facts.creation.receiptHash, credential, reservations, ...(input.operator ? { operatorPool: input.operator.pool } : {}) });
+    if (input.operator && !matchesControlledOperatorStop(marker, input.operator)) fail();
     assertAxControlledBackendStop({ ...snapshot.task, payload: { ...snapshot.task.payload as object, [AX_CONTROLLED_BACKEND_STOP_FIELD]: marker } }, snapshot.control, false);
     await tx.task.update({ where: { id: input.taskId }, data: { payloadJson: { ...snapshot.task.payload as object, [AX_CONTROLLED_BACKEND_STOP_FIELD]: marker } as unknown as Prisma.InputJsonValue } });
     return { fresh: true, marker };
@@ -243,6 +268,7 @@ export async function stopAxTerminalControlledBackend(input: StopInput): Promise
   try {
     // Validate again before a fresh RPC. A lease/control/source mutation must
     // not turn a saved intent into a new destructive dispatch authorization.
+    if (dispatch.fresh) await input.operator?.verifyIncarnation(dispatch.marker.ref);
     await input.db.$transaction(async tx => { await unchanged(tx, input, dispatch.marker); });
     sent = true;
     receipt = dispatch.fresh ? await input.adapter.terminate(dispatch.marker.ref, dispatch.marker.identity)

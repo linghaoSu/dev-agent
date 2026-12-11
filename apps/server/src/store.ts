@@ -1574,6 +1574,7 @@ export const AUDIT_ACTIONS = [
   "session_open",
   "session_close",
   "agent_auth_update",
+  "ax_worker_controlled_stop",
   "repo_connect",
   "repo_disconnect",
   "container_started",
