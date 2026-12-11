@@ -71,9 +71,9 @@ export class SubstrateReviewDispatcher {
       && this.deps.gitlab.getIssue && this.deps.gitlab.getBranchHeadSha);
     const mergeRequest = Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW"
-        || (task.trigger === "CI_REBASE" && this.deps.allowRebase && this.modelProvider === "codex-native-oauth"
-          && this.deps.gitlab.getBranchHeadSha && this.deps.receipts.gitCandidate && this.directRebase(task))
-        || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan && this.modelProvider === "codex-native-oauth"));
+        || (task.trigger === "CI_REBASE" && this.deps.allowRebase === true && this.modelProvider === "codex-native-oauth"
+          && Boolean(this.deps.gitlab.getBranchHeadSha && this.deps.receipts.gitCandidate && this.directRebase(task)))
+        || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && task.agent === "codex" && (issuePlan || mergeRequest)
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume && (task.trigger === "CI_REBASE" ? !reuse?.previous : supportsTextPlanRevision(task, reuse));
@@ -103,15 +103,15 @@ export class SubstrateReviewDispatcher {
     }
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
     if (!staged) {
-      const target = issuePlan ? await this.verifyIssueTarget(task, signal)
-        : rebase ? await this.verifyRebase(task, signal) : await this.verifyMergeRequest(task, signal);
-      const { baseSha, targetBranch } = target;
-      const project = "project" in target ? target.project : await this.verifyProject(task, signal);
+      const issueTarget = issuePlan ? await this.verifyIssueTarget(task, signal) : undefined;
+      const rebaseTarget = rebase ? await this.verifyRebase(task, signal) : undefined;
+      const { baseSha, targetBranch } = issueTarget ?? rebaseTarget ?? await this.verifyMergeRequest(task, signal);
+      const project = issueTarget?.project ?? await this.verifyProject(task, signal);
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
       staged = { baseSha, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
         ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}),
-        ...("sourceBranch" in target ? { sourceBranch: target.sourceBranch, gitIdentity } : {}) };
+        ...(rebaseTarget ? { sourceBranch: rebaseTarget.sourceBranch, gitIdentity } : {}) };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
