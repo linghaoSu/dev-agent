@@ -397,6 +397,66 @@ describe("GET /api/gitlab/projects/connect-candidates", () => {
     }
   });
 
+  it("searches only the requested GitLab page with the signed-in token and ranks exact names", async () => {
+    const gitlab = new FakeGitLab();
+    gitlab.projects.set(12, project(12, "fe/alpha"));
+    const list = vi.spyOn(gitlab, "listMemberProjects").mockResolvedValueOnce({
+      items: [project(10, "fe/alpha-test"), project(12, "fe/alpha"), project(13, "fe/alpha-old", { archived: true })],
+      truncated: true,
+    }).mockResolvedValueOnce({ items: [project(18, "fe/alpha-two")], truncated: false });
+    const factory = vi.fn(() => gitlab);
+    const { app, sessionCookie } = await signedInApp(factory);
+    const headers = { cookie: sessionCookie };
+    try {
+      const first = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=ALPHA&page=1", headers });
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toMatchObject({ nextPage: 2, projects: [{ id: 12, matchRank: 1 }, { id: 10, matchRank: 2 }] });
+      expect(list).toHaveBeenNthCalledWith(1, { minAccessLevel: 40, archived: false, page: 1, perPage: 20, search: "ALPHA" });
+      expect(factory).toHaveBeenCalledWith("plain-access-token");
+
+      const second = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=ALPHA&page=2", headers });
+      expect(second.json()).toMatchObject({ projects: [{ id: 18 }] });
+      expect(second.json()).not.toHaveProperty("nextPage");
+      expect(list).toHaveBeenNthCalledWith(2, { minAccessLevel: 40, archived: false, page: 2, perPage: 20, search: "ALPHA" });
+
+      const exact = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=12&page=1", headers });
+      expect(exact.json()).toMatchObject({ projects: [{ id: 12 }] });
+      expect(gitlab.calls).toContain("getProject:12");
+      expect(list).toHaveBeenCalledTimes(2);
+
+      list.mockRejectedValueOnce(new GitLabRequestError(429, "upstream error", "2"));
+      const limited = await app.inject({ url: "/api/gitlab/projects/connect-candidates?pattern=ALPHA&page=3", headers });
+      expect(limited.statusCode).toBe(429);
+      expect(limited.json()).toMatchObject({ code: "gitlab_rate_limited", retryAfterSeconds: 2 });
+      expect(limited.body).not.toContain("upstream error");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("searches ancestor namespace keywords and keeps exact path lookup before slash search", async () => {
+    const gitlab = new FakeGitLab();
+    const candidate = project(22, "ndx/frontend-engineering/console");
+    gitlab.projects.set(22, candidate);
+    const list = vi.spyOn(gitlab, "listMemberProjects").mockResolvedValue({ items: [candidate], truncated: false });
+    const { app, sessionCookie } = await signedInApp(() => gitlab);
+    const search = (pattern: string) => app.inject({
+      url: `/api/gitlab/projects/connect-candidates?pattern=${encodeURIComponent(pattern)}&page=1`,
+      headers: { cookie: sessionCookie },
+    });
+    try {
+      expect((await search("ndx/frontend-engineering/console")).json()).toMatchObject({ projects: [{ id: 22 }] });
+      expect(list).not.toHaveBeenCalled();
+      expect((await search("frontend-eng")).json()).toMatchObject({ projects: [{ id: 22 }] });
+      expect((await search("ndx/frontend-engineering/*")).json()).toMatchObject({ projects: [{ id: 22 }] });
+      expect((await search("frontend-eng/con")).json()).toMatchObject({ projects: [{ id: 22 }] });
+      expect(list.mock.calls.map(([options]) => options?.search)).toEqual(["frontend-eng", "frontend-engineering", "frontend-eng con"]);
+      expect(gitlab.calls).toContain("getProject:frontend-eng/con");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("requires a session and no longer serves the old preview route", async () => {
     const { app, sessionCookie } = await signedInApp(vi.fn());
     try {
