@@ -38,6 +38,11 @@ A session lasts at most two hours. An AX session using a session-scoped Copilot 
 
 The two-hour window starts when you open the session, and reconnecting does not extend it.
 
+On Substrate, the terminal warns after 15 continuous minutes without input
+while Codex and its subagents are idle. The session closes after five more
+minutes of confirmed inactivity. Typing in the terminal cancels that countdown.
+Reconnecting, scrolling, or resizing does not reset it.
+
 When a session reaches its own deadline, the task audit records the expiry with the original session ID, opening time, and deadline. Manual closure and earlier credential expiry follow their existing close paths.
 
 ## Web, CLI, and iTerm
