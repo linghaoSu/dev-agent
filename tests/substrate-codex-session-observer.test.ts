@@ -20,10 +20,15 @@ describe("the private Codex session observer", () => {
     const signal = new AbortController().signal;
     expect(observer.nativeFrame({ id: 1, result: { thread } })).toBe(true);
     expect(await observer.snapshot(signal)).toEqual(unknown);
+    expect(observer.ownedRootThreadId()).toBeUndefined();
     expect(observer.tuiFrame({ id: 1, method: "thread/start", params: { cwd: workspace } })).toBe(true);
     observer.nativeFrame({ id: 1, result: { thread } });
     expect(await observer.snapshot(signal)).toEqual({ main: "idle", descendants: "idle" });
     expect(calls).toEqual(["thread/loaded/list", "thread/read"]);
+    expect(observer.ownedRootThreadId()).toBe(root);
+    observer.tuiFrame({ id: 2, method: "thread/resume", params: { threadId: root } });
+    observer.nativeFrame({ id: 2, result: { thread: { ...thread, parentThreadId: session } } });
+    expect(observer.ownedRootThreadId()).toBeUndefined();
   });
 
   it("keeps the owned root and rechecks the roster when the TUI attaches to and detaches a child", async () => {
@@ -46,6 +51,7 @@ describe("the private Codex session observer", () => {
     const beforeDetach = observer.snapshot(signal);
     observer.tuiFrame({ id: 3, method: "thread/unsubscribe", params: { threadId: child } });
     expect(await beforeDetach).toEqual(unknown);
+    expect(observer.ownedRootThreadId()).toBe(root);
     expect(await observer.snapshot(signal)).toEqual(active);
 
     observer.tuiFrame({ id: 4, method: "thread/unsubscribe", params: { threadId: root } });
@@ -98,6 +104,7 @@ describe("the private Codex session observer", () => {
     const result = observer.snapshot(new AbortController().signal);
     const id = await sent;
     observer.disconnect();
+    expect(observer.ownedRootThreadId()).toBeUndefined();
     expect(observer.nativeFrame({ id, result: { data: [root], nextCursor: null } })).toBe(false);
     expect(await result).toEqual(unknown);
   });

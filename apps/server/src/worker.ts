@@ -28,7 +28,8 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
-import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isAxMergeRequestAsk, payloadWithRunnerRoute, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
+import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isAxMergeRequestAsk, isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
+import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";
 import type { GitLabContextProviderLike } from "./gitlab-context.ts";
@@ -308,6 +309,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -362,6 +364,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  substrateReview?: WorkerPreparationDependencies["substrateReview"];
   dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
   liveQuestionChannel?: WorkerPreparationDependencies["liveQuestionChannel"];
   ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
@@ -459,6 +462,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  substrateReview,
   dockerLiveQuestion,
   liveQuestionChannel,
   ownDockerMrWorkspace,
@@ -511,6 +515,7 @@ export function createWorkerForQueue({
     taskHandlers,
   });
   if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
+  if (substrateReview) preparation.substrateReview = substrateReview;
   if (liveQuestionChannel) preparation.liveQuestionChannel = liveQuestionChannel;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
   if (receipts) preparation.retainedDockerReceipts = receipts;
@@ -590,6 +595,7 @@ interface AdmittedTask {
    * claim); undefined for a Docker task. The run segments read it instead of the process-wide `preparation.ax`.
    */
   ax?: WorkerAxRuntime;
+  substrateReview?: NonNullable<WorkerPreparationDependencies["substrateReview"]>;
 }
 
 /** consolidation-plan-2026-11「1.3 的 MR 拆分」H3b1: what the preparation hands to the execution and completion (Worker.prepareRun). */
@@ -822,7 +828,7 @@ export class Worker {
    * executions keep running; their saved routes are recovered on the next boot.
    */
   async shutdown(timeoutMs = AX_WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
-    if (!this.axLoaded) return;
+    if (!this.axLoaded && !this.preparation.substrateReview) return;
     this.axShuttingDown = true;
     for (const controller of this.activeAxControllers) controller.abort(new Error("AX worker shutdown"));
     const deadline = Date.now() + timeoutMs;
@@ -851,11 +857,12 @@ export class Worker {
    * backend's, or the rollout's for a task routed to AX; undefined for a Docker task.
    */
   private axFor(task: Pick<Task, "payload" | "runnerExecution">): WorkerAxRuntime | undefined {
+    if (isPinnedSubstrateReview(task)) return undefined;
     return this.preparation.ax ?? (this.preparation.axRollout && savedRunnerRoute(task) === "ax" ? this.preparation.axRollout : undefined);
   }
 
   processTask(taskId: string): Promise<void> {
-    if (!this.axLoaded) return this.processTaskOwned(taskId);
+    if (!this.axLoaded && !this.preparation.substrateReview) return this.processTaskOwned(taskId);
     if (this.axShuttingDown) return Promise.resolve();
     // Register before the first store read: a claim RPC may return after shutdown.
     const controller = new AbortController();
@@ -926,7 +933,15 @@ export class Worker {
       (task.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend === "ax";
     // 2.9 R2b: with docker as the main backend and RUNNER_AX_PROJECTS set, each task is routed when it is claimed
     // (runner-route.ts). Without the list, or on an AX main backend, nothing below changes.
-    const rollout = await this.decideRolloutRoute(task);
+    const pinnedSubstrate = isPinnedSubstrateReview(task);
+    const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !agentHandler && !savedRunnerRoute(task)
+      && !Object.keys(this.config.integrationParams ?? {}).length && this.preparation.substrateReview?.supports(task))
+      ? this.preparation.substrateReview : undefined;
+    if (pinnedSubstrate && !substrateReview) {
+      await this.store.addLog(task.id, "system", "Substrate review requires its configured trial runtime");
+      return undefined;
+    }
+    const rollout = substrateReview ? undefined : await this.decideRolloutRoute(task);
     let axRejection: string | undefined;
     // 2.0 E4: a type AX rejects still routes to AX (it is not quietly run on Docker); it fails with the explanation. Checked
     // on every claim until the task has any AX execution record, not only when the route is first decided: a task whose
@@ -942,7 +957,7 @@ export class Worker {
     // A task routed to AX that no AX runtime of this process can run (no rollout backend handed over) waits, as a saved
     // AX route on a Docker Worker always has, and is never run on Docker instead.
     // 2.9 R4a: the AX runtime this task runs on: the main backend's, or the rollout's for a task routed to AX.
-    const axRuntime = this.preparation.ax ?? (rollout?.route === "ax" ? this.preparation.axRollout : undefined);
+    const axRuntime = substrateReview ? undefined : this.preparation.ax ?? (rollout?.route === "ax" ? this.preparation.axRollout : undefined);
     if ((savedAxRoute || (rollout?.route === "ax" && !axRejection)) && !axRuntime) {
       await this.store.addLog(task.id, "system", "AX task requires its AX Worker; refusing Docker fallback");
       return undefined;
@@ -953,7 +968,7 @@ export class Worker {
     // started on Docker before the switch, so it is still refused.
     const unstartedAxClaim = Boolean(this.preparation.ax && task.status === "RUNNING" && !savedAxRoute && !startedOnAx &&
       savedRunnerRoute(task) === "ax");
-    if (this.preparation.ax && task.status === "RUNNING" && !savedAxRoute && !unstartedAxClaim) {
+    if (!substrateReview && this.preparation.ax && task.status === "RUNNING" && !savedAxRoute && !unstartedAxClaim) {
       await this.store.addLog(task.id, "system", "Running task has no saved AX route; refusing a backend change");
       return undefined;
     }
@@ -989,10 +1004,10 @@ export class Worker {
       }
     }
 
-    if (this.axLoaded && runnerAbortController.signal.aborted) return undefined;
+    if (runnerAbortController.signal.aborted) return undefined;
     // PostgreSQL preserves the original retained Docker phase inside the claim
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
-    const retainedDocker = !axRuntime && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
+    const retainedDocker = !substrateReview && !axRuntime && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
     const now = new Date();
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
@@ -1035,11 +1050,17 @@ export class Worker {
       }
       return undefined;
     }
-    if (unstartedAxClaim) return this.requeueUnstartedAxClaim(runningTask, runOwner);
+    if (!substrateReview && unstartedAxClaim) return this.requeueUnstartedAxClaim(runningTask, runOwner);
     let routedTask = runningTask;
     // D-72 MR-5: an AX main backend records its route at the claim too, so a crash before the sandbox binding is
     // recognisable when the task is reclaimed (above).
-    if (this.preparation.ax && savedRunnerRoute(runningTask) !== "ax") {
+    if (substrateReview && !pinnedSubstrate) {
+      const written = await this.store.updateTaskIfStatusAndRunOwner(runningTask.id, "RUNNING", runOwner, {
+        payload: payloadWithSubstrateReview(runningTask.payload),
+      });
+      if (!written) return undefined;
+      routedTask = written;
+    } else if (!substrateReview && this.preparation.ax && savedRunnerRoute(runningTask) !== "ax") {
       const written = await this.store.updateTaskIfStatusAndRunOwner(runningTask.id, "RUNNING", runOwner, {
         payload: payloadWithRunnerRoute(runningTask.payload, "ax"),
       });
@@ -1064,6 +1085,7 @@ export class Worker {
       ...(agentHandler ? { agentHandler } : {}),
       ...(axRejection ? { axRejection } : {}),
       ...(axRuntime ? { ax: axRuntime } : {}),
+      ...(substrateReview ? { substrateReview } : {}),
     };
   }
 
@@ -1146,7 +1168,7 @@ export class Worker {
     // a disposable container, so it takes neither lease: it never makes a
     // /review or /fix wait, and nothing it waits for can move its tree.
     const snapshotRun = agentHandler?.workspace === "snapshot" && Boolean(runningTask.mergeRequest);
-    if (!admitted.ax && runningTask.mergeRequest && !snapshotRun && this.preparation.ownDockerMrWorkspace) {
+    if (!admitted.substrateReview && !admitted.ax && runningTask.mergeRequest && !snapshotRun && this.preparation.ownDockerMrWorkspace) {
       state.releaseDockerMrWorkspace = await this.preparation.ownDockerMrWorkspace(runningTask, runOwner);
       if (!state.releaseDockerMrWorkspace) {
         await this.deferForBusyWorkspace(runningTask, runOwner,
@@ -1182,7 +1204,7 @@ export class Worker {
         return undefined;
       }
     }
-    if (runningTask.workspacePath && !snapshotRun) {
+    if (!admitted.substrateReview && runningTask.workspacePath && !snapshotRun) {
       const workspacePath = runningTask.workspacePath;
       state.releaseWorkspace = tryAcquireWorkspaceLease(workspacePath, holder);
       if (!state.releaseWorkspace) {
@@ -1200,7 +1222,9 @@ export class Worker {
     // of a type still rejected on AX) keeps the original snapshot path below, unchanged.
     let axSnapshot: Awaited<ReturnType<Worker["prepareAxSnapshotTask"]>> | undefined;
     let projectInputs: PreparedProjectPlatformInputs | undefined;
-    if (snapshotRun && admitted.ax && agentHandler?.backendSupport("ax", runningTask.payload).status === "supported") {
+    if (admitted.substrateReview) {
+      preparedTask = runningTask;
+    } else if (snapshotRun && admitted.ax && agentHandler?.backendSupport("ax", runningTask.payload).status === "supported") {
       axSnapshot = await this.prepareAxSnapshotTask(runningTask, runOwner, admitted.ax, agentHandler, runnerAbortController.signal,
         // An input installation is a remote execution too; once the agent phase is over, completion finishes naturally.
         () => { if (!state.axAgentPhaseOver) this.enterAxExecution(runnerAbortController); });
@@ -1236,7 +1260,7 @@ export class Worker {
       );
     }
     if (this.axLoaded) runnerAbortController.signal.throwIfAborted();
-    if (!state.releaseWorkspace && preparedTask.workspacePath && !snapshotRun) {
+    if (!admitted.substrateReview && !state.releaseWorkspace && preparedTask.workspacePath && !snapshotRun) {
       const workspacePath = preparedTask.workspacePath;
       state.releaseWorkspace = tryAcquireWorkspaceLease(workspacePath, holder);
       if (!state.releaseWorkspace) {
@@ -1274,8 +1298,8 @@ export class Worker {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
     const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined : await this.prepareGitLabContext(runnableTask);
-    const runnerContextPreparation = await this.prepareRunnerContextReuse(runnableTask, runOwner,
-      axSnapshot ? { ax: admitted.ax!, signal: runnerAbortController.signal } : undefined);
+    const runnerContextPreparation = admitted.substrateReview ? { task: runnableTask }
+      : await this.prepareRunnerContextReuse(runnableTask, runOwner, axSnapshot ? { ax: admitted.ax!, signal: runnerAbortController.signal } : undefined);
     const executionTask = runnerContextPreparation.task;
     const executingTask = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, {
       workerPhase: "EXECUTING",
@@ -1314,6 +1338,76 @@ export class Worker {
     };
   }
 
+  private async executeSubstrateReview(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, signal: AbortSignal): Promise<number> {
+    const { runOwner, substrateReview, credentialScopeOutcome } = admitted;
+    let task = prepared.executionTask;
+    const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
+    if (substrateReview?.modelProvider === "codex-native-oauth") {
+      task = await this.pinSubstrateReviewModel(task, runOwner, selected);
+      prepared.executionTask = task;
+    } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
+      throw new Error("Substrate fixture review cannot replace a task's selected model credential");
+    }
+    const result = await substrateReview!.dispatch(task, runOwner, async () => {
+      const resolved = await this.refreshSkills(task);
+      if (resolved?.packages.length || resolved?.roleSkill || this.unavailableRoleSkills.has(task.id)
+        || Object.keys(this.config.integrationParams ?? {}).length) {
+        throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
+      }
+      const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
+      const contributions = await this.reviewPromptContext(task);
+      const profile = contributions.find(item => item.slot === "conventions");
+      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
+        projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
+        upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
+        upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
+      });
+      if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
+      await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
+      return prompt;
+    }, async () => {
+      const current = await this.ensureTaskRunnableForRunner(task, runOwner);
+      if (substrateReview?.modelProvider === "codex-native-oauth") {
+        await this.assertCredentialResolutionStillUsable(task, selected);
+      }
+      return current;
+    }, signal);
+    if (result.status === "failed") return result.exitCode ?? 1;
+    await this.ensureTaskRunnableForCompletion(task, runOwner);
+    const { substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
+    const message = substrateReviewLog(result.review, task.id);
+    if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
+      await this.store.addLog(task.id, "stdout", message);
+    }
+    return 0;
+  }
+
+  private async pinSubstrateReviewModel(task: Task, runOwner: string, selected?: CredentialAttributionWithMethod): Promise<Task> {
+    const prior = providerResolvedFromTask(task);
+    if (prior) {
+      if (prior.actual !== "custom" || prior.gateway !== "codex-native-oauth" || !prior.model || !prior.credentialId) {
+        throw new Error("Substrate review cannot change the task's saved model provider");
+      }
+      return task;
+    }
+    if (selected?.method !== "oauth") throw new Error("Substrate review requires a scoped Codex OAuth credential");
+    await this.assertCredentialResolutionStillUsable(task, selected);
+    const launch = await providerLaunchForResolved(providerConfigInput(this.config, undefined, undefined, { store: this.store }),
+      { agent: "codex", credentialId: selected.credentialId, method: selected.method }, launchPreferenceFromTask(this.store, task));
+    if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's Codex model");
+    const effortPrefix = "model_reasoning_effort=";
+    const modelEffort = launch.injection.codexConfigOverrides.find(value => value.startsWith(effortPrefix))?.slice(effortPrefix.length);
+    const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
+      payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway: "codex-native-oauth" }, {
+        model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
+      }),
+    });
+    if (!saved) throw new Error("Substrate review claim changed before model selection");
+    await this.store.addLog(task.id, "system", credentialAttributionLogLine(selected));
+    await this.recordCredentialUsedAudit(saved, selected);
+    return saved;
+  }
+
   /**
    * consolidation-plan-2026-11「1.3 的 MR 拆分」H3b2: processTaskOwned 的执行段，原样搬来（立即执行函数不动，只换了所在的方法）。
    * agent 运行（单轮、批量轮次、对比轮、原生续跑）、停止取消监视、提升会话、刷日志、AX 状态 note、运行后清扫；返回 runner 的退出码。
@@ -1321,6 +1415,7 @@ export class Worker {
    * 跨段的可变状态仍是 state 的字段，catch 与 finally 读到的就是这里写进去的值。
    */
   private async executeRun(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, runnerAbortController: AbortController): Promise<number> {
+    if (admitted.substrateReview) return this.executeSubstrateReview(state, admitted, prepared, runnerAbortController.signal);
     const { task, runOwner, credentialScopeOutcome } = admitted;
     const { rebuildPersistRedactor, sweepAfterRun, recordRunnerLog, drainRunnerLogs, flushRunnerLogs } = state;
     const { gitLabContextSnapshot, runnerContextPreparation, axAskRecovery } = prepared;
@@ -2689,11 +2784,15 @@ export class Worker {
       await this.store.addLog(task.id, "system", `${prefix}: ${message}`);
       return;
     }
-    if (!admitted.ax && (await this.dockerTaskRuntime.observeExecutionFailure({ task: currentTask, error })).status === "unconfirmed") {
+    if (!admitted.substrateReview && !admitted.ax && (await this.dockerTaskRuntime.observeExecutionFailure({ task: currentTask, error })).status === "unconfirmed") {
       await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message });
       return;
     }
     if (state.axStatusNoteDrainFailed) throw error;
+    if (admitted.substrateReview && this.axShuttingDown && runnerAbortController.signal.aborted) {
+      state.axRecovery = { shutdown: true, message: "Substrate Worker detached for shutdown" };
+      return;
+    }
     if (this.axLoaded && this.axShuttingDown && runnerAbortController.signal.aborted) {
       state.axRecovery = { shutdown: true, message: "AX worker detached for shutdown" };
       return;
@@ -3000,7 +3099,7 @@ export class Worker {
       const retryDelayMs = state.axRecovery.shutdown ? AX_DETACHED_RETRY_MS : state.axRecovery.retryDelayMs ?? AX_RECOVERY_RETRY_MS;
       await this.store.addLog(task.id, "system", state.axRecovery.message);
       const retained = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
-        ...(state.axRecovery.shutdown && !route ? { status: "PENDING" as const } : {}),
+        ...(state.axRecovery.shutdown && !route && !admitted.substrateReview ? { status: "PENDING" as const } : {}),
         ...releaseProcessClaimPatch(),
         processAfter: state.axRecovery.shutdown ? undefined : new Date(Date.now() + retryDelayMs).toISOString(),
       });
@@ -3072,7 +3171,7 @@ export class Worker {
           (workspaceExecutionStarted && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"))) {
         state.releaseDockerMrWorkspace = undefined;
       }
-      if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
+      if (!admitted.substrateReview && !admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId, runOwner).catch(() => undefined);
       }
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early

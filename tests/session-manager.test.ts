@@ -110,6 +110,27 @@ describe("SessionManager runtime ownership", () => {
     await f.sessions.close(f.task.id);
   });
 
+  it("uses the owned async writer only for authorized terminal input", async () => {
+    const f = await resizeFixture(), socket = new FakeSocket();
+    const writeUserInput = vi.fn(async (_data: string | Buffer) => undefined);
+    Object.assign(f.process, { writeUserInput });
+    try {
+      await f.sessions.attach(f.task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true });
+      socket.emit("message", JSON.stringify({ type: "resize", sequence: 1, cols: 120, rows: 40 }), false);
+      await vi.waitFor(() => expect(socket.sent).toContain(JSON.stringify({ type: "resized", sequence: 1, cols: 120, rows: 40 })));
+      socket.emit("message", JSON.stringify({ type: "wheel", data: "\u001b[A" }), false);
+      socket.emit("message", JSON.stringify({ type: "input", data: "user text" }), false);
+      expect(writeUserInput).toHaveBeenCalledOnce();
+      expect(writeUserInput).toHaveBeenCalledWith("user text");
+      expect(f.process.write).toHaveBeenCalledOnce();
+      expect(f.process.write).toHaveBeenCalledWith("\u001b[A", { kind: "wheel" });
+      writeUserInput.mockRejectedValueOnce(new Error("lease ended"));
+      socket.emit("message", JSON.stringify({ type: "input", data: "rejected" }), false);
+      await vi.waitFor(() => expect(socket.close).toHaveBeenCalledWith(1011, "Session input is closed or unconfirmed; reconnect"));
+      expect(f.process.write).toHaveBeenCalledOnce();
+    } finally { await f.sessions.close(f.task.id); }
+  });
+
   it.each(["closed", "readback", "pending-input", "bounds"])("does not acknowledge %s resize and preserves the native process", async scenario => {
     const f = await resizeFixture(), socket = new FakeSocket();
     await f.sessions.attach(f.task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true });

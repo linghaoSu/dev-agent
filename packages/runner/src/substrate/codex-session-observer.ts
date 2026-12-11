@@ -122,6 +122,8 @@ export class CodexSessionObserver {
     return this.connected && census === this.census && !signal.aborted ? activity : unknown;
   }
 
+  ownedRootThreadId(): string | undefined { return this.rootThreadId; }
+
   disconnect(): void {
     this.connected = false;
     this.temporaryStarts.clear();

@@ -44,6 +44,47 @@ describe("pinned Codex app-server session census", () => {
     expect(await f.observer.snapshot(signal)).toEqual({ main: "idle", descendants: "idle" });
   });
 
+  it("resolves a grandchild guard from its own live active then idle evidence", async () => {
+    const f = fixture();
+    const active = { main: "idle", descendants: "active" };
+    const idle = { main: "idle", descendants: "idle" };
+    expect(await f.observer.snapshot(signal)).toEqual(idle);
+    const item = { type: "collabAgentToolCall", senderThreadId: child, receiverThreadIds: [grandchild],
+      status: "completed", agentsStates: { [grandchild]: { status: "running" } } };
+    f.observer.nativeEvent(nativeItem(item, child));
+    expect(await f.observer.snapshot(signal)).toEqual(active);
+
+    f.threads.set(grandchild, thread(grandchild, child, "active"));
+    expect(await f.observer.snapshot(signal)).toEqual(active);
+    f.setPages([[root.threadId, child]]);
+    expect(await f.observer.snapshot(signal)).toEqual(active);
+    f.setPages([[root.threadId, child, grandchild]]);
+    f.threads.set(grandchild, thread(grandchild, child, "notLoaded"));
+    expect(await f.observer.snapshot(signal)).toEqual(active);
+
+    f.threads.set(grandchild, thread(grandchild, child));
+    expect(await f.observer.snapshot(signal)).toEqual(idle);
+  });
+
+  it("rejects earlier idle readback when the same child receives a new turn", async () => {
+    const f = fixture();
+    const active = { main: "idle", descendants: "active" };
+    const interacted = nativeItem({ type: "subAgentActivity", kind: "interacted", agentThreadId: child });
+    f.observer.nativeEvent(interacted);
+    f.threads.set(child, thread(child, root.threadId, "active"));
+    expect(await f.observer.snapshot(signal)).toEqual(active);
+    f.threads.set(child, thread(child, root.threadId));
+    const older = f.observer.snapshot(signal);
+    f.observer.nativeEvent(interacted);
+    expect(await older).toEqual({ main: "unknown", descendants: "unknown" });
+    expect(await f.observer.snapshot(signal)).toEqual(active);
+
+    f.threads.set(child, thread(child, root.threadId, "active"));
+    expect(await f.observer.snapshot(signal)).toEqual(active);
+    f.threads.set(child, thread(child, root.threadId));
+    expect(await f.observer.snapshot(signal)).toEqual({ main: "idle", descendants: "idle" });
+  });
+
   it.each(["completed", "interrupted", "failed"] as const)("reports %s only for the active main turn", async status => {
     const f = fixture();
     f.observer.nativeEvent({ method: "turn/started", params: { threadId: root.threadId, turn: { id: mainTurn } } });
