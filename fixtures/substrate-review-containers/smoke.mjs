@@ -80,7 +80,8 @@ const upstream = await serve(https.createServer({ key: await readFile(key), cert
   const url = new URL(request.url, "https://127.0.0.1");
   if (url.pathname === "/internal/substrate/run/input") {
     return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      runId: test.runId, targetSha: test.targetSha, baseSha, targetBranch: "main", prompt,
+      runId: test.runId, actorUid: "f134d76d-e0c9-4fb2-b4f9-1f211ab66ad3",
+      targetSha: test.targetSha, baseSha, targetBranch: "main", prompt,
       repositoryUrl: `https://127.0.0.1:${upstream.address().port}/review.git`,
     }));
   }
