@@ -737,6 +737,105 @@ describePrisma("Substrate rebase candidate receipts", () => {
   });
 });
 
+describePrisma("Substrate approved MR implementation stage", () => {
+  it("admits a native candidate scope only for the approved artifact bound to the same task and commit", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const runs = new PrismaActorRunStore(db);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const mergeRequest = { iid: 17, sourceBranch: "topic", targetBranch: "main" };
+    const headSha = "a".repeat(40), planHash = "c".repeat(64), generation = 1;
+    const approvalActor = { gitlabUserId: 8, username: "approver" };
+    const prior = await tasks.createTask({ project, mergeRequest, headSha, generation, trigger: "MR_FIX_PLAN", agent: "codex", payload: {} });
+    const plan = await tasks.createMergeRequestPlanArtifact({ taskId: prior.id, projectId: project.id,
+      mergeRequestIid: mergeRequest.iid, sourceBranch: "topic", targetBranch: "main", headSha, generation, planHash,
+      sourcePath: "/synthetic/source.md", sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan",
+      plannotatorUrl: "https://example.test/annotation" });
+    const approvedPlan = { artifactId: plan.id, planHash, approvalNoteId: "42" };
+    const task = await tasks.createTask({ project, mergeRequest, headSha, generation, approvalActor,
+      trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", agent: "codex", payload: { approvedPlan } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const input = { targetSha: headSha, baseSha: headSha, targetBranch: "main", sourceBranch: "topic",
+      repositoryUrl: "https://git.example.test/sample/project.git", prompt: "Apply the approved plan",
+      outputKind: "approved-mr-implementation" as const, approvedPlan: { ...approvedPlan, approverUserId: approvalActor.gitlabUserId } };
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(false);
+    await tasks.approveMergeRequestPlanArtifact({ artifactId: plan.id, approvalNoteId: "42", implementationTaskId: task.id,
+      approvalActor, approvedByUsername: approvalActor.username });
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, sourceBranch: "other" })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toEqual(input);
+    const actor = { atespace: "ci", name: "approved-mr-producer", uid: randomUUID() };
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash, templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    expect((await receipts.input(actor, task.id))?.approvedPlan).toEqual({ artifactId: plan.id, planHash });
+    const manager = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const bytes = Buffer.from("fixture bundle bytes");
+    const candidate = { baseSha: headSha, targetSha: headSha, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+      bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
+    const rawBody = Buffer.from(JSON.stringify(candidate));
+    const context = Buffer.from(`ci-agent.substrate.review.git-candidate.v1\n${task.id}\n${actor.uid}\n`);
+    const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
+      manager.privateKey).toString("base64url");
+    expect(await receipts.recordGitCandidate(task.id, actor, candidate, { rawBody, signature })).toBe("accepted");
+    await tasks.updateTask(task.id, { approvalActor: { ...approvalActor, gitlabUserId: 9 } });
+    expect(await receipts.gitCandidate(task.id, "owner", task.id)).toBeUndefined();
+    expect(await receipts.recordGitCandidate(task.id, actor, candidate, { rawBody, signature })).toBe("missing");
+    await tasks.updateTask(task.id, { approvalActor, payload: { approvedPlan: { ...approvedPlan, approvalNoteId: "43" } } });
+    expect(await receipts.gitCandidate(task.id, "owner", task.id)).toBeUndefined();
+    await tasks.updateTask(task.id, { payload: { approvedPlan: { ...approvedPlan, planHash: "f".repeat(64) } } });
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
+  });
+});
+
+describePrisma("Substrate approved Issue implementation stage", () => {
+  it("binds the exact approved artifact, Issue, default branch and live owner", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const issue = { iid: 73, title: "Approved scope" };
+    const approvalActor = { gitlabUserId: 8, username: "approver" };
+    const headSha = "a".repeat(40), planHash = "c".repeat(64);
+    const planTask = await tasks.createTask({ project, issue, headSha, trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", payload: {} });
+    const plan = await tasks.createIssuePlanArtifact({ taskId: planTask.id, projectId: project.id, issueIid: issue.iid,
+      planHash, sourcePath: "/synthetic/source.md", sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan",
+      plannotatorUrl: "https://example.test/annotation" });
+    const approvedPlan = { artifactId: plan.id, planHash, approvalNoteId: "42" };
+    const payload = { approvedPlan, substrateIssueBranch: "main" };
+    const task = await tasks.createTask({ project, issue, headSha, approvalActor,
+      trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex", payload });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const input = { targetSha: headSha, baseSha: headSha, targetBranch: "main", issueIid: issue.iid,
+      repositoryUrl: "https://git.example.test/sample/project.git", prompt: "Apply the approved plan",
+      outputKind: "approved-issue-implementation" as const, approvedPlan: { ...approvedPlan, approverUserId: approvalActor.gitlabUserId } };
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(false);
+    await tasks.approveIssuePlanArtifact({ artifactId: plan.id, approvalNoteId: "42", implementationTaskId: task.id,
+      approvalActor, approvedByUsername: approvalActor.username });
+    expect(await receipts.stageInput(task.id, "wrong-owner", task.id, input)).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input,
+      approvedPlan: { ...input.approvedPlan, approvalNoteId: "43" } })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, targetBranch: "other" })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, issueIid: 99 })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toEqual(input);
+    await tasks.updateTask(task.id, { status: "FAILED" });
+    const nextApproval = { ...approvedPlan, approvalNoteId: "43" };
+    const retry = await tasks.createTask({ project, issue, headSha, approvalActor, trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+      agent: "codex", dedupeSuffix: "fixture-explicit-retry", payload: { ...payload, approvedPlan: nextApproval } });
+    await expect(tasks.retryIssuePlanArtifactImplementation({ artifactId: plan.id, expectedPreviousImplementationTaskId: task.id,
+      approvalNoteId: nextApproval.approvalNoteId, approvedByUsername: approvalActor.username, approvalActor, implementationTaskId: retry.id,
+    })).resolves.toMatchObject({ id: plan.id, planHash, implementationTaskId: retry.id });
+    await tasks.updateTask(retry.id, { status: "RUNNING", runOwner: "retry-owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
+    expect(await receipts.stageInput(retry.id, "retry-owner", retry.id, input)).toBe(false);
+    expect(await receipts.stageInput(retry.id, "retry-owner", retry.id,
+      { ...input, approvedPlan: { ...input.approvedPlan, approvalNoteId: nextApproval.approvalNoteId } })).toBe(true);
+  });
+});
+
 describePrisma("connected project directory", () => {
   it("includes zero-task receipts and public history, excluding removed projects and private activity", async () => {
     const db = await freshPrismaClient();
