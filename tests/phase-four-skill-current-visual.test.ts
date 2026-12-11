@@ -15,7 +15,7 @@ const webRoot = path.resolve("apps/web");
 
 const scenarios = ([
   ["catalog", "/skills"], ["detail", "/skills"], ["bindings", "/skills"], ["binding-destination", "/skills"],
-  ["register-form", "/skills"], ["register-group", "/skills"], ["register-error", "/skills"], ["readonly", "/skills/fe-review"],
+  ["register-form", "/skills"], ["register-cancel", "/skills"], ["register-group", "/skills"], ["register-error", "/skills"], ["readonly", "/skills/fe-review"],
   ["disabled", "/skills"], ["discover-matches", "/skills"], ["discover-empty", "/skills"],
 ] as const).flatMap(([state, route]) => [
   { name: `skills-${state}-desktop`, state, route, width: 1440, height: 900 },
@@ -150,10 +150,45 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
   }
 }
 
+async function pressEnter(profile: string, origin: string): Promise<void> {
+  const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+  const debuggerOrigin = `http://127.0.0.1:${Number(port)}`;
+  const targets = await (await fetch(`${debuggerOrigin}/json/list`, { signal: AbortSignal.timeout(5_000) })).json() as Array<{
+    type: string; url: string; webSocketDebuggerUrl?: string;
+  }>;
+  const target = targets.find(item => item.type === "page" && item.url.startsWith(`${origin}/`));
+  if (!target?.webSocketDebuggerUrl || new URL(target.webSocketDebuggerUrl).host !== new URL(debuggerOrigin).host) {
+    throw new Error("No connected fixture page to receive the keyboard action");
+  }
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  const send = (id: number, type: "rawKeyDown" | "keyUp") => socket.send(JSON.stringify({ id, method: "Input.dispatchKeyEvent",
+    params: { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 } }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("Chromium did not receive Enter")), 5_000);
+      socket.addEventListener("error", () => reject(new Error("Chromium keyboard connection failed")), { once: true });
+      socket.addEventListener("open", () => send(1, "rawKeyDown"), { once: true });
+      socket.addEventListener("message", event => {
+        const result = JSON.parse(String(event.data)) as { id?: number; error?: { message?: string } };
+        if (result.error) return reject(new Error(result.error.message ?? "Chromium rejected Enter"));
+        if (result.id === 1) send(2, "keyUp");
+        if (result.id === 2) resolve();
+      });
+    });
+  } finally { clearTimeout(timer); socket.close(); }
+}
+
 const browserScript = String.raw`
 const scenario = new URLSearchParams(location.search).get("visual");
 const find = (selector) => document.querySelector(selector);
 const byText = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
+async function openWithEnter(node) {
+  node.focus();
+  if (document.activeElement !== node) throw new Error("The requested action cannot receive focus");
+  const event = await fetch("/visual-enter", { method: "POST" });
+  if (!event.ok) throw new Error(await event.text());
+}
 async function waitFor(check, description) {
   const deadline = performance.now() + 12000;
   while (!check()) {
@@ -168,7 +203,7 @@ async function waitFor(check, description) {
     } else if (scenario.includes("-detail-") || scenario.includes("readonly")) {
       if (!scenario.includes("readonly")) {
         await waitFor(() => byText(".skill-pkg-name", "fe-review"), "Catalog package did not render");
-        byText(".skill-pkg-name", "fe-review").click();
+        await openWithEnter(byText(".skill-pkg-name", "fe-review"));
       }
       await waitFor(() => byText(".skill-item-name", "vue-strict"), "Package detail did not render");
       byText(".skill-item-name", "vue-strict").click();
@@ -224,7 +259,11 @@ async function waitFor(check, description) {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(groupPath, "sample/frontend");
         groupPath.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      if (!scenario.includes("register-form")) {
+      if (scenario.includes("register-cancel")) {
+        await waitFor(() => !byText("button", "检查来源").disabled, "Registration source did not update before cancellation");
+        await openWithEnter(byText(".skill-source-foot button", "取消"));
+        await waitFor(() => location.pathname === "/skills" && byText(".skill-pkg-name", "fe-review"), "Cancelling the registration did not return to the catalog");
+      } else if (!scenario.includes("register-form")) {
         await waitFor(() => !byText("button", "检查来源").disabled, "Registration source did not update");
         byText("button", "检查来源").click();
         if (scenario.includes("error")) {
@@ -276,6 +315,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
   const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
     .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
   let receive: ((value: unknown) => void) | undefined;
+  let activeProfile: string | undefined;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (url.pathname.startsWith("/api/")) {
@@ -283,6 +323,11 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
       for await (const chunk of request) requestBody += chunk;
       const fixture = fixtureApi(url, request.method ?? "GET", requestBody);
       response.writeHead(fixture.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(fixture.value));
+    } else if (url.pathname === "/visual-enter" && request.method === "POST" && activeProfile) {
+      try {
+        await pressEnter(activeProfile, origin);
+        response.writeHead(204).end();
+      } catch (error) { response.writeHead(500).end(String(error)); }
     } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -308,6 +353,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
       projectBindingReads = [];
       registrationReads = [];
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-skill-layout-"));
+      activeProfile = profile;
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
         ...consoleVisualChromeArgs, `--window-size=${width},${height}`, `--user-data-dir=${profile}`,
@@ -332,6 +378,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
             operation, scope: "group", groupPath: "sample/frontend", location: "https://gitlab.example/sample/skills.git",
           })));
         }
+        if (state === "register-cancel") expect(registrationReads).toEqual([]);
         if (state === "register-error") {
           expect(registrationReads.map(({ operation }) => operation)).toEqual(["inspect"]);
         }
@@ -351,6 +398,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
         });
       } finally {
         clearTimeout(timer);
+        activeProfile = undefined;
         child.kill();
         await closed.catch(() => undefined);
         await rm(profile, { force: true, recursive: true, maxRetries: 5 });
