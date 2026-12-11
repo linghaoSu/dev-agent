@@ -57,6 +57,7 @@ async function gitBackend(request, response, url) {
     if (name.toLowerCase() === "status") response.statusCode = Number(value.split(" ")[0]);
     else response.setHeader(name, value);
   }
+  console.log("Synthetic Git HTTP", request.method, url.pathname, response.statusCode);
   response.end(result.subarray(separator + 4));
 }
 
@@ -90,6 +91,22 @@ const upstream = await serve(https.createServer({ key: await readFile(key), cert
   }
   await gitBackend(request, response, url);
 })), 0);
+
+async function diagnoseGitTransport(caPath, url, target, base) {
+  const script = [
+    'git -C /tmp init --quiet',
+    'git -C /tmp -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false',
+    '-c "http.extraHeader=Authorization: Bearer substrate-egress-placeholder" fetch --no-tags -- "$1" "$2" "$3"',
+  ];
+  try {
+    const result = await exec("docker", ["run", "--rm", "--network", "host", "--entrypoint", "/bin/sh",
+      "-e", "GIT_SSL_CAINFO=/test/ca.crt", "-v", caPath + ":/test/ca.crt:ro", "substrate-review-checkout",
+      "-c", script[0] + " && " + script.slice(1).join(" "), "git-diagnostic", url, target, base], { timeout: 10_000 });
+    console.log("Synthetic Git HTTPS exact fetch diagnostic succeeded", result.stderr.trim());
+  } catch (error) {
+    console.log("Synthetic Git HTTPS exact fetch diagnostic failed", error.stderr?.trim() || error.code);
+  }
+}
 
 const runner = await serve(http.createServer(handler(async (request, response) => {
   assert.match(request.headers.authorization, /^Bearer [a-f0-9]{64}$/);
@@ -132,7 +149,10 @@ try {
       assert.equal(outcomes[0].status, "rejected");
       assert.equal(test.starts, 0);
     } else {
-      if (outcomes[0].status === "rejected") throw outcomes[0].reason;
+      if (outcomes[0].status === "rejected") {
+        await diagnoseGitTransport(cert, `https://127.0.0.1:${upstream.address().port}/review.git`, test.targetSha, baseSha);
+        throw outcomes[0].reason;
+      }
       assert.equal(test.starts, 1);
     }
     assert.deepEqual(test.result, scenario === "success" ? { targetSha: test.targetSha, status: "completed", review: validReview }
