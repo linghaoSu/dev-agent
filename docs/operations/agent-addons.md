@@ -174,6 +174,10 @@ Use approved Profile-capable Coding Runner and Manager digests for the same rele
 
 ### Native Substrate Claude review image
 
+Select `claude-review` in **Publish Substrate add-on image**. Its version
+comes from the frozen npm lock. Verify the signed receipt before placing the
+exact image digest in the configured review template.
+
 The independent native image uses `docker/substrate-claude-runner.Dockerfile`
 and the frozen Claude Code npm package. Its Runner uses the common checkout,
 cancellation, and exit-receipt protocol. The review process is limited to
@@ -181,7 +185,7 @@ cancellation, and exit-receipt protocol. The review process is limited to
 expected location only after a single successful Claude result event and a
 zero exit status.
 
-A future review template can select the image by digest when the CI Agent
+The optional review template selects the image by digest when the CI Agent
 application serves the dedicated `/internal/substrate/claude/v1/messages`
 route. Only the scoped gateway address and model configuration belong in the
 Actor template. Keep the provider credential on the CI Agent side.

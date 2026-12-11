@@ -49,9 +49,10 @@ describe("public release workflow", () => {
   });
 
   it.each([
-    { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile" },
-    { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile" },
-  ])("publishes a $component receipt only for the approved recipe, release and digest", ({ component, recipe }) => {
+    { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile", cliVersion: undefined },
+    { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
+    { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
+  ])("publishes a $component receipt only for the approved recipe, release and digest", ({ component, recipe, cliVersion }) => {
     const addon = yaml.load(read(".github/workflows/substrate-addon-image.yml"));
     expect(addon.on.workflow_dispatch.inputs.component.options).toContain(component);
     expect(addon.jobs.publish.if).toContain("github.ref == 'refs/heads/main'");
@@ -64,18 +65,19 @@ describe("public release workflow", () => {
     const releaseCommit = "a".repeat(40);
     const recipeCommit = "b".repeat(40);
     const image = `ghcr.io/linghaosu/dev-agent-substrate-${component}@sha256:${"c".repeat(64)}`;
+    const imageVersion = cliVersion ?? releaseTag;
     const document = { version: 1, platform: "linux/amd64", component, repository: "linghaoSu/dev-agent",
-      releaseTag, releaseCommit, recipeCommit, imageVersion: releaseTag, image };
+      releaseTag, releaseCommit, recipeCommit, imageVersion, image };
     const verifier = fileURLToPath(new URL("../scripts/verify-substrate-addon-image.sh", import.meta.url));
     const verify = (version: string) => spawnSync("bash", [
       verifier, "--schema-only", receipt, component, releaseTag, releaseCommit, recipeCommit, version, image,
     ], { encoding: "utf8" });
     try {
       writeFileSync(receipt, JSON.stringify(document));
-      expect(verify(releaseTag).stdout).toBe(`${image}\n`);
-      expect(verify("1.0.0").status).not.toBe(0);
+      expect(verify(imageVersion).stdout).toBe(`${image}\n`);
+      expect(verify(cliVersion ? releaseTag : "1.0.0").status).not.toBe(0);
       writeFileSync(receipt, JSON.stringify({ ...document, recipeCommit: "d".repeat(40) }));
-      expect(verify(releaseTag).status).not.toBe(0);
+      expect(verify(imageVersion).status).not.toBe(0);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
