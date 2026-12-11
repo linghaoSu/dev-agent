@@ -76,6 +76,9 @@ export function createFixtureGitLabApi(credentials: FixtureCredentials, targetSh
     if (!user && !bot) return reply(401, { error: "Synthetic GitLab authorization required" });
     if (request.method === "GET") {
       if (pathname === "/api/v4/user" && user) return reply(200, { id: user.id, username: user.username });
+      const owner = credentials.users[0];
+      if (bot && pathname === `/api/v4/users/${owner.id}`) return reply(200, { id: owner.id, username: owner.username, state: "active" });
+      if (bot && pathname === `${project}/members/all/${owner.id}`) return reply(200, { id: owner.id, access_level: 40 });
       if (pathname === project) return reply(200, { id: projectId, path_with_namespace: "fixture/session",
         default_branch: "main", permissions: { project_access: { access_level: 30 } } });
       if (pathname === mr) return reply(200, { id: 411, iid: mergeRequestIid, project_id: projectId,

@@ -1,0 +1,67 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { GitLabClient } from "../../packages/gitlab/src/index.ts";
+import type { AppConfig } from "../../apps/server/src/config.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
+import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
+import { createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
+import type { ModelUpstream } from "../../apps/server/src/outbound-http.ts";
+import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
+import { SessionManager } from "../../apps/server/src/session.ts";
+import { createTaskPersistence } from "../../apps/server/src/store-factory.ts";
+import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { startNormalSessionProof } from "./application.mts";
+import { normalSessionOpenNote, seedFixtureGitLabAuth, type createFixtureGitLabCredentials } from "./gitlab-auth.mts";
+import { seedNormalSessionReview } from "./review-seed.mts";
+
+interface FixtureServices {
+  config: AppConfig;
+  credentials: ReturnType<typeof createFixtureGitLabCredentials>;
+  configFile: string;
+  issuer: string;
+  targetSha: string;
+  modelFetch(bearer: string): ModelUpstream["fetch"];
+}
+
+export async function startFixtureServices(input: FixtureServices) {
+  if (process.env.GITHUB_ACTIONS !== "true" || !process.env.SMOKE_NONCE) throw new Error("Hosted Session fixture only");
+  const database = URL.parse(input.config.databaseUrl ?? "");
+  if (database?.protocol !== "postgresql:" || database.hostname !== "127.0.0.1" ||
+      new URL(input.config.publicBaseUrl).origin !== "https://proof.intake.session.ci.example.invalid") {
+    throw new Error("The Session proof requires its isolated database and TLS origin");
+  }
+  const credentialsRoot = await mkdtemp("/tmp/substrate-session-proof-");
+  const { prisma, store } = await createTaskPersistence(input.config);
+  const queue = createTaskQueue(undefined);
+  let close: Promise<void> | undefined;
+  const closePersistence = () => close ??= Promise.all([
+    queue.close(), prisma.$disconnect(), rm(credentialsRoot, { recursive: true, force: true }),
+  ]).then(() => undefined);
+  try {
+    const login = await seedFixtureGitLabAuth(store, { ...input.config, credentialsRoot, credentialsRootHost: credentialsRoot }, input.credentials);
+    const { config, userAuth } = login;
+    const seeded = await seedNormalSessionReview({ store, db: prisma, credentialsRoot, targetSha: input.targetSha, gitlabOrigin: config.gitlabUrl });
+    const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
+    const runner = Object.assign(createAgentRunner("docker"), {
+      async startInteractive() { throw new Error("Native Session escaped to the legacy runner"); },
+    });
+    const credentialGate = { config, store, gitlab, cache: createCredentialResolverCache() };
+    const tokens = createProxyTaskTokenService(store);
+    const credentialDeliveries = createCredentialDeliveryRegistry([createCodexNativeOAuthCredentialDelivery({ tokens, config })]);
+    const sessions = new SessionManager(store, config, runner, undefined,
+      createCredentialAttributionResolver(credentialGate), createCredentialScopeGateRunner(credentialGate),
+      undefined, undefined, credentialDeliveries);
+    const app = await startNormalSessionProof({ config, store, queue, runner, sessions, userAuth, gitlabClient: gitlab,
+      nativeCodexRefreshDb: prisma, modelUpstream: { fetch: input.modelFetch(seeded.bearer), redactionSecrets: [seeded.bearer] },
+    }, { configFile: input.configFile, issuer: input.issuer, gitlabBaseUrl: config.gitlabUrl, db: prisma, gitlab,
+      onCleanupError() { console.error("Synthetic Session Actor cleanup failed"); } });
+    return { app, prisma, store, task: seeded.task, close: async () => {
+      try { await app.close(); } finally { await closePersistence(); }
+    }, openingEvidence: {
+      app, store, taskId: seeded.task.id, origin: config.publicBaseUrl, ownerId: login.ownerId,
+      ownerCookie: login.ownerCookie, otherCookie: login.otherCookie, webhookHeader: login.webhookHeader,
+      openNote: normalSessionOpenNote(input.credentials, input.targetSha, "owner"),
+      otherOpenNote: normalSessionOpenNote(input.credentials, input.targetSha, "other"),
+    } };
+  } catch (error) { await closePersistence(); throw error; }
+}
