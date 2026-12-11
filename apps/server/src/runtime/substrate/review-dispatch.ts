@@ -42,7 +42,7 @@ export class SubstrateReviewDispatcher {
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && task.agent === "codex" && Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW"
-        || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan && this.modelProvider === "codex-native-oauth"))
+        || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"))
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
   }
 
