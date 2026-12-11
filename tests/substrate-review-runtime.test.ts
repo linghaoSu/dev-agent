@@ -77,6 +77,7 @@ describe("Substrate review runtime composition", () => {
     expect(plan.rules.map(rule => rule.https?.hostnames)).toEqual([["review.example.invalid"], ["gitlab.example.invalid"]]);
     const [template] = createActorTemplate.mock.calls[0]!;
     expect(template.containers.find(container => container.name === "coding-agent")?.env).toEqual(expect.arrayContaining([
+      { name: "CODEX_CA_CERTIFICATE", value: "/run/ci-agent-trust/roots.pem" },
       { name: "CI_AGENT_CODEX_GATEWAY_ORIGIN", value: "https://review.example.invalid:8443" },
       { name: "CI_AGENT_CODEX_MODEL", value: "fixture-model" },
       { name: "CI_AGENT_CODEX_EFFORT", value: "medium" },
