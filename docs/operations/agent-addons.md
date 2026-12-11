@@ -143,8 +143,8 @@ its publisher. The verifier does not run the add-on.
 ## Publish and verify Substrate review images
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
-Dev Agent release. Select `codex`, `manager`, `checkout`, `review-index`, or
-`playwright`. The `playwright` component builds the dedicated browser sidecar
+Dev Agent release. Select `codex`, `manager`, `checkout`, `review-index`,
+`playwright`, or `profile-checkout`. The `playwright` component builds the dedicated browser sidecar
 target for review templates with browser access.
 Supply the exact CLI version for `codex`. The other components are versioned
 using the selected Dev Agent release tag. Each invocation builds one image and attaches
@@ -168,7 +168,9 @@ preservation. Compare the raw mirrored manifest digest before configuring the
 Actor template images. Configure the verified `review-index` image through
 `review.indexImage` when enabling native incremental review with missing-index
 builds. Verify image availability from the actual Substrate WorkerPool, which
-uses the atelet Actor image cache.
+uses the atelet Actor image cache. For native project change notices, configure
+the verified `profile-checkout` digest in `review.changeNotice.checkoutImage`.
+Use approved Profile-capable Coding Runner and Manager digests for the same release.
 
 ### Native Substrate Claude review image
 
