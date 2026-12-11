@@ -82,7 +82,7 @@ window.fetch = (input, options) => {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
     return Promise.resolve(Response.json({ projects: [{ id: 123, status: "configured", missing: [], botAccessLevel: 30 }] }));
   }
-  if (url.pathname === "/api/profile/integrated") return Promise.resolve(Response.json({
+  if (url.pathname === "/api/projects/connected") return Promise.resolve(Response.json({
     projects: [
       { projectId: 123, path: "sample/frontend/project-123" },
       { projectId: 456, path: "sample/backend/project-456" },
@@ -159,8 +159,9 @@ try {
   summary().querySelector('a[href="/projects"]').click();
   const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
   await waitFor(() => catalogLink(), "Grouped project directory did not load");
-  const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
-  const catalogRow = catalogLink().closest("li");
+  const catalogRow = catalogLink().closest("tr");
+  const group = catalogRow.previousElementSibling?.querySelector('button[title="sample/frontend"]');
+  const catalog = group?.getAttribute("aria-expanded") === "true" && group.textContent.includes("frontend");
   const catalogSharedStar = pressed(catalogRow) === "true";
   await waitFor(() => !document.querySelector(".target-picker [aria-busy='true']"), "Project picker did not settle");
   if (document.body.textContent.includes("Fixture endpoint unavailable")) throw new Error("Catalog contains a fixture-only error");
