@@ -1451,7 +1451,8 @@ export interface AxWorkerPool {
   name: string;
   desiredReplicas: number | null;
   registeredWorkers: number | null;
-  readyWorkers: number | null;
+  readyReplicas: number | null;
+  schedulableWorkers: number | null;
   freeWorkers: number | null;
   occupiedWorkers?: number | null;
   workers: AxPoolWorker[];

@@ -40,7 +40,7 @@ const workers = [
   ...[5, 6, 7, 8, 9].map((number) => worker(number)),
 ];
 const pool = {
-  id: "main", name: "ax-main", desiredReplicas: 12, registeredWorkers: 9, readyWorkers: 9, freeWorkers: 6,
+  id: "main", name: "ax-main", desiredReplicas: 12, registeredWorkers: 9, readyReplicas: 9, schedulableWorkers: 8, freeWorkers: 6,
   workers, capabilities: { scale: false, stop: false },
 };
 const mock = {
@@ -103,7 +103,7 @@ try {
       "Manager did not receive the worker snapshot");
     const counts = [...panel().querySelectorAll(".ax-worker-metrics dd")].map(el => el.textContent.trim());
     check(counts.join(" ") === "12 9 9 6 3", "Capacity counters were conflated");
-    check(has("3 个副本未就绪"), "Missing ready references were hidden");
+    check(has("3 个副本未就绪") && has("AX 可调度 8 个"), "Kubernetes readiness and scheduler capacity were conflated");
     check(has("AX 内部占用") && has("部分占用详情不可见"), "Internal and inaccessible assignments were lost");
     const first = panel().querySelector(".ax-worker-table tbody tr");
     check(first.querySelector("th").textContent === "ax-main-02", "An idle worker preceded the in-use worker");

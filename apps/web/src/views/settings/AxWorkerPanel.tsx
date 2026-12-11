@@ -45,7 +45,7 @@ function WorkerRow({ worker, observedAt }: { worker: AxPoolWorker; observedAt: s
   const occupied = worker.assignmentCount > 0 || worker.assignments.length > 0;
   const draining = worker.state === "draining";
   const status = occupied ? "占用" : worker.available ? "空闲" : draining ? "停止接单"
-    : worker.ready === null ? "未知" : worker.ready ? "就绪" : "未就绪";
+    : worker.ready === null ? "未知" : worker.ready ? "已激活" : "未激活";
   return (
     <tr role="row">
       <th role="rowheader" scope="row"><code>{worker.name}</code></th>
@@ -69,11 +69,11 @@ function WorkerPool({ pool, observedAt }: { pool: AxWorkerPool; observedAt: stri
     ? pool.workers.filter((worker) => worker.assignmentCount > 0).length
     : pool.occupiedWorkers;
   const metrics = [
-    ["期望副本", pool.desiredReplicas], ["已注册", pool.registeredWorkers], ["就绪 Worker", pool.readyWorkers],
+    ["期望副本", pool.desiredReplicas], ["已注册", pool.registeredWorkers], ["就绪副本", pool.readyReplicas],
     ["可用 Worker", pool.freeWorkers], ["占用 Worker", occupiedCount],
   ] as const;
-  const missing = pool.desiredReplicas !== null && pool.readyWorkers !== null
-    ? Math.max(0, pool.desiredReplicas - pool.readyWorkers) : null;
+  const missing = pool.desiredReplicas !== null && pool.readyReplicas !== null
+    ? Math.max(0, pool.desiredReplicas - pool.readyReplicas) : null;
   const workers = [...pool.workers].sort((a, b) => Number(b.assignmentCount > 0) - Number(a.assignmentCount > 0));
   return (
     <section className="ax-worker-pool" aria-label={pool.name}>
@@ -84,7 +84,9 @@ function WorkerPool({ pool, observedAt }: { pool: AxWorkerPool; observedAt: stri
             {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? blank}</dd></div>)}
           </dl>
           {Boolean(missing) && <p className="pp-note">离期望还有 {missing} 个副本未就绪。</p>}
-          <p className="pp-note">可用指能接收新分配的空闲 Worker。具体任务仍受调度条件限制。</p>
+          <p className="pp-note">
+            AX 可调度 {pool.schedulableWorkers ?? blank} 个。可用指能接收新分配的空闲 Worker，具体任务仍受调度条件限制。
+          </p>
         </div>
       </div>
       {workers.length ? (
