@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,19 @@ func TestRestartDoesNotReplayPreviouslyStartedRun(t *testing.T) {
 	}
 	if _, status := r.Start("another-run", request); status != Conflict {
 		t.Fatalf("another run returned status %v", status)
+	}
+}
+
+func TestOnlyProjectReferenceUsesScratchRepoCheckOverride(t *testing.T) {
+	r := New("/synthetic/scratch", "/synthetic/output", "codex")
+	const flag = "--skip-git-repo-check"
+	if slices.Contains(r.agentCommand().Args, flag) {
+		t.Fatal("ordinary Codex tasks must retain the Git working-directory check")
+	}
+	r.UseProjectReference()
+	args := r.agentCommand().Args
+	if !slices.Contains(args, flag) || !slices.Contains(args, "workspace-write") || r.workdir != "/synthetic/scratch" {
+		t.Fatalf("unexpected fixed project reference command: %v", args)
 	}
 }
 
