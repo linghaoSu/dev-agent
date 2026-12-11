@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { isManagerPublicKey, verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
 
 export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
@@ -28,9 +29,10 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
 ]);
 
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
-export type SubstrateReviewDiscovery = SubstrateReviewInput & { runId: string };
+export type SubstrateReviewDiscovery = SubstrateReviewInput & { runId: string; actorUid: string };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; }
+export interface SubstrateReviewModelBinding { runId: string; model: string; credentialId: string; }
 type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
 
 function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
@@ -47,6 +49,26 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
 
 export class SubstrateReviewReceipts {
   constructor(private readonly db: ReceiptDb) {}
+
+  async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string }): Promise<SubstrateReviewModelBinding | undefined> {
+    const [row] = await this.db.$queryRaw<SubstrateReviewModelBinding[]>(Prisma.sql`
+      SELECT receipt."runId", task."payloadJson"#>>'{providerResolved,model}' AS model,
+        task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId"
+      ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."managerKey" IS NOT NULL
+        AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}
+        AND task.agent = 'codex' AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
+        AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
+        AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
+        AND task."payloadJson"#>>'{providerResolved,model}' <> ''
+        AND EXISTS (
+          SELECT 1 FROM "AgentCredential" AS credential
+          WHERE credential.id = task."payloadJson"#>>'{providerResolved,credentialId}'
+            AND credential.agent = 'codex' AND credential.method = 'oauth' AND credential."disabledReason" IS NULL
+        )
+    `);
+    return row;
+  }
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
     const input = reviewInput.parse(value);
@@ -71,16 +93,44 @@ export class SubstrateReviewReceipts {
       SELECT receipt."runId", receipt.input ${matchingReceipt(actor, runId)} AND receipt.result IS NULL
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
-    return row && { ...row.input, runId: row.runId };
+    return row && { ...row.input, runId: row.runId, actorUid: actor.uid };
   }
 
-  recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult): Promise<"accepted" | "conflict" | "missing"> {
+  async stagedInput(taskId: string, runOwner: string, runId: string): Promise<SubstrateReviewInput | undefined> {
+    const [row] = await this.db.$queryRaw<{ input: SubstrateReviewInput }[]>(Prisma.sql`
+      SELECT receipt.input FROM "SubstrateReviewReceipt" AS receipt
+      JOIN "Task" AS task ON task.id = receipt."taskId" AND task."substrateReviewRunId" = receipt."runId"
+      WHERE receipt."taskId" = ${taskId} AND receipt."runId" = ${runId} AND task."runOwner" = ${runOwner}
+        AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
+        AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+    `);
+    return row?.input;
+  }
+
+  bindManagerKey(runId: string, actor: SubstrateActorIdentity, key: string): Promise<"accepted" | "conflict" | "missing"> {
+    if (!isManagerPublicKey(key)) return Promise.resolve("conflict");
     return this.db.$transaction(async tx => {
-      const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null }[]>(Prisma.sql`
-        SELECT receipt.result ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
+      const [row] = await tx.$queryRaw<{ managerKey: string | null }[]>(Prisma.sql`
+        SELECT receipt."managerKey" ${matchingReceipt(actor, runId)}
+        AND receipt.result IS NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
+      if (row.managerKey !== null) return row.managerKey === key ? "accepted" : "conflict";
+      await tx.substrateReviewReceipt.update({ where: { runId }, data: { managerKey: key } });
+      return "accepted";
+    });
+  }
+
+  recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult,
+    proof: ManagerProof): Promise<"accepted" | "conflict" | "missing" | "unverified"> {
+    return this.db.$transaction(async tx => {
+      const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null }[]>(Prisma.sql`
+        SELECT receipt.result, receipt."managerKey" ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
+        FOR UPDATE OF task, run, receipt
+      `);
+      if (!row) return "missing";
+      if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
       if (row.result !== null) return isDeepStrictEqual(row.result, result) ? "accepted" : "conflict";
       await tx.substrateReviewReceipt.update({ where: { runId }, data: { result } });
       return "accepted";
