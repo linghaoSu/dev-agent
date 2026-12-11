@@ -3317,8 +3317,8 @@ export class PrismaTaskStore implements TaskStore {
       where: { scopeKind: "project", status: "candidate", ...(projectIds ? { scopeRef: { in: projectIds.map(String) } } : {}) },
       orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
     });
-    return rows.map(({ scopeRef, seq, title, createdByUsername }) => ({
-      scopeRef, seq, title,
+    return rows.map(({ scopeRef, seq, title, createdByUsername, updatedAt }) => ({
+      scopeRef, seq, title, updatedAt: updatedAt.toISOString(),
       ...(createdByUsername === null ? {} : { createdByUsername }),
     }));
   }

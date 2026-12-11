@@ -78,7 +78,7 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
         drawer?: { belowCaption: boolean; scroll: boolean; insideViewport: boolean; groups: string[] };
       } }).value;
       if (scenario === "attention" && (!observation?.drawer?.belowCaption || !observation.drawer.scroll ||
-          !observation.drawer.insideViewport || observation.drawer.groups.length !== 2)) {
+          !observation.drawer.insideViewport || observation.drawer.groups.length !== 4)) {
         throw new Error(`Task attention did not fit below the queue columns: ${JSON.stringify(observation?.drawer)}`);
       }
       if (empty) {
@@ -130,6 +130,7 @@ const run = (id, day, status, target) => {
 const recent = run("mr-latest", "05", "COMPLETED", { mergeRequest: mr });
 const older = run("mr-older", "01", "FAILED", { mergeRequest: mr });
 const issueRun = run("issue-latest", "03", "FAILED", { issue });
+const pendingOwn = { ...run("pending-own", "07", "PENDING", { issue: { iid: 12, title: "Own GitLab wait" } }), trigger: "ISSUE_ASSIGNED_PLAN" };
 const nested = { ...run("review-view", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW" };
 const comparison = { ...run("review-comparison", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW_COMPARE" };
 // Starred queue scenario from the locked Open Design reference (796f7849).
@@ -178,6 +179,7 @@ const summaries = (filter) => {
 };
 const plan = {
   id: "own-plan", type: "issue", approvalStatus: "PENDING", project: projectData, task: issueRun,
+  createdAt: recent.createdAt, updatedAt: recent.updatedAt,
   target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan" },
   canReview: true, needsYourReview: true,
 };
@@ -201,18 +203,28 @@ window.fetch = (input, options) => {
     ] : [plan,
       { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } },
       { ...plan, id: "reader-plan", canReview: false, needsYourReview: false, target: { ...plan.target, title: "Read-only plan" } }],
-    authorizationWaits: visualScenario ? [{ taskId: galleryBlocked.id, project: gateway, title: blockedTitle }]
-      : [{ taskId: "pending-own", project: projectData, title: "Own GitLab wait" }],
+    authorizationWaits: visualScenario ? [{ taskId: galleryBlocked.id, project: gateway, title: blockedTitle, waitingSince: galleryBlocked.createdAt }]
+      : [{ taskId: pendingOwn.id, project: projectData, title: pendingOwn.issue.title, waitingSince: pendingOwn.createdAt }],
   }));
   if (url.pathname === "/api/profile/attention") {
     attentionRequests.push(url.searchParams.get("projectId"));
+    const updatedAt = new Date().toISOString();
+    const project = { id: 123, path: "sample/project" };
+    const visualProject = { id: admin.id, path: admin.pathWithNamespace };
+    const cli = { id: 204, path: "ndx/frontend-engineering/vue-cli-plugins/cli-tools" };
     return Promise.resolve(Response.json({
-      candidates: [{ project: { id: 123, path: "sample/project" }, seq: 7, title: "Own rule", mine: true }],
-      drafts: [{ project: { id: 123, path: "sample/project" }, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false }],
+      candidates: visualScenario
+        ? ["金额一律用 Decimal", "表单校验复用 useRules", "接口错误统一提示"].map((title, index) =>
+          ({ project: visualProject, seq: index + 1, title, mine: true, updatedAt }))
+        : [{ project, seq: 7, title: "Own rule", mine: true, updatedAt }],
+      drafts: visualScenario
+        ? [{ project: cli, id: "acme-ui", mergeRequestIid: 198, packageName: "@acme/ui", mine: true, updatedAt }]
+        : [{ project, id: "draft-1", mergeRequestIid: 15, packageName: "Shared notice", mine: false, updatedAt }],
       truncated: false,
     }));
   }
   if (url.pathname === "/api/task-groups/locate") {
+    if (url.searchParams.get("task") === pendingOwn.id) return Promise.resolve(Response.json({ rowTaskId: pendingOwn.id, group: null }));
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
     return Promise.resolve(Response.json({ groupKey, rowTaskId: visualScenario ? galleryReview.id : recent.id,
       group: summaries(null).find((group) => group.key === groupKey) }));
@@ -237,7 +249,7 @@ window.fetch = (input, options) => {
     return Promise.resolve(Response.json({ tasks }));
   }
   if (url.pathname.startsWith("/api/tasks/")) {
-    const task = [recent, older, issueRun, nested, comparison, ...gallery.flat(), galleryView, galleryCompare].find((item) => url.pathname.endsWith("/" + item.id));
+    const task = [recent, older, issueRun, pendingOwn, nested, comparison, ...gallery.flat(), galleryView, galleryCompare].find((item) => url.pathname.endsWith("/" + item.id));
     if (task === galleryRunning) {
       runningDetailReads += 1;
       if (detailUnavailable) return Promise.resolve(new Response(null, { status: 503 }));
@@ -321,13 +333,26 @@ try {
   if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
   await waitFor(() => document.querySelector(".queue-attention-toggle strong").textContent === "2+", "Closed drawer did not mark the incomplete total");
   document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
+  await waitFor(() => link("Own plan") && link("Own rule"), "Personal plan and rule candidate did not appear");
+  const ownRule = link("Own rule").getAttribute("href") === "/profile/123/rules/7" && !link("Shared notice") &&
+    document.querySelector(".queue-attention-toggle strong").textContent === "3";
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
-  const authWait = link("Own GitLab wait")?.getAttribute("href") === "/tasks?task=pending-own&project=123" &&
-    link("重新授权")?.getAttribute("href") === "/api/auth/gitlab/start?returnTo=%2Ftasks%3Ftask%3Dpending-own%26project%3D123";
+  const detailLink = link("Own GitLab wait");
+  const reauthorize = new URL(link("重新授权").href);
+  const authWait = detailLink.getAttribute("href") === "/tasks?task=pending-own&project=123" &&
+    reauthorize.pathname === "/api/auth/gitlab/start" && reauthorize.searchParams.get("returnTo") === detailLink.getAttribute("href") &&
+    detailLink.querySelector("time")?.dateTime === pendingOwn.createdAt;
   [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
-  await waitFor(() => link("Other plan"), "Broader attention scope did not reveal an actionable plan");
-  const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "3";
+  await waitFor(() => link("Other plan") && link("Shared notice"), "Broader attention scope did not reveal the shared plan and draft");
+  const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "5";
+  const sharedNotice = link("Shared notice").getAttribute("href") === "/profile/123/notices#notice-draft-1";
+  const scopedReview = location.search;
+  detailLink.click();
+  await waitFor(() => new URL(location.href).searchParams.get("task") === pendingOwn.id &&
+    new URL(location.href).searchParams.get("project") === "123", "Opening the scoped wait lost its project");
+  history.back();
+  await waitFor(() => location.search === scopedReview && document.querySelector('.queue-attention-close'),
+    "Returning from the scoped wait lost the selected review");
   const closeAttention = document.querySelector('.queue-attention-close');
   closeAttention.focus();
   closeAttention.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -369,9 +394,16 @@ try {
   if (!visual.ok) throw new Error(await visual.text());
   document.querySelector('button[aria-label="刷新"]').click();
   document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("修复计划") && link("表单校验计划") && link("重新授权"), "The visual drawer did not load both source categories");
+  await waitFor(() => link("修复计划") && link("表单校验计划") && link("重新授权") && link("金额一律用 Decimal") && link("@acme/ui"),
+    "The visual drawer did not load all four source categories");
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
+  const globalWait = document.querySelector('.queue-attention a[href="/tasks?task=gallery-blocked"]');
+  const globalReturn = new URL(link("重新授权").href).searchParams.get("returnTo");
+  if (!globalWait || globalReturn !== globalWait.getAttribute("href")) throw new Error("Global wait target and OAuth return location disagree");
+  globalWait.click();
+  await waitFor(() => new URL(location.href).searchParams.get("task") === galleryBlocked.id &&
+    !new URL(location.href).searchParams.has("project"), "Opening a global wait selected the wrong scope");
   document.querySelector(".queue-attention-close").click();
   parents()[0].click();
   await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
@@ -456,7 +488,7 @@ try {
     throw new Error("A failed request changed the project scope");
   }
   await send({ checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait,
-    emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
+    emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved, ownRule, sharedNotice, attentionRequests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -523,6 +555,8 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       ownAttention: true,
       allAttention: true,
       authWait: true,
+      ownRule: true,
+      sharedNotice: true,
       attentionRequests: ["123", null],
       emptyStatus: true,
       empty: true,

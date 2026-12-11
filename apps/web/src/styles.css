@@ -1781,6 +1781,8 @@ a.token-top-ref:hover {
 .queue-attention-entry { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
 .queue-attention-entry strong { font-weight: 500; }
 .queue-attention-entry small { color: var(--text-muted); font-size: 12px; }
+.queue-attention-action { display: flex; align-items: center; gap: 5px; }
+.queue-attention-group time { flex: none; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 .queue-attention-auth { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
 .queue-attention-auth a:last-child { white-space: nowrap; color: var(--accent-strong); }
 

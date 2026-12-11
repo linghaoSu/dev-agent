@@ -196,6 +196,7 @@ export function registerApprovalRoutes(fastify: FastifyInstance, {
     });
     const authorizationWaits = suspended.filter((task) => canAccess(task.project.id, DEVELOPER_ACCESS)).map((task) => ({
       taskId: task.id,
+      waitingSince: task.awaitingActorOauthSince,
       project: { id: task.project.id, pathWithNamespace: task.project.pathWithNamespace },
       title: task.mergeRequest?.title ?? task.issue?.title,
     }));

@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import type { ProfileAttentionView } from "@ci-agent/shared";
 import { fetchProfileAttention, type ApprovalItem, type GitLabAuthorizationWait } from "../api.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
+import { formatTimestamp, relativeTime } from "./shared.ts";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
 import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
 
@@ -33,6 +34,7 @@ export function TaskQueuePanel({
   loadingMore,
   loadMoreFailed,
   locatedNotice,
+  projectId,
   projectScope,
   projectId,
   rowsByKey,
@@ -57,6 +59,7 @@ export function TaskQueuePanel({
   loadingMore: boolean;
   loadMoreFailed: boolean;
   locatedNotice?: TaskGroup;
+  projectId?: number;
   projectScope?: QueueProjectScope;
   projectId?: number;
   rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
@@ -129,29 +132,38 @@ export function TaskQueuePanel({
                 <strong>{approvalPlanTypeLabel(item.type)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
                 <small>{item.project.pathWithNamespace}</small>
               </span>
-              <ChevronRight aria-hidden="true" size={14} />
+              <span className="queue-attention-action">
+                <time dateTime={item.updatedAt} title={formatTimestamp(item.updatedAt)}>{relativeTime(item.updatedAt)}</time>
+                <ChevronRight aria-hidden="true" size={14} />
+              </span>
             </a>
           </li>
         ))}</ul>
       </section> : null}
       {candidates.length ? <section className="queue-attention-group">
         <h3>画像规则候选 <span>{candidates.length}</span></h3>
-        <ul>{candidates.map(({ project, seq, title }) => (
+        <ul>{candidates.map(({ project, seq, title, updatedAt }) => (
           <li key={`${project.id}:${seq}`}>
             <Link to={`/profile/${project.id}/rules/${seq}`}>
               <span className="queue-attention-entry"><strong>P-{seq} · {title}</strong><small>{project.path}</small></span>
-              <ChevronRight aria-hidden="true" size={14} />
+              <span className="queue-attention-action">
+                <time dateTime={updatedAt} title={formatTimestamp(updatedAt)}>{relativeTime(updatedAt)}</time>
+                <ChevronRight aria-hidden="true" size={14} />
+              </span>
             </Link>
           </li>
         ))}</ul>
       </section> : null}
       {drafts.length ? <section className="queue-attention-group">
         <h3>变更须知草稿 <span>{drafts.length}</span></h3>
-        <ul>{drafts.map(({ project, id, mergeRequestIid, packageName }) => (
+        <ul>{drafts.map(({ project, id, mergeRequestIid, packageName, updatedAt }) => (
           <li key={id}>
             <Link to={`/profile/${project.id}/notices#notice-${encodeURIComponent(id)}`}>
               <span className="queue-attention-entry"><strong>!{mergeRequestIid} · {packageName}</strong><small>{project.path}</small></span>
-              <ChevronRight aria-hidden="true" size={14} />
+              <span className="queue-attention-action">
+                <time dateTime={updatedAt} title={formatTimestamp(updatedAt)}>{relativeTime(updatedAt)}</time>
+                <ChevronRight aria-hidden="true" size={14} />
+              </span>
             </Link>
           </li>
         ))}</ul>
@@ -160,11 +172,13 @@ export function TaskQueuePanel({
         <h3>认证阻塞的任务 <span>{authorizationWaits.length}</span></h3>
         <ul>{authorizationWaits.map((item) => {
           const params = new URLSearchParams({ task: item.taskId });
-          if (!projectScope) params.set("project", String(item.project.id));
+          if (projectId !== undefined) params.set("project", String(projectId));
           const taskLink = `/tasks?${params}`;
           return <li className="queue-attention-auth" key={item.taskId}>
             <Link to={taskLink}><span className="queue-attention-entry"><strong>{item.title ?? "等待授权的任务"}</strong>
-              <small>{item.project.pathWithNamespace}</small></span></Link>
+              <small>{item.project.pathWithNamespace}</small></span>
+              {item.waitingSince ? <time dateTime={item.waitingSince} title={formatTimestamp(item.waitingSince)}>{relativeTime(item.waitingSince)}</time> : null}
+            </Link>
             <a href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(taskLink)}`}>重新授权</a>
           </li>;
         })}</ul>
