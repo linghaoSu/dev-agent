@@ -86,7 +86,7 @@ export class CodexSessionCensus {
       } else {
         const status = params.turn.status;
         if (status === "completed" || status === "interrupted" || status === "failed") {
-          const receipt = { threadId: this.root.threadId, turnId: params.turn.id, status };
+          const receipt: CodexMainTurnReceipt = { threadId: this.root.threadId, turnId: params.turn.id, status };
           if (this.mainTurn === receipt.turnId) return this.complete(receipt);
           if (this.pendingStart !== undefined && this.terminal?.turnId !== receipt.turnId) this.earlyTerminal = receipt;
         }
