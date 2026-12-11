@@ -13,6 +13,9 @@ service Control {
   rpc GetActorEgressPolicy(GetActorEgressPolicyRequest) returns (EgressPolicy);
   rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse);
   rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse);
+  rpc CreateTag(CreateTagRequest) returns (Tag);
+  rpc GetTag(GetTagRequest) returns (Tag);
+  rpc DeleteTag(DeleteTagRequest) returns (Tag);
   rpc DeleteActor(DeleteActorRequest) returns (Actor);
 }
 
@@ -78,6 +81,7 @@ message Snapshot {
   int32 generation = 2;
   int32 owner = 3;
   int32 fidelity = 4;
+  string actor_template_uid = 5;
   SnapshotStorage durable_snapshot = 7;
 }
 message SnapshotStorage { int32 state = 1; }
@@ -117,3 +121,17 @@ message SuspendActorRequest { ObjectRef actor = 1; SuspendOptions options = 2; }
 message SuspendOptions { int32 mode = 1; }
 message SuspendActorResponse { Actor actor = 1; }
 message DeleteActorRequest { ObjectRef actor = 1; DeleteOptions options = 2; }
+
+message Tag {
+  ResourceMetadata metadata = 1;
+  TagStatus status = 2;
+  int32 scope = 3;
+  ObjectRef source_actor = 4;
+}
+message TagStatus {
+  Snapshot snapshot = 1;
+  string actor_template_uid = 2;
+}
+message CreateTagRequest { Tag tag = 1; }
+message GetTagRequest { ObjectRef tag = 1; }
+message DeleteTagRequest { ObjectRef tag = 1; DeleteOptions options = 2; }
