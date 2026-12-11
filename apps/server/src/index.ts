@@ -586,6 +586,17 @@ let stopCredentialOwnerSweep: (() => Promise<void>) | undefined;
 let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
+const { substrateActorCleanupConfigFile } = config;
+const substrateCleanup = substrateActorCleanupConfigFile
+  ? await import("./runtime/substrate/actor-reaper.ts").then(({ loadSubstrateActorCleanup }) => loadSubstrateActorCleanup(
+    substrateActorCleanupConfigFile, prisma,
+    runId => app.log.warn({ runId }, "Substrate Actor cleanup remains pending"),
+  )) : undefined;
+if (substrateCleanup) {
+  app.addHook("onClose", async () => {
+    await Promise.allSettled([substrateCleanup.close(), stopProcessReclaim?.()]);
+  });
+}
 if (dockerLiveQuestion && !loadedAxBackend) {
   app.addHook("onClose", async () => { await stopDockerLiveQuestionRecovery?.(); });
 }
@@ -603,6 +614,7 @@ const AX_SHUTDOWN_DEADLINE_MS = 28_000;
 let axShutdownFailed = false;
 let pendingStartupReconcile: Promise<unknown> | undefined;
 let axDrain: Promise<void> | undefined;
+let substrateClosing = false;
 function withinAxShutdownBudget(label: string, work: Promise<unknown> | undefined, ms = AX_SHUTDOWN_STEP_TIMEOUT_MS): Promise<unknown> {
   if (!work) return Promise.resolve();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -673,6 +685,19 @@ if (loadedAxBackend) {
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
+} else if (substrateCleanup) {
+  const shutdown = () => {
+    if (substrateClosing) return;
+    substrateClosing = true;
+    const deadline = setTimeout(() => process.exit(1), AX_SHUTDOWN_DEADLINE_MS);
+    deadline.unref();
+    void app.close().then(() => {
+      clearTimeout(deadline);
+      process.exit(0);
+    }, () => { process.exit(1); });
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 }
 
 const reapDockerCredentials = config.runnerBackend === "docker" ? () => reconcileDockerCredentialReservations(prisma) : undefined;
@@ -682,13 +707,14 @@ const reconcileSteps = buildReconcileSteps({
   axPrimary: Boolean(axBackend), hasAxBackend: Boolean(loadedAxBackend), worker,
   containersPendingDockerRecovery: retainedDockerReceipts?.containersPendingRecovery,
   reapDockerCredentialReservations: reapDockerCredentials,
+  reapSubstrateActorRuns: substrateCleanup?.reap,
   interruptProfileBackfills: interruptModuleBackfills,
 });
 
 await startServer({
   reconcile: async () => {
     for (const [name, run] of reconcileSteps) {
-      if (axDrain) return; // AX shutdown began during startup: start nothing new.
+      if (axDrain || substrateClosing) return;
       reconcileStep = name;
       pendingStartupReconcile = run();
       try { await pendingStartupReconcile; }
@@ -702,13 +728,15 @@ await startServer({
       "startup reconciliation is still running; HTTP listener is not up yet",
     );
   },
-  startQueue: () => queue.start({
-    processTask: (taskId) => worker.processTask(taskId),
-    processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now),
-  }),
-  listen: () => app.listen({ host: "0.0.0.0", port: config.port }),
+  startQueue: () => {
+    if (substrateClosing) return;
+    queue.start({ processTask: (taskId) => worker.processTask(taskId),
+      processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
+  },
+  listen: async () => { if (!substrateClosing) await app.listen({ host: "0.0.0.0", port: config.port }); },
   onError: async (error) => {
     await app.webhookInbox.stop().catch(() => undefined);
+    await substrateCleanup?.close().catch(() => undefined);
     stopSessionExpirySweep?.();
     stopRetentionSweep?.();
     stopModuleSchedulers?.();
@@ -824,12 +852,13 @@ stopCredentialOwnerSweep = axDrain ? undefined : startCredentialOwnerSweep({
 // Runs for the process lifetime, not just at boot: a worker that dies mid-run
 // otherwise leaves its task RUNNING with a lapsed claim, and same-MR mutual
 // exclusion then blocks every later task for that merge request.
-stopProcessReclaim = axDrain ? undefined : startProcessTaskReclaim({
+stopProcessReclaim = axDrain || substrateClosing ? undefined : startProcessTaskReclaim({
   store,
   queue,
   retainedDockerReports: { db: prisma, queue },
   reapDockerReceipts: retainedDockerReceipts?.reapTerminalReceipts,
   reapDockerCredentialReservations: reapDockerCredentials,
+  reapSubstrateActorRuns: substrateCleanup?.reap,
   onError: (error) => app.log.error(error, "Task recovery sweep failed"),
 });
 if (dockerLiveQuestion && !axDrain) {

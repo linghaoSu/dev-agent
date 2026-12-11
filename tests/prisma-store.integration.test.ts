@@ -23,6 +23,7 @@ import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-v
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
 import type { DiffSnapshot, Task } from "../packages/shared/src/index.ts";
@@ -118,6 +119,41 @@ describePrisma("Substrate Actor run reservations", () => {
     const released = await store.compareAndSet(intent.runId, cleanup!.revision, { state: "released" });
     expect(await store.compareAndSet(intent.runId, released!.revision, { state: "creating" })).toBeUndefined();
     expect(await store.get(intent.runId)).toEqual(released);
+  });
+
+  it("sweeps current-atespace terminal runs and orphans while leaving active claims for the worker", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const createTask = (projectId: number) => tasks.createTask({
+      trigger: "SLASH_REVIEW", agent: "codex", project: { id: projectId, pathWithNamespace: `sample/repo-${projectId}` }, payload: {},
+    });
+    const active = await createTask(1);
+    const terminal = await createTask(2);
+    await tasks.updateTask(active.id, { status: "RUNNING", runClaimUntil: "2020-01-01T00:00:00.000Z" });
+    await tasks.updateTask(terminal.id, { status: "CANCELLED" });
+    async function reserve(runId: string, taskId: string, atespace = "ci", advance = true) {
+      await runs.reserve({ ...intent, runId, taskId, actor: { atespace, name: runId } });
+      if (advance) await runs.compareAndSet(runId, 0, { state: "creating" });
+    }
+    await reserve("active", active.id);
+    await reserve("orphan", "deleted-task");
+    await reserve("other-space", terminal.id, "other");
+    await reserve("planned", terminal.id, "ci", false);
+    await reserve("terminal", terminal.id);
+    const cleanup = vi.fn(async (runId: string) => runs.get(runId));
+    const onError = vi.fn();
+    const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", onError);
+
+    await sweep(new AbortController().signal);
+
+    expect(cleanup.mock.calls.map(([runId]) => runId)).toEqual(["orphan", "terminal"]);
+    expect((await runs.get("terminal"))?.progress.state).toBe("cleanup");
+    expect((await runs.get("orphan"))?.progress.state).toBe("cleanup");
+    expect((await runs.get("active"))?.progress.state).toBe("creating");
+    expect((await runs.get("other-space"))?.progress.state).toBe("creating");
+    expect((await runs.get("planned"))?.progress.state).toBe("released");
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 

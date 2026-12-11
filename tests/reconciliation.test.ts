@@ -1198,6 +1198,31 @@ describe("startup lifecycle reconciliation credential labels", () => {
  * behind it never started.
  */
 describe("process claim reclaim sweep", () => {
+  it("keeps task re-enqueue independent of a failing optional Substrate cleanup", async () => {
+    vi.useFakeTimers();
+    const unavailable = new Error("Substrate API unavailable");
+    const reapSubstrateActorRuns = vi.fn<() => Promise<void>>().mockRejectedValueOnce(unavailable).mockResolvedValue(undefined);
+    const enqueue = vi.fn(async () => undefined);
+    const onError = vi.fn();
+    const stop = startProcessTaskReclaim({
+      store: { listRecoverableProcessTasks: async () => [{ id: "expired-task" } as Task] },
+      queue: { enqueue },
+      reapSubstrateActorRuns,
+      onError,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(PROCESS_RECLAIM_INTERVAL_MS);
+      expect(enqueue).toHaveBeenCalledWith("expired-task", { delayMs: 0 });
+      expect(onError).toHaveBeenCalledWith(unavailable);
+      await vi.advanceTimersByTimeAsync(PROCESS_RECLAIM_INTERVAL_MS);
+      expect(reapSubstrateActorRuns).toHaveBeenCalledTimes(2);
+      expect(enqueue).toHaveBeenCalledTimes(2);
+    } finally {
+      await stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps re-enqueueing expired claims for the life of the process", async () => {
     vi.useFakeTimers();
     try {

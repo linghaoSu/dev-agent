@@ -83,6 +83,8 @@ function axSettings(): SettingDefinition[] {
 export const kernelRuntimeSettings: SettingDefinition[] = [
   ...axSettings(),
   ...agentCliSettings(),
+  d({ key: "runner.substrate.actorCleanupConfigFile", owner: "kernel.runner", env: "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE", default: UNSET,
+    effect: "启用直连 Substrate 的终态 Actor 回收。文件包含作用域和 TLS 连接配置。", k8s: "podSpec" }),
 
   // Task, workspace and git
   d({ key: "storage.taskStore", owner: "kernel.storage", env: "TASK_STORE", default: UNSET, effect: "已废弃：服务总是用数据库。只接受未设置或 prisma，其他值（如 memory）拒绝启动。", cleanup: "delete" }),

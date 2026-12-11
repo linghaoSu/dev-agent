@@ -208,6 +208,7 @@ export interface AppConfig {
    */
   serverEgressProxy?: { url: string; authFile?: string };
   axWorkerOperatorConfigFile?: string;
+  substrateActorCleanupConfigFile?: string;
   browserRecordingEnabled?: boolean;
   /**
    * Env key prefixes that mark integration parameters in runner env and in
@@ -855,6 +856,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const runnerBackend = parseRunnerBackend(env.RUNNER_BACKEND);
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
   const axWorkerOperatorConfigFile = env.AX_WORKER_OPERATOR_CONFIG_FILE?.trim();
+  const substrateActorCleanupConfigFile = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE?.trim();
   // 2.9 R1: a rollout list keeps docker as the main backend and needs the AX configuration all the same.
   const axProjects = parseList(env.RUNNER_AX_PROJECTS).map((entry) => entry.trim()).filter(Boolean);
   if (axProjects.length > 0 && runnerBackend !== "docker") {
@@ -1075,6 +1077,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     // 2.8 N1: only present when set, so an unset deployment's config is exactly as before.
     ...serverEgressProxyFromEnv(env),
     ...(axWorkerOperatorConfigFile ? { axWorkerOperatorConfigFile } : {}),
+    ...(substrateActorCleanupConfigFile ? { substrateActorCleanupConfigFile } : {}),
     browserRecordingEnabled: parseBooleanWithDefault(env.BROWSER_RECORDING_ENABLED, true),
     ...parseIntegrationParamConfig(env.INTEGRATION_PARAM_PREFIXES, env.INTEGRATION_PARAMS),
     codegraphInstallEnabled: parseBooleanWithDefault(env.CODEGRAPH_INSTALL_ENABLED, true),
