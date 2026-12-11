@@ -216,7 +216,18 @@ async function finish() {
     }
     await finish();
   } catch (error) {
-    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario, error: String(error) }) });
+    const pattern = find("#repo-pattern");
+    const rows = [...document.querySelectorAll(".repo-table tbody tr")].slice(0, 8).map(row => {
+      const control = row.querySelector("input[aria-label]");
+      return { status: row.getAttribute("data-status"), label: control?.getAttribute("aria-label"),
+        disabled: control?.disabled, checked: control?.checked };
+    });
+    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({
+      scenario, error: String(error), state: {
+        route: location.pathname, query: pattern?.value, dialogOpen: Boolean(find("dialog[open]")),
+        matchingTable: Boolean(find(".repo-table")), rows,
+      },
+    }) });
   }
 })();
 `;
@@ -231,11 +242,17 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
   });
   const html = await readFile(path.join(webRoot, "index.html"), "utf8");
   let receive: ((value: unknown) => void) | undefined;
+  let projectRequests: Array<{ path: string; scenario: string; query: string | null; projectIds?: unknown; submitted: boolean }> = [];
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (url.pathname.startsWith("/api/")) {
       let body = "";
       for await (const chunk of request) body += chunk;
+      if (url.pathname.startsWith("/api/gitlab/projects/connect") && projectRequests.length < 24) {
+        const projectIds = url.pathname.endsWith("/connect-status") && body
+          ? (JSON.parse(body) as { projectIds?: unknown }).projectIds : undefined;
+        projectRequests.push({ path: url.pathname, scenario: activeScenario, query: url.searchParams.get("pattern"), projectIds, submitted });
+      }
       const fixture = fixtureApi(url, body);
       response.writeHead(fixture.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(fixture.value));
     } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
@@ -276,6 +293,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
       writes = 0;
       bindingReads = 0;
       projectMoved = false;
+      projectRequests = [];
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-review-readiness-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
@@ -284,11 +302,15 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
       const closed = once(child, "close");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        expect(await Promise.race([
+        const observed = await Promise.race([
           receipt,
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
-        ])).toEqual({ scenario: name });
+        ]);
+        if (observed && typeof observed === "object" && "error" in observed) {
+          await captureConsoleVisual(profile, origin, area, `${name}-failure.png`, undefined, { width, height }).catch(() => undefined);
+        }
+        expect(observed, JSON.stringify(projectRequests)).toEqual({ scenario: name });
         expect(writes).toBe(1);
         if (name.includes("forbidden") || name.includes("ready")) expect(bindingReads).toBe(1);
         if (name.includes("transferred")) expect(bindingReads).toBe(0);
