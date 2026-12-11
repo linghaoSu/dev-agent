@@ -54,7 +54,6 @@ import { prepareReviewViewSnapshot, type ReviewViewSnapshot } from "./workspace-
 import { REVIEW_TASK_VIEW_ID_KEY, triggerTraits } from "./trigger-traits.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import {
-  artifactCapabilitiesEnv,
   browserTaskArtifactDir,
   runnerEnvForMergeRequest,
   managedMountDestinations,
@@ -63,8 +62,6 @@ import {
   runnerImageForAgent,
   runnerVolumeMountsForMergeRequestLifecycle,
   runnerVolumeMountsForTask,
-  taskCapabilitiesContainerDir,
-  taskCapabilitiesHostDir,
 } from "./runner-options.ts";
 import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount, codexHistoryDirForRun, resolveCodexHistoryDir } from "./runtime/docker/codex-history-dir.ts";
@@ -107,17 +104,6 @@ import type { ResolvedRunPreference } from "./preference-resolver.ts";
 import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withClaudeApiKeyGateway, withCodexApiKeyGateway, withCodexOAuthGateway } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
-import type { ArtifactService } from "./artifacts/service.ts";
-import {
-  parseArtifactWorkspaceCapabilities,
-  upgradeLegacyCapabilityPaths,
-  writeCapabilitiesFile,
-} from "./artifacts/pin.ts";
-import {
-  ArtifactError,
-  type ArtifactErrorCode,
-  type ArtifactWorkspaceCapabilities,
-} from "./artifacts/types.ts";
 import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
@@ -215,22 +201,6 @@ const AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS = 120_000;
 /** AX only: Worker drain budget; equals index.ts's per-step shutdown budget. */
 const AX_WORKER_DRAIN_TIMEOUT_MS = 15_000;
 const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
-const ARTIFACT_PIN_WARNING_PREFIX = "CI_AGENT_ARTIFACT_PIN_WARNING ";
-
-interface ArtifactPinWarning {
-  kind: "artifact-pin";
-  code: ArtifactErrorCode;
-  message: string;
-}
-
-interface ArtifactPreparation {
-  capabilities?: {
-    hostFile: string;
-    containerFile: string;
-  };
-  warnings: ArtifactPinWarning[];
-}
-
 /** How long a write task waits for its actor to complete OAuth before auto-cancelling. */
 const ACTOR_OAUTH_WAIT_MS = 15 * 60_000;
 const ACTOR_OAUTH_RETRY_MS = 30_000;
@@ -360,7 +330,6 @@ export interface WorkerPreparationDependencies {
   gitlabClient?: DraftMergeRequestClient;
   plannotatorProxy?: LocalPlannotatorProxy;
   userAuth?: WorkerActorWriteAuth;
-  artifacts?: ArtifactService;
   /** Absent (production, until stage 2) means launches record no attribution. */
   resolveCredentialAttribution?: CredentialAttributionResolver;
   /** Absent (tests only) means the gate never runs. */
@@ -413,7 +382,6 @@ export interface CreateWorkerForQueueInput {
   queue: TaskQueueAdapter;
   plannotatorProxy?: LocalPlannotatorProxy;
   userAuth?: WorkerActorWriteAuth;
-  artifacts?: ArtifactService;
   resolveCredentialAttribution?: CredentialAttributionResolver;
   credentialScopeGate?: CredentialScopeGateRunner;
   credentialDelivery?: CredentialDelivery;
@@ -436,7 +404,6 @@ export function createWorkerPreparationDependencies({
   gitlabClient,
   plannotatorProxy,
   userAuth,
-  artifacts,
   resolveCredentialAttribution,
   credentialScopeGate,
   credentialDelivery,
@@ -457,7 +424,6 @@ export function createWorkerPreparationDependencies({
   queue: TaskQueueAdapter;
   plannotatorProxy?: LocalPlannotatorProxy;
   userAuth?: WorkerActorWriteAuth;
-  artifacts?: ArtifactService;
   resolveCredentialAttribution?: CredentialAttributionResolver;
   credentialScopeGate?: CredentialScopeGateRunner;
   credentialDelivery?: CredentialDelivery;
@@ -480,7 +446,6 @@ export function createWorkerPreparationDependencies({
     gitlabClient,
     plannotatorProxy,
     userAuth,
-    artifacts,
     resolveCredentialAttribution,
     credentialScopeGate,
     ...(credentialDelivery ? { credentialDelivery } : {}),
@@ -513,7 +478,6 @@ export function createWorkerForQueue({
   queue,
   plannotatorProxy,
   userAuth,
-  artifacts,
   resolveCredentialAttribution,
   credentialScopeGate,
   credentialDelivery,
@@ -536,7 +500,6 @@ export function createWorkerForQueue({
     queue,
     plannotatorProxy,
     userAuth,
-    artifacts,
     resolveCredentialAttribution,
     credentialScopeGate,
     credentialDelivery,
@@ -1427,8 +1390,6 @@ export class Worker {
           : {};
         let lastPromptComposition: ReturnType<typeof buildPromptWithComposition>["composition"] | undefined;
         let lastPromptBlockTexts: PromptBlockText[] | undefined;
-        const artifactPreparation = await this.prepareArtifactCapabilities(executionTask);
-        const artifactPromptWarnings = artifactPreparation.warnings.map(formatArtifactPinPromptWarning);
         // The effective provider is resolved
         // once per task start (per-task request from the payload, if any,
         // wins over the console's global selection) and handed to the CLI
@@ -1870,7 +1831,7 @@ export class Worker {
           axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text, published.previousAnswer);
         }
         const axFilesFor = ax ? (stage: string) => ax.prepareTaskFiles({
-          taskId: executionTask.id, stage, skills, capabilities: artifactPreparation.capabilities,
+          taskId: executionTask.id, stage, skills,
         }) : undefined;
         const axInitialFiles = !isAxAsk ? await axFilesFor?.("initial") : undefined;
         // Phase 2 2.3-6b-3: the first round resumes the review's session from its history file (prepareAxSnapshotResume).
@@ -1898,7 +1859,6 @@ export class Worker {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(admitted.ax)),
             ...actorEnvOverride,
-            ...artifactCapabilitiesEnv(artifactPreparation.capabilities?.containerFile),
             ...providerInjection.env,
             ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),
             ...stageFiles?.env,
@@ -1930,7 +1890,7 @@ export class Worker {
             gitLabContextSnapshot,
             runnerContextPreparation.contextReuse,
             env,
-            artifactPromptWarnings,
+            [],
             {
               ...(projectPrompt ? { projectPrompt } : {}),
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
@@ -3602,132 +3562,6 @@ export class Worker {
   }
 
   /**
-   * Snapshot every enabled, synced artifact source into a **private** per-task
-   * capabilities file under ARTIFACT_ROOT (not BROWSER_ARTIFACT_ROOT). The
-   * snapshot is immutable for the task's lifetime, so a rerun or resume sees
-   * the same digests even after the fetcher advances currentDigest; a new task
-   * naturally picks up whatever is current when it starts.
-   */
-  private async prepareArtifactCapabilities(task: Task): Promise<ArtifactPreparation> {
-    const artifacts = this.preparation.artifacts;
-    const hostDir = taskCapabilitiesHostDir(task.id, this.config);
-    const containerDir = taskCapabilitiesContainerDir(task.id);
-    const hostFile = hostDir ? path.join(hostDir, "agent-capabilities.json") : undefined;
-    const containerFile = path.join(containerDir, "agent-capabilities.json");
-
-    // Resume: reuse first-pin snapshot when present (immutable for task lifetime).
-    if (hostFile) {
-      let reusable: ArtifactWorkspaceCapabilities | undefined;
-      try {
-        const raw = await readFile(hostFile, "utf8");
-        reusable = parseArtifactWorkspaceCapabilities(JSON.parse(raw));
-        if (!reusable) {
-          return await this.recordArtifactPinWarning(task, {
-            kind: "artifact-pin",
-            code: "unavailable",
-            message: "existing task capabilities are malformed; refusing to repin the task",
-          });
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
-          return await this.recordArtifactPinWarning(task, {
-            kind: "artifact-pin",
-            code: "unavailable",
-            message: "existing task capabilities are unreadable; refusing to repin the task",
-          });
-        }
-        // Missing file is normal on first preparation (including empty dirs for
-        // non-artifact tasks); build the first immutable snapshot below.
-      }
-      if (reusable) {
-        // A snapshot written before the blob mount existed has no usable
-        // pin.path. Rewrite it from the pinned hashes so a cross-version rerun
-        // can still open its originally pinned files. Only the on-disk file
-        // reaches the container, so a failed rewrite must warn and stop
-        // injecting rather than point the agent at empty paths it is told not
-        // to download.
-        const upgraded = upgradeLegacyCapabilityPaths(reusable);
-        if (upgraded) {
-          if (!hostDir) {
-            return await this.recordArtifactPinWarning(task, {
-              kind: "artifact-pin",
-              code: "unavailable",
-              message: "existing task capabilities predate the blob mount and cannot be upgraded",
-            });
-          }
-          try {
-            await writeCapabilitiesFile(hostDir, upgraded);
-          } catch {
-            return await this.recordArtifactPinWarning(task, {
-              kind: "artifact-pin",
-              code: "unavailable",
-              message: "failed to upgrade existing task capabilities to mounted blob paths",
-            });
-          }
-          reusable = upgraded;
-          await this.addArtifactLog(task.id, "Artifact pins upgraded to mounted blob paths");
-        }
-        await this.addArtifactLog(
-          task.id,
-          `Artifact pins reused (immutable for task): ${
-            reusable.artifact_workspace.pins
-              .map((pin) => `${pin.sourceId}@${pin.pin.hash}`)
-              .join(", ")
-          }`,
-        );
-        return {
-          capabilities: reusable.artifact_workspace.pins.length > 0
-            ? { hostFile, containerFile }
-            : undefined,
-          warnings: [],
-        };
-      }
-    }
-
-    if (!artifacts) {
-      return { warnings: [] };
-    }
-
-    let result: Awaited<ReturnType<ArtifactService["buildPins"]>>;
-    try {
-      result = await artifacts.prepareCapabilities({}, hostDir);
-      if (!hostFile) {
-        throw new ArtifactError(
-          "unavailable",
-          "ARTIFACT_ROOT is required to store private task capabilities",
-        );
-      }
-      // An empty snapshot is still persisted, so a task that began while no
-      // source was usable keeps seeing none on a later rerun. The runner needs
-      // no capabilities env in that case.
-      if (!result.needsDesignSource) {
-        return { warnings: [] };
-      }
-    } catch (error) {
-      return await this.recordArtifactPinWarning(task, artifactPinWarningFromError(error));
-    }
-    await this.addArtifactLog(
-      task.id,
-      `Artifact pins prepared: ${result.pins.map((pin) => `${pin.sourceId}@${pin.pin.hash}`).join(", ")}`,
-    );
-    return {
-      capabilities: { hostFile, containerFile },
-      warnings: [],
-    };
-  }
-
-  private async recordArtifactPinWarning(
-    task: Task,
-    warning: ArtifactPinWarning,
-  ): Promise<ArtifactPreparation> {
-    await this.addArtifactLog(
-      task.id,
-      `${ARTIFACT_PIN_WARNING_PREFIX}${JSON.stringify(warning)}`,
-    );
-    return { warnings: [warning] };
-  }
-
-  /**
    * Lifecycle milestone for the operator timeline. Best-effort: audit storage
    * is observability, never a gate on the run, so failures are swallowed the
    * same way session.ts does.
@@ -3748,11 +3582,6 @@ export class Worker {
       mergeRequestIid: task.mergeRequest?.iid,
       issueIid: task.issue?.iid,
     }).catch(() => undefined);
-  }
-
-  /** Artifact observability must never turn advisory pinning into a task gate. */
-  private async addArtifactLog(taskId: string, message: string): Promise<void> {
-    await this.store.addLog(taskId, "system", message).catch(() => undefined);
   }
 
   private async prepareGitLabContext(task: Task): Promise<GitLabContextSnapshot | undefined> {
@@ -5963,12 +5792,7 @@ export class Worker {
         credentialId: createCredentialId,
       });
       if (usesCodexGateway) labels[CODEX_GATEWAY_HISTORY_LABEL] = "true";
-      // Lifecycle-stable mounts at create time: MR browser parent + RO caps parent.
-      // Per-task subdirs are created on the host so later writes appear without remount.
-      const capsHostDir = taskCapabilitiesHostDir(task.id, this.config);
-      if (capsHostDir) {
-        await mkdir(capsHostDir, { recursive: true });
-      }
+      // Create the per-task browser directory beneath the retained MR mount.
       const browserDir = browserTaskArtifactDir(task, this.config);
       if (browserDir) {
         await mkdir(browserDir, { recursive: true });
@@ -8277,23 +8101,6 @@ export class Worker {
 }
 
 
-function artifactPinWarningFromError(error: unknown): ArtifactPinWarning {
-  return {
-    kind: "artifact-pin",
-    code: error instanceof ArtifactError ? error.code : "unavailable",
-    message: sanitizeArtifactWarningMessage(messageFromError(error)),
-  };
-}
-
-function sanitizeArtifactWarningMessage(message: string): string {
-  const sanitized = message
-    .replace(/([?&][^=\s]+=)[^&\s]+/g, "$1***")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 300);
-  return sanitized || "Sketch Artifact preparation failed";
-}
-
 /**
  * The model/effort line of a task's system log. Reads the values back off the
  * injection so the log cannot claim a pin the CLI did not receive.
@@ -8331,14 +8138,6 @@ function formatModelInjectionLog(
   };
   const field = (key: "model" | "effort"): string => `${key}=${injected(key) ?? "default"}${origin(key)}`;
   return `agent=${agent} ${field("model")} ${field("effort")}`;
-}
-
-function formatArtifactPinPromptWarning(warning: ArtifactPinWarning): string {
-  return [
-    `[artifact-warning:${warning.code}] Sketch Artifact context is unavailable: ${warning.message}.`,
-    "Continue the task using the repository and available GitLab context.",
-    "Do not claim that you inspected the Sketch file, and mention this limitation in the final response.",
-  ].join(" ");
 }
 
 /**

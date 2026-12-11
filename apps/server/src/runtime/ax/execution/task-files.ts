@@ -6,16 +6,13 @@ import { axExecutionDirectory, type AxPrivateFile } from "../../../../../../pack
 import type { AppConfig } from "../../../config.ts";
 import type { TaskExecutionFilePreparation } from "../../../ports/task-execution-files.ts";
 import { readAxPrivateSourceFile } from "../credentials/ax-credential-files.ts";
-import { artifactCapabilitiesEnv, taskCapabilitiesHostDir } from "../../../runner-options.ts";
-import { parseArtifactWorkspaceCapabilities } from "../../../artifacts/pin.ts";
-import { blobFileNameForDigest, stripSha256Prefix } from "../../../artifacts/types.ts";
 import { RUNNER_SKILL_ROOT } from "../../../skills/resolver.ts";
 import { AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 import { taskAxAgentExecutionId } from "./ax-task-agent.ts";
 
 export function prepareAxFilesForStage(config: AppConfig): TaskExecutionFilePreparation["prepareTaskFiles"] {
-  return ({ taskId, stage, skills, capabilities }) => prepareAxTaskFiles({
-    taskId, config, skills, capabilities,
+  return ({ taskId, stage, skills }) => prepareAxTaskFiles({
+    taskId, config, skills,
     executionRoot: AX_WORKSPACE_ROOT, executionId: taskAxAgentExecutionId(taskId, stage),
   });
 }
@@ -23,7 +20,7 @@ export function prepareAxFilesForStage(config: AppConfig): TaskExecutionFilePrep
 /** Return task-local prompt paths; never overwrite the server's skill snapshots. */
 export async function prepareAxTaskFiles(input: {
   taskId: string; config: AppConfig; executionRoot: string; executionId: string;
-  skills: SkillSnapshot[]; capabilities?: { hostFile: string }; publishedReview?: string; askContext?: string;
+  skills: SkillSnapshot[]; publishedReview?: string; askContext?: string;
 }): Promise<{ skills: SkillSnapshot[]; env: Record<string, string>; privateFiles: AxPrivateFile[];
   axAskPublishedReviewFile?: string; askContextFile?: string }> {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(input.taskId) || input.skills.some((skill) => skill.taskId !== input.taskId ||
@@ -78,39 +75,12 @@ export async function prepareAxTaskFiles(input: {
     }
     return { ...skill, filePath: `${home}/${target}` };
   });
-  let env: Record<string, string> = {};
-  if (input.capabilities) {
-    const directory = taskCapabilitiesHostDir(input.taskId, input.config);
-    if (!directory || path.resolve(input.capabilities.hostFile) !== path.resolve(directory, "agent-capabilities.json")) {
-      throw new Error("AX capabilities file differs from the task scope");
-    }
-    const raw = await readAxPrivateSourceFile(directory, "agent-capabilities.json");
-    const capabilities = raw && parseArtifactWorkspaceCapabilities(JSON.parse(raw.toString("utf8")));
-    if (!capabilities) throw new Error("Invalid or missing AX task capabilities");
-    const blobRoot = `${home}/artifacts/blobs`;
-    const transferred = new Set<string>();
-    const pins = [];
-    for (const item of capabilities.artifact_workspace.pins) {
-      const hex = stripSha256Prefix(item.pin.hash);
-      const filename = blobFileNameForDigest(item.pin.hash);
-      if (!transferred.has(hex)) {
-        const content = await readAxPrivateSourceFile(path.join(input.config.artifactRoot!, "blobs"), filename, 32 * 1024 * 1024);
-        if (!content || digest(content) !== hex) throw new Error("AX pinned artifact is missing or its digest changed");
-        add({ path: `artifacts/blobs/${filename}`, content });
-        transferred.add(hex);
-      }
-      pins.push({ ...item, pin: { ...item.pin, path: `${blobRoot}/${filename}` } });
-    }
-    const target = "artifacts/agent-capabilities.json";
-    add({ path: target, content: JSON.stringify({ artifact_workspace: { ...capabilities.artifact_workspace, root: blobRoot, pins } }) });
-    env = artifactCapabilitiesEnv(`${home}/${target}`);
-  }
   const publishedReviewPath = "mr-ask/published-review.json";
   const askContextPath = "mr-ask/context.json";
   if (input.publishedReview !== undefined) add({ path: publishedReviewPath, content: input.publishedReview });
   if (input.askContext !== undefined) add({ path: askContextPath, content: input.askContext });
   return {
-    skills, env, privateFiles,
+    skills, env: {}, privateFiles,
     ...(input.publishedReview !== undefined ? { axAskPublishedReviewFile: `${home}/${publishedReviewPath}` } : {}),
     ...(input.askContext !== undefined ? { askContextFile: `${home}/${askContextPath}` } : {}),
   };

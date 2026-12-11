@@ -1,3 +1,4 @@
+import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import { randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
@@ -12,6 +13,7 @@ import type {
   AgentName,
   AgentSession,
   ActorIdentity,
+  ConnectedProject,
   AgentTokenUsageParserState,
   AgentTokenUsageTotals,
   GitLabContextSnapshot,
@@ -1571,10 +1573,6 @@ export const AUDIT_ACTIONS = [
   "session_bind",
   "session_open",
   "session_close",
-  "artifact_source_upsert",
-  "artifact_source_sync",
-  "artifact_source_delete",
-  "artifact_gc",
   "agent_auth_update",
   "repo_connect",
   "repo_disconnect",
@@ -2661,6 +2659,8 @@ export interface TaskQueueStore {
    * the profile's own system tasks (`PROFILE_SYSTEM_TRIGGERS`), ascending.
    */
   listIntegratedProjectIds(): Promise<number[]>;
+  /** Undefined scope is reserved for authorized global readers. */
+  listConnectedProjects(projectIds?: readonly number[]): Promise<ConnectedProject[]>;
   /**
    * The project's `path_with_namespace` as its newest task recorded it (from
    * the webhook), or undefined when no task is kept. A trusted path: a
@@ -4573,6 +4573,37 @@ export class InMemoryStore implements TaskStore {
   async listIntegratedProjectIds(): Promise<number[]> {
     const system = new Set<TriggerType>(PROFILE_SYSTEM_TRIGGERS);
     return [...new Set(Array.from(this.tasks.values()).filter((task) => !system.has(task.trigger)).map((task) => task.project.id))].sort((a, b) => a - b);
+  }
+
+  async listConnectedProjects(projectIds?: readonly number[]): Promise<ConnectedProject[]> {
+    const scope = projectIds === undefined ? undefined : new Set(projectIds);
+    const included = (id: number) => id > 0 && (!scope || scope.has(id));
+    const tasks = new Map<number, Task>();
+    for (const task of this.tasks.values()) {
+      if (!included(task.project.id) || task.privateReviewQuestion || CATALOG_INTERNAL_TRIGGERS.includes(task.trigger)) continue;
+      const previous = tasks.get(task.project.id);
+      if (!previous || previous.createdAt < task.createdAt || (previous.createdAt === task.createdAt && previous.id < task.id)) {
+        tasks.set(task.project.id, task);
+      }
+    }
+    const receipts = new Map<number, AuditEvent>();
+    const connected = new RegExp(CONNECTED_RECEIPT_PATTERN);
+    const disconnected = new RegExp(DISCONNECTED_RECEIPT_PATTERN);
+    for (const audit of this.auditEvents.values()) {
+      if (!included(audit.projectId) || audit.source !== "console" ||
+        !(audit.action === "repo_connect" && connected.test(audit.result)) &&
+        !(audit.action === "repo_disconnect" && disconnected.test(audit.result))) continue;
+      const previous = receipts.get(audit.projectId);
+      if (!previous || previous.createdAt < audit.createdAt ||
+        (previous.createdAt === audit.createdAt && previous.id < audit.id)) receipts.set(audit.projectId, audit);
+    }
+    return [...new Set([...tasks.keys(), ...receipts.keys()])].sort((a, b) => a - b).flatMap((id) => {
+      const task = tasks.get(id);
+      const receipt = receipts.get(id);
+      const row = connectedProject(id, task && { path: task.project.pathWithNamespace, createdAt: task.createdAt, status: task.status },
+        receipt && { connected: receipt.action === "repo_connect", path: receipt.detail, createdAt: receipt.createdAt });
+      return row ? [row] : [];
+    });
   }
 
   async listFindingOutcomes(projectId: number, options: { since?: string } = {}): Promise<FindingOutcomeRecord[]> {

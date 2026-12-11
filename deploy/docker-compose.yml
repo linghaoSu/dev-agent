@@ -104,10 +104,6 @@ services:
       SELENIUM_VIDEO_DIR: ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}/.videos
       SELENIUM_OPEN_WAIT_MS: ${SELENIUM_OPEN_WAIT_MS:-500}
       BROWSER_ARTIFACT_ROOT: ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}
-      # Artifact Service is opt-in: leave ARTIFACT_ROOT empty to disable it.
-      ARTIFACT_ROOT: ${ARTIFACT_ROOT:-}
-      ARTIFACT_ALLOW_HTTP: ${ARTIFACT_ALLOW_HTTP:-0}
-      ARTIFACT_MANAGER_USERS: ${ARTIFACT_MANAGER_USERS:-}
       # Skill package registry is on by default; SKILL_REGISTRY_ENABLED=0 turns
       # it off (an empty SKILL_STORE_ROOT just means the default path). Its
       # admins are AGENT_AUTH_MANAGER_USERS below.
@@ -319,8 +315,6 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}:${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}
       - ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}:${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}
-      # The fallback bind is inert because ARTIFACT_ROOT remains empty in the container.
-      - ${ARTIFACT_ROOT:-/opt/fe-agent/.artifact-disabled}:${ARTIFACT_ROOT:-/opt/fe-agent/.artifact-disabled}
       # Same-path bind so published skill versions can be mounted into runners
       # by their host path.
       - ${SKILL_STORE_ROOT:-/opt/fe-agent/skill-store}:${SKILL_STORE_ROOT:-/opt/fe-agent/skill-store}

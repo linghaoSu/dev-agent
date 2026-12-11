@@ -165,13 +165,6 @@ export interface AppConfig {
   seleniumVideoDir?: string;
   seleniumOpenWaitMs?: number;
   browserArtifactRoot?: string;
-  /** Design-source artifact store root (registry.json + blobs/). */
-  artifactRoot?: string;
-  artifactConnectTimeoutMs?: number;
-  artifactSyncTimeoutMs?: number;
-  artifactAllowHttp?: boolean;
-  /** GitLab usernames allowed to register and sync global artifact sources. */
-  artifactManagerUsers?: string[];
   /**
    * Skill package registry (prompt-skill-separation stage 3). On by default at
    * `DEFAULT_SKILL_STORE_ROOT`; absent only when `SKILL_REGISTRY_ENABLED=0`.
@@ -214,7 +207,6 @@ export interface AppConfig {
    * file SERVER_EGRESS_PROXY_AUTH_FILE (gateway.serverEgressProxyAuthFile, one `username:password` line). Only present when set.
    */
   serverEgressProxy?: { url: string; authFile?: string };
-  artifactSweepIntervalMs?: number;
   browserRecordingEnabled?: boolean;
   /**
    * Env key prefixes that mark integration parameters in runner env and in
@@ -1063,10 +1055,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     seleniumVideoDir: env.SELENIUM_VIDEO_DIR,
     seleniumOpenWaitMs: parseNonNegativeInteger(env.SELENIUM_OPEN_WAIT_MS, 500),
     browserArtifactRoot: env.BROWSER_ARTIFACT_ROOT ?? `${env.WORKSPACE_ROOT ?? "/tmp/ci-agent-workspaces"}/browser-artifacts`,
-    artifactRoot: env.ARTIFACT_ROOT?.trim() || undefined,
-    artifactConnectTimeoutMs: parsePositiveInteger(env.ARTIFACT_CONNECT_TIMEOUT_MS, 10_000),
-    artifactSyncTimeoutMs: parsePositiveInteger(env.ARTIFACT_SYNC_TIMEOUT_MS, 5 * 60 * 1000),
-    artifactAllowHttp: parseBooleanWithDefault(env.ARTIFACT_ALLOW_HTTP, false),
     // `SKILL_REGISTRY_ENABLED=0` is the only off switch: compose's
     // `${VAR:-default}` cannot tell an empty SKILL_STORE_ROOT from an unset one.
     skillStoreRoot: parseBooleanWithDefault(env.SKILL_REGISTRY_ENABLED, true)
@@ -1075,9 +1063,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     skillDirSourcesEnabled: parseBooleanWithDefault(env.SKILL_DIR_SOURCES_ENABLED, false),
     skillSourceAllowedHosts: parseList(env.SKILL_SOURCE_ALLOWED_HOSTS).map((host) => host.trim().toLowerCase()).filter(Boolean),
     skillNpmRegistry: env.SKILL_NPM_REGISTRY?.trim() || DEFAULT_SKILL_NPM_REGISTRY,
-    artifactManagerUsers: parseList(env.ARTIFACT_MANAGER_USERS)
-      .map((username) => username.trim())
-      .filter(Boolean),
     agentAuthManagerUsers: parseList(env.AGENT_AUTH_MANAGER_USERS)
       .map((username) => username.trim())
       .filter(Boolean),
@@ -1087,7 +1072,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     providerProxyLegacyToken: parseBooleanWithDefault(env.PROVIDER_PROXY_LEGACY_TOKEN, true),
     // 2.8 N1: only present when set, so an unset deployment's config is exactly as before.
     ...serverEgressProxyFromEnv(env),
-    artifactSweepIntervalMs: parseNonNegativeInteger(env.ARTIFACT_SWEEP_INTERVAL_MS, 60_000),
     browserRecordingEnabled: parseBooleanWithDefault(env.BROWSER_RECORDING_ENABLED, true),
     ...parseIntegrationParamConfig(env.INTEGRATION_PARAM_PREFIXES, env.INTEGRATION_PARAMS),
     codegraphInstallEnabled: parseBooleanWithDefault(env.CODEGRAPH_INSTALL_ENABLED, true),

@@ -234,8 +234,8 @@ describe("project connect section", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(candidates));
     const { ProjectConnectSection } = await import("../apps/web/src/components/ProjectConnectSection.tsx");
     const html = renderToStaticMarkup(createElement(ProjectConnectSection, null));
-    expect(html).toContain("匹配模式");
-    expect(html).toContain(">匹配</button>");
+    expect(html).toContain("搜索项目");
+    expect(html).toContain(">搜索</button>");
     expect(html).toContain("已接入的仓库");
     // No automatic catalog scan: the fold offers an explicit button instead.
     expect(html).toContain("扫描已接入");
@@ -250,34 +250,23 @@ describe("project connect section", () => {
 });
 
 describe("project connect source contract", () => {
-  it("lists candidates only after an explicit match and never scans the catalog on mount", () => {
-    expect(sectionSource).toContain("void fetchProjectConnectCandidates(next)");
+  it("searches one page at a time and never scans the catalog on mount", () => {
+    expect(sectionSource).toContain("void fetchProjectConnectCandidates(next, 1)");
+    expect(sectionSource).toContain("window.setTimeout(() => load(next), 300)");
+    expect(sectionSource).toContain("fetchProjectConnectCandidates(candidates.pattern, candidates.nextPage)");
     expect(sectionSource).toContain("onClick={() => load(pattern)}");
-    expect(sectionSource).toContain("if (event.key === \"Enter\")");
-    // Empty input means `*`; the UI never posts an empty pattern.
-    expect(sectionSource).toContain("const next = raw.trim() || \"*\";");
-    // Typing only updates local state, and cancels an in-flight listing so
-    // stale rows cannot land under a pattern the operator no longer sees.
-    expect(sectionSource).toContain("setPattern(event.currentTarget.value);\n              setInputError(null);");
+    expect(sectionSource).toContain('if (event.key === "Enter")');
+    expect(sectionSource).toContain("if (!next || cooling || !previewGate.current.begin()) return;");
     expect(sectionSource).toContain("if (loading) { requestSeq.current += 1; setLoading(false); }");
-    expect(sectionSource).not.toContain("AbortController");
-    // Both the explicit 匹配 path and the 扫描已接入 listing go through the gate.
-    expect(sectionSource.match(/if \(!previewGate\.current\.begin\(\)\) \{?/g)).toHaveLength(2);
-    // The `*` catalog is fetched only from the explicit scan button, never in a mount effect.
-    expect(sectionSource).toContain("list = await fetchProjectConnectCandidates(\"*\");");
-    expect(sectionSource).not.toContain("loadCatalog");
-    expect(sectionSource).not.toContain("catalogRefreshPending");
-    // Editing the pattern away from the shown listing drops it so its rows cannot be confirmed.
-    expect(sectionSource).toContain("if (candidates && (event.currentTarget.value.trim() || \"*\") !== candidates.pattern && !running) {");
-    expect(sectionSource).toContain("disabled={loading || previewBusy || running}");
+    expect(sectionSource).toContain('list = await fetchProjectConnectCandidates("*");');
+    expect(sectionSource).toContain("if (candidates && text.trim() !== candidates.pattern && !running) {");
   });
 
   it("pages 20 per page and probes lazily per page with an id cache", () => {
     expect(sectionSource).toContain("const PAGE_SIZE = PROJECT_CONNECT_STATUS_BATCH;");
-    expect(sectionSource).toContain("第 {safePage + 1}/{pageCount} 页 · 共 {counts.total} 项");
+    expect(sectionSource).toContain("第 {safePage + 1} 页 · 已加载 {counts.total} 项");
     expect(sectionSource).toContain(">上一页</button>");
-    expect(sectionSource).toContain(">下一页</button>");
-    expect(sectionSource).toContain("已达列表上限 {CANDIDATE_LIMIT} 项，请缩小模式");
+    expect(sectionSource).toContain("void loadMore()");
     expect(sectionSource).toContain("const CANDIDATE_LIMIT = 2000;");
     // Only ids missing from the cache (and not in flight) are requested when a page shows.
     expect(sectionSource).toContain("pageCandidates.filter((candidate) => !statuses.has(candidate.id) && !probing.has(candidate.id))");
@@ -300,14 +289,16 @@ describe("project connect source contract", () => {
     expect(cssSource).toContain(".st.unknown");
   });
 
-  it("limits selection and 接入 to this page's probed, connectable projects and keeps the 100 cap", () => {
+  it("limits per-page selection to connectable rows and confirms eligible IDs across pages", () => {
     expect(sectionSource).toContain("const MAX_CONNECT_PROJECTS = 100;");
     expect(sectionSource).toContain("probedItems.filter((item) => item.status === \"unconfigured\" || item.status === \"partial\")");
-    expect(sectionSource).toContain("connectableItems.filter((item) => selected.has(item.id))");
+    expect(sectionSource).toContain("const visibleItems = connectableItems;");
+    expect(sectionSource).toContain("const selectedItems = [...selected.values()];");
+    expect(sectionSource).toContain("statuses.get(id) ?? selected.get(id)");
     expect(sectionSource).toContain("setConfirm({ ids: selectedItems.map((item) => item.id), retry: false })");
     expect(sectionSource).toContain("disabled={selectedItems.length === 0 || overSelect || running || previewBusy}");
-    // A fresh listing starts with an empty selection; probes fill it in per page.
-    expect(sectionSource).toContain("setStatuses(new Map());\n        setProbing(new Set());\n        setSelected(new Set());");
+    // A fresh search drops stale probes while retaining explicitly selected IDs.
+    expect(sectionSource).toContain("setStatuses(new Map());\n        setProbing(new Set());");
     // 仅重试失败项目 accumulates across pages; the server caps one request at
     // 100, so run() must chunk rather than let a 120-id retry 400.
     expect(sectionSource).toContain("for (let start = 0; start < ids.length; start += MAX_CONNECT_PROJECTS)");
@@ -368,7 +359,7 @@ describe("project connect source contract", () => {
   it("covers loading, empty, truncated, permission, OAuth-missing and API error states", () => {
     expect(sectionSource).toContain("repo-skel-row");
     expect(sectionSource).toContain("没有匹配的项目");
-    expect(sectionSource).toContain("candidates?.truncated ? (");
+    expect(sectionSource).toContain("scan?.truncated ? (");
     expect(sectionSource).toContain("failure.code === \"invalid_pattern\" || failure.status === 404 || failure.status === 403");
     expect(sectionSource).toContain("当前部署为全开放模式");
     expect(sectionSource).toContain("role=\"alert\"");
@@ -414,11 +405,10 @@ describe("project connect source contract", () => {
     expect(sectionSource).toContain("const visibleItems = connectableItems;");
   });
 
-  it("keeps prior failure state when a retry request itself fails, and focuses retry on audit-only failures", () => {
+  it("keeps prior failure state when a retry request itself fails", () => {
     // No pre-delete of results before the response: a transport failure must not erase the retry entry.
     expect(sectionSource).not.toContain("for (const id of ids) next.delete(id);");
     expect(sectionSource).toContain("Earlier results stay in place until a response arrives");
-    expect(sectionSource).toContain("(anyPending ? retryRef : matchRef).current?.focus");
     expect(sectionSource).toContain("const merged = new Map(results ?? []);");
     expect(sectionSource).toContain("running={inFlight.has(item.id)}");
     expect(sectionSource).toContain("setInFlight(new Set(ids));");

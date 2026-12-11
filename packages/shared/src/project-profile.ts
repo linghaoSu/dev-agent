@@ -6,7 +6,13 @@
  */
 import { matchesPathGlob } from "./path-glob.ts";
 import type { PromptSegment } from "./prompt-layers.ts";
-import type { TriggerType } from "./types.ts";
+import type { TaskStatus, TriggerType } from "./types.ts";
+
+export interface ConnectedProject {
+  projectId: number;
+  path?: string;
+  lastTask?: { status: TaskStatus; createdAt: string };
+}
 
 export const PROFILE_RULE_STATUSES = ["candidate", "active", "disabled", "rejected", "expired"] as const;
 export type ProfileRuleStatus = (typeof PROFILE_RULE_STATUSES)[number];

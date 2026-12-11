@@ -412,27 +412,6 @@ export function renderBrowserEnvironment(env: Record<string, string> | undefined
   return lines.length ? ["Available non-secret browser environment values:", ...lines].join("\n") : undefined;
 }
 
-/**
- * Design sources are bind-mounted read-only, so the agent opens the file
- * directly — no download, no token. Blob file names are content digests and
- * carry no meaning, which is why the manifest is the only way to map a
- * human-facing sourceId to a path.
- */
-export function renderArtifactWorkspace(env: Record<string, string> | undefined): string | undefined {
-  const manifest = env?.["AGENT_CAPABILITIES_FILE"];
-  if (!manifest) {
-    return undefined;
-  }
-  return [
-    "Design sources are available on the local filesystem (read-only).",
-    `Read ${manifest} for the manifest. Its artifact_workspace.pins array lists every`,
-    "available source; each entry has a sourceId (human-readable name), kind, format,",
-    "and pin.path — the absolute container path of that file. Open pin.path directly;",
-    "do not download anything. The manifest is a snapshot fixed for this task, so the",
-    "same paths stay valid across reruns.",
-  ].join("\n");
-}
-
 // ---------------------------------------------------------------------------
 // Context snapshot selection
 // ---------------------------------------------------------------------------

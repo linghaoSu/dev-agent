@@ -2,7 +2,7 @@
 
 The console address is provided by your administrator (in the form `https://<host>/`). Log in with your GitLab account; what you see depends on your permissions in the corresponding GitLab project: **Reporter and above can view, Developer and above can operate**.
 
-The main navigation opens Tasks, Projects, Usage and Skill packages. Open **更多** to see Approvals, your GitLab profile, and **系统管理** or the read-only **部署状态**, according to your role. Skill packages and Artifact sources appear when the deployment and your permissions allow them. To manage settings and connections across projects and groups, open **项目** and choose **管理项目与群组**.
+The main navigation opens Tasks, Projects, Usage and Skill packages. Open **更多** to see Approvals, your GitLab profile, and **系统管理** or the read-only **部署状态**, according to your role. Skill packages appear when the deployment enables the registry. To manage settings and connections across projects and groups, open **项目** and choose **管理项目与群组**.
 
 Open your avatar menu to jump directly to **偏好** or **凭证**. Use **返回** in Settings to return to the page and filters you were viewing. On **我的凭证**, **新建凭证** starts registration. The credential state determines the action on its row. Open the row's more actions for additional operations. Removing a credential requires confirmation. Viewing your own credential list works with read-only authorization. Choose **提升授权** before making changes.
 
@@ -103,10 +103,6 @@ All plans waiting for `/plan approve`: Issue implementation plans and MR fix pla
 - **GitLab target**: jumps to the corresponding Issue / MR.
 - **Archive and close**: neither approves nor sends feedback, just removes it from the to-do list; the Plannotator page is no longer restored. A plan can still be regenerated later.
 
-## Artifact sources
-
-Sync sources for design files such as Sketch, used for visual regression. Tasks only pin sources that are "enabled and already have a current digest". You need to be on the `ARTIFACT_MANAGER_USERS` list to add / edit / sync / delete / GC; otherwise you can only view.
-
 ## Skill packages
 
 Shown by default (hidden when the deployment sets `SKILL_REGISTRY_ENABLED=0`). A skill package is a git repository or npm package with `skills/<name>/SKILL.md` files; once bound to a project it gives the agent its review / fix / plan methodology (for example frontend browser validation and design comparison). The page has three tabs: 技能包 (packages), 发现 (discover) and 已删除 (deleted; shown only when you manage a deleted package).
@@ -133,7 +129,7 @@ Slots with no skill bound use the built-in generic methodology.
 
 ## Project profile
 
-Open **项目** (Projects) to browse repositories with task history by GitLab group. Filter by group or project path and open a repository’s project home. **依赖画像** (Dependencies) opens the existing dependency view. The project picker also opens repositories you can work on before they have task history.
+Open **项目** (Projects) to browse connected repositories by GitLab group. The directory includes newly connected projects with no task history. Use the latest run state, subgroup, project path or ID to filter the list. Select a repository to open its project home or use the star to include it in your default task queue. **依赖画像** (Dependencies) includes the picker for opening other repositories you can work on.
 
 The project header stays above the profile tabs. It shows the project path and your GitLab role. Developer and Maintainer users can also see the configured default Agent and model, with the scope supplying each value.
 
@@ -192,7 +188,7 @@ First choose a project or group under "Scope".
   - **按需技能** (on-demand skills, formerly "附加技能"): they replace no slot's methodology. Adding one lists **every** skill of its package by name, description and file path at the top of every task's prompt (rebase and session tasks included), and the agent reads a file when it needs one — e.g. design review; loading any package also adds the browser tool notes to the prompt. They union across layers and a layer can remove one added above; each shows its description and the same-package skills it brings, and "在预览中查看位置" opens the preview at the skill index. A slot skill brings its same-package skills into the index too.
 
   Changing it needs **Developer or higher** on the scope. Global packages, group packages and your own follow their branch; binding someone else's personal package pins its version at that moment, and when they publish a newer one an "upgrade" button appears here.
-- **GitLab repository onboarding**: enter a project URL, numeric ID, `group/project`, or a pattern containing `*`, then "Match", tick the results, and confirm; the bot adds itself as a Developer and creates / repairs the webhook. Only non-archived projects where you have Maintainer / Owner permission are listed; wildcards are only used for this one filter, and newly created repositories are not onboarded automatically. Failed entries can be retried individually.
+- **GitLab repository onboarding**: search for a project by keyword, URL, numeric ID, full path, or a wildcard. Select results across pages and confirm; the bot adds itself as a Developer and creates / repairs the webhook. Only non-archived projects where you have Maintainer / Owner permission are listed; wildcards are only used for this one filter, and newly created repositories are not onboarded automatically. Failed entries can be retried individually.
 
 ### System
 

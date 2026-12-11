@@ -118,62 +118,10 @@ export interface AuthSession {
   };
   docsUrl: string;
   canWrite: boolean;
-  canManageArtifacts: boolean;
   canManageAgentAuth: boolean;
   /** False only when the deployment turned the registry off (SKILL_REGISTRY_ENABLED=0). */
   skillRegistryEnabled?: boolean;
   canAdminSkills?: boolean;
-}
-
-export interface ArtifactSource {
-  sourceId: string;
-  kind: string;
-  format: string;
-  url: string;
-  aliases: string[];
-  checkMethod: "etag" | "hash";
-  intervalMs: number;
-  enabled: boolean;
-  generation: number;
-  currentDigest: string | null;
-  lastCheckedAt: string | null;
-  lastSyncedAt: string | null;
-  lastError: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export type ArtifactSourceInput = Pick<
-  ArtifactSource,
-  "sourceId" | "kind" | "format" | "url" | "aliases" | "checkMethod" | "intervalMs" | "enabled"
->;
-
-export interface ArtifactGcResult extends Record<string, unknown> {
-  dryRun: boolean;
-  snapshotHash: string;
-  scanned: { count: number; bytes: number };
-  retained: { count: number; bytes: number };
-  orphaned: { count: number; bytes: number };
-  deleted: { count: number; bytes: number };
-  failed: { count: number; bytes: number };
-  capabilities: {
-    scanned: { count: number; bytes: number };
-    retained: { count: number; bytes: number };
-    orphaned: { count: number; bytes: number };
-    deleted: { count: number; bytes: number };
-    failed: { count: number; bytes: number };
-  };
-  temporary?: {
-    scanned: { count: number; bytes: number };
-    orphaned: { count: number; bytes: number };
-    deleted: { count: number; bytes: number };
-    failed: { count: number; bytes: number };
-  };
-  failures: Array<{
-    kind: "blob" | "capabilities" | "temporary";
-    id: string;
-    message: string;
-  }>;
 }
 
 export interface AuditEvent {
@@ -1087,6 +1035,7 @@ export type ProjectConnectStatus = "configured" | "partial" | "unconfigured" | "
 
 export interface ProjectConnectPreviewItem {
   id: number;
+  name?: string;
   pathWithNamespace: string;
   webUrl: string;
   status: ProjectConnectStatus;
@@ -1102,6 +1051,9 @@ export interface ProjectConnectPreviewItem {
 /** One matched project before any probing (`connect-candidates`). */
 export interface ProjectConnectCandidate {
   id: number;
+  /** Lower ranks are exact matches and stay first across loaded search pages. */
+  matchRank?: 0 | 1 | 2;
+  name?: string;
   pathWithNamespace: string;
   webUrl: string;
 }
@@ -1115,8 +1067,9 @@ export interface ProjectConnectCandidates {
   /** GitLab hook flags the deployment requires, e.g. `merge_requests_events`. */
   requiredEvents: string[];
   projects: ProjectConnectCandidate[];
-  /** The wildcard listing stopped at the server's page cap (2000 projects). */
+  /** The legacy wildcard listing stopped at the server's page cap (2000 projects). */
   truncated: boolean;
+  nextPage?: number;
 }
 
 /** Ids per `connect-status` call (one console page); the server answers 400 `too_many_ids` above it. */
@@ -1189,6 +1142,7 @@ export class ProjectConnectApiError extends ApiError {
     message: string,
     readonly code?: string,
     readonly limit?: number,
+    readonly retryAfterSeconds?: number,
   ) {
     super(status, message);
     this.name = "ProjectConnectApiError";
@@ -1196,7 +1150,7 @@ export class ProjectConnectApiError extends ApiError {
 }
 
 async function projectConnectError(response: Response, fallback: string): Promise<ProjectConnectApiError> {
-  let body: { error?: unknown; code?: unknown; limit?: unknown } = {};
+  let body: { error?: unknown; code?: unknown; limit?: unknown; retryAfterSeconds?: unknown } = {};
   try {
     body = await response.clone().json() as typeof body;
   } catch {
@@ -1207,15 +1161,14 @@ async function projectConnectError(response: Response, fallback: string): Promis
     typeof body.error === "string" && body.error ? body.error : fallback,
     typeof body.code === "string" ? body.code : undefined,
     typeof body.limit === "number" ? body.limit : undefined,
+    typeof body.retryAfterSeconds === "number" ? body.retryAfterSeconds : undefined,
   );
 }
 
 /** Read-only match step: `GET /api/gitlab/projects/connect-candidates`. No per-project probing, never writes. */
-export async function fetchProjectConnectCandidates(pattern: string): Promise<ProjectConnectCandidates> {
-  const response = await fetch(
-    `/api/gitlab/projects/connect-candidates?pattern=${encodeURIComponent(pattern)}`,
-    { credentials: "same-origin" },
-  );
+export async function fetchProjectConnectCandidates(pattern: string, page?: number): Promise<ProjectConnectCandidates> {
+  const query = `pattern=${encodeURIComponent(pattern)}${page === undefined ? "" : `&page=${encodeURIComponent(page)}`}`;
+  const response = await fetch(`/api/gitlab/projects/connect-candidates?${query}`, { credentials: "same-origin" });
   if (!response.ok) throw await projectConnectError(response, "仓库匹配失败");
   return response.json() as Promise<ProjectConnectCandidates>;
 }
@@ -1432,85 +1385,6 @@ export async function fetchApprovals(): Promise<ApprovalItem[]> {
   }
   const data = (await response.json()) as { approvals: ApprovalItem[] };
   return data.approvals;
-}
-
-export async function fetchArtifactSources(): Promise<ArtifactSource[]> {
-  const response = await fetch("/api/artifacts/v1/sources", { credentials: "same-origin" });
-  if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response, "Failed to load artifact sources"));
-  }
-  const data = (await response.json()) as { sources?: ArtifactSource[] };
-  if (!Array.isArray(data.sources)) {
-    throw new ApiError(502, "Artifact source response is invalid");
-  }
-  return data.sources;
-}
-
-export async function upsertArtifactSource(input: ArtifactSourceInput): Promise<ArtifactSource> {
-  const response = await fetch("/api/artifacts/v1/sources", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response, "Failed to save artifact source"));
-  }
-  return sourceFromResponse(await response.json());
-}
-
-export async function setArtifactSourceEnabled(
-  sourceId: string,
-  enabled: boolean,
-): Promise<ArtifactSource> {
-  const response = await fetch(`/api/artifacts/v1/sources/${encodeURIComponent(sourceId)}/enabled`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ enabled }),
-  });
-  if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response, "Failed to update artifact source"));
-  }
-  return sourceFromResponse(await response.json());
-}
-
-export async function syncArtifactSource(sourceId: string): Promise<ArtifactSource> {
-  const response = await fetch(`/api/artifacts/v1/sources/${encodeURIComponent(sourceId)}/sync`, {
-    method: "POST",
-    credentials: "same-origin",
-  });
-  if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response, "Failed to sync artifact source"));
-  }
-  return sourceFromResponse(await response.json());
-}
-
-export async function deleteArtifactSource(sourceId: string): Promise<void> {
-  const response = await fetch(`/api/artifacts/v1/sources/${encodeURIComponent(sourceId)}`, {
-    method: "DELETE",
-    credentials: "same-origin",
-  });
-  if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response, "Failed to delete artifact source"));
-  }
-}
-
-export async function garbageCollectArtifacts(dryRun: boolean, expectedSnapshot?: string): Promise<ArtifactGcResult> {
-  const response = await fetch("/api/artifacts/v1/gc", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ dryRun, ...(expectedSnapshot ? { expectedSnapshot } : {}) }),
-  });
-  if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response, "Failed to collect artifact garbage"));
-  }
-  const data = await response.json() as unknown;
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    throw new ApiError(502, "Artifact GC response is invalid");
-  }
-  return data as ArtifactGcResult;
 }
 
 export async function archiveApproval(artifactId: string): Promise<void> {
@@ -2022,17 +1896,6 @@ async function errorMessage(response: Response, fallback: string): Promise<strin
   } catch {
     return fallback;
   }
-}
-
-function sourceFromResponse(data: unknown): ArtifactSource {
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    throw new ApiError(502, "Artifact source response is invalid");
-  }
-  const record = data as Record<string, unknown>;
-  const source = record.source && typeof record.source === "object" && !Array.isArray(record.source)
-    ? record.source
-    : record;
-  return source as unknown as ArtifactSource;
 }
 
 // ---- Agent credential scope (#82): targets and bindings ----
@@ -3297,10 +3160,12 @@ export const restoreProfileFilteredFinding = (projectId: string | number, taskId
 
 // ---- Project profile phase 3: dependencies, change notices (project-profile-design §2.5.11; views/profile/ProfileDependencies.tsx) ----
 
-import type { ChangeNoticeItem, ChangeNoticeRecord, IntegratedProjectDetail, IntegratedProjectsView, ProjectDependencyOverview } from "@ci-agent/shared";
+import type { ChangeNoticeItem, ChangeNoticeRecord, ConnectedProject, IntegratedProjectDetail, IntegratedProjectsView, ProjectDependencyOverview } from "@ci-agent/shared";
 
 export const fetchProfileDependencies = (projectId: string | number) =>
   profileJson<ProjectDependencyOverview>(`${profileBase(projectId)}/dependencies`, "无法读取依赖关系");
+
+export const fetchConnectedProjects = () => profileJson<{ projects: ConnectedProject[] }>("/api/projects/connected", "无法读取已接入项目");
 
 /** Project profile §2.7.5: the 依赖画像 page. */
 export const fetchIntegratedProjects = () => profileJson<IntegratedProjectsView>("/api/profile/integrated", "无法读取依赖画像");

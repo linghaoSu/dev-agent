@@ -1,3 +1,5 @@
+import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
+import type { ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
@@ -3439,6 +3441,46 @@ export class PrismaTaskStore implements TaskStore {
       where: { trigger: { notIn: [...PROFILE_SYSTEM_TRIGGERS] } },
     });
     return groups.map((group) => group.projectId).sort((a, b) => a - b);
+  }
+
+  async listConnectedProjects(projectIds?: readonly number[]): Promise<ConnectedProject[]> {
+    if (projectIds?.length === 0) return [];
+    const scope = projectIds ? Prisma.sql`AND "projectId" IN (${Prisma.join(projectIds)})` : Prisma.empty;
+    const rows = await this.prisma.$queryRaw<Array<{
+      projectId: number;
+      taskPath: string | null;
+      taskStatus: NonNullable<ConnectedProject["lastTask"]>["status"] | null;
+      taskAt: Date | null;
+      action: string | null;
+      receiptPath: string | null;
+      receiptAt: Date | null;
+    }>>(Prisma.sql`
+      WITH last_task AS (
+        SELECT DISTINCT ON ("projectId") "projectId", "projectPath", status, "createdAt"
+        FROM "Task"
+        WHERE "projectId" > 0 AND NOT "privateReviewQuestion" ${scope}
+          AND trigger NOT IN (${Prisma.join(CATALOG_INTERNAL_TRIGGERS.map((trigger) => Prisma.sql`${trigger}::"TriggerType"`))})
+        ORDER BY "projectId", "createdAt" DESC, id DESC
+      ), last_receipt AS (
+        SELECT DISTINCT ON ("projectId") "projectId", action, detail, "createdAt"
+        FROM "AuditEvent"
+        WHERE "projectId" > 0 AND source = 'console' ${scope}
+          AND ((action = 'repo_connect' AND result ~ ${CONNECTED_RECEIPT_PATTERN})
+            OR (action = 'repo_disconnect' AND result ~ ${DISCONNECTED_RECEIPT_PATTERN}))
+        ORDER BY "projectId", "createdAt" DESC, id DESC
+      )
+      SELECT "projectId", t."projectPath" AS "taskPath", t.status AS "taskStatus", t."createdAt" AS "taskAt",
+        r.action, r.detail AS "receiptPath", r."createdAt" AS "receiptAt"
+      FROM last_task t FULL JOIN last_receipt r USING ("projectId")
+      ORDER BY "projectId"
+    `);
+    return rows.flatMap(({ projectId, taskPath, taskStatus, taskAt, action, receiptPath, receiptAt }) => {
+      const task = taskPath !== null && taskStatus && taskAt
+        ? { path: taskPath, status: taskStatus, createdAt: toIso(taskAt) } : undefined;
+      const receipt = receiptAt ? { connected: action === "repo_connect", path: receiptPath ?? undefined, createdAt: toIso(receiptAt) } : undefined;
+      const project = connectedProject(projectId, task, receipt);
+      return project ? [project] : [];
+    });
   }
 
   async listFindingOutcomes(projectId: number, options: { since?: string } = {}): Promise<FindingOutcomeRecord[]> {
