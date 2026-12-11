@@ -27,6 +27,7 @@ import { SubstrateActorService } from "../apps/server/src/runtime/substrate/acto
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { holdSubstrateSessionTeardown } from "../apps/server/src/runtime/substrate/session-teardown.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
+import { SubstrateSessionCheckoutStore } from "../apps/server/src/runtime/substrate/session-checkout.ts";
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
 import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
@@ -237,6 +238,29 @@ describePrisma("Substrate Actor run reservations", () => {
     await expect(models.active({ ...actor, uid: randomUUID() })).resolves.toBeUndefined();
     await tasks.closeSession(source.id, opening.id, 17);
     await expect(models.active(actor)).resolves.toBeUndefined();
+  });
+
+  it("serves only the selected signed review's read-only checkout to the current native Session Actor", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db);
+    const checkout = new SubstrateSessionCheckoutStore(db);
+    const targetSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const task = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW", headSha: targetSha,
+      project: { id: 21, pathWithNamespace: "fixture/checkout-scope" }, payload: { runnerSubstrateReview: true } });
+    const opening = await tasks.createSession(task.id, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    await db.agentSession.update({ where: { id: opening.id }, data: { gitlabUserId: 17 } });
+    const actor = { ...intent.actor, uid: randomUUID() };
+    const run = await runs.reserve({ ...intent, taskId: task.id, sessionId: opening.id, targetSha });
+    await runs.compareAndSet(run.runId, run.revision, { state: "starting", actorUid: actor.uid });
+    const input = { targetSha, baseSha, targetBranch: "main", repositoryUrl: "https://fixture.example/checkout-scope.git" };
+    const review = await db.substrateReviewReceipt.create({ data: { runId: randomUUID(), taskId: task.id, targetSha,
+      input: { ...input, prompt: "private synthetic review prompt" }, result: { status: "completed" }, managerKey: "fixture-key" } });
+    await expect(checkout.input(actor)).resolves.toBeUndefined();
+    await db.task.update({ where: { id: task.id }, data: { status: "COMPLETED", substrateReviewRunId: review.runId } });
+    await expect(checkout.input(actor)).resolves.toEqual({ ...input, runId: opening.id, actorUid: actor.uid });
+    await expect(checkout.input({ ...actor, uid: randomUUID() })).resolves.toBeUndefined();
+    await tasks.closeSession(task.id, opening.id, 17);
+    await expect(checkout.input(actor)).resolves.toBeUndefined();
   });
 
   it("gives the exact close owner time to stop the PTY and save the original Actor before reaping", async () => {
