@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
@@ -64,15 +64,17 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
       return reply.code(status).send({ error: "Substrate review request failed" });
     });
-    route.get<{ Params: { runId: string } }>(`${ROUTE}/input`, async (request, reply) => {
+    const readInput = async (request: FastifyRequest<{ Params: { runId?: string } }>, reply: FastifyReply) => {
       const identity = await authenticate(request.headers.authorization);
       if (!identity) return reply.code(401).send();
-      const runId = substrateRunId.safeParse(request.params.runId);
+      const runId = substrateRunId.optional().safeParse(request.params.runId);
       if (!runId.success) return reply.code(404).send();
-      const input = await receipts.input(runId.data, identity.actor);
+      const input = await receipts.input(identity.actor, runId.data);
       if (!input) return reply.code(404).send();
-      return reply.header("cache-control", "no-store").send({ ...input, runId: runId.data });
-    });
+      return reply.header("cache-control", "no-store").send(input);
+    };
+    route.get<{ Params: { runId?: string } }>("/internal/substrate/run/input", readInput);
+    route.get<{ Params: { runId?: string } }>(`${ROUTE}/input`, readInput);
     route.put<{ Params: { runId: string } }>(`${ROUTE}/result`, { bodyLimit: 512 * 1024 }, async (request, reply) => {
       const identity = await authenticate(request.headers.authorization);
       if (!identity) return reply.code(401).send();

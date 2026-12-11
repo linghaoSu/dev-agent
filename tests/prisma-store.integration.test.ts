@@ -167,27 +167,37 @@ describePrisma("Substrate review intake receipts", () => {
     const receipts = new SubstrateReviewReceipts(db);
     const sha = "b".repeat(40);
     const task = await tasks.createTask({ trigger: "SLASH_REVIEW", agent: "codex", headSha: sha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
       project: { id: 1, pathWithNamespace: "sample/project" }, payload: {} });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
-    const input = { targetSha: sha, prompt: "Review the change", repositoryUrl: "https://git.example.test/group/project.git" };
+    const input = { targetSha: sha, baseSha: "a".repeat(40), targetBranch: "main", prompt: "Review the change",
+      repositoryUrl: "https://git.example.test/group/project.git" };
     const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
     const runId = "review-run";
     await expect(receipts.stageInput(task.id, "prior-owner", runId, input)).resolves.toBe(false);
+    await expect(receipts.stageInput(task.id, "owner", runId, { ...input, targetBranch: "other" })).resolves.toBe(false);
+    expect(() => receipts.stageInput(task.id, "owner", runId, { ...input, prompt: '"'.repeat(600_000) }))
+      .toThrow("Input exceeds the Coding Runner request limit");
     await expect(receipts.stageInput(task.id, "owner", runId, input)).resolves.toBe(true);
-    await expect(receipts.stageInput(task.id, "owner", runId, { ...input, prompt: "Changed" })).resolves.toBe(false);
+    await expect(receipts.stageInput(task.id, "owner", runId, { ...input, baseSha: "c".repeat(40) })).resolves.toBe(false);
     await expect(receipts.stageInput(task.id, "owner", "other-run", input)).resolves.toBe(false);
     await runs.reserve({ actor, runId, taskId: task.id, targetSha: sha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(runId, 0, { state: "starting", actorUid: actor.uid });
-    expect(await receipts.input(runId, { ...actor, uid: randomUUID() })).toBeUndefined();
-    expect(await receipts.input(runId, actor)).toEqual(input);
+    expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
+    expect(await receipts.input({ ...actor, atespace: "other" })).toBeUndefined();
+    expect(await receipts.input({ ...actor, name: "other" })).toBeUndefined();
+    expect(await receipts.input(actor, "other-run")).toBeUndefined();
+    expect(await receipts.input(actor)).toEqual({ ...input, runId });
+    await tasks.updateTask(task.id, { runClaimUntil: "2020-01-01T00:00:00.000Z" });
+    expect(await receipts.input(actor)).toBeUndefined();
 
     const result = { targetSha: sha, status: "completed" as const, review: { comments: [] } };
     expect(await receipts.recordResult(runId, actor, { ...result, targetSha: "a".repeat(40) })).toBe("missing");
     await expect(Promise.all([receipts.recordResult(runId, actor, result), receipts.recordResult(runId, actor, result)]))
       .resolves.toEqual(["accepted", "accepted"]);
     expect(await receipts.recordResult(runId, actor, { ...result, review: { comments: [], changeSummary: "Changed" } })).toBe("conflict");
-    expect(await receipts.input(runId, actor)).toBeUndefined();
+    expect(await receipts.input(actor)).toBeUndefined();
     expect(await receipts.result(task.id, runId)).toEqual(result);
     await tasks.updateTask(task.id, { status: "SUPERSEDED" });
     expect(await receipts.recordResult(runId, actor, result)).toBe("missing");

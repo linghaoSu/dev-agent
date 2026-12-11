@@ -5,13 +5,16 @@ import { z } from "zod";
 export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const text = z.string().min(1).max(64 * 1024);
+const runnerRequestBytes = 1024 * 1024;
 const reviewInput = z.object({
-  targetSha: sha, prompt: z.string().min(1).max(2 * 1024 * 1024),
+  targetSha: sha, baseSha: sha, targetBranch: z.string().min(1).max(255),
+  prompt: z.string().min(1).max(runnerRequestBytes),
   repositoryUrl: z.string().max(2048).refine(value => {
     const url = URL.parse(value);
     return !!url && url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
   }),
-}).strict();
+}).strict().refine(({ targetSha, prompt }) =>
+  Buffer.byteLength(JSON.stringify({ targetSha, prompt })) <= runnerRequestBytes, "Input exceeds the Coding Runner request limit");
 
 export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("completed"), review: z.object({
@@ -25,18 +28,21 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
 ]);
 
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
+export type SubstrateReviewDiscovery = SubstrateReviewInput & { runId: string };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; }
 type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
 
-function matchingReceipt(runId: string, actor: SubstrateActorIdentity) {
+function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
   return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
     JOIN "Task" AS task ON task.id = receipt."taskId" AND task."substrateReviewRunId" = receipt."runId"
     JOIN "SubstrateActorRun" AS run ON run."runId" = receipt."runId"
       AND run."taskId" = task.id AND run."targetSha" = receipt."targetSha"
-    WHERE receipt."runId" = ${runId} AND run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
+    WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
-      AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"`;
+      AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
+      AND task."targetBranch" = (receipt.input->>'targetBranch')
+      ${runId === undefined ? Prisma.empty : Prisma.sql`AND receipt."runId" = ${runId}`}`;
 }
 
 export class SubstrateReviewReceipts {
@@ -46,7 +52,7 @@ export class SubstrateReviewReceipts {
     const input = reviewInput.parse(value);
     return this.db.$transaction(async tx => {
       const [task] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
-        SELECT id FROM "Task" WHERE id = ${taskId} AND "headSha" = ${input.targetSha}
+        SELECT id FROM "Task" WHERE id = ${taskId} AND "headSha" = ${input.targetSha} AND "targetBranch" = ${input.targetBranch}
           AND status = 'RUNNING' AND "runOwner" = ${runOwner}
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)}) FOR UPDATE
@@ -60,17 +66,18 @@ export class SubstrateReviewReceipts {
     });
   }
 
-  async input(runId: string, actor: SubstrateActorIdentity): Promise<SubstrateReviewInput | undefined> {
-    const [row] = await this.db.$queryRaw<{ input: SubstrateReviewInput }[]>(Prisma.sql`
-      SELECT receipt.input ${matchingReceipt(runId, actor)} AND receipt.result IS NULL
+  async input(actor: SubstrateActorIdentity, runId?: string): Promise<SubstrateReviewDiscovery | undefined> {
+    const [row] = await this.db.$queryRaw<{ runId: string; input: SubstrateReviewInput }[]>(Prisma.sql`
+      SELECT receipt."runId", receipt.input ${matchingReceipt(actor, runId)} AND receipt.result IS NULL
+        AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
-    return row?.input;
+    return row && { ...row.input, runId: row.runId };
   }
 
   recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult): Promise<"accepted" | "conflict" | "missing"> {
     return this.db.$transaction(async tx => {
       const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null }[]>(Prisma.sql`
-        SELECT receipt.result ${matchingReceipt(runId, actor)} AND receipt."targetSha" = ${result.targetSha}
+        SELECT receipt.result ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
