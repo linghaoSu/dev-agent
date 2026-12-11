@@ -27,7 +27,7 @@ import {
 import type { TaskHandlerRegistry } from "./task-handlers.ts";
 import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-task-runner.ts";
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
-import type { PreparedProjectPlatformInputs } from "./ports/project-platform-input.ts";
+import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isAxMergeRequestAsk, isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
@@ -611,7 +611,7 @@ interface PreparedRun {
   /** H4: what the agent task handler's `prepare` returned (M8d-3: replaced by what its `runAgent` returned), handed to its `complete`. */
   moduleState?: unknown;
   projectInputPath?: string;
-  projectInputJson?: string;
+  projectReferenceInput?: ProjectReferenceInput;
 }
 
 /** A read-only authorization check may be retried without launching or writing anything. */
@@ -1226,7 +1226,7 @@ export class Worker {
     // of a type still rejected on AX) keeps the original snapshot path below, unchanged.
     let axSnapshot: Awaited<ReturnType<Worker["prepareAxSnapshotTask"]>> | undefined;
     let projectInputs: PreparedProjectPlatformInputs | undefined;
-    let projectInputJson: string | undefined;
+    let projectReferenceInput: ProjectReferenceInput | undefined;
     if (admitted.substrateReview) {
       preparedTask = runningTask;
       if (isIssuePlanTask(runningTask)
@@ -1244,10 +1244,11 @@ export class Worker {
         if (!agentHandler) throw new Error("Missing registered project change notice handler");
         projectInputs = {
           workspacePath: "/workspace",
-          writer: { path: "/run/ci-agent-project-input/change-notice.json", writeInput: async input => {
+          writer: { path: "/run/ci-agent-project-input/change-notice.json", writeInput: async (input, reference) => {
+            if (!reference) throw new Error("Missing evidence identity for the project notice");
             const json = JSON.stringify(input);
             if (state.persistRedactor.redact(json) !== json) throw new Error("Project notice input contains credentials");
-            projectInputJson = json;
+            projectReferenceInput = { mergeRequestIid: reference.mergeRequestIid, inputJson: json };
           } },
         };
       }
@@ -1368,7 +1369,7 @@ export class Worker {
       runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask, axAskRecovery,
       ...(agentHandler ? { moduleState } : {}),
       ...(projectInputPath ? { projectInputPath } : {}),
-      ...(projectInputJson ? { projectInputJson } : {}),
+      ...(projectReferenceInput ? { projectReferenceInput } : {}),
     };
   }
 
@@ -1415,7 +1416,7 @@ export class Worker {
         await this.assertCredentialResolutionStillUsable(task, selected);
       }
       return current;
-    }, signal, prepared.projectInputJson);
+    }, signal, prepared.projectReferenceInput);
     if (result.status === "failed") return result.exitCode ?? 1;
     const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
     if (isNativePlan) {

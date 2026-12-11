@@ -3,7 +3,7 @@ import type { GitLabClient } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
-import { changeNoticeTaskPayload } from "../../modules/project-profile/change-notice.ts";
+import type { ProjectReferenceInput } from "../../ports/project-platform-input.ts";
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
@@ -134,7 +134,7 @@ export class SubstrateReviewDispatcher {
   }
 
   async dispatch(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
-    cancellation: AbortSignal, projectInputJson?: string): Promise<SubstrateReviewResult> {
+    cancellation: AbortSignal, projectInput?: ProjectReferenceInput): Promise<SubstrateReviewResult> {
     if (!this.supports(task) || !task.headSha) throw new Error("Task is outside the Substrate review trial");
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
     const { receipts, runs, actors } = this.deps;
@@ -144,8 +144,8 @@ export class SubstrateReviewDispatcher {
     const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
     await assertClaim();
     const profileProject = notice ? await this.verifyProject(task, signal) : undefined;
-    const changeNotice = notice ? changeNoticeTaskPayload(task.payload) : undefined;
-    if (notice && (!changeNotice || !projectInputJson || !profileProject?.default_branch || profileProject.default_branch !== task.project.defaultBranch)) {
+    const changeNotice = notice ? projectInput : undefined;
+    if (notice && (!changeNotice || !profileProject?.default_branch || profileProject.default_branch !== task.project.defaultBranch)) {
       throw new Error("Project notice no longer matches its fixed GitLab project reference");
     }
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
@@ -160,14 +160,15 @@ export class SubstrateReviewDispatcher {
         ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}),
         ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}),
         ...(changeNotice ? { workspaceKind: "project-reference" as const, changeNotice: { projectId: task.project.id,
-          projectPath: task.project.pathWithNamespace, mergeRequestIid: changeNotice.mergeRequestIid, inputJson: projectInputJson! } } : {}) };
+          projectPath: task.project.pathWithNamespace, ...changeNotice } } : {}) };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
     if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
     if (notice) {
       if (staged.workspaceKind !== "project-reference" || staged.targetBranch !== profileProject?.default_branch
-        || staged.changeNotice?.inputJson !== projectInputJson) throw new Error("Saved project notice evidence changed");
+        || staged.changeNotice?.inputJson !== changeNotice?.inputJson
+        || staged.changeNotice?.mergeRequestIid !== changeNotice?.mergeRequestIid) throw new Error("Saved project notice evidence changed");
     } else await (issuePlan ? this.verifyIssueTarget(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
     let plan: ActorRunPlan | undefined;
     for (;;) {
