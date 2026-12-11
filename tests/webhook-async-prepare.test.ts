@@ -70,7 +70,8 @@ describe("authenticated native slash review", () => {
     const prepareMergeRequest = vi.fn();
     const runner = { ensurePersistentContainer, executePrompt } as unknown as DockerAgentRunner;
     const preflight = vi.fn(async (_intent: LaunchIntent): Promise<PreflightResult> => ({ admit: true, payload: {} }));
-    const app = await createServerApp({ config, store, queue, runner, launchGate: { preflight },
+    const app = await createServerApp({ config, store, queue, runner,
+      launchGate: { preflight, resolvePreferredAgent: vi.fn(async () => undefined) },
       nativeReviewScope: dispatcher.supportsScope.bind(dispatcher), gitlabClient: { getMergeRequest } });
     try {
       const payload = reviewNotePayload("/review");
