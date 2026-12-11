@@ -1,9 +1,10 @@
 import { RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, fetchAxWorkerPools, type AxPoolWorker, type AxWorkerAssignment, type AxWorkerPool, type AxWorkerPoolsOverview } from "../../api.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
+import { AxWorkerPoolScale } from "./AxWorkerPoolScale.tsx";
 
 const blank = "—";
 const workerTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
@@ -91,7 +92,14 @@ function WorkerRows({ worker, observedAt }: { worker: AxPoolWorker; observedAt: 
   );
 }
 
-function WorkerPool({ pool, observedAt }: { pool: AxWorkerPool; observedAt: string }) {
+function WorkerPool({ pool, observedAt, readPending, readFailed, refresh, deny }: {
+  pool: AxWorkerPool;
+  observedAt: string;
+  readPending: boolean;
+  readFailed: boolean;
+  refresh: () => void;
+  deny: () => void;
+}) {
   const metrics = [
     ["期望副本", pool.desiredReplicas], ["已注册", pool.registeredWorkers], ["就绪副本", pool.readyReplicas],
     ["可用 Worker", pool.freeWorkers], ["占用 Worker", pool.occupiedWorkers],
@@ -113,6 +121,7 @@ function WorkerPool({ pool, observedAt }: { pool: AxWorkerPool; observedAt: stri
           </p>
         </div>
       </div>
+      <AxWorkerPoolScale pool={pool} readPending={readPending} readFailed={readFailed} refresh={refresh} deny={deny} />
       {workers.length ? (
         <table aria-label={`${pool.name} Worker 列表`} className="ax-worker-table" role="table">
           <thead role="rowgroup"><tr role="row"><th scope="col">Worker</th><th scope="col">状态</th><th scope="col">当前占用</th><th scope="col">占用开始</th></tr></thead>
@@ -128,9 +137,21 @@ export function AxWorkerPanel() {
   const [result, setResult] = useState<AxWorkerPoolsOverview>();
   const [error, setError] = useState<"denied" | "unavailable">();
   const [loading, setLoading] = useState(true);
+  const read = useRef<AbortController | undefined>(undefined);
+  const refresh = useCallback(() => {
+    setLoading(true);
+    setRevision((value) => value + 1);
+  }, []);
+  const deny = useCallback(() => {
+    read.current?.abort();
+    setResult(undefined);
+    setError("denied");
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
     const abort = new AbortController();
+    read.current = abort;
     setLoading(true);
     setError(undefined);
     void fetchAxWorkerPools(abort.signal).then(
@@ -141,12 +162,12 @@ export function AxWorkerPanel() {
       (caught: unknown) => {
         if (abort.signal.aborted) return;
         const denied = caught instanceof ApiError && (caught.status === 401 || caught.status === 403);
-        setError(denied ? "denied" : "unavailable");
-        if (denied) setResult(undefined);
+        if (denied) deny();
+        else setError("unavailable");
       },
     ).finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
-  }, [revision]);
+  }, [deny, revision]);
 
   return (
     <section className="settings-section ax-worker-panel" id="ax-workers" aria-labelledby="ax-worker-heading">
@@ -154,7 +175,7 @@ export function AxWorkerPanel() {
         <h3 id="ax-worker-heading">AX Worker</h3>
         <div>
           {result && error !== "denied" && <span className="pp-note">观测时间 <time dateTime={result.observedAt} title={workerTimestampFormatter.format(new Date(result.observedAt))}>{workerTimeFormatter.format(new Date(result.observedAt))}</time></span>}
-          {error !== "denied" && <button className="text-button" disabled={loading} onClick={() => setRevision((value) => value + 1)} type="button">
+          {error !== "denied" && <button className="text-button" disabled={loading} onClick={refresh} type="button">
             <RefreshCw aria-hidden="true" size={14} />刷新
           </button>}
         </div>
@@ -165,7 +186,8 @@ export function AxWorkerPanel() {
       </InlineNotice>}
       {loading && !result && <p className="pp-note" role="status">正在读取 AX Worker 池…</p>}
       {error !== "denied" && result && (result.pools.length ? result.pools.map((pool) => (
-        <WorkerPool key={pool.id} observedAt={result.observedAt} pool={pool} />
+        <WorkerPool key={pool.id} observedAt={result.observedAt} pool={pool}
+          readPending={loading} readFailed={error === "unavailable"} refresh={refresh} deny={deny} />
       )) : <p className="pp-note">暂无 AX Worker 池。</p>)}
     </section>
   );

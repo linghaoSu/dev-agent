@@ -4726,6 +4726,21 @@ a.actor-badge:hover .actor-name {
 .ax-worker-assignment dl { display: grid; gap: 4px; margin: 5px 0 0 12px; }
 .ax-worker-assignment dl div { display: grid; grid-template-columns: 68px minmax(0, 1fr); }
 .ax-worker-assignment dd { margin: 0; }
+.ax-worker-scale-action { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 12px; }
+.ax-worker-scale-action p, .ax-worker-scale-receipt p { margin: 0; }
+.ax-worker-scale-editor, .ax-worker-scale-receipt {
+  display: grid; gap: 8px; margin-bottom: 16px; padding: 12px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface-muted);
+}
+.ax-worker-scale-editor label { font-weight: 600; }
+.ax-worker-scale-field, .ax-worker-scale-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ax-worker-scale-field input {
+  width: 72px; min-height: 30px; padding: 4px 8px; color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface-3);
+}
+.ax-worker-scale-field span { color: var(--text-muted); font-size: 12px; }
+.ax-worker-scale-editor p { margin: 0; }
+.ax-worker-scale-receipt code { overflow-wrap: anywhere; }
 @media (max-width: 650px) {
   .ax-worker-pool-head { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .ax-worker-panel-head > div { justify-content: flex-start; }
