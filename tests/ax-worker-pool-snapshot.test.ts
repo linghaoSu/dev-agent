@@ -1,24 +1,22 @@
 import { createHash } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
 import Fastify from "fastify";
 import * as grpc from "@grpc/grpc-js";
-import { loadSync } from "@grpc/proto-loader";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { registerAxWorkerPoolRoutes } from "../apps/server/src/http/ax-worker-pools.ts";
 import { taskControlHash } from "../apps/server/src/task-control.ts";
 import { getKubernetesWorkerPool } from "../apps/server/src/runtime/ax/kubernetes-worker-pools.ts";
 import { readAxWorkerPoolSnapshot } from "../apps/server/src/runtime/ax/worker-pool-snapshot.ts";
 import { findAxWorkerTaskLinks } from "../apps/server/src/runtime/ax/worker-pool-task-links.ts";
-import { SubstrateWorkerPoolReader, type WorkerActorAssignment } from "../packages/runner/src/ax/substrate-worker-pools.ts";
+import { loadSubstrateWorkerPoolService, SubstrateWorkerPoolReader, type WorkerActorAssignment } from "../packages/runner/src/ax/substrate-worker-pools.ts";
+
+type QueryRaw = Parameters<typeof findAxWorkerTaskLinks>[0]["db"]["$queryRaw"];
 
 const uid = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
 
 describe("AX WorkerPool snapshots", () => {
   it("reads every page and uses persisted assignment time within the configured namespace, pool, and tenant", async () => {
     const server = new grpc.Server();
-    const definition = loadSync(fileURLToPath(new URL("../packages/runner/src/ax/substrate-worker-pools.proto", import.meta.url)))
-      ["ateapi.Control"] as grpc.ServiceDefinition;
+    const definition = loadSubstrateWorkerPoolService();
     const worker = (name: string, id: number, state: number, namespace = "ops") => ({ metadata: { name, uid: uid(id) },
       workerNamespace: namespace, workerPool: "reference", workerPodUid: uid(id + 10), status: { state } });
     const own = { actor: { atespace: "dev-agent", name: "synthetic" }, actorUid: uid(31),
@@ -81,7 +79,7 @@ describe("AX WorkerPool snapshots", () => {
     const rows = [row(1), row(2), row(3), row(4), row(5)];
     const queryRaw = vi.fn(async () => [...rows, row(5)]);
     const matches = await findAxWorkerTaskLinks({
-      db: { $queryRaw: queryRaw as unknown as PrismaClient["$queryRaw"] }, client: { getTask: async () => undefined },
+      db: { $queryRaw: queryRaw as unknown as QueryRaw }, client: { getTask: async () => undefined },
       assignments: rows.map(({ projectId, sandboxName }) => ({ actorUid: uid(projectId === 4 ? 40 : projectId),
         actor: { atespace: "dev-agent", name: sandboxName } })),
       canReadProject: async projectId => projectId !== 3, signal: new AbortController().signal,
@@ -111,7 +109,7 @@ describe("AX WorkerPool snapshots", () => {
       runnerSandbox: { version: 1, backend: "ax", name, atespace: "other-tenant", image: common.image } } };
     const queryRaw = vi.fn().mockResolvedValueOnce([onlyControlled, { ...record, sandboxAtespace: "other-tenant", payload: {} }])
       .mockResolvedValueOnce([conflict]);
-    const read = () => findAxWorkerTaskLinks({ db: { $queryRaw: queryRaw as unknown as PrismaClient["$queryRaw"] },
+    const read = () => findAxWorkerTaskLinks({ db: { $queryRaw: queryRaw as unknown as QueryRaw },
       client: { getTask: async () => undefined }, assignments: [{ actor: ref, actorUid: uid(20) }],
       canReadProject: async () => true, signal: new AbortController().signal });
     expect([...(await read())]).toEqual([[uid(20), { id, projectId, mergeRequestIid: 9 }]]);

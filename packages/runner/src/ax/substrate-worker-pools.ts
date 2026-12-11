@@ -34,9 +34,12 @@ async function completePages<T>(read: (pageToken: string) => Promise<{ items: T[
   throw new Error("Substrate Worker listing was incomplete");
 }
 
-export class SubstrateWorkerPoolReader {
-  private readonly service = loadSync(fileURLToPath(new URL("./substrate-worker-pools.proto", import.meta.url)),
+export const loadSubstrateWorkerPoolService = (): grpc.ServiceDefinition =>
+  loadSync(fileURLToPath(new URL("./substrate-worker-pools.proto", import.meta.url)),
     { defaults: true, longs: String })["ateapi.Control"] as grpc.ServiceDefinition;
+
+export class SubstrateWorkerPoolReader {
+  private readonly service = loadSubstrateWorkerPoolService();
   private readonly client: grpc.Client;
 
   /** Supply a dedicated operator channel, separate from the Task provenance channel. */
