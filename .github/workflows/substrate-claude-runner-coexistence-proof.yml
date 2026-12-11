@@ -1,0 +1,33 @@
+name: Substrate Claude Runner and Codex coexistence proof
+
+on:
+  push:
+    branches: [codex/substrate-claude-runner-coexistence-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  runner-coexistence:
+    if: github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/codex/substrate-claude-runner-coexistence-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: docker/substrate-codex-runner/go.mod
+          cache: false
+      - name: Exercise shared Runner and fixed reference behavior on Linux
+        working-directory: docker/substrate-codex-runner
+        run: sudo -n "$(command -v go)" test ./...
+      - name: Verify the two separate images include only their own stock agent
+        run: |
+          docker build --file docker/substrate-claude-runner.Dockerfile --tag local-substrate-claude:proof .
+          docker build --file docker/substrate-codex-runner.Dockerfile --build-arg CODEX_CLI_VERSION=0.174.0 --tag local-substrate-codex:proof .
+          docker run --rm --network none --entrypoint claude local-substrate-claude:proof --version | grep -F '2.1.336'
+          docker run --rm --network none --entrypoint codex local-substrate-codex:proof --version | grep -F '0.174.0'
+          docker run --rm --network none --entrypoint sh local-substrate-claude:proof -ec '! command -v codex'
+          docker run --rm --network none --entrypoint sh local-substrate-codex:proof -ec '! command -v claude'
