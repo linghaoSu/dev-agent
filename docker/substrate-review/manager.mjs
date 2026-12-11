@@ -110,6 +110,15 @@ async function runReview(input, token) {
   const review = parseReviewPayload(json);
   const raw = JSON.parse(json);
   const findings = raw?.comments ?? raw?.findings ?? raw?.reviewComments ?? raw?.review_comments;
+  const verdicts = input.reviewMode === "updated" ? raw?.resolvedDiscussions ?? raw?.resolved_discussions : undefined;
+  if (verdicts !== undefined && (!Array.isArray(verdicts) || verdicts.length > 30 || verdicts.some(verdict =>
+    typeof verdict?.discussionId !== "string" || !verdict.discussionId.trim() || verdict.discussionId.trim().length > 128
+    || typeof verdict.evidence !== "string" || !verdict.evidence.trim() || verdict.evidence.trim().length > 2000))) {
+    throw new Error("Invalid structured discussion verdicts");
+  }
+  if (review && verdicts) review.resolvedDiscussions = verdicts.map(verdict => ({
+    discussionId: verdict.discussionId.trim(), evidence: verdict.evidence.trim(),
+  }));
   const result = { targetSha, status: "completed", review };
   if (!review || (Array.isArray(findings) && findings.length !== review.comments.length)
     || review.comments.length > 200 || review.comments.some(comment =>
