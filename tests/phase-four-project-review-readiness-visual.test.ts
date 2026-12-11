@@ -237,7 +237,8 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
   const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
   const vite = await createViteServer({
     root: webRoot,
-    server: { middlewareMode: true, hmr: false, watch: null },
+    // Vite middleware still binds a standalone HMR socket unless WS itself is disabled.
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: "custom",
   });
   const html = await readFile(path.join(webRoot, "index.html"), "utf8");
@@ -305,7 +306,9 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
         const observed = await Promise.race([
           receipt,
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`No receipt for ${name}: ${JSON.stringify(projectRequests)}`)), 30_000);
+          }),
         ]);
         if (observed && typeof observed === "object" && "error" in observed) {
           await captureConsoleVisual(profile, origin, area, `${name}-failure.png`, undefined, { width, height }).catch(() => undefined);
