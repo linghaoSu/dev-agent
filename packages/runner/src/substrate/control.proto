@@ -12,6 +12,7 @@ service Control {
   rpc CreateActorEgressPolicy(CreateActorEgressPolicyRequest) returns (EgressPolicy);
   rpc GetActorEgressPolicy(GetActorEgressPolicyRequest) returns (EgressPolicy);
   rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse);
+  rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse);
   rpc DeleteActor(DeleteActorRequest) returns (Actor);
 }
 
@@ -64,7 +65,17 @@ message ActorStatus {
   int32 state = 1;
   WorkerAssignment worker_assignment = 2;
   string assigned_node = 5;
+  repeated Snapshot snapshots = 6;
+  int32 last_assigned_generation = 7;
 }
+message Snapshot {
+  string uuid = 1;
+  int32 generation = 2;
+  int32 owner = 3;
+  int32 fidelity = 4;
+  SnapshotStorage durable_snapshot = 7;
+}
+message SnapshotStorage { int32 state = 1; }
 message WorkerAssignment {
   string worker_namespace = 1;
   string worker_pool = 2;
@@ -97,4 +108,7 @@ message CreateActorEgressPolicyRequest { ObjectRef actor = 1; EgressPolicy egres
 message GetActorEgressPolicyRequest { ObjectRef actor = 1; string name = 2; }
 message ResumeActorRequest { ObjectRef actor = 1; }
 message ResumeActorResponse { Actor actor = 1; bool resumed = 2; }
+message SuspendActorRequest { ObjectRef actor = 1; SuspendOptions options = 2; }
+message SuspendOptions { int32 mode = 1; }
+message SuspendActorResponse { Actor actor = 1; }
 message DeleteActorRequest { ObjectRef actor = 1; DeleteOptions options = 2; }
