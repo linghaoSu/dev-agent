@@ -661,11 +661,11 @@ describe("GitLabClient project onboarding (issue #83)", () => {
   it("fetches exactly one GitLab page when page is set and does not follow Link rel=next", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(page(
-        [{ id: 1, path_with_namespace: "g/a" }],
+        [{ id: 1, name: "Console", path: "console", path_with_namespace: "ndx/frontend-engineering/console" }],
         "https://gitlab.example/api/v4/projects?membership=true&page=2",
       ));
 
-    const projects = await client("bearer").listMemberProjects({ archived: false, page: 1, search: "g/a" });
+    const projects = await client("bearer").listMemberProjects({ archived: false, page: 1, search: "frontend-eng" });
     expect(projects.items.map((project) => project.id)).toEqual([1]);
     expect(projects.truncated).toBe(true);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -674,8 +674,10 @@ describe("GitLabClient project onboarding (issue #83)", () => {
     expect(first.searchParams.get("membership")).toBe("true");
     expect(first.searchParams.get("archived")).toBe("false");
     expect(first.searchParams.get("per_page")).toBe("100");
-    expect(first.searchParams.get("search")).toBe("g/a");
+    expect(first.searchParams.get("search")).toBe("frontend-eng");
     expect(first.searchParams.get("search_namespaces")).toBe("true");
+    expect(first.searchParams.get("order_by")).toBe("similarity");
+    expect(first.searchParams.get("sort")).toBe("desc");
     expect(first.searchParams.has("min_access_level")).toBe(false);
   });
 

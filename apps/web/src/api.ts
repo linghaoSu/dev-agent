@@ -1087,6 +1087,7 @@ export type ProjectConnectStatus = "configured" | "partial" | "unconfigured" | "
 
 export interface ProjectConnectPreviewItem {
   id: number;
+  name?: string;
   pathWithNamespace: string;
   webUrl: string;
   status: ProjectConnectStatus;
@@ -1102,6 +1103,9 @@ export interface ProjectConnectPreviewItem {
 /** One matched project before any probing (`connect-candidates`). */
 export interface ProjectConnectCandidate {
   id: number;
+  /** Lower ranks are exact matches and stay first across loaded search pages. */
+  matchRank?: 0 | 1 | 2;
+  name?: string;
   pathWithNamespace: string;
   webUrl: string;
 }
@@ -1115,8 +1119,9 @@ export interface ProjectConnectCandidates {
   /** GitLab hook flags the deployment requires, e.g. `merge_requests_events`. */
   requiredEvents: string[];
   projects: ProjectConnectCandidate[];
-  /** The wildcard listing stopped at the server's page cap (2000 projects). */
+  /** The legacy wildcard listing stopped at the server's page cap (2000 projects). */
   truncated: boolean;
+  nextPage?: number;
 }
 
 /** Ids per `connect-status` call (one console page); the server answers 400 `too_many_ids` above it. */
@@ -1189,6 +1194,7 @@ export class ProjectConnectApiError extends ApiError {
     message: string,
     readonly code?: string,
     readonly limit?: number,
+    readonly retryAfterSeconds?: number,
   ) {
     super(status, message);
     this.name = "ProjectConnectApiError";
@@ -1196,7 +1202,7 @@ export class ProjectConnectApiError extends ApiError {
 }
 
 async function projectConnectError(response: Response, fallback: string): Promise<ProjectConnectApiError> {
-  let body: { error?: unknown; code?: unknown; limit?: unknown } = {};
+  let body: { error?: unknown; code?: unknown; limit?: unknown; retryAfterSeconds?: unknown } = {};
   try {
     body = await response.clone().json() as typeof body;
   } catch {
@@ -1207,15 +1213,14 @@ async function projectConnectError(response: Response, fallback: string): Promis
     typeof body.error === "string" && body.error ? body.error : fallback,
     typeof body.code === "string" ? body.code : undefined,
     typeof body.limit === "number" ? body.limit : undefined,
+    typeof body.retryAfterSeconds === "number" ? body.retryAfterSeconds : undefined,
   );
 }
 
 /** Read-only match step: `GET /api/gitlab/projects/connect-candidates`. No per-project probing, never writes. */
-export async function fetchProjectConnectCandidates(pattern: string): Promise<ProjectConnectCandidates> {
-  const response = await fetch(
-    `/api/gitlab/projects/connect-candidates?pattern=${encodeURIComponent(pattern)}`,
-    { credentials: "same-origin" },
-  );
+export async function fetchProjectConnectCandidates(pattern: string, page?: number): Promise<ProjectConnectCandidates> {
+  const query = `pattern=${encodeURIComponent(pattern)}${page === undefined ? "" : `&page=${encodeURIComponent(page)}`}`;
+  const response = await fetch(`/api/gitlab/projects/connect-candidates?${query}`, { credentials: "same-origin" });
   if (!response.ok) throw await projectConnectError(response, "仓库匹配失败");
   return response.json() as Promise<ProjectConnectCandidates>;
 }

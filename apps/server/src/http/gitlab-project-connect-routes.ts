@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
-import { ProjectConnectError, connectProjects, disconnectProjects, inspectProjectStatus, listProjectConnectCandidates, parseConnectProjectIds, parseStatusProjectIds, requiredHookEvents, webhookSslVerification, webhookTargetUrl, type ProjectConnectGitLab } from "./gitlab-project-connect.ts";
+import { ProjectConnectError, connectProjects, disconnectProjects, inspectProjectStatus, listProjectConnectCandidates, parseConnectProjectIds, parseStatusProjectIds, requiredHookEvents, searchProjectConnectCandidates, webhookSslVerification, webhookTargetUrl, type ProjectConnectGitLab } from "./gitlab-project-connect.ts";
 
 export interface GitLabProjectConnectRouteDeps {
   config: ServerAppDependencies["config"];
@@ -64,9 +64,11 @@ export function registerGitLabProjectConnectRoutes(fastify: FastifyInstance, {
   fastify.get("/api/gitlab/projects/connect-candidates", async (request, reply) => {
     const client = projectConnectClient(request, reply);
     if (!client) return reply;
-    const pattern = (request.query as { pattern?: unknown }).pattern ?? "*";
+    const { pattern = "*", page } = request.query as { pattern?: unknown; page?: unknown };
     try {
-      return await listProjectConnectCandidates(client, projectConnectSettings, pattern);
+      return page === undefined
+        ? await listProjectConnectCandidates(client, projectConnectSettings, pattern)
+        : await searchProjectConnectCandidates(client, projectConnectSettings, pattern, page);
     } catch (error) {
       return sendProjectConnectError(reply, error);
     }

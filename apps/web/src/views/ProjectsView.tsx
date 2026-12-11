@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { IntegratedProjectRow, IntegratedProjectsView } from "@ci-agent/shared";
 import { fetchIntegratedProjects } from "../api.ts";
+import { ProjectConnectPicker } from "../components/ProjectConnectSection.tsx";
 import { ProjectStarButton } from "../components/ProjectStarButton.tsx";
 import { InlineNotice } from "../components/ui/inline-notice.tsx";
 import { OpenOtherProject } from "./profile/ProfileIntegrated.tsx";
@@ -58,6 +59,7 @@ export function ProjectsView() {
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [connectOpen, setConnectOpen] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -77,7 +79,10 @@ export function ProjectsView() {
       <div className="pp-card">
         <div className="pp-card-head">
           <h2>已有任务的项目</h2>
-          <Link className="text-button" to="/profile/integrated">依赖画像</Link>
+          <div className="project-catalog-actions">
+            <Link className="text-button" to="/profile/integrated">依赖画像</Link>
+            <button className="btn btn-primary" onClick={() => setConnectOpen(true)} type="button">接入项目</button>
+          </div>
         </div>
         {error ? (
           <InlineNotice title="读取项目失败" tone="error"
@@ -98,6 +103,7 @@ export function ProjectsView() {
           </>
         )}
       </div>
+      {connectOpen && <ProjectConnectPicker onClose={() => setConnectOpen(false)} />}
     </section>
   );
 }
