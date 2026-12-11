@@ -197,9 +197,16 @@ class SessionProxyTokenIssueError extends SessionCredentialDeniedError {
   }
 }
 
+export interface SubstrateSessionLaunchModel {
+  credentialId: string;
+  model: string;
+  effort?: string;
+}
+
 export interface SubstrateInteractiveSessions {
   acceptsProject(projectId: number): boolean;
-  start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal): Promise<{
+  start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal,
+    resolveModel: () => Promise<SubstrateSessionLaunchModel>): Promise<{
     process: InteractiveProcessHandle;
     redactor: SecretRedactor;
   }>;
@@ -365,7 +372,7 @@ export class SessionManager {
     private readonly credentialDeliveries?: CredentialDeliveryRegistry,
     private readonly codexGatewayHistory?: Pick<CodexGatewayHistory, "prepare"> & Partial<Pick<CodexGatewayHistory, "homeForTask">>,
     private readonly ownDockerSessionCredential?: ReturnType<typeof createDockerSessionCredentialOwner>,
-    private readonly substrateSessions?: SubstrateInteractiveSessions,
+    private substrateSessions?: SubstrateInteractiveSessions,
   ) {}
 
   /**
@@ -377,6 +384,11 @@ export class SessionManager {
   }
 
   /** Console Sessions (http/task-session.ts) are available: the same process-wide condition. */
+  installSubstrateSessions(runtime: SubstrateInteractiveSessions): void {
+    if (this.substrateSessions) throw new Error("Substrate Session runtime already configured");
+    this.substrateSessions = runtime;
+  }
+
   substrateSessionsAvailable(projectId: number): boolean {
     return this.substrateSessions?.acceptsProject(projectId) === true;
   }
@@ -2083,7 +2095,14 @@ export class SessionManager {
     const task = this.pendingTasks.get(taskId) ?? await this.store.getTask(taskId);
     if (task && this.acceptsSubstrateSession(task)) {
       await this.assertAxSessionLifecycle(task);
-      const started = await this.substrateSessions!.start(task, opening, user, signal);
+      const started = await this.substrateSessions!.start(task, opening, user, signal, async () => {
+        const launchTask = { ...task, approvalActor: undefined, triggerActor: actorIdentityFromOAuth(user, this.config.gitlabUrl) };
+        const credential = await this.resolveSessionCredential(launchTask, true);
+        const model = providerResolvedFromTask(task);
+        if (credential.outcome.kind !== "allowed" || credential.oauthGateway !== "codex-native-oauth" ||
+          model?.gateway !== "codex-native-oauth" || !model.model) throw new SessionProxyTokenIssueError("custom");
+        return { credentialId: credential.outcome.resolution.credentialId, model: model.model, effort: model.modelEffort };
+      });
       const session = await this.store.getSession(taskId);
       if (signal.aborted || !session || session.status !== "OPEN" || session.gitlabUserId !== user.id || !sameSessionOpening(session, opening)) {
         await started.process.terminate();
