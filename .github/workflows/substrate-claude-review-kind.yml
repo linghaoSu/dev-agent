@@ -1,18 +1,15 @@
 name: Substrate Claude review Kind
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths:
-      - '.github/workflows/substrate-claude-review-kind.yml'
-      - 'scripts/substrate-claude-review-kind/**'
+  push:
+    branches: [codex/substrate-claude-review-kind]
 
 permissions:
   contents: read
 
 jobs:
   stock-claude-review:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-claude-review-kind'
+    if: github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/codex/substrate-claude-review-kind'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
