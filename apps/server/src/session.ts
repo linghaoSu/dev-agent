@@ -1754,7 +1754,7 @@ export class SessionManager {
       return;
     }
     if (this.unconfirmedAxProcesses.has(process)) {
-      socket.close(1011, "Session transport is unconfirmed; reconnect");
+      socket.close(1011, ax ? "AX Session transport is unconfirmed; reconnect" : "Session transport is unconfirmed; reconnect");
       return;
     }
     let fixedV2 = ax && options?.terminalProtocol === "ci-agent-terminal.v2" && !options.terminalResize;
@@ -2545,7 +2545,7 @@ export class SessionManager {
       // lease expires; never reuse this handle's potentially failed input queue.
       if (ax || this.substrateHandles.has(process)) {
         this.unconfirmedAxProcesses.add(process);
-        this.closeTrackedSockets(taskId, 1011, "Session transport is unconfirmed; reconnect");
+        this.closeTrackedSockets(taskId, 1011, ax ? "AX Session transport is unconfirmed; reconnect" : "Session transport is unconfirmed; reconnect");
       }
       this.recordLog(taskId, "system", "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process");
     });
