@@ -7,6 +7,7 @@ export interface ReviewActorTemplateInput {
   resources: { cpuMillicores: number; memoryBytes: number };
   reviewOrigin: string;
   images: { codex: string; checkout: string; manager: string };
+  playwright?: { image: string; previewOrigin: string };
 }
 
 const imagePattern = /^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/;
@@ -19,6 +20,8 @@ const mounts = {
   output: { name: "output", mountPath: "/run/ci-agent-output" },
   manager: { name: "manager-key", mountPath: "/run/ci-agent-manager" },
   trust: { name: "trust", mountPath: "/run/ci-agent-trust" },
+  browserCommands: { name: "browser-commands", mountPath: "/run/ci-agent-browser-command" },
+  browserArtifacts: { name: "browser-artifacts", mountPath: "/run/ci-agent-browser-artifacts" },
 };
 
 function capabilities(...add: string[]) {
@@ -38,14 +41,23 @@ function limit(value: number): string {
   return String(value);
 }
 
+export function playwrightPreviewOrigin(value: string): URL {
+  const url = URL.parse(value);
+  if (!url || (url.protocol !== "https:" && (url.protocol !== "http:" || url.hostname !== "127.0.0.1"))
+    || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Playwright requires an exact HTTPS preview origin or an Actor loopback HTTP origin");
+  }
+  return url;
+}
+
 export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
   template: SubstrateActorTemplateSpec; templateVersion: string;
 } {
   const { atespace, images, workerSelector, resources } = input;
   const { codex, checkout, manager } = images;
-  const references = [codex, checkout, manager];
-  if (references.some(ref => !imagePattern.test(ref)) || new Set(references.map(ref => ref.split("@")[1])).size !== 3) {
-    throw new Error("Substrate review requires three distinct digest-pinned images");
+  const references = [codex, checkout, manager, ...(input.playwright ? [input.playwright.image] : [])];
+  if (references.some(ref => !imagePattern.test(ref)) || new Set(references.map(ref => ref.split("@")[1])).size !== references.length) {
+    throw new Error("Substrate review requires distinct digest-pinned images");
   }
   if (Object.keys(workerSelector).length === 0) throw new Error("Substrate review requires a worker pool selector");
   const env = [
@@ -53,7 +65,10 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     { name: "SSL_CERT_FILE", value: caFile },
     { name: "GIT_SSL_CAINFO", value: caFile },
   ];
-  const intakeEnv = [...env, { name: "CI_AGENT_REVIEW_ORIGIN", value: httpsOrigin(input.reviewOrigin) }];
+  const origin = httpsOrigin(input.reviewOrigin);
+  const intakeEnv = [...env, { name: "CI_AGENT_REVIEW_ORIGIN", value: origin }];
+  const preview = input.playwright && playwrightPreviewOrigin(input.playwright.previewOrigin);
+  if (preview?.origin === origin) throw new Error("The Playwright preview origin must be separate from review intake");
   const template: SubstrateActorTemplateSpec = {
     metadata: { atespace, name: "" },
     workerSelector: { matchLabels: workerSelector },
@@ -61,13 +76,15 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     // Volumes-only snapshots, automatic golden snapshots disabled.
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
-      ...["workspace", "checkout", "control", "output", mounts.manager.name].map(name => ({ name, durableDir: {} })),
+      ...["workspace", "checkout", "control", "output", mounts.manager.name,
+        ...(preview ? [mounts.browserCommands.name, mounts.browserArtifacts.name] : [])].map(name => ({ name, durableDir: {} })),
       { name: "trust", systemInfo: { dataSources: [{ trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" } }] } },
     ],
     containers: [
       {
-        name: "coding-agent", image: codex, env,
-        volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust],
+        name: "coding-agent", image: codex,
+        env: [...env, ...(preview ? [{ name: "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE", value: `${mounts.browserCommands.mountPath}/ready.json` }] : [])],
+        volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust, ...(preview ? [mounts.browserCommands] : [])],
         securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
       },
       {
@@ -77,9 +94,15 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
       {
         name: "management", image: manager, env: intakeEnv,
-        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager],
+        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager, ...(preview ? [mounts.browserArtifacts] : [])],
         securityContext: capabilities(),
       },
+      ...(input.playwright && preview ? [{
+        name: "playwright", image: input.playwright.image,
+        env: [{ name: "CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN", value: preview.origin }],
+        volumeMounts: [mounts.browserCommands, mounts.browserArtifacts],
+        securityContext: capabilities("CHOWN", "SETGID", "SETUID"),
+      }] : []),
     ],
   };
   const version = createHash("sha256").update(immutableSpec(template)).digest("hex").slice(0, 40);
