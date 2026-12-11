@@ -119,7 +119,8 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
       body { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #d8dee8; background: #0f1720; }
       header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 14px; border-bottom: 1px solid #263241; background: #111923; }
       h1 { margin: 0; color: #eff6fb; font-size: 14px; letter-spacing: 0; }
-      #status { color: #67d2bd; font-size: 12px; }
+      header > div { display: flex; align-items: center; gap: 12px; font-size: 12px; }
+      #status, #idle-warning { color: #67d2bd; }
       #terminal { min-width: 0; min-height: 0; padding: 12px; overflow: auto; background: #0f1720; }
       #terminal .xterm { width: max-content; }
       #terminal .xterm-viewport { background: transparent; }
@@ -128,13 +129,56 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
   <body>
     <header>
       <h1>Task ${escapeHtml(taskId)} Terminal</h1>
-      <span id="status">connecting</span>
+      <div>
+        <span id="idle-warning" role="status" hidden>
+          终端已空闲 15 分钟，继续输入可保持会话。
+          <span id="idle-countdown" aria-live="off"></span>
+        </span>
+        <span id="status">connecting</span>
+      </div>
     </header>
     <main id="terminal" aria-label="Interactive terminal"></main>
     <script src="/api/assets/xterm.js"></script>
     <script>
       const terminalElement = document.getElementById("terminal");
       const status = document.getElementById("status");
+      const idleWarning = document.getElementById("idle-warning");
+      const countdown = document.getElementById("idle-countdown");
+      let idleGeneration;
+      let idleSequence = 0;
+      let idleTimer;
+      function clearIdleWarning() {
+        if (idleTimer !== undefined) clearInterval(idleTimer);
+        idleTimer = undefined;
+        idleWarning.hidden = true;
+        countdown.textContent = "";
+      }
+      function showIdleWarning(warning) {
+        if (!warning || typeof warning.generation !== "string" ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(warning.generation) ||
+            (idleGeneration !== undefined && warning.generation !== idleGeneration) ||
+            !Number.isSafeInteger(warning.sequence) || warning.sequence <= idleSequence ||
+            !Number.isSafeInteger(warning.now) || warning.now < 0 ||
+            (warning.closeAt !== null && (!Number.isSafeInteger(warning.closeAt) || warning.closeAt <= 0))) return;
+        idleGeneration = warning.generation;
+        idleSequence = warning.sequence;
+        clearIdleWarning();
+        if (warning.closeAt === null) return;
+        const deadline = performance.now() + Math.max(0, warning.closeAt - warning.now);
+        const tick = () => {
+          const seconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+          countdown.textContent = seconds > 0
+            ? Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + " 后关闭"
+            : "正在确认是否关闭";
+          if (seconds === 0 && idleTimer !== undefined) {
+            clearInterval(idleTimer);
+            idleTimer = undefined;
+          }
+        };
+        idleWarning.hidden = false;
+        if (deadline > performance.now()) idleTimer = setInterval(tick, 1000);
+        tick();
+      }
       const TerminalCtor = window.Terminal;
       if (!TerminalCtor) {
         status.textContent = "xterm failed to load";
@@ -246,14 +290,19 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
           status.textContent = "ready";
           terminal.focus();
         } else if (packet.type === "data") {
-          terminal.write(packet.data, followCursor);
+          if (packet.idleWarning === undefined) terminal.write(packet.data, followCursor);
+          else if (ready) showIdleWarning(packet.idleWarning);
         }
       });
       socket.addEventListener("error", () => {
+        ready = false;
+        clearIdleWarning();
         status.textContent = "error";
         terminal.write("\\r\\nConnection failed.\\r\\n");
       });
       socket.addEventListener("close", (event) => {
+        ready = false;
+        clearIdleWarning();
         status.textContent = "closed";
         terminal.options.disableStdin = true;
         let proxyProvider;

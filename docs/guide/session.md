@@ -18,7 +18,8 @@ review and commenting `/session open` on that MR open the same session. Both
 actions require GitLab Developer access, and only the session owner may attach.
 
 When a Substrate session has no active agent turn or subagents and no accepted
-input for 15 minutes, the terminal toolbar shows a five-minute countdown. Input
+input for 15 minutes, the task terminal and the standalone WebTTY linked from the
+MR show a five-minute countdown. The CLI prints the server warning. Input
 accepted before the deadline clears the warning. A reconnect uses the same
 deadline. Attachments without resize share that countdown, and a second
 resizing attachment takes over terminal geometry from the first.
