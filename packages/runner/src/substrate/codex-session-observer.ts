@@ -55,7 +55,15 @@ export class CodexSessionObserver {
     if (!this.connected || !isId(id)) return true;
     const params = record(request.params);
     if (request.method === "thread/unsubscribe") {
-      this.clearCensus();
+      if (!isUuid(params?.threadId) || params.threadId === this.rootThreadId) {
+        this.opening = undefined;
+        this.clearCensus();
+      } else this.census?.invalidateRoster();
+      return true;
+    }
+    if (request.method === "thread/resume" && isUuid(params?.threadId) && !params.path && !params.history
+      && this.census?.isKnownDescendant(params.threadId)) {
+      this.census.invalidateRoster();
       return true;
     }
     if (request.method === "thread/start" || request.method === "thread/resume" || request.method === "thread/fork") {

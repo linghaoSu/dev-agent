@@ -53,6 +53,12 @@ export class CodexSessionCensus {
     this.revision++;
   }
 
+  isKnownDescendant(threadId: string): boolean {
+    return threadId !== this.root.threadId && (this.children.has(threadId) || this.owned.has(threadId));
+  }
+
+  invalidateRoster(): void { this.revision++; }
+
   /** Observe a queued native main turn before forwarding the TUI request. */
   nativeRequest(value: unknown): void {
     if (!this.connected || !frame(value) || value.method !== "turn/start" || !frame(value.params) ||

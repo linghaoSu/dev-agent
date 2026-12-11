@@ -31,6 +31,36 @@ describe("the private Codex session observer", () => {
     expect(observer.ownedRootThreadId()).toBeUndefined();
   });
 
+  it("keeps the owned root and rechecks the roster when the TUI attaches to and detaches a child", async () => {
+    const child = "00000000-0000-0000-0000-000000000003";
+    const main = { ...thread, status: { type: "active" } };
+    const descendant = { ...main, id: child, parentThreadId: root };
+    const active = { main: "active", descendants: "active" };
+    const signal = new AbortController().signal;
+    const observer = new CodexSessionObserver(workspace, async line => {
+      const { id, method, params } = JSON.parse(line);
+      observer.nativeFrame({ id, result: method === "thread/loaded/list" ? { data: [root, child], nextCursor: null }
+        : { thread: params.threadId === child ? descendant : main } });
+    });
+    observer.tuiFrame({ id: 1, method: "thread/start", params: { cwd: workspace } });
+    observer.nativeFrame({ id: 1, result: { thread: main } });
+    expect(await observer.snapshot(signal)).toEqual(active);
+
+    observer.tuiFrame({ id: 2, method: "thread/resume", params: { threadId: child } });
+    observer.nativeFrame({ id: 2, result: { thread: descendant } });
+    const beforeDetach = observer.snapshot(signal);
+    observer.tuiFrame({ id: 3, method: "thread/unsubscribe", params: { threadId: child } });
+    expect(await beforeDetach).toEqual(unknown);
+    expect(observer.ownedRootThreadId()).toBe(root);
+    expect(await observer.snapshot(signal)).toEqual(active);
+
+    observer.tuiFrame({ id: 4, method: "thread/unsubscribe", params: { threadId: root } });
+    expect(await observer.snapshot(signal)).toEqual(unknown);
+    observer.tuiFrame({ id: 5, method: "thread/resume", params: { threadId: root } });
+    observer.nativeFrame({ id: 5, result: { thread: main } });
+    expect(await observer.snapshot(signal)).toEqual(active);
+  });
+
   it("drops in-flight census results after disconnect and shields late replies from the TUI", async () => {
     let sentId!: (id: string) => void;
     const sent = new Promise<string>(resolve => { sentId = resolve; });
