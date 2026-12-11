@@ -59,6 +59,11 @@ export class NormalSessionProofTerminal {
     }
   }
 
+  async waitForClose(code: number, signal: AbortSignal) {
+    while (this.closed === undefined) await delay(100, undefined, { signal });
+    assert.equal(this.closed, code);
+  }
+
   input(data: string) {
     assert.ok(this.ready && !this.closed && !this.error, "Terminal input requires a live ready socket");
     this.socket.send(JSON.stringify({ type: "input", data }));
@@ -86,6 +91,16 @@ export class NormalSessionProofTerminal {
       assert.equal(this.error, false, "The idle terminal transport failed");
       const warning = this.warning;
       if (performance.now() - startedAt > proxyReadTimeoutMs && warning?.closeAt && this.pings > pingsBefore) return warning;
+      await delay(100, undefined, { signal });
+    }
+  }
+
+  async waitForWarningReset(previous: NonNullable<NormalSessionProofTerminal["warning"]>, signal: AbortSignal) {
+    for (;;) {
+      assert.equal(this.closed, undefined, "Terminal closed while applying accepted input");
+      assert.equal(this.error, false, "The terminal transport failed");
+      const warning = this.warning;
+      if (warning?.generation === previous.generation && warning.sequence > previous.sequence && warning.closeAt === null) return;
       await delay(100, undefined, { signal });
     }
   }
