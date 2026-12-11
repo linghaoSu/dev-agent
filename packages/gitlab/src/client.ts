@@ -256,6 +256,7 @@ export type GitLabGroupMember = GitLabProjectMember;
 
 export interface GitLabProject extends GitLabProjectPermissions {
   id: number;
+  name?: string;
   path_with_namespace: string;
   web_url?: string;
   archived?: boolean;
@@ -1304,8 +1305,8 @@ export class GitLabClient {
       archived: String(options.archived ?? false),
       simple: "false",
       per_page: String(options.perPage ?? 100),
-      order_by: "id",
-      sort: "asc",
+      order_by: options.search ? "similarity" : "id",
+      sort: options.search ? "desc" : "asc",
     });
     if (options.minAccessLevel !== undefined) {
       params.set("min_access_level", String(options.minAccessLevel));
@@ -1610,7 +1611,8 @@ export class GitLabClient {
       throw new Error("GitLab paginated response was not an array");
     }
     const next = nextLinkUrl(response.headers.get("link"));
-    return { items: page, truncated: Boolean(next) };
+    const headerPage = Number(response.headers.get("x-next-page"));
+    return { items: page, truncated: Boolean(next) || (Number.isSafeInteger(headerPage) && headerPage > 0) };
   }
 
   /**
@@ -1690,7 +1692,7 @@ export class GitLabClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new GitLabRequestError(response.status, text);
+      throw new GitLabRequestError(response.status, text, response.headers.get("retry-after") ?? undefined);
     }
 
     return response;
@@ -1707,7 +1709,7 @@ export class GitLabRequestError extends Error {
   readonly statusCode: number;
   readonly responseText: string;
 
-  constructor(statusCode: number, responseText: string) {
+  constructor(statusCode: number, responseText: string, readonly retryAfter?: string) {
     super(`GitLab request failed ${statusCode}: ${responseText}`);
     this.statusCode = statusCode;
     this.responseText = responseText;
