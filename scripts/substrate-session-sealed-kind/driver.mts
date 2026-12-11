@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+import { ProofTerminal } from "./terminal.mts";
 import { SessionActorChannel } from "../../apps/server/src/runtime/substrate/session-actor-channel.ts";
 import { SubstrateControlClient } from "../../packages/runner/src/substrate/control.ts";
 
@@ -100,15 +101,11 @@ async function boot(prior?: string) {
   }, 90_000);
 }
 
-async function readReply(channel: SessionActorChannel): Promise<void> {
-  let offset = 0;
-  let terminal = "";
+async function readReply(terminal: ProofTerminal): Promise<void> {
   await until(async () => {
-    const page = await channel.output(offset, signal).catch(() => undefined);
+    const page = await terminal.poll(signal).catch(() => undefined);
     if (!page) return;
-    offset = page.offset;
-    terminal += Buffer.concat(page.chunks).toString("utf8");
-    if (stripVTControlCharacters(terminal).includes("Session proof reply from synthetic upstream")) return true;
+    if (page.visible.includes("Session proof reply from synthetic upstream")) return true;
     if (page.exited) throw new Error("Stock Codex exited before the synthetic response");
   });
 }
@@ -118,7 +115,7 @@ let channel: SessionActorChannel | undefined;
 let stage = "launch";
 let sawFolderConsent = false;
 let sawLoginChoice = false;
-let revision = 0;
+let terminal: ProofTerminal | undefined;
 try {
   await api.createActorTemplate(template, signal);
   const created = await api.createActor({ metadata: ref, actorTemplate: template.metadata }, signal);
@@ -133,24 +130,19 @@ try {
   const binding = channelBinding(first);
   channel = new SessionActorChannel({ endpoint, binding, assertAccess: async () => {} });
   stage = "initial-census";
-  let terminalOffset = 0;
-  let startupText = "";
+  terminal = new ProofTerminal(channel);
   await until(async () => {
-    const state = await channel!.activity(signal).catch(() => undefined);
-    if (state?.main === "idle" && state.descendants === "idle") return state;
-    const page = await channel!.output(terminalOffset, signal).catch(() => undefined);
+    const page = await terminal!.poll(signal).catch(() => undefined);
     if (!page) return;
     if (page.exited) throw new Error("Stock Codex exited before the initial census");
-    terminalOffset = page.offset;
-    startupText = (startupText + Buffer.concat(page.chunks).toString("utf8")).slice(-32_768);
-    const visible = stripVTControlCharacters(startupText).replace(/\s+/gu, " ");
-    sawLoginChoice ||= visible.includes("Sign in with ChatGPT");
-    if (!sawFolderConsent && visible.includes("Trust this folder?") && visible.includes("Trust and continue")) {
-      // This Actor contains only the pinned, CI-generated fixture repository.
-      // Reproduce the explicit trust key a user presses in the terminal.
-      assert.equal((await channel!.input(++revision, Buffer.from("\r"), signal)).inputRevision, revision);
+    sawLoginChoice ||= page.visible.includes("Sign in with ChatGPT");
+    if (!sawFolderConsent && page.visible.includes("Trust this folder?") && page.visible.includes("Trust and continue")) {
+      // Reproduce the explicit user confirmation only for the pinned synthetic repository.
+      await terminal!.input("\r", signal);
       sawFolderConsent = true;
     }
+    const state = await channel!.activity(signal).catch(() => undefined);
+    if (state?.main === "idle" && state.descendants === "idle") return state;
   }, 90_000);
 
   stage = "terminal-input";
@@ -160,10 +152,11 @@ try {
   await assert.rejects(visitor.input(1, Buffer.from("Unexpected visitor message"), signal));
   visitor.close();
   assert.deepEqual(await channel.resize(133, 45, signal), { cols: 133, rows: 45 });
-  assert.equal((await channel.activity(signal)).inputRevision, revision);
-  assert.equal((await channel.input(++revision, Buffer.from("Session proof message"), signal)).inputRevision, revision);
-  assert.equal((await channel.input(++revision, Buffer.from("\r"), signal)).inputRevision, revision);
-  await readReply(channel);
+  terminal.resize(133, 45);
+  assert.equal((await channel.activity(signal)).inputRevision, terminal.acceptedRevision);
+  await terminal.input("Session proof message", signal);
+  await terminal.input("\r", signal);
+  await readReply(terminal);
   stage = "child-census";
   await until(async () => {
     const state = await channel!.activity(signal);
@@ -173,7 +166,7 @@ try {
   assert.equal((await fixture("POST")).status, 204);
   const completed = await until(async () => {
     const state = await channel!.activity(signal);
-    return state.main === "idle" && state.descendants === "idle" && state.inputRevision === revision && !state.pendingInput
+    return state.main === "idle" && state.descendants === "idle" && state.inputRevision === terminal!.acceptedRevision && !state.pendingInput
       ? state : undefined;
   });
   const modelCalls = (await fixture("GET")).evidence?.modelCalls;
@@ -189,8 +182,10 @@ try {
   await assert.rejects(channel.activity(signal));
   channel.close();
   channel = new SessionActorChannel({ endpoint, binding: channelBinding(second), assertAccess: async () => {} });
+  terminal.dispose();
+  terminal = new ProofTerminal(channel);
   // The previous response must come from the restored native root thread.
-  await readReply(channel);
+  await readReply(terminal);
   assert.equal((await fixture("GET")).evidence?.modelCalls, modelCalls);
   await channel.stop(signal);
   const final = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
@@ -198,7 +193,7 @@ try {
 
   writeFileSync(process.env.RUNNER_TEMP + "/substrate-session-sealed-kind.json", JSON.stringify({
     actorUid, inputRevision: completed.inputRevision, ownedTurnIdle: completed.main === "idle",
-    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, modelCalls, sawFolderConsent,
+    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, modelCalls, sawFolderConsent, restoredTerminalReports: terminal.reportCount,
     snapshotGeneration: suspended.status.lastAssignedGeneration,
   }, null, 2));
 } catch (error) {
@@ -214,10 +209,10 @@ try {
     inspectRouter("activity", channelBinding(evidence), AbortSignal.timeout(6000)),
     inspectRouter("output", channelBinding(evidence), AbortSignal.timeout(6000)),
   ]) : undefined;
-  const terminal = stripVTControlCharacters(Buffer.concat(output?.chunks ?? []).toString("utf8"));
-  const terminalFailure = terminal.match(/Could not run the private Codex terminal peer (binding|app-server|terminal-relay|terminal)|Private Codex terminal exited (?:[0-9]{1,3})/u)?.[0];
+  const rawTerminalText = stripVTControlCharacters(Buffer.concat(output?.chunks ?? []).toString("utf8"));
+  const terminalFailure = rawTerminalText.match(/Could not run the private Codex terminal peer (binding|app-server|terminal-relay|terminal)|Private Codex terminal exited (?:[0-9]{1,3})/u)?.[0];
   console.error("Sealed Session proof stage", { stage, terminalFailure, exited: output?.exited, sawFolderConsent, sawLoginChoice,
-    main: state?.main, descendants: state?.descendants, modelCalls: evidence?.modelCalls,
+    bytesRead: terminal?.bytesRead, terminalReports: terminal?.reportCount, main: state?.main, descendants: state?.descendants, modelCalls: evidence?.modelCalls,
     actorState: actor?.status.state, checkoutStatus: evidence?.checkoutStatus,
     gitAdvertisementStatus: evidence?.gitAdvertisementStatus, gitPackStatus: evidence?.gitPackStatus, router: diagnostics });
   if (actorUid && process.env.SMOKE_ATE) {
@@ -233,6 +228,7 @@ try {
   }
   throw error;
 } finally {
+  terminal?.dispose();
   channel?.close();
   const remaining = await api.getActor(ref, AbortSignal.timeout(8000));
   if (remaining) {
