@@ -92,7 +92,11 @@ const firstViewAnswer = JSON.stringify({
 function roundAnswer(workspace: string, prompt: string): string {
   // §17.2: a group round reads the input directory its prompt names.
   const inputDir = /`(\.ci-agent\/review-view\/groups\/g\d+)\/diff-manifest\.json`/.exec(prompt)?.[1] ?? ".ci-agent/review-view";
-  const manifest = JSON.parse(readFileSync(path.join(workspace, inputDir, "diff-manifest.json"), "utf8")) as {
+  return roundAnswerFromManifest(readFileSync(path.join(workspace, inputDir, "diff-manifest.json"), "utf8"));
+}
+
+function roundAnswerFromManifest(text: string): string {
+  const manifest = JSON.parse(text) as {
     files: Array<{ hunks: Array<{ hunkId: string }> }>;
   };
   return JSON.stringify({
@@ -120,7 +124,11 @@ function roundAnswer(workspace: string, prompt: string): string {
  * retry line (line 32 on head2, where git verifies it), any other unknown.
  */
 function compareAnswer(workspace: string, lineText = 32): string {
-  const previous = JSON.parse(readFileSync(path.join(workspace, ".ci-agent/review-view/previous.json"), "utf8")) as {
+  return compareAnswerFromPrevious(readFileSync(path.join(workspace, ".ci-agent/review-view/previous.json"), "utf8"), lineText);
+}
+
+function compareAnswerFromPrevious(text: string, lineText = 32): string {
+  const previous = JSON.parse(text) as {
     items: Array<{ itemId: string }>;
   };
   return JSON.stringify({
@@ -178,7 +186,7 @@ function config(reviewView: Partial<ReviewViewConfig> = {}): AppConfig {
 const PROJECT = { id: 123, pathWithNamespace: "group/project", defaultBranch: "main" };
 const MERGE_REQUEST = { iid: 7, title: "Retry writes", sourceBranch: "feature", targetBranch: "main", webUrl: "https://gitlab.example/group/project/-/merge_requests/7" };
 
-async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeComparison = false) {
+async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeComparison = false, nativeViewGeneration = false) {
   const repo = gitRepo();
   const current = { head: repo.head1 };
   const store = new InMemoryStore();
@@ -204,6 +212,7 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
   const reporter = new GitLabReporter(gitlab as never, "https://agent.example");
   const prompts: string[] = [];
   const resumes: Array<string | undefined> = [];
+  const nativeAttempts: string[] = [];
   /** 1.2 M8c-2: run inside the 「生成说明」 agent, before it answers (a test throws or cancels the task here). */
   const explainHooks: { before?: () => Promise<void> } = {};
   const runner = {
@@ -238,15 +247,31 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
       prepareIssue: vi.fn(async () => { throw new Error("unexpected"); }),
       isWorkspaceDirty: vi.fn(async () => false),
       discardIssueWorkspace: vi.fn(async () => undefined),
-      ...(nativeComparison ? { prepareVerifiedViewEvidence: async (_project: { id: number; pathWithNamespace: string }, headSha: string) => {
+      ...((nativeComparison || nativeViewGeneration) ? { prepareVerifiedViewEvidence: async (_project: { id: number; pathWithNamespace: string }, headSha: string) => {
         const workspacePath = mkdtempSync(path.join(repo.workspace, "native-evidence-"));
         execFileSync("git", ["init", "--bare", "--template=", workspacePath]);
         execFileSync("git", ["-C", workspacePath, "fetch", "--no-tags", "--", repo.workspace, headSha]);
         return { workspacePath, release: async () => { rmSync(workspacePath, { recursive: true, force: true }); } };
       } } : {}),
     },
-    ...(nativeComparison ? { substrateReview: {
-      supports: (task: { trigger: string }) => task.trigger === "MR_REVIEW_VIEW_COMPARE",
+    ...((nativeComparison || nativeViewGeneration) ? { substrateReview: {
+      supports: (task: { trigger: string }) => nativeComparison && task.trigger === "MR_REVIEW_VIEW_COMPARE",
+      supportsViewGeneration: (task: { trigger: string }) => nativeViewGeneration && task.trigger === "MR_REVIEW_VIEW",
+      dispatchViewRound: async (...[task, _owner, base, round, prompt, assertClaim]:
+        Parameters<NonNullable<NonNullable<WorkerPreparationDependencies["substrateReview"]>["dispatchViewRound"]>>) => {
+        await assertClaim();
+        nativeAttempts.push(round.attempt);
+        const contract = await prompt();
+        prompts.push(contract);
+        expect(base).toBe(repo.base);
+        expect(contract).toContain("/run/ci-agent-output/view/");
+        expect(contract).not.toContain(".ci-agent/review-view/");
+        let answer = firstViewAnswer;
+        if (round.attempt === "compare") answer = compareAnswerFromPrevious(round.files["previous.json"]!);
+        else if (round.attempt.startsWith("group-")) answer = roundAnswerFromManifest(round.files["diff-manifest.json"]!);
+        return { status: "view-round-completed" as const, targetSha: task.headSha!, answer,
+          usage: { input_tokens: 2900, cached_input_tokens: 100, output_tokens: 100 } };
+      },
       modelProvider: "codex-native-oauth" as const,
       dispatch: async (...[task, _owner, prompt, assertClaim, _signal, _project, _skills, _identity, captured]:
         Parameters<NonNullable<WorkerPreparationDependencies["substrateReview"]>["dispatch"]>) => {
@@ -275,7 +300,7 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
     expect((await store.getTask(taskId))?.status).toBe("COMPLETED");
     return (await store.getLatestReviewView(PROJECT.id, MERGE_REQUEST.iid))!;
   };
-  return { explainHooks, store, worker, prompts, resumes, enqueued, review, repo, current, gitlab };
+  return { explainHooks, store, worker, prompts, resumes, enqueued, review, repo, current, gitlab, runner, nativeAttempts };
 }
 
 describe("review view start and staleness through the worker (§16.2)", () => {
@@ -380,6 +405,34 @@ describe("incremental review view through the worker (§16.3)", () => {
     expect(row.validation?.warnings.map((issue) => issue.rule)).toContain("V12.incremental");
     expect(row.stats).toMatchObject({ carriedUnits: 1, rerunHunks: 1 });
     expect((await store.getReviewView(first.id))?.status).toBe("SUPERSEDED");
+  });
+
+  it("runs the pinned view and its incremental plus comparison rounds natively through the Worker", async () => {
+    const { store, worker, review, repo, gitlab, runner, nativeAttempts } = await setup({}, false, true);
+    const pin = async (id: string) => {
+      const task = (await store.getTask(id))!;
+      await store.updateTask(id, { payload: { ...(task.payload as Record<string, unknown>),
+        providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+      } });
+    };
+    const first = await review(repo.head1, "MR_ASSIGNED_REVIEW");
+    await pin(first.viewTaskId!);
+    const beforeFirst = vi.mocked(runner.executePromptInContainer).mock.calls.length;
+    await worker.processTask(first.viewTaskId!);
+    expect((await store.getReviewView(first.id))?.status).toBe("READY");
+    expect(vi.mocked(runner.executePromptInContainer).mock.calls.length).toBe(beforeFirst);
+    const second = await review(repo.head2, "MR_UPDATED_REVIEW");
+    await pin(second.viewTaskId!);
+    const beforeSecond = vi.mocked(runner.executePromptInContainer).mock.calls.length;
+    const notes = gitlab.createMergeRequestNote.mock.calls.length;
+    await worker.processTask(second.viewTaskId!);
+
+    expect(nativeAttempts).toEqual(["initial", "group-1-of-1-cold", "compare"]);
+    expect(vi.mocked(runner.executePromptInContainer).mock.calls.length).toBe(beforeSecond);
+    expect(gitlab.createMergeRequestNote.mock.calls.length).toBe(notes);
+    expect(await store.getTask(second.viewTaskId!)).toMatchObject({ status: "COMPLETED" });
+    expect(await store.getReviewView(second.id)).toMatchObject({ status: "READY", baselineViewId: first.id,
+      view: { incremental: { carriedUnits: 1, rerunHunks: 1 } } });
   });
 
   it("recomputes in full, and says why, when incremental recompute is switched off", async () => {

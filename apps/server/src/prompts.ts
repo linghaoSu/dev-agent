@@ -34,6 +34,7 @@ import {
   renderMergeRequestContext,
   renderMrFixPlanTriggerContext,
   reviewFollowupFromTaskPayload,
+  REVIEW_VIEW_INPUT_DIR,
 } from "./prompt-contract.ts";
 import {
   browserToolContract,
@@ -129,6 +130,7 @@ export interface PromptOptions {
   approvedIssuePlanFile?: string;
   nativeApprovedPlanMarkdown?: string;
   nativeDirectWrite?: boolean;
+  viewGenerationInputPath?: string;
   axAskPublishedReviewFile?: string;
   /** Trusted path to a question's pinned MR diff in the AX execution. */
   axAskContextFile?: string;
@@ -640,7 +642,9 @@ function buildPromptInternal(
       statement,
       workspaceReadyNoWorktree: () => track("workspace-ready", WORKSPACE_READY_NO_WORKTREE),
       routedSkillBlock,
-      resultContract,
+      resultContract: task.trigger === "MR_REVIEW_VIEW" && options.viewGenerationInputPath
+        ? (...lines) => resultContract(...lines.map(line => line.replaceAll(REVIEW_VIEW_INPUT_DIR, options.viewGenerationInputPath!)))
+        : resultContract,
       projectProfile,
       track: (id, text) => {
         if (!declared.has(id)) throw new Error(`Module prompt block id ${id} is not declared for ${task.trigger}`);
