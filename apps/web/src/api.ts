@@ -516,6 +516,7 @@ export interface ApprovalItem {
 
 export interface GitLabAuthorizationWait {
   taskId: string;
+  waitingSince?: string;
   project: Pick<Task["project"], "id" | "pathWithNamespace">;
   title?: string;
 }

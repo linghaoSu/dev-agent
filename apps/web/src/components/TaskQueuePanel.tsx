@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import type { ApprovalItem, GitLabAuthorizationWait } from "../api.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
+import { formatTimestamp, relativeTime } from "./shared.ts";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
 import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
 
@@ -32,6 +33,7 @@ export function TaskQueuePanel({
   loadingMore,
   loadMoreFailed,
   locatedNotice,
+  projectId,
   projectScope,
   rowsByKey,
   selectedId,
@@ -55,6 +57,7 @@ export function TaskQueuePanel({
   loadingMore: boolean;
   loadMoreFailed: boolean;
   locatedNotice?: TaskGroup;
+  projectId?: number;
   projectScope?: QueueProjectScope;
   rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
   selectedId: string | null;
@@ -107,7 +110,10 @@ export function TaskQueuePanel({
                 <strong>{approvalPlanTypeLabel(item.type)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
                 <small>{item.project.pathWithNamespace}</small>
               </span>
-              <ChevronRight aria-hidden="true" size={14} />
+              <span className="queue-attention-action">
+                <time dateTime={item.updatedAt} title={formatTimestamp(item.updatedAt)}>{relativeTime(item.updatedAt)}</time>
+                <ChevronRight aria-hidden="true" size={14} />
+              </span>
             </a>
           </li>
         ))}</ul>
@@ -116,11 +122,13 @@ export function TaskQueuePanel({
         <h3>认证阻塞的任务 <span>{authorizationWaits.length}</span></h3>
         <ul>{authorizationWaits.map((item) => {
           const params = new URLSearchParams({ task: item.taskId });
-          if (!projectScope) params.set("project", String(item.project.id));
+          if (projectId !== undefined) params.set("project", String(projectId));
           const taskLink = `/tasks?${params}`;
           return <li className="queue-attention-auth" key={item.taskId}>
             <Link to={taskLink}><span className="queue-attention-entry"><strong>{item.title ?? "等待授权的任务"}</strong>
-              <small>{item.project.pathWithNamespace}</small></span></Link>
+              <small>{item.project.pathWithNamespace}</small></span>
+              {item.waitingSince ? <time dateTime={item.waitingSince} title={formatTimestamp(item.waitingSince)}>{relativeTime(item.waitingSince)}</time> : null}
+            </Link>
             <a href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(taskLink)}`}>重新授权</a>
           </li>;
         })}</ul>

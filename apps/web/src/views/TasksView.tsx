@@ -77,6 +77,7 @@ export function TasksView({
           loadingMore={queue.loadingMore}
           loadMoreFailed={queue.loadMoreFailed}
           locatedNotice={queue.locatedNotice}
+          projectId={projectId}
           rowsByKey={queue.rowsByKey}
           selectedId={selectedId}
           selectedRowTaskId={selectedRow?.activeTaskId}
