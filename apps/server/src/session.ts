@@ -64,6 +64,8 @@ export type InteractiveSessionRunner = Pick<AgentRunner, "startInteractive"> &
 
 export type SessionTerminalProtocol = "ci-agent-terminal.v1" | "ci-agent-terminal.v2";
 
+const NATIVE_TERMINAL_PING_MS = 30_000;
+
 interface SessionExpiryLogger {
   warn(details: { taskId?: string; stage: string }, message: string): void;
 }
@@ -75,6 +77,7 @@ export interface SessionWorkspaceProvider {
 interface SocketLike {
   readonly readyState?: number;
   send(data: string): void;
+  ping?(): void;
   close(code?: number, reason?: string): void;
   on(event: "message", listener: (message: { toString(): string }, isBinary?: boolean) => void): void;
   on(event: "close", listener: () => void): void;
@@ -1863,6 +1866,8 @@ export class SessionManager {
       const cutoff = this.ownedSessionOAuthExpiries.get(process);
       return cutoff === undefined || Math.min(cutoff, Date.parse(attachedSession.expiresAt)) > Date.now();
     };
+    let keepalive: ReturnType<typeof setInterval> | undefined;
+    const stopKeepalive = () => clearInterval(keepalive);
     const onData = (chunk: string) => {
       if (fixedSockets && !fixedSockets.has(socket)) return;
       if (ax && (this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process))) return;
@@ -2005,6 +2010,7 @@ export class SessionManager {
       }
     });
     socket.on("close", () => {
+      stopKeepalive();
       if (this.terminalGeometryOwners.get(process) === socket) this.terminalGeometryOwners.delete(process);
       fixedSockets?.delete(socket);
       process.off("data", onData);
@@ -2022,6 +2028,20 @@ export class SessionManager {
     if (scrollback && liveOAuth()) sendOutput(scrollback);
     const warning = process.getIdleWarning?.();
     if (warning && warning.closeAt !== null) sendIdleWarning();
+    if (task && isPinnedSubstrateReview(task) && socket.ping && !socketDisconnected()) {
+      // Keep the proxy connection open for the warning without sending PTY input.
+      keepalive = setInterval(() => {
+        if (socketDisconnected()) { stopKeepalive(); return; }
+        if (!liveOAuth()) {
+          stopKeepalive();
+          socket.close(4403, "Session authorization expired");
+          return;
+        }
+        try { socket.ping?.(); }
+        catch { stopKeepalive(); socket.close(1011, "Session connection failed"); }
+      }, NATIVE_TERMINAL_PING_MS);
+      keepalive.unref?.();
+    }
   }
 
   async createCliToken(taskId: string, user: AuthenticatedGitLabUser): Promise<SessionAttachDetails | undefined> {
