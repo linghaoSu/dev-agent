@@ -66,6 +66,6 @@ describe("opt-in native Substrate review dispatcher", () => {
       timestamp: "2026-12-11T00:00:00.000Z" }]);
     const outcome = reviewTranscriptOutcome(transcript, true);
     expect(outcome.extraction.comments).toHaveLength(1);
-    expect(outcome.extraction.comments[0]).toMatchObject({ path: "src/index.ts", line: 12, body: "Do not lose the final block" });
+    expect(outcome.extraction.comments[0]).toMatchObject({ location: { path: "src/index.ts", line: 12 }, body: "Do not lose the final block" });
   });
 });
