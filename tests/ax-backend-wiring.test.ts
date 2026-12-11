@@ -93,11 +93,15 @@ function callsMatching(file: ts.SourceFile, matches: (call: ts.CallExpression) =
 
 /** Inside `if (loadedAxBackend) { ... }`: the process-wide AX duties run whenever AX is loaded (main backend or the 2.9 rollout, 2.9 R3). */
 function isInsideAxBranch(node: ts.Node): boolean {
+  return Boolean(insideEnabledBranch(node, "loadedAxBackend"));
+}
+
+function insideEnabledBranch(node: ts.Node, guard: string): ts.IfStatement | undefined {
   for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
     if (ts.isIfStatement(parent) && parent.thenStatement === child &&
-      ts.isIdentifier(parent.expression) && parent.expression.text === "loadedAxBackend") return true;
+      ts.isIdentifier(parent.expression) && parent.expression.text === guard) return parent;
   }
-  return false;
+  return undefined;
 }
 
 const calleeText = (call: ts.CallExpression) => call.expression.getText();
@@ -214,7 +218,7 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
     expect(members).toContain("consoleSessions: () => gitlabUserAuthConfigured(config)");
   });
 
-  it("registers signal handlers and shutdown hooks once each, only inside the AX branch", async () => {
+  it("registers AX and Substrate shutdown only when enabled, with mutually exclusive signal handlers", async () => {
     const file = await parse("index.ts");
     for (const [callee, event] of [["process.on", "SIGTERM"], ["process.on", "SIGINT"], ["app.addHook", "preClose"], ["app.addHook", "onClose"]] as const) {
       const calls = callsMatching(file, (call) => calleeText(call) === callee && firstStringArgument(call) === event);
@@ -222,9 +226,15 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
         call.arguments[1]?.getText().includes("stopDockerLiveQuestionRecovery?.()")) : [];
       expect(dockerReplyClose).toHaveLength(event === "onClose" ? 1 : 0);
       for (const call of dockerReplyClose) expect(isInsideAxBranch(call)).toBe(false);
-      const axCalls = calls.filter(call => !dockerReplyClose.includes(call));
+      const substrateCalls = calls.filter(call => insideEnabledBranch(call, "substrateCleanup"));
+      expect(substrateCalls, `${callee}(${event}) in the Substrate branch`).toHaveLength(event === "preClose" ? 0 : 1);
+      const axCalls = calls.filter(call => !dockerReplyClose.includes(call) && !substrateCalls.includes(call));
       expect(axCalls, `${callee}(${event})`).toHaveLength(1);
       expect(isInsideAxBranch(axCalls[0]!), `${callee}(${event}) inside if (loadedAxBackend)`).toBe(true);
+      if (callee === "process.on") {
+        const substrateBranch = insideEnabledBranch(substrateCalls[0]!, "substrateCleanup");
+        expect(insideEnabledBranch(axCalls[0]!, "loadedAxBackend")?.elseStatement).toBe(substrateBranch);
+      }
     }
   });
 
