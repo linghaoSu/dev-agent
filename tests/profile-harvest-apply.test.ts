@@ -96,7 +96,12 @@ function output(candidates: ParsedHarvestOutput["candidates"], replies: Array<[s
   return { candidates, replies: new Map(replies), dropped: 0 };
 }
 
-const apply = (store: InMemoryStore, input: ProfileHarvestCollection, parsed?: ParsedHarvestOutput, task = TASK) =>
+const apply = (
+  store: InMemoryStore,
+  input: ProfileHarvestCollection,
+  parsed?: ParsedHarvestOutput,
+  task: Parameters<typeof applyProfileHarvest>[1]["task"] = TASK,
+) =>
   applyProfileHarvest({ store }, { task, collection: input, ...(parsed ? { output: parsed } : {}), now: NOW });
 
 describe("parseProfileHarvestOutput (§2.2.9 输出契约)", () => {
