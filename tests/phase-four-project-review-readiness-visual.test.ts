@@ -19,6 +19,7 @@ const scenarios = [
   { area: "project-overview", name: "overview-new-narrow", route: "/profile/43", width: 390, height: 844 },
   { area: "project-overview", name: "overview-reported-desktop", route: "/profile/43", width: 1440, height: 900 },
   { area: "project-overview", name: "overview-reported-narrow", route: "/profile/43", width: 390, height: 844 },
+  { area: "project-overview", name: "overview-reported-reporter-narrow", route: "/profile/43", width: 390, height: 844 },
   { area: "readiness", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-narrow", route: "/projects", width: 390, height: 844 },
@@ -59,8 +60,33 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       projects: repositories.filter((repo) => repo.id === 42 || (submitted && repo.id === 43))
         .map((repo) => ({ projectId: repo.id, path: repo.pathWithNamespace })),
     } };
-    case "/api/task-groups": return { value: { groups: [], total: 0 } };
-    case "/api/approvals": return { value: { plans: [], approvals: [] } };
+    case "/api/task-groups": {
+      if (!activeScenario.startsWith("overview") || url.searchParams.get("project") !== "43") return { value: { groups: [], total: 0 } };
+      const kind = url.searchParams.get("kind");
+      if (kind !== "mr" && kind !== "issue") return { value: { groups: [] } };
+      const taskId = kind === "mr" ? "fe-sdk-review-205" : "fe-sdk-issue-42";
+      return { value: { groups: [{
+        key: taskId, kind, iid: kind === "mr" ? 205 : 42,
+        lastActivityAt: kind === "mr" ? "2026-11-24T09:04:00Z" : "2026-11-24T08:00:00Z",
+        title: kind === "mr" ? "修复空数据时的列宽抖动" : "记录评审回写失败时的操作指引",
+        taskCount: kind === "mr" ? 2 : 1, latestTask: { id: taskId },
+      }] } };
+    }
+    case "/api/token-usage": return url.searchParams.get("projectId") === "43" ? { value: {
+      periods: { day: { total: { totalTokens: 1_300_000 } } },
+      operations: { periods: { day: { taskCount: 5, completed: 4, failed: 1 } } },
+    } } : { status: 404, value: {} };
+    case "/api/approvals": return { value: { approvals: !activeScenario.startsWith("overview") ? [] : [
+      { id: "mine", type: "issue", needsYourReview: !activeScenario.includes("reporter"),
+        project: { id: 43, pathWithNamespace: "sample/frontend/fe-sdk" }, task: { triggerActor: { username: "alice", gitlabUserId: 2 } } },
+      { id: "other-project", type: "issue", needsYourReview: true,
+        project: { id: 44, pathWithNamespace: "sample/ui/fe-icons" }, task: { triggerActor: { username: "alice", gitlabUserId: 2 } } },
+      { id: "other-person", type: "issue", needsYourReview: false,
+        project: { id: 43, pathWithNamespace: "sample/frontend/fe-sdk" }, task: { triggerActor: { username: "bob", gitlabUserId: 3 } } },
+    ] } };
+    case "/api/projects/43/profile/notices": return { value: {
+      canEdit: !activeScenario.includes("reporter"), own: [{ status: "draft" }, { status: "published" }],
+    } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
     case "/api/credential-targets": return { value: { targets: repositories.map((repo) => ({
       kind: "project", ref: String(repo.id), label: repo.pathWithNamespace, accessLevel: 40, bindingCount: 0,
@@ -71,7 +97,8 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       const id = Number(url.pathname.split("/")[3]);
       const repo = repositories.find((item) => item.id === id)!;
       return { value: {
-        projectId: id, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
+        projectId: id, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS,
+        role: activeScenario.includes("reporter") ? "reporter" : "maintainer", rules: [],
         hasConnectionRecord: submitted && id === 43, hasRetainedReportedReview: activeScenario.startsWith("overview-reported"),
       } };
     }
@@ -156,11 +183,30 @@ async function finish() {
       const tabs = find('nav[aria-label="项目主页"]');
       const checklist = () => find(".project-overview-readiness .project-review-readiness");
       const toggle = () => find('.project-summary button[aria-label^="就绪清单"]');
-      if (!byText(".project-summary", "已记录接入") || !byText(".project-summary", "Maintainer")
+      const reporter = scenario.includes("reporter");
+      if (!byText(".project-summary", "已记录接入") || !byText(".project-summary", reporter ? "Reporter" : "Maintainer")
         || tabs.querySelectorAll("a").length !== 5 || !find(".project-summary .project-star")) {
         throw new Error("Project identity, access or navigation missing");
       }
       const reported = scenario.includes("reported");
+      await waitFor(() => byText(".project-overview-related", "修复空数据时的列宽抖动")
+        && byText(".project-overview-attention dd", reporter ? "0" : "1"), "Related objects or personal scope missing");
+      const related = [...document.querySelectorAll(".project-overview-objects a")];
+      if (related[0]?.getAttribute("href") !== "/tasks?project=43&task=fe-sdk-review-205"
+        || related[1]?.getAttribute("href") !== "/tasks?project=43&task=fe-sdk-issue-42") {
+        throw new Error("Project object links lost the authorized project scope");
+      }
+      if (reported) await waitFor(() => byText(".project-overview-today", "1.3M"), "Project-only usage missing");
+      else if (find(".project-overview-today")) throw new Error("New project displayed reported-project layout");
+      if (reporter) {
+        if (byText(".project-overview-attention", "规则候选") || byText(".project-overview-attention", "变更须知草稿")
+          || byText(".project-overview-runtime", "fe-codex")) throw new Error("Reporter received private settings or maintainer actions");
+        await finish();
+        return;
+      }
+      await waitFor(() => byText(".project-overview-runtime", "fe-codex")
+        && byText(".project-overview-settings", "默认关闭")
+        && byText(".project-overview-attention", "变更须知草稿"), "Credential, override or draft scope missing");
       if (Boolean(checklist()) === reported || toggle().getAttribute("aria-expanded") !== String(!reported)) {
         throw new Error("Checklist initial disclosure did not match retained GitLab writeback");
       }
@@ -194,7 +240,7 @@ async function finish() {
         toggle().click();
         await waitFor(() => !checklist() && toggle().getAttribute("aria-expanded") === "false"
           && byText(".project-summary-readiness-count", "4/4")
-          && byText(".pp-card", "当前生效的运行设置"), "Checklist did not collapse");
+          && byText(".pp-card", "当前生效的 Agent 与凭证"), "Checklist did not collapse");
       }
       await finish();
       return;
@@ -341,6 +387,11 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
               document.documentElement.scrollWidth <= innerWidth;
           })()` : undefined,
         });
+        if (name === "overview-reported-narrow") {
+          await captureConsoleVisual(profile, origin, area, `${name}-details.png`, undefined, {
+            width, height, scrollTo: ".project-overview-settings",
+          });
+        }
       } finally {
         clearTimeout(timer);
         child.kill();

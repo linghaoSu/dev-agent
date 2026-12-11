@@ -811,7 +811,8 @@ export function App() {
               />
             ) : null}
             <Route path="/projects" element={<ProjectsView />} />
-            <Route path="/profile/*" element={<ProjectProfileView />} />
+            <Route path="/profile/*" element={<ProjectProfileView canWrite={auth.canWrite}
+              approvals={knownApprovalIds.current && !approvalsError ? approvals : null} />} />
             <Route
               path="/settings"
               element={

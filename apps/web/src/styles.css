@@ -11694,6 +11694,34 @@ a.actor-badge:hover .actor-name {
 .project-overview-readiness .pp-card-head { justify-content: flex-start; gap: 8px; flex-wrap: wrap; }
 .project-summary-readiness-count { font-variant-numeric: tabular-nums; }
 .project-readiness-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.project-overview-facts {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start;
+  grid-template-areas: "runtime today" "related related" "settings attention";
+}
+.project-overview-facts.awaiting-review { grid-template-areas: "runtime related" "settings attention"; }
+.project-overview-runtime { grid-area: runtime; }
+.project-overview-today { grid-area: today; }
+.project-overview-related { grid-area: related; }
+.project-overview-settings { grid-area: settings; }
+.project-overview-attention { grid-area: attention; }
+.project-overview-metrics { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; }
+.project-overview-metrics dt, .project-overview-objects small { color: var(--text-muted); font-size: 12px; }
+.project-overview-metrics dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; }
+.project-overview-overrides, .project-overview-objects { margin: 0; padding: 0; }
+.project-overview-overrides > div, .project-overview-objects a { display: grid; align-items: center; gap: 8px; padding-block: 8px; border-top: 1px solid var(--border); }
+.project-overview-overrides > div { grid-template-columns: auto minmax(0, 1fr); }
+.project-overview-overrides dd { justify-self: end; margin: 0; text-align: end; }
+.project-overview-overrides dd .pp-note, .project-overview-objects small { display: block; }
+.project-overview-objects { list-style: none; }
+.project-overview-objects a { grid-template-columns: 48px minmax(0, 1fr) auto; overflow-wrap: anywhere; }
+@media (max-width: 850px) {
+  .project-overview-facts {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "runtime" "today" "related" "settings" "attention";
+  }
+  .project-overview-facts.awaiting-review { grid-template-areas: "runtime" "related" "settings" "attention"; }
+}
+
 
 .project-summary h1 {
   margin: 0;
