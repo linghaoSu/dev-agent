@@ -78,7 +78,7 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
         drawer?: { belowCaption: boolean; scroll: boolean; insideViewport: boolean; groups: string[] };
       } }).value;
       if (scenario === "attention" && (!observation?.drawer?.belowCaption || !observation.drawer.scroll ||
-          !observation.drawer.insideViewport || observation.drawer.groups.length !== 4)) {
+          !observation.drawer.insideViewport || observation.drawer.groups.length !== 5)) {
         throw new Error(`Task attention did not fit below the queue columns: ${JSON.stringify(observation?.drawer)}`);
       }
       if (empty) {
@@ -192,6 +192,14 @@ window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
     user: { id: 42, username: "alice" }, canWrite: true, skillRegistryEnabled: true, docsUrl: "https://example.com/docs",
+  }));
+  if (url.pathname === "/api/skills/v1/sources") return Promise.resolve(Response.json({
+    sources: [
+      { name: "own-skill-failure", scope: "personal", owner: "alice", status: "active", canManage: true, lastError: "sync failed" },
+      { name: "shared-skill-failure", scope: "group", owner: "team", status: "active", canManage: true, lastError: "sync failed" },
+      { name: "read-only-skill", scope: "group", owner: "team", status: "active", canManage: false, lastError: "sync failed" },
+      { name: "delisted-skill", scope: "personal", owner: "alice", status: "delisted", canManage: true, lastError: "sync failed" },
+    ],
   }));
   if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({
     projectIds: scopeScenario?.stars ?? (visualScenario ? [201, 202, 203] : [123]),
@@ -394,10 +402,15 @@ try {
   if (!visual.ok) throw new Error(await visual.text());
   document.querySelector('button[aria-label="刷新"]').click();
   document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("修复计划") && link("表单校验计划") && link("重新授权") && link("金额一律用 Decimal") && link("@acme/ui"),
-    "The visual drawer did not load all four source categories");
+  await waitFor(() => link("修复计划") && link("表单校验计划") && link("重新授权") && link("金额一律用 Decimal") && link("@acme/ui") && link("own-skill-failure"),
+    "The visual drawer did not load all five source categories");
+  const ownSkill = !link("shared-skill-failure") && link("own-skill-failure").getAttribute("href") === "/skills/own-skill-failure";
   const visualAttention = await fetch("/queue-capture/attention");
   if (!visualAttention.ok) throw new Error(await visualAttention.text());
+  [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
+  await waitFor(() => link("shared-skill-failure"), "Shared skill requiring a manager did not appear");
+  const skillActions = ownSkill && !link("read-only-skill") && !link("delisted-skill") &&
+    link("shared-skill-failure").getAttribute("href") === "/skills/shared-skill-failure";
   const globalWait = document.querySelector('.queue-attention a[href="/tasks?task=gallery-blocked"]');
   const globalReturn = new URL(link("重新授权").href).searchParams.get("returnTo");
   if (!globalWait || globalReturn !== globalWait.getAttribute("href")) throw new Error("Global wait target and OAuth return location disagree");
@@ -488,7 +501,7 @@ try {
     throw new Error("A failed request changed the project scope");
   }
   await send({ checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait,
-    emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved, ownRule, sharedNotice, attentionRequests });
+    emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved, ownRule, sharedNotice, skillActions, attentionRequests });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -557,6 +570,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       authWait: true,
       ownRule: true,
       sharedNotice: true,
+      skillActions: true,
       attentionRequests: ["123", null],
       emptyStatus: true,
       empty: true,
