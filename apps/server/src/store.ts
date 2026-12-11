@@ -87,6 +87,7 @@ import { DEFAULT_PROFILE_SETTINGS, PROFILE_SYSTEM_TRIGGERS, REVIEW_RE_REQUESTED_
 import { aggregateAutoFixPayload, type AutoFixSourceSummary } from "./auto-fix-payload.ts";
 import {
   profileContentChanged,
+  PROFILE_HARVEST_TOKENS_SETTLED_KEY,
   type FindingOutcomeInput,
   type ProfileBackfillCreateInput,
   type ProfileBackfillGuard,
@@ -2095,11 +2096,8 @@ export interface ProjectProfileStore extends DependencyStore {
    * `monthly_cap` pause. Returns how many states changed.
    */
   rollProfileHarvestMonth(monthKey: string): Promise<number>;
-  /**
-   * §2.2.9: adds a task's tokens to the month's count atomically. A state of
-   * another month (or none) starts the month at `tokens`. Returns the state after.
-   */
-  incrementProfileHarvestTokens(projectId: number, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord>;
+  /** Add observed harvest usage and mark the matching task in one write. */
+  settleProfileHarvestTokens(projectId: number, taskId: string, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord>;
   /** §2.2.12 history backfill: at most one per project. */
   getProfileBackfill(projectId: number): Promise<ProfileBackfillRecord | undefined>;
   /** Creates the project's backfill; `created: false` (and the existing one) when it already has one. */
@@ -4501,17 +4499,21 @@ export class InMemoryStore implements TaskStore {
     return changed;
   }
 
-  async incrementProfileHarvestTokens(projectId: number, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord> {
+  async settleProfileHarvestTokens(projectId: number, taskId: string, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord> {
+    const task = this.tasks.get(taskId);
+    const previous = this.profileHarvestStates.get(projectId);
+    const value = task?.payload;
+    const payload = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    if (task?.trigger !== "PROFILE_HARVEST" || task.project.id !== projectId ||
+        typeof payload[PROFILE_HARVEST_TOKENS_SETTLED_KEY] === "number" ||
+        (previous?.monthKey && previous.monthKey > monthKey)) return this.getProfileHarvestState(projectId);
     const now = new Date().toISOString();
-    const state = this.profileHarvestStates.get(projectId) ?? { ...defaultProfileHarvestState(projectId), createdAt: now };
-    if (state.monthKey === monthKey) {
-      state.monthTokens += tokens;
-    } else {
-      state.monthKey = monthKey;
-      state.monthTokens = tokens;
-    }
+    const state = previous ?? { ...defaultProfileHarvestState(projectId), createdAt: now };
+    state.monthTokens = state.monthKey === monthKey ? state.monthTokens + tokens : tokens;
+    state.monthKey = monthKey;
     state.updatedAt = now;
     this.profileHarvestStates.set(projectId, state);
+    task.payload = { ...payload, [PROFILE_HARVEST_TOKENS_SETTLED_KEY]: tokens };
     return structuredClone(state);
   }
 
