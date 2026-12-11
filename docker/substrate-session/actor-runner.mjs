@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { openPty } from "./pty.mjs";
+import { requestSessionBinding } from "./bootstrap.mjs";
 
 const path = "/run/ci-agent-session-control/binding.json";
 const home = "/run/ci-agent-session-home";
@@ -21,18 +22,21 @@ async function binding() {
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o777) !== 0o400 || stat.size > 4096) throw new Error("Invalid Session runner binding");
-    const input = JSON.parse(await file.readFile("utf8"));
-    const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = input;
-    const url = URL.parse(origin);
-    if (![actorUid, sessionId, generation].every(id => typeof id === "string" && uuid.test(id)) ||
-      typeof capability !== "string" || !capabilityPattern.test(capability) ||
-      typeof headSha !== "string" || !fingerprint.test(headSha) || !counter(inputRevision) ||
-      !url || url.protocol !== "https:" || url.origin !== origin ||
-      typeof model !== "string" || !modelPattern.test(model) ||
-      (effort !== undefined && (typeof effort !== "string" || !effortPattern.test(effort))) ||
-      (resume !== undefined && (typeof resume !== "string" || !uuid.test(resume)))) throw new Error("Invalid Session runner binding");
-    return { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision };
+    return JSON.parse(await file.readFile("utf8"));
   } finally { await file.close(); }
+}
+
+function verifyBinding(input) {
+  const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = input;
+  const url = URL.parse(origin);
+  if (![actorUid, sessionId, generation].every(id => typeof id === "string" && uuid.test(id)) ||
+    typeof capability !== "string" || !capabilityPattern.test(capability) ||
+    typeof headSha !== "string" || !fingerprint.test(headSha) || !counter(inputRevision) ||
+    !url || url.protocol !== "https:" || url.origin !== origin ||
+    typeof model !== "string" || !modelPattern.test(model) ||
+    (effort !== undefined && (typeof effort !== "string" || !effortPattern.test(effort))) ||
+    (resume !== undefined && (typeof resume !== "string" || !uuid.test(resume)))) throw new Error("Invalid Session runner binding");
+  return { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision };
 }
 
 async function json(request) {
@@ -57,7 +61,8 @@ async function waitForBinding() {
 }
 
 async function run() {
-  const fixed = await waitForBinding();
+  const bootstrapOrigin = process.env.CI_AGENT_SESSION_ORIGIN;
+  const fixed = verifyBinding(bootstrapOrigin ? await requestSessionBinding(bootstrapOrigin) : await waitForBinding());
   if (!(await lstat(home)).isDirectory()) throw new Error("Session home volume is unavailable");
   await chown(home, 1000, 1000);
   await chmod(home, 0o700);
