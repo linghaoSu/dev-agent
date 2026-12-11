@@ -1,5 +1,5 @@
 import { MAX_RESULT_BYTES, parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
-import type { HoverTarget } from "./hover-index.ts";
+import { isTypescriptPath, isVuePath, type HoverTarget } from "./hover-index.ts";
 import type { SubstrateViewHoverInput } from "../../ports/review-view-hover.ts";
 
 const sha = /^[a-f0-9]{40}$/;
@@ -33,6 +33,11 @@ export function supportsGoHover(targets: readonly Pick<HoverTarget, "path" | "ol
   return targets.length > 0 && targets.every(target => target.path.endsWith(".go") && (!target.oldPath || target.oldPath.endsWith(".go")));
 }
 
+export function supportsNativeVueWorkspace(targets: readonly Pick<HoverTarget, "path" | "oldPath">[]): boolean {
+  const paths = targets.flatMap(target => [target.path, ...(target.oldPath ? [target.oldPath] : [])]);
+  return paths.some(isVuePath) && paths.every(path => isVuePath(path) || isTypescriptPath(path));
+}
+
 export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: string,
   supports: (targets: readonly HoverTarget[]) => boolean = supportsBundledTypescriptHover): SubstrateViewHoverInput | undefined {
   if (!object(value) || typeof value.runId !== "string" || !runId.test(value.runId) ||
@@ -63,6 +68,14 @@ export function parseSubstrateViewHoverResult(value: unknown, input: SubstrateVi
       if (go !== undefined && (!object(go) || typeof go.version !== "string" || !/^go1\.\d+(?:\.\d+|(?:beta|rc)\d+)?$/.test(go.version))) return undefined;
       if (!Array.isArray(head.diagnostics) || !Array.isArray(head.unindexed)
         || (base !== undefined && (!object(base) || !Array.isArray(base.diagnostics) || !Array.isArray(base.failed)))) return undefined;
+      return { status: "ready", result: value.result } as const;
+    }
+    if (supportsNativeVueWorkspace(input.targets)) {
+      const { vue, typescript, base } = value.result;
+      if (!object(vue) || typeof vue.version !== "string" || vue.version.length > 32
+        || !object(typescript) || typescript.from !== "bundled" || typeof typescript.version !== "string"
+        || !Array.isArray(head.diagnostics) || !Array.isArray(head.unindexed)
+        || (base !== undefined && (!object(base) || !Array.isArray(base.diagnostics)))) return undefined;
       return { status: "ready", result: value.result } as const;
     }
     return { status: "ready", result: parseBundledHoverSnapshotResult(bytes, input.targets.some(target => target.oldPath !== null)) } as const;

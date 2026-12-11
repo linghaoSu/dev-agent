@@ -279,7 +279,7 @@ export function parseNativeVueConfig(ts, core, sys, configPath, vueTarget) {
  * LanguageService per project.
  */
 export class Side {
-  constructor(dir, fallbackDir, wantVue = false, bundledOnly = false, nativeVueWorkspace = false) {
+  constructor(dir, fallbackDir, wantVue = false, bundledOnly = false, nativeVueWorkspace = false, nativeVueProbe) {
     this.dir = realpathSync(dir);
     const loaded = loadTypescript(bundledOnly || nativeVueWorkspace ? undefined : this.dir, fallbackDir);
     if (!loaded) throw new Error("找不到 typescript");
@@ -304,11 +304,8 @@ export class Side {
     if (wantVue && !bundledOnly) {
       const vue = loadVue(nativeVueWorkspace ? fallbackDir : this.dir);
       if (nativeVueWorkspace) {
-        const content = this.sys.readFile(join(this.dir, "node_modules", "vue", "package.json"));
-        const version = content && JSON.parse(content).version;
-        const match = typeof version === "string" && /^(2|3)\.(\d+)\./.exec(version);
-        if (!match || !vue?.core) throw new Error("原生 Vue 类型信息需要已准备的 Vue 工作区和固定工具链");
-        this.vueTarget = Number(`${match[1]}.${match[2]}`);
+        this.vueTarget = this.nativeVueTarget(nativeVueProbe ? dirname(this.abs(nativeVueProbe)) : this.dir);
+        if (this.vueTarget === undefined || !vue?.core) throw new Error("原生 Vue 类型信息需要已准备的 Vue 工作区和固定工具链");
       }
       if (vue?.core) this.vue = vue;
       else this.vueProblem = vue?.unsupported
@@ -321,6 +318,16 @@ export class Side {
     return join(this.dir, path);
   }
 
+  nativeVueTarget(directory) {
+    for (let dir = directory; dir === this.dir || dir.startsWith(this.dir + sep); dir = dirname(dir)) {
+      const content = this.sys.readFile(join(dir, "node_modules", "vue", "package.json"));
+      const version = content && JSON.parse(content).version;
+      const match = typeof version === "string" && /^(2|3)\.(\d+)\./.exec(version);
+      if (match) return Number(`${match[1]}.${match[2]}`);
+      if (dir === this.dir) return undefined;
+    }
+  }
+
   parse(configPath) {
     const cached = this.parsed.get(configPath);
     if (cached) return cached;
@@ -329,7 +336,7 @@ export class Side {
     if (this.vue) {
       // Same as vue-tsc: `.vue` (and vueCompilerOptions.extensions) become root files, `vueOptions` is attached.
       parsed = this.nativeVueWorkspace
-        ? parseNativeVueConfig(ts, this.vue.core, this.sys, configPath, this.vueTarget)
+        ? parseNativeVueConfig(ts, this.vue.core, this.sys, configPath, this.nativeVueTarget(dirname(configPath)) ?? this.vueTarget)
         : this.vue.core.createParsedCommandLine(ts, ts.sys, configPath);
     } else {
       const read = ts.readConfigFile(configPath, this.sys.readFile);
@@ -2451,13 +2458,19 @@ export function extract(request) {
   const bundledOnly = request.bundledOnly === true;
   const nativeVueWorkspace = request.nativeVueWorkspace === true;
   if (nativeVueWorkspace && bundledOnly) throw new Error("Vue workspace and bundled-only extraction cannot be combined");
-  const head = new Side(request.head.dir, request.fallbackTypescript, wantVue, bundledOnly, nativeVueWorkspace);
-  const base = request.base ? new Side(request.base.dir, request.fallbackTypescript, wantVue, bundledOnly, nativeVueWorkspace) : undefined;
+  const nativeSide = (side) => {
+    const probe = nativeVueWorkspace ? side.files.find(file => isVuePath(file.path))?.path : undefined;
+    return new Side(side.dir, request.fallbackTypescript, nativeVueWorkspace ? Boolean(probe) : wantVue,
+      bundledOnly, nativeVueWorkspace, probe);
+  };
+  const head = nativeSide(request.head);
+  const base = request.base ? nativeSide(request.base) : undefined;
   head.cacheRoot = request.cacheRoot;
   if (base) base.cacheRoot = request.cacheRoot;
   timing.loadMs = Date.now() - t;
   result.typescript = { version: head.ts.version, from: head.tsFrom };
-  if (head.vue) result.vue = { version: head.vue.version };
+  const vue = head.vue ?? (nativeVueWorkspace ? base?.vue : undefined);
+  if (vue) result.vue = { version: vue.version };
   const prefixes = [head.dir, request.head.dir, ...extraPrefixes];
   if (base) prefixes.push(base.dir, request.base.dir);
   const rewrite = makePathRewriter(prefixes);

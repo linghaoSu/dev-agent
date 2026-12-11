@@ -34,3 +34,23 @@ describe("native Vue workspace preparation", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
+
+describe("native Vue workspace result", () => {
+  it("allows mixed Vue/TypeScript targets and requires the trusted Vue source in the typed result", async () => {
+    const { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsNativeVueWorkspace } =
+      await import("../apps/server/src/modules/review-view/hover-workload-contract.ts");
+    const source = { runId: "vue-view", repositoryUrl: "https://git.example.test/group/project.git",
+      headSha: "a".repeat(40), baseSha: "b".repeat(40), budgetMs: 45_000, maxTokensPerFile: 5000, fullFileMaxLines: 400,
+      targets: [
+        { fileId: "f1", path: "src/App.vue", oldPath: null, lines: [4], addedLines: [4], deletedLines: [] },
+        { fileId: "f2", path: "src/logic.ts", oldPath: null, lines: [2], addedLines: [2], deletedLines: [] },
+      ] };
+    const input = parseSubstrateViewHoverInput(source, "https://git.example.test", supportsNativeVueWorkspace)!;
+    expect(input).toEqual(source);
+    const result = { headSha: source.headSha, baseSha: source.baseSha, status: "ready",
+      result: { typescript: { from: "bundled", version: "5.9.3" }, vue: { version: "2.1.10" },
+        head: { files: {}, diagnostics: [], unindexed: [] } } };
+    expect(parseSubstrateViewHoverResult(result, input)).toEqual({ status: "ready", result: result.result });
+    expect(parseSubstrateViewHoverResult({ ...result, result: { ...result.result, vue: undefined } }, input)).toBeUndefined();
+  });
+});
