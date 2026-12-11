@@ -17,7 +17,10 @@ const reviewOptions = z.object({
   }).strict(),
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
   gitlabCredentialUri: z.string(),
-  model: z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
+  model: z.discriminatedUnion("provider", [
+    z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
+    z.object({ provider: z.literal("codex-native-oauth") }).strict(),
+  ]),
 }).strict();
 
 export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
@@ -58,8 +61,9 @@ function credentialUri(uri: string): string {
 export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBaseUrl: string) {
   const intake = httpsOrigin(settings.reviewOrigin);
   const gitlab = httpsOrigin(gitlabBaseUrl);
-  const model = httpsOrigin("https://api.openai.com");
-  if (new Set([intake.host, gitlab.host, model.host]).size !== 3) {
+  const model = settings.model.provider === "openai-api-key-fixture" ? httpsOrigin("https://api.openai.com") : undefined;
+  const endpoints = [intake, gitlab, ...(model ? [model] : [])];
+  if (new Set(endpoints.map(url => url.host)).size !== endpoints.length) {
     throw new Error("Substrate review intake, GitLab and model endpoints must be distinct");
   }
   const jwt = { actorJwt: { audiences: [SUBSTRATE_REVIEW_AUDIENCE], expirationSeconds: "300" } };
@@ -74,7 +78,7 @@ export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBas
   const rules = [
     authorizationRule(intake, jwt),
     authorizationRule(gitlab, credential(settings.gitlabCredentialUri), "Basic "),
-    authorizationRule(model, credential(settings.model.credentialUri)),
   ];
+  if (model && settings.model.provider === "openai-api-key-fixture") rules.push(authorizationRule(model, credential(settings.model.credentialUri)));
   return { reviewOrigin: intake.origin, gitlabOrigin: gitlab.origin, rules };
 }

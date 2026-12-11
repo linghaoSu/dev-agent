@@ -511,6 +511,8 @@ const app = await createServerApp({
   copilotAuth,
   modelUpstream,
   nativeCodexRefreshDb: prisma,
+  ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject
+    ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject } } : {}),
   profileOutputFilter,
   restoredFindingReporter: reporter,
   modulePorts,

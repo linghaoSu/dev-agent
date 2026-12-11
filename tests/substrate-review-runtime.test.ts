@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Task } from "../packages/shared/src/index.ts";
 import { parseSubstrateDeploymentConfig, reviewEgressSettings } from "../apps/server/src/runtime/substrate/review-config.ts";
 import { reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
 import { SubstrateControlError, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
@@ -57,5 +58,30 @@ describe("Substrate review runtime composition", () => {
     expect(createActorTemplate).toHaveBeenCalledTimes(1);
     expect(getActorTemplate).toHaveBeenCalledTimes(2);
     await expect(runtime.plan(undefined, { templateVersion: "old" }, signal)).rejects.toThrow("different template version");
+  });
+
+  it("routes OAuth only via the Actor-JWT intake and puts the frozen model in the template", async () => {
+    const oauth = { ...review, model: { provider: "codex-native-oauth" as const } };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, review: oauth }).review).toEqual(oauth);
+    const getActorTemplate = vi.fn(async () => undefined);
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+      ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+    }));
+    const runtime = reviewActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace, oauth, "https://gitlab.example.invalid");
+    const signal = new AbortController().signal;
+    await expect(runtime.plan(undefined, undefined, signal)).rejects.toThrow("saved Codex OAuth model binding");
+    expect(getActorTemplate).not.toHaveBeenCalled();
+    const task = { payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+      credentialId: "synthetic-server-credential-id", model: "fixture-model", modelEffort: "medium" } } } as Task;
+    const plan = await runtime.plan(task, undefined, signal);
+    expect(plan.rules.map(rule => rule.https?.hostnames)).toEqual([["review.example.invalid"], ["gitlab.example.invalid"]]);
+    const [template] = createActorTemplate.mock.calls[0]!;
+    expect(template.containers.find(container => container.name === "coding-agent")?.env).toEqual(expect.arrayContaining([
+      { name: "CODEX_CA_CERTIFICATE", value: "/run/ci-agent-trust/roots.pem" },
+      { name: "CI_AGENT_CODEX_GATEWAY_ORIGIN", value: "https://review.example.invalid:8443" },
+      { name: "CI_AGENT_CODEX_MODEL", value: "fixture-model" },
+      { name: "CI_AGENT_CODEX_EFFORT", value: "medium" },
+    ]));
+    expect(JSON.stringify(template)).not.toContain("synthetic-server-credential-id");
   });
 });

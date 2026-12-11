@@ -1,6 +1,8 @@
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
+import type { Task } from "@ci-agent/shared";
 import { SubstrateControlClient, SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
+import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
@@ -14,10 +16,18 @@ type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTem
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string) {
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(review, gitlabBaseUrl);
-  const { template, templateVersion } = buildReviewActorTemplate({ atespace, ...review, reviewOrigin });
+  const baseTemplate = buildReviewActorTemplate({ atespace, ...review, reviewOrigin });
   return {
     gitlabOrigin,
-    plan: async (_task: unknown, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+    plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      const nativeOAuth = review.model.provider === "codex-native-oauth";
+      const saved = task && providerResolvedFromTask(task);
+      if (nativeOAuth && (saved?.gateway !== "codex-native-oauth" || !saved.model || !saved.credentialId)) {
+        throw new Error("Substrate review requires a saved Codex OAuth model binding");
+      }
+      const { template, templateVersion } = nativeOAuth && saved?.model
+        ? buildReviewActorTemplate({ atespace, ...review, reviewOrigin, modelGateway: { model: saved.model, effort: saved.modelEffort } })
+        : baseTemplate;
       if (prior && prior.templateVersion !== templateVersion) {
         throw new Error("Substrate review cannot resume startup on a different template version");
       }
@@ -56,10 +66,12 @@ export async function loadSubstrateRuntime(input: {
     const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError);
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
+      modelProvider: review.model.provider,
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;
     return {
       dispatcher,
+      modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
       reap: reaper.reap,
       close: async () => { try { await reaper.close(); } finally { control.close(); } },
     };
