@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { postgresAxBrowserSessions, reapClosedAxBrowserSessions } from "../apps/server/src/runtime/ax/browser-session-binding.ts";
@@ -2372,5 +2373,47 @@ describePrisma("Substrate dependency scan receipts", () => {
     expect(await receipts.result(claim, runId)).toBeUndefined();
     await tasks.updateTask(task.id, { status: "CANCELLED" });
     expect(await receipts.recordResult(actor, runId, result)).toBe("missing");
+  });
+});
+
+
+describePrisma("Substrate dependency scan index artifacts", () => {
+  it("persists only the same live Actor's gzip artifact before it can report a ready index", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const origin = "https://git.example.test";
+    const receipts = new SubstrateDependencyScanReceipts(db, origin);
+    const task = await tasks.createTask({
+      trigger: "PROFILE_DEPENDENCY_SCAN", agent: "codex", project: { id: 1, pathWithNamespace: "sample/project" },
+      payload: { profileDependencyScan: { kind: "symbols" } },
+    });
+    const claim = { taskId: task.id, runOwner: "owner" };
+    const targetSha = "a".repeat(40);
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: claim.runOwner, runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const staged = await receipts.stage(claim, {
+      targetSha, repositoryUrl: origin + "/sample/project.git", modules: [], analysis: "typescript",
+    });
+    expect(staged?.analysis).toBe("typescript");
+    const runId = staged!.runId;
+    const actor = { atespace: "ci", name: "index-actor", uid: randomUUID() };
+    await runs.reserve({
+      runId, taskId: task.id, actor: { atespace: actor.atespace, name: actor.name },
+      actorTemplate: { atespace: "ci", name: "index-symbols" }, planHash: "plan-hash", templateVersion: "v1", targetSha,
+    });
+    await runs.compareAndSet(runId, 0, { actorUid: actor.uid, state: "running" });
+    const report = { targetSha, analysis: "typescript", status: "completed", index: "ready" } as const;
+    const index = gzipSync('{"version":9,"files":{}}');
+    expect(await receipts.recordResult(actor, runId, report)).toBe("conflict");
+    expect(await receipts.recordIndex({ ...actor, uid: randomUUID() }, runId, targetSha, index)).toBe("missing");
+    expect(await receipts.recordIndex(actor, runId, "b".repeat(40), index)).toBe("missing");
+    expect(await receipts.recordIndex(actor, runId, targetSha, index)).toBe("accepted");
+    expect(await receipts.recordIndex(actor, runId, targetSha, index)).toBe("accepted");
+    expect(await receipts.recordIndex(actor, runId, targetSha, gzipSync("different"))).toBe("conflict");
+    expect(await receipts.recordResult(actor, runId, report)).toBe("accepted");
+    expect(await receipts.result(claim, runId)).toBeUndefined();
+    expect(await receipts.indexResult(claim, runId, "typescript")).toEqual({ result: report, index });
+    await tasks.updateTask(task.id, { status: "CANCELLED" });
+    expect(await receipts.indexResult(claim, runId, "typescript")).toBeUndefined();
   });
 });
