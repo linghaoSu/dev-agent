@@ -25,7 +25,7 @@ import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, st
   withAxCheckpointGuest, type WithAxProjectPreparerGuest } from "./execution/checkpoint.ts";
 import { cleanupTaskAxNativeAgent, finishTaskAxWorkspaceWriter } from "./execution/ax-task-agent.ts";
 import { expireAxOwnedTerminalClaim, listAxTerminalCleanupTaskIds } from "./credentials/ax-credential-reservation.ts";
-import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
+import { AX_CONTROLLED_BACKEND_STOP_FIELD, type AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./client-options.ts";
 import { AxToolSandboxInvocation } from "./tool/ax-tool-sandbox-invocation.ts";
 import { sweepAxToolSandboxRetirement } from "./tool/ax-tool-sandbox-retirement.ts";
@@ -181,6 +181,7 @@ export async function createAxBackend(
         const state = task?.runnerExecution;
         if (!task || !TERMINAL_TASK_STATUSES.some(status => status === task.status) ||
             state?.backend !== "ax" || state.revision !== expectedRevision ||
+            (task.payload && typeof task.payload === "object" && AX_CONTROLLED_BACKEND_STOP_FIELD in task.payload) ||
             state.phase === "exited" || state.phase === "prepared") return { status: "not-applicable" };
         try {
           await withAxCheckpointGuest(state.execution, axGuest, options.withProjectPreparerGuest, async (savedGuest) => {

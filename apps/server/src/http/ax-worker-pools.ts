@@ -8,6 +8,7 @@ import type { AxControlledBackendStopAdapter } from "../runtime/ax/task/ax-contr
 type LinkInputs = Parameters<typeof findAxWorkerTaskLinks>[0];
 export type AxWorkerPoolOperator = Omit<WorkerPoolSnapshotSource, "findTasks"> & Pick<LinkInputs, "db" | "client"> & {
   controlledStopPools?: ReadonlySet<string>;
+  runningControlledStopPools?: ReadonlySet<string>;
   controlledStop?: { db: PrismaClient; adapter: AxControlledBackendStopAdapter };
 };
 

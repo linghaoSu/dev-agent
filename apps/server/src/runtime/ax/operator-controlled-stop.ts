@@ -4,10 +4,11 @@ import { readAxTaskIncarnation, type AxClient, type AxTaskRef } from "@ci-agent/
 import type { AppConfig } from "../../config.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createProxyTaskTokenService } from "../../proxy-task-token.ts";
+import { AX_WORKER_STOP_OWNER_PREFIX } from "../../task-execution-ownership.ts";
 import type { TaskStore } from "../../store.ts";
 import type { TaskControlledRetentionRow } from "../../task-controlled-retention.ts";
 import { claimAxTerminalCleanup } from "./credentials/ax-credential-reservation.ts";
-import { assertAxControlledBackendStop, canStopAxFailedAutoReview, matchesControlledOperatorStop, stopAxTerminalControlledBackend,
+import { assertAxControlledBackendStop, canStopAxFailedAutoReview, canStopAxRunningAutoReview, matchesControlledOperatorStop, stopAxTerminalControlledBackend,
   type AxControlledBackendStopAdapter, type ControlledOperatorStop } from "./task/ax-controlled-backend-stop.ts";
 import { taskAxControlledActor } from "./task/task-controlled-backend.ts";
 import type { WorkerPoolSnapshotSource } from "./worker-pool-snapshot.ts";
@@ -27,9 +28,11 @@ export async function readControlledStopOperation(db: PrismaClient, task: Task, 
 }
 
 export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntime, substrate: WorkerPoolSnapshotSource["substrate"],
-  pool: OperatorStopPool, task: Task, target: OperatorStopTarget) {
+  pool: OperatorStopPool, task: Task, target: OperatorStopTarget, allowRunning = false) {
   const { db, config, store, client, adapter } = runtime;
   const observed = await readControlledStopOperation(db, task, pool);
+  const running = task.status === "RUNNING" || observed?.reason === "backend_stopped_during_auto_review";
+  if (running && !allowRunning) return undefined;
   const signal = AbortSignal.timeout(10_000);
   const actor = taskAxControlledActor(task);
   if (!actor || actor.ref.atespace !== runtime.atespace || actor.actorUid !== target.actorId ||
@@ -42,7 +45,7 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
   };
   let selection: ControlledOperatorStop;
   if (observed?.operatorPool) {
-    selection = { pool: observed.operatorPool, executionId: target.executionId, operationId: target.operationId, resumeOnly: true, assignment: {
+    selection = { pool: observed.operatorPool, executionId: target.executionId, operationId: target.operationId, resumeOnly: true, ...(running ? { running: true } : {}), assignment: {
       workerUid: target.workerId, actorUid: target.actorId, workerPodUid: target.workerPodUid,
     }, verifyIncarnation: async () => {} };
     if (!matchesControlledOperatorStop(observed, selection)) return undefined;
@@ -50,7 +53,7 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
   } else {
     const saved = task.runnerExecution as (typeof task.runnerExecution & { controlledRuntime?: Parameters<typeof canStopAxFailedAutoReview>[1] });
     if (task.privateReviewQuestion || providerResolvedFromTask(task)?.gateway !== "codex-native-oauth" ||
-      !canStopAxFailedAutoReview(task, saved?.controlledRuntime) || saved?.execution.executionId !== target.executionId) return undefined;
+      !(running ? canStopAxRunningAutoReview(task, saved?.controlledRuntime) : canStopAxFailedAutoReview(task, saved?.controlledRuntime)) || saved?.execution.executionId !== target.executionId) return undefined;
     const matches = (await substrate.listWorkers(signal)).filter(worker => worker.metadata?.uid === target.workerId &&
       worker.workerPodUid === target.workerPodUid && worker.workerNamespace === pool.namespace && worker.workerPool === pool.name);
     const worker = matches[0];
@@ -61,7 +64,7 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
     const incarnation = await readOriginalIncarnation(actor.ref);
     if (!incarnation) return undefined;
     selection = {
-      pool: { ...pool, incarnation }, executionId: target.executionId, operationId: target.operationId,
+      pool: { ...pool, incarnation }, executionId: target.executionId, operationId: target.operationId, ...(running ? { running: true } : {}),
       assignment: { actorUid: actor.actorUid, workerUid: worker.metadata.uid, workerPodUid: worker.workerPodUid },
       verifyIncarnation: async ref => {
         const actual = await readOriginalIncarnation(ref);
@@ -70,17 +73,19 @@ export async function stopControlledWorkerAssignment(runtime: OperatorStopRuntim
       },
     };
   }
-  const claimed = await claimAxTerminalCleanup(db, task.id);
-  if (!claimed?.runOwner) return observed;
+  const claimed = running ? undefined : await claimAxTerminalCleanup(db, task.id);
+  const owner = running ? `${AX_WORKER_STOP_OWNER_PREFIX}${target.operationId}` : claimed?.runOwner;
+  if (!owner) return observed;
   try {
-    await createProxyTaskTokenService(store).revoke({ taskId: task.id }).catch(() => undefined);
-    await stopAxTerminalControlledBackend({ db, config, taskId: task.id, runOwner: claimed.runOwner, adapter, operator: selection });
+    if (!running) await createProxyTaskTokenService(store).revoke({ taskId: task.id }).catch(() => undefined);
+    await stopAxTerminalControlledBackend({ db, config, taskId: task.id, runOwner: owner, adapter, operator: selection });
   } catch {
     // A saved operation is still the only authority to read its original receipt.
   } finally {
-    await db.task.updateMany({ where: { id: task.id, status: claimed.status, runOwner: claimed.runOwner }, data: { runOwner: null, runClaimUntil: null } });
+    if (claimed) await db.task.updateMany({ where: { id: task.id, status: claimed.status, runOwner: owner }, data: { runOwner: null, runClaimUntil: null } });
   }
   const current = await store.getTask(task.id);
   const marker = current && await readControlledStopOperation(db, current, pool);
-  return marker && matchesControlledOperatorStop(marker, selection) ? marker : undefined;
+  if (!marker || !matchesControlledOperatorStop(marker, selection)) return undefined;
+  return marker;
 }

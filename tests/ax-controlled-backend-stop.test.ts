@@ -14,12 +14,13 @@ import { axMergeRequestWriterKey } from "../apps/server/src/runtime/ax/workspace
 import { claimTaskControlInitialTurn, PrismaTaskControlStore, reduceTaskControl, registerTaskControlInitialTurn, taskControlHash } from "../apps/server/src/task-control.ts";
 import { prepareControlledRuntime, CONTROLLED_BOOTSTRAP_FAILURE_PINS, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
-import { taskFromRow } from "../apps/server/src/prisma-store.ts";
+import { PrismaTaskStore, taskFromRow } from "../apps/server/src/prisma-store.ts";
 import { credentialFingerprintForFiles } from "../apps/server/src/credential-storage.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "../apps/server/src/credential-system-fallback.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
 import { cleanupTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { createTaskControlledRetirementAttestation } from "../apps/server/src/task-controlled-retention.ts";
+import { AX_WORKER_STOP_OWNER_PREFIX } from "../apps/server/src/task-execution-ownership.ts";
 import { inertSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
 
 // Same values the AX task agent uses (ax-workspace.ts / ax-task-agent.ts).
@@ -69,6 +70,8 @@ async function fixture(failedReview = false, workerOptIn?: string) {
       runnerSandbox: { version: 1, backend: "ax", ...ref, image }, runnerControlledBackend: { version: 1, taskId, backend: "ax", kind: "dedicated-task-guest",
         state: "ready", ref, image, creationNonce, anchorCommand, ...(workerOptIn ? { workerOptIn } : {}), receipt: { ...receiptBody, hash: receiptHash } } } };
   const bag = { row, control: undefined as any, sessions: 0, runtimes: 0, usage: 0, databaseSkewMs: 0,
+    proxyGrants: 1, lifecycle: { key: "synthetic-lifecycle", status: "OPEN", generation: 1, activeTaskId: taskId, activeHeadSha: row.headSha,
+      pendingTaskId: null as string | null, pendingHeadSha: null as string | null },
     credential: { id: credentialId, ownerGitlabUserId: 7, agent: "codex", method: "oauth", storageDir: credentialId, fingerprint: credentialFingerprintForFiles("codex", new Map([["auth.json", source]])),
       disabledReason: null as string | null, verifiedOk: true, verifiedAt: new Date(), verificationCode: "ok" },
     rows: [axMergeRequestWriterKey(1, 57),
@@ -77,6 +80,9 @@ async function fixture(failedReview = false, workerOptIn?: string) {
   const matches = (value: any, where: any): boolean => Object.entries(where).every(([key, expected]) => {
     if (key === "OR") return (expected as any[]).some(test => matches(value, test));
     if (key === "runnerExecutionJson") return value.runnerExecutionJson.backend === "ax";
+    if (expected && typeof expected === "object" && "not" in expected && "startsWith" in (expected as any).not) {
+      return typeof value[key] === "string" && !value[key].startsWith((expected as any).not.startsWith);
+    }
     if (expected && typeof expected === "object" && "in" in expected) return (expected as any).in.includes(value[key]);
     if (expected && typeof expected === "object" && "lte" in expected) return value[key] && value[key] <= (expected as any).lte;
     return value[key] === expected;
@@ -95,7 +101,10 @@ async function fixture(failedReview = false, workerOptIn?: string) {
     $executeRawUnsafe: async (_sql: any, taskId: string, revision: number, epoch: number, mode: string, bindingHash: string, state: string) => {
       bag.control = { taskId, revision, epoch, mode, bindingHash, stateJson: JSON.parse(state) }; return 1;
     },
-    task: { findUnique: async () => structuredClone(bag.row),
+    mergeRequestLifecycle: { findUnique: async () => structuredClone(bag.lifecycle),
+      updateMany: async ({ where, data }: any) => { if (!matches(bag.lifecycle, where)) return { count: 0 }; Object.assign(bag.lifecycle, data); return { count: 1 }; } },
+    proxyTaskToken: { updateMany: async () => { const count = bag.proxyGrants; bag.proxyGrants = 0; return { count }; } },
+    task: { findUnique: async () => structuredClone(bag.row), findMany: async ({ where }: any) => matches(bag.row, where) ? [structuredClone(bag.row)] : [],
       update: async ({ data }: any) => { Object.assign(bag.row, structuredClone(data)); return structuredClone(bag.row); },
       updateMany: async ({ where, data }: any) => { if (!matches(bag.row, where)) return { count: 0 }; Object.assign(bag.row, structuredClone(data)); return { count: 1 }; } },
     axCredentialReservation: { findMany: async ({ where }: any) => structuredClone(bag.rows.filter(row => matches(row, where))),
@@ -140,7 +149,7 @@ async function fixture(failedReview = false, workerOptIn?: string) {
   const operator: ControlledOperatorStop = { pool: { namespace: "synthetic", name: "review", incarnation: { id: randomUUID(), created: { seconds: "1700000000", nanos: 0 } } },
     executionId: prepared.plan.execution.executionId, operationId: randomUUID(), assignment: { actorUid: identity.actorUid, workerUid: identity.workerUid, workerPodUid: identity.workerPodUid },
     verifyIncarnation: vi.fn(async () => {}) };
-  return { bag, db, adapter, guest, input, taskId, source, sourceDir, stop, operator, ref, identity, controlRow: () => bag.control };
+  return { bag, db, adapter, guest, input, taskId, source, sourceDir, stop, operator, ref, identity, controlStore, controlRow: () => bag.control };
 }
 
 describe("cancelled pristine AX backend stop", () => {
@@ -364,8 +373,9 @@ describe("failed AX automatic review backend stop", () => {
     expect(f.bag.row.payloadJson.runnerControlledBackendStop.state).toBe("ACKNOWLEDGED");
   });
 
-  it("looks up a dropped initial HTTP response by the ID already known to the caller", async () => {
+  it.each(["FAILED", "RUNNING"] as const)("recovers a dropped initial HTTP response for a %s review by the caller's ID", async status => {
     const f = await fixture(true);
+    if (status === "RUNNING") Object.assign(f.bag.row, { status, runOwner: "initial-live-worker", completedAt: null });
     const app = Fastify();
     const worker = { metadata: { name: "synthetic-worker", uid: f.identity.workerUid },
       workerNamespace: f.operator.pool.namespace, workerPool: f.operator.pool.name, workerPodUid: randomUUID() };
@@ -378,6 +388,7 @@ describe("failed AX automatic review backend stop", () => {
       client: { getTask: async () => ({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: { ...f.ref, creationTimestamp: f.operator.pool.incarnation.created },
         spec: { image: "synthetic", command: [] }, status: { phase: "Running", id: f.operator.pool.incarnation.id } }) },
       controlledStop: { db: f.db, adapter: f.adapter }, controlledStopPools: new Set(["synthetic/review"]),
+      runningControlledStopPools: new Set(["synthetic/review"]),
     });
     try {
       const url = "/api/system/ax/worker-pools/synthetic/review/controlled-stop";
@@ -401,6 +412,41 @@ describe("failed AX automatic review backend stop", () => {
       expect(f.adapter.readReceipt).toHaveBeenCalledWith(f.ref, marker.identity);
       expect(f.bag.rows).toEqual([]);
     } finally { await app.close(); }
+  });
+
+  it("holds the running review against reclaim and cancellation until the physical receipt commits", async () => {
+    const f = await fixture(true);
+    const original = "initial-live-worker";
+    Object.assign(f.bag.row, { status: "RUNNING", runOwner: original, runClaimUntil: new Date(Date.now() + 60_000), completedAt: null });
+    const operator = { ...f.operator, running: true as const };
+    const owner = `${AX_WORKER_STOP_OWNER_PREFIX}${operator.operationId}`;
+    const input = { db: f.db, config: f.input.config, taskId: f.taskId, runOwner: owner, adapter: f.adapter };
+    vi.mocked(f.adapter.terminate).mockRejectedValueOnce(new Error("physical receipt unavailable"));
+    await expect(stopAxTerminalControlledBackend({ ...input, operator })).rejects.toThrow("physical receipt unavailable");
+    expect(f.bag.row).toMatchObject({ status: "RUNNING", runOwner: owner, runClaimUntil: null });
+    expect(f.bag.rows).toHaveLength(2);
+    expect(f.bag.proxyGrants).toBe(1);
+    const store = new PrismaTaskStore(f.db);
+    const now = new Date().toISOString();
+    expect(await store.listRecoverableProcessTasks(now)).toEqual([]);
+    expect(await store.claimProcessTask({ taskId: f.taskId, runOwner: "replacement", now, claimUntil: now, workerPhase: "EXECUTING" })).toBeUndefined();
+    expect(await store.updateTaskIfStatusAndRunOwner(f.taskId, "RUNNING", original, { status: "COMPLETED" })).toBeUndefined();
+    expect(await store.updateTaskIfStatus(f.taskId, "RUNNING", { status: "CANCELLED" })).toBeUndefined();
+    expect((await store.cancelMergeRequestReviewTask({ taskId: f.taskId, completedAt: now })).cancelled).toBe(false);
+    await expect(f.controlStore.registerLaunch({ taskId: f.taskId, runOwner: owner, launch: f.controlRow().stateJson.launch }))
+      .rejects.toThrow("running_task_required");
+    const current = f.bag.row.payloadJson.runnerControlledBackendStop;
+    vi.mocked(f.adapter.readReceipt).mockResolvedValue({ identity: current.identity, completed: true });
+    await stopAxTerminalControlledBackend({ ...input, operator: { ...operator, resumeOnly: true } });
+    expect(f.bag.row).toMatchObject({ status: "CANCELLED", runOwner: null, reportStatus: "SUPPRESSED" });
+    expect(assertAxControlledBackendStop(taskFromRow(f.bag.row), f.controlRow()).reason).toBe("backend_stopped_during_auto_review");
+    expect(f.adapter.terminate).toHaveBeenCalledOnce();
+    expect(f.adapter.readReceipt).toHaveBeenCalledWith(f.ref, current.identity);
+    expect(f.bag.rows).toEqual([]);
+    expect(f.bag.proxyGrants).toBe(0);
+    expect(f.bag.lifecycle.activeTaskId).toBeNull();
+    expect(await cleanupTaskAxNativeAgent(f.input)).toBe("no-reservation");
+    expect(f.guest.stopProcess).not.toHaveBeenCalled();
   });
 
   it("does not create a replacement intent for an operation that is no longer recorded", async () => {
