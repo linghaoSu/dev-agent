@@ -1,0 +1,9 @@
+# Substrate Go dependency symbol scan
+
+The standalone scan image handles the Go references of one consumer at a fixed Git commit. It fetches that commit using read-only GitLab access, verifies the detached HEAD, and calls the existing syntactic `ci-agent-goindex refs` analyzer. It runs as UID 1000 and uses temporary checkout files. The image does not install repository dependencies or invoke repository code.
+
+The Actor template takes a pinned scan image, resource limits, worker selector and two HTTPS origins. It injects an Actor JWT with audience `dev-agent-substrate-scan-v1` only toward the CI Agent origin. The separate GitLab rule uses the referenced project-scoped `read_repository` credential with Basic authentication, where the provider's secret value is base64 of `username:token`. The container sends a placeholder header and the gateway supplies the credential. The image receives the two origins in `CI_AGENT_SCAN_ORIGIN` and `CI_AGENT_SCAN_REPOSITORY_ORIGIN` and verifies TLS using Substrate's projected trust bundle.
+
+The input contract is `GET /internal/substrate/scans/input` (64 KiB maximum) returning `runId`, `targetSha`, `repositoryUrl` and nonempty `modules`. The receipt contract is `PUT /internal/substrate/scans/<runId>/result` (9 MiB maximum) returning either a completed `GoRefs` map or a failed outcome bound to the same SHA. A truncated or malformed result cannot count as completed. Before enabling routing, the server-side dispatcher and receiver must check the Actor JWT and bind the run, current task claim and target SHA before returning inputs or accepting a receipt. The server continues to own catalog updates.
+
+This image does not activate task routing. Manifest scans and sweeps use the server catalog lane. TypeScript and mixed symbol scans need a separate verified index-artifact path. Review-view hover, prewarm, and diff each have separate inputs and remain on their existing paths.

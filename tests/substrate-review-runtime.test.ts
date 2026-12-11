@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/index.ts";
 import { parseSubstrateDeploymentConfig, reviewEgressSettings } from "../apps/server/src/runtime/substrate/review-config.ts";
-import { reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
+import { dependencyScanActorPlan, reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
 import { SubstrateControlError, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
 
 const cleanup = { address: "control.example.invalid:443", atespace: "trial", tokenFile: "/run/secrets/substrate-token" };
@@ -33,6 +33,10 @@ describe("Substrate review runtime composition", () => {
       capabilityKeyFile: "/run/secrets/session-key", images: { session: pin("session", "d"), checkout: pin("checkout", "b") },
     };
     expect(parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session }).session).toEqual(session);
+    const dependencyScan = { project: review.project, workerSelector: review.workerSelector, resources: review.resources,
+      scanOrigin: "https://scan.example.invalid", image: pin("scan", "e"), gitlabReadCredentialUri: review.gitlabCredentialUri };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session, dependencyScan }))
+      .toEqual({ cleanup, review: oauth, session, dependencyScan });
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, session })).toThrow("OAuth review project");
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review, session })).toThrow("OAuth review project");
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session: {
@@ -101,5 +105,31 @@ describe("Substrate review runtime composition", () => {
       { name: "CI_AGENT_CODEX_EFFORT", value: "medium" },
     ]));
     expect(JSON.stringify(template)).not.toContain("synthetic-server-credential-id");
+  });
+});
+
+
+describe("Substrate Go dependency scan runtime composition", () => {
+  const scan = {
+    project: review.project, scanOrigin: "https://scan.example.invalid", workerSelector: review.workerSelector,
+    resources: review.resources, image: pin("scan", "d"), gitlabReadCredentialUri: review.gitlabCredentialUri,
+  };
+
+  it("accepts scan-only opt-in without installing review or model options", async () => {
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, dependencyScan: scan })).toEqual({ cleanup, dependencyScan: scan });
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, dependencyScan: { ...scan, model: {} } })).toThrow();
+    const getActorTemplate = vi.fn(async () => undefined);
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+      ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+    }));
+    const control = { getActorTemplate, createActorTemplate };
+    const configured = dependencyScanActorPlan(control, cleanup.atespace, scan, "https://gitlab.example.invalid/gitlab");
+    expect(configured.repositoryOrigin).toBe("https://gitlab.example.invalid");
+    const signal = new AbortController().signal;
+    const plan = await configured.plan(undefined, signal);
+    expect(plan.rules.map(rule => rule.https?.hostnames)).toEqual([["scan.example.invalid"], ["gitlab.example.invalid"]]);
+    expect(createActorTemplate.mock.calls[0]?.[0].containers.map(container => container.name)).toEqual(["go-symbols"]);
+    await expect(configured.plan({ templateVersion: "old" }, signal)).rejects.toThrow("different template version");
+    expect(createActorTemplate).toHaveBeenCalledTimes(1);
   });
 });

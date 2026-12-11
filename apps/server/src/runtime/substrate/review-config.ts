@@ -55,9 +55,16 @@ export async function readSubstrateSessionRouter(settings: SubstrateSessionOptio
 
 export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
 
+const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
+  scanOrigin: z.string(),
+  image: z.string(),
+  gitlabReadCredentialUri: z.string().regex(/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/),
+});
+export type SubstrateDependencyScanOptions = z.infer<typeof dependencyScanOptions>;
+
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
-  const { review, session, ...cleanup } = value as Record<string, unknown>;
+  const { review, session, dependencyScan, ...cleanup } = value as Record<string, unknown>;
   const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
@@ -67,6 +74,7 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
     cleanup: parseSubstrateCleanupConfig(cleanup),
     ...(selectedReview ? { review: selectedReview } : {}),
     ...(selectedSession ? { session: selectedSession } : {}),
+    ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),
   };
 }
 
