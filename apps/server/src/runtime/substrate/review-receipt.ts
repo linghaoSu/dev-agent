@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { isManagerPublicKey, verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
 
 export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
@@ -28,7 +29,7 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
 ]);
 
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
-export type SubstrateReviewDiscovery = SubstrateReviewInput & { runId: string };
+export type SubstrateReviewDiscovery = SubstrateReviewInput & { runId: string; actorUid: string };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; }
 type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
@@ -71,7 +72,7 @@ export class SubstrateReviewReceipts {
       SELECT receipt."runId", receipt.input ${matchingReceipt(actor, runId)} AND receipt.result IS NULL
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
-    return row && { ...row.input, runId: row.runId };
+    return row && { ...row.input, runId: row.runId, actorUid: actor.uid };
   }
 
   async stagedInput(taskId: string, runOwner: string, runId: string): Promise<SubstrateReviewInput | undefined> {
@@ -85,13 +86,30 @@ export class SubstrateReviewReceipts {
     return row?.input;
   }
 
-  recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult): Promise<"accepted" | "conflict" | "missing"> {
+  bindManagerKey(runId: string, actor: SubstrateActorIdentity, key: string): Promise<"accepted" | "conflict" | "missing"> {
+    if (!isManagerPublicKey(key)) return Promise.resolve("conflict");
     return this.db.$transaction(async tx => {
-      const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null }[]>(Prisma.sql`
-        SELECT receipt.result ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
+      const [row] = await tx.$queryRaw<{ managerKey: string | null }[]>(Prisma.sql`
+        SELECT receipt."managerKey" ${matchingReceipt(actor, runId)}
+        AND receipt.result IS NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
+      if (row.managerKey !== null) return row.managerKey === key ? "accepted" : "conflict";
+      await tx.substrateReviewReceipt.update({ where: { runId }, data: { managerKey: key } });
+      return "accepted";
+    });
+  }
+
+  recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult,
+    proof: ManagerProof): Promise<"accepted" | "conflict" | "missing" | "unverified"> {
+    return this.db.$transaction(async tx => {
+      const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null }[]>(Prisma.sql`
+        SELECT receipt.result, receipt."managerKey" ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
+        FOR UPDATE OF task, run, receipt
+      `);
+      if (!row) return "missing";
+      if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
       if (row.result !== null) return isDeepStrictEqual(row.result, result) ? "accepted" : "conflict";
       await tx.substrateReviewReceipt.update({ where: { runId }, data: { result } });
       return "accepted";
