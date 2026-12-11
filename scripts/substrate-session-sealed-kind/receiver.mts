@@ -12,6 +12,7 @@ import { substrateActorVerifier } from "../../apps/server/src/runtime/substrate/
 import type { AgentCredentialRecord } from "../../apps/server/src/store.ts";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 import { serveGitFixture } from "./git-fixture.mjs";
+import { childPrompt, spawnProofChild } from "./child-turn.mjs";
 
 const cert = readFileSync("/issuer/credential-bundle.pem");
 const app = Fastify({ https: { key: cert, cert } });
@@ -29,6 +30,9 @@ const gitlabUserId = 7;
 const syntheticCredential = { id: "synthetic-session-credential", agent: "codex", method: "oauth" } as AgentCredentialRecord;
 let binding: { actorUid: string; actorName: string; atespace: string; template: string; taskId: string; sessionId: string; openedAt: string } | undefined;
 let modelCalls = 0;
+let childSeen = false;
+let childReleased = false;
+const childGate = Promise.withResolvers<void>();
 const targetSha = serveGitFixture(app, async (authorization: string | undefined) => {
   const actor = authorization?.startsWith("Bearer ") ? await verify(authorization.slice(7)) : undefined;
   return !!actor && !!binding && actor.uid === binding.actorUid && actor.name === binding.actorName && actor.atespace === binding.atespace;
@@ -49,11 +53,28 @@ await registerSubstrateSessionModelGateway(app, {
   modelUpstream: { fetch: async (url, init) => {
     if (String(url) !== "https://chatgpt.com/backend-api/codex/responses" ||
         new Headers(init?.headers).get("authorization") !== "Bearer synthetic-session-model-credential") throw new Error("Unexpected Session model gateway");
-    if (!String(Buffer.from(init?.body as Uint8Array)).includes("Session proof message")) return new Response(null, { status: 400 });
+    const body = JSON.parse(Buffer.from(init?.body as Uint8Array).toString("utf8"));
+    if (!Array.isArray(body.input)) return new Response(null, { status: 400 });
     modelCalls++;
-    return new Response(responseStream("Session proof reply from synthetic upstream", model), {
-      headers: { "content-type": "text/event-stream" },
-    });
+    const stream = (content: string) => new Response(content, { headers: { "content-type": "text/event-stream" } });
+    const isChild = body.input.some((item: { role?: string; content?: unknown }) =>
+      item.role === "user" && JSON.stringify(item.content).includes(childPrompt));
+    if (isChild) {
+      childSeen = true;
+      const signal = init?.signal;
+      if (signal?.aborted) return new Response(null, { status: 400 });
+      const interrupted = () => childGate.reject(signal?.reason);
+      signal?.addEventListener("abort", interrupted, { once: true });
+      try { await childGate.promise; }
+      finally { signal?.removeEventListener("abort", interrupted); }
+      return stream(responseStream("Synthetic child completed", model, "child"));
+    }
+    if (body.input.some((item: { type?: string; call_id?: string }) =>
+      item.type === "function_call_output" && item.call_id === "call_fixture_child")) {
+      return stream(responseStream("Session proof reply from synthetic upstream", model, "main"));
+    }
+    if (modelCalls !== 1 || !JSON.stringify(body.input).includes("Session proof message")) return new Response(null, { status: 400 });
+    return stream(spawnProofChild(model));
   } },
 });
 
@@ -82,9 +103,15 @@ app.put<{ Body: Pick<NonNullable<typeof binding>, "actorUid" | "actorName" | "at
   binding = { actorUid, actorName, atespace, template, taskId, sessionId, openedAt };
   return reply.code(204).send();
 });
+app.post(fixture + "/release-child", (_request, reply) => {
+  if (!childSeen || childReleased) return reply.code(409).send();
+  childReleased = true;
+  childGate.resolve();
+  return reply.code(204).send();
+});
 app.get(fixture, async () => {
   const current = binding && await boot.current(binding.taskId, binding.sessionId, binding.actorUid);
-  return { targetSha, modelCalls, actorUid: binding?.actorUid, sessionId: binding?.sessionId,
+  return { targetSha, modelCalls, childSeen, childReleased, actorUid: binding?.actorUid, sessionId: binding?.sessionId,
     ...(current ? { generation: current.bootId, gitlabUserId: current.gitlabUserId } : {}) };
 });
 await app.listen({ host: "0.0.0.0", port: 7070 });

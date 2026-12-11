@@ -23,12 +23,12 @@ const atespace = "ci-agent-smoke";
 const ref = { atespace, name: "session-proof" };
 const signal = AbortSignal.timeout(360_000);
 
-type ProofState = { targetSha: string; modelCalls: number; actorUid?: string; sessionId?: string;
+type ProofState = { targetSha: string; modelCalls: number; childSeen?: boolean; actorUid?: string; sessionId?: string;
   generation?: string; gitlabUserId?: number };
 
-function fixture(method: "GET" | "PUT", body?: object): Promise<{ status?: number; evidence?: ProofState }> {
+function fixture(method: "GET" | "PUT" | "POST", body?: object): Promise<{ status?: number; evidence?: ProofState }> {
   return new Promise((resolve, reject) => {
-    const req = request({ hostname: "127.0.0.1", servername: host, port: 17070, ca, path, method,
+    const req = request({ hostname: "127.0.0.1", servername: host, port: 17070, ca, path: method === "POST" ? path + "/release-child" : path, method,
       signal, headers: body ? { "content-type": "application/json" } : undefined }, res => {
       const chunks: Buffer[] = [];
       res.on("data", chunk => chunks.push(chunk)).on("error", reject).on("end", () => {
@@ -115,12 +115,19 @@ try {
   assert.equal((await channel.input(1, Buffer.from("Session proof message"), signal)).inputRevision, 1);
   assert.equal((await channel.input(2, Buffer.from("\r"), signal)).inputRevision, 2);
   await readReply(channel);
+  await until(async () => {
+    const state = await channel!.activity(signal);
+    const childSeen = (await fixture("GET")).evidence?.childSeen;
+    if (childSeen && state.main === "idle" && state.descendants === "active") return true;
+  });
+  assert.equal((await fixture("POST")).status, 204);
   const completed = await until(async () => {
     const state = await channel!.activity(signal);
     return state.main === "idle" && state.descendants === "idle" && state.inputRevision === 2 && !state.pendingInput
       ? state : undefined;
   });
-  assert.equal((await fixture("GET")).evidence?.modelCalls, 1);
+  const modelCalls = (await fixture("GET")).evidence?.modelCalls;
+  assert.ok(modelCalls && modelCalls >= 3);
   await channel.stop(signal);
   const suspended = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
   assert.equal(suspended.metadata.uid, actorUid);
@@ -133,14 +140,14 @@ try {
   channel = new SessionActorChannel({ endpoint, binding: channelBinding(second), assertAccess: async () => {} });
   // The previous response must come from the restored native root thread.
   await readReply(channel);
-  assert.equal((await fixture("GET")).evidence?.modelCalls, 1);
+  assert.equal((await fixture("GET")).evidence?.modelCalls, modelCalls);
   await channel.stop(signal);
   const final = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
   assert.equal(final.metadata.uid, actorUid);
 
   writeFileSync(process.env.RUNNER_TEMP + "/substrate-session-sealed-kind.json", JSON.stringify({
     actorUid, inputRevision: completed.inputRevision, ownedTurnIdle: completed.main === "idle",
-    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, modelCalls: 1,
+    rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, modelCalls,
     snapshotGeneration: suspended.status.lastAssignedGeneration,
   }, null, 2));
 } finally {
