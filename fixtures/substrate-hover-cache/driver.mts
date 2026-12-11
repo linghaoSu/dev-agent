@@ -77,6 +77,8 @@ try {
   assert.equal(producer.evidence.requests, 3, "Producer fetched .mod, .info and .zip from the synthetic proxy");
   const checkpoint = await api.checkpointActor(producer.metadata);
   assert.equal(checkpoint.metadata.uid, producer.metadata.uid);
+  console.log(JSON.stringify({ event: "go-cache-producer-checkpoint-confirmed", actor: producer.metadata.uid,
+    proxyRequests: producer.evidence.requests, template: template.metadata.uid }));
   const tagRef = { atespace, name: "verified-dependencies" };
   const tag = await api.createPrivateVolumeTag(tagRef, producer.metadata, template.metadata.uid);
   savedTag = tag.metadata;

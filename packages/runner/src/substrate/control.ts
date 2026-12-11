@@ -259,10 +259,11 @@ export class SubstrateControlClient {
     }
     const tag = await this.call<SubstrateTag>("CreateTag", { tag: { metadata, sourceActor, scope: privateTagScope } }, signal);
     const saved = tag?.status?.snapshot;
+    // Stock v1.0.1 stores the template UID on TagStatus, and omits it from the copied Snapshot.
     if (tag?.metadata?.atespace !== metadata.atespace || tag.metadata.name !== metadata.name || !uuid.test(tag.metadata.uid)
       || tag.scope !== privateTagScope || tag.sourceActor?.name !== sourceActor.name || tag.sourceActor.atespace !== sourceActor.atespace
       || tag.status?.actorTemplateUid !== templateUid || saved?.owner !== tagSnapshotOwner || saved.fidelity !== volumeOnly
-      || saved.actorTemplateUid !== templateUid || saved.durableSnapshot?.state !== durableCompleted) {
+      || (saved.actorTemplateUid && saved.actorTemplateUid !== templateUid) || saved.durableSnapshot?.state !== durableCompleted) {
       throw new Error("Private Substrate Tag copy was not confirmed");
     }
     return tag;

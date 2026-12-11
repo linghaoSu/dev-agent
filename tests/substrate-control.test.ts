@@ -20,7 +20,7 @@ const tagRef = { atespace: "ci", name: "dependency-cache" };
 const tagMetadata = { ...tagRef, uid: "4610b31a-c42b-4b26-8c68-5d5c5bbfbc24", version: "37" };
 const tag: SubstrateTag = { metadata: tagMetadata, scope: 1, sourceActor: ref,
   status: { actorTemplateUid: templateUid, snapshot: { uuid: tagMetadata.uid, generation: 1, owner: 2, fidelity: 1,
-    actorTemplateUid: templateUid, durableSnapshot: { state: 2 } } } };
+    durableSnapshot: { state: 2 } } } };
 const actor = { metadata, actorTemplate };
 const pathPrefix = "/substrate.ateapi.v1.Control/";
 const policyRef = { atespace: "ci", name: "default" };
