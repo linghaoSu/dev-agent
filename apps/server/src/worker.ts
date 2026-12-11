@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
@@ -309,7 +310,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "resolveIssueHead" | "requiresUpdatedReview">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "resolveIssueHead" | "requiresUpdatedReview" | "requiresPlan" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -936,7 +937,7 @@ export class Worker {
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview;
     const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !agentHandler && !savedRunnerRoute(task)
-      && (nativeReview?.requiresUpdatedReview?.(task)
+      && (nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task))))
       ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
@@ -1361,12 +1362,17 @@ export class Worker {
     const { runOwner, substrateReview, credentialScopeOutcome } = admitted;
     let task = prepared.executionTask;
     const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
+    const isNativePlan = substrateReview?.requiresPlan?.(task);
+    const hasIntegrationEnvironment = Object.keys(this.config.integrationParams ?? {}).length > 0;
+    substrateReview?.assertPlanPrerequisites?.(task, hasIntegrationEnvironment);
     if (substrateReview?.modelProvider === "codex-native-oauth") {
       task = await this.pinSubstrateReviewModel(task, runOwner, selected);
       prepared.executionTask = task;
     } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
     }
+    const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
+    const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       const resolved = await this.refreshSkills(task);
       if (resolved?.packages.length || resolved?.roleSkill || this.unavailableRoleSkills.has(task.id)
@@ -1376,8 +1382,6 @@ export class Worker {
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
-      const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
-      const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
       const contextReuse = reuse && { ...reuse, previous: await this.resolvePlanRevisionContext(reuse, task, true) };
       const updated = task.trigger === "MR_UPDATED_REVIEW";
       const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, undefined, true) : undefined;
@@ -1399,7 +1403,20 @@ export class Worker {
       return current;
     }, signal);
     if (result.status === "failed") return result.exitCode ?? 1;
-    await this.ensureTaskRunnableForCompletion(task, runOwner);
+    const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
+    if (isNativePlan) {
+      if (!substrateReview?.requiresPlan?.(current) || current.headSha !== task.headSha
+        || current.issue?.iid !== task.issue?.iid || current.mergeRequest?.iid !== task.mergeRequest?.iid
+        || current.generation !== task.generation) throw new Error("Native Substrate plan target changed before completion");
+      substrateReview.assertPlanPrerequisites?.(current, hasIntegrationEnvironment);
+      if (!isDeepStrictEqual(providerResolvedFromTask(task), providerResolvedFromTask(current))) {
+        throw new Error("Native Substrate plan model binding changed before completion");
+      }
+      if (isRevision && !isDeepStrictEqual(reuse, runnerContextReuseFromPayload(current.payload))) {
+        throw new Error("Native Substrate plan revision source changed before completion");
+      }
+      if (reuse?.inheritContext) await this.resolvePlanRevisionContext(reuse, current, true);
+    }
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
     const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id) : substrateReviewLog(result.review, task.id);
     if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {

@@ -54,6 +54,17 @@ export function substrateReviewLog(review: Extract<SubstrateReviewResult, { stat
   return substrateAssistantLog(JSON.stringify(review), runId);
 }
 
+export class SubstratePlanPrerequisiteError extends Error {
+  constructor(readonly reason: "provider" | "context" | "integration") {
+    super({
+      provider: "Native Substrate plan requires its selected Codex OAuth provider",
+      context: "Native Substrate plan context or fixed target is unsupported",
+      integration: "Native Substrate plan cannot supply this task's integration environment",
+    }[reason]);
+    this.name = "SubstratePlanPrerequisiteError";
+  }
+}
+
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
 export class SubstrateReviewDispatcher {
   constructor(private readonly deps: ReviewDispatchDependencies) {}
@@ -68,6 +79,23 @@ export class SubstrateReviewDispatcher {
     return this.deps.allowUpdatedReview === true && this.modelProvider === "codex-native-oauth"
       && task.trigger === "MR_UPDATED_REVIEW" && task.agent === "codex"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+  }
+
+  requiresPlan(task: SubstrateReviewScope): boolean {
+    const kind = substratePlanKind(task);
+    return task.agent === "codex" && this.modelProvider === "codex-native-oauth"
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
+      && ((kind === "mr-fix-plan" && this.deps.allowMrFixPlan === true)
+        || (kind === "issue-plan" && this.deps.allowIssuePlan === true));
+  }
+
+  assertPlanPrerequisites(task: Task, hasIntegrationEnvironment: boolean): void {
+    if (!this.requiresPlan(task)) return;
+    if ((task.payload as Record<string, unknown> | undefined)?.providerRequest) {
+      throw new SubstratePlanPrerequisiteError("provider");
+    }
+    if (!this.supports(task)) throw new SubstratePlanPrerequisiteError("context");
+    if (hasIntegrationEnvironment) throw new SubstratePlanPrerequisiteError("integration");
   }
 
   supportsScope(task: SubstrateReviewScope): boolean {
