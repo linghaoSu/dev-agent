@@ -1,0 +1,120 @@
+import { readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { z } from "zod";
+import type { SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
+import { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
+import { SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
+
+const reviewOptions = z.object({
+  project: z.object({
+    id: z.number().int().positive(),
+    pathWithNamespace: z.string().regex(/^[\w.-]+(?:\/[\w.-]+)+$/),
+  }).strict(),
+  reviewOrigin: z.string(),
+  workerSelector: z.record(z.string(), z.string()),
+  resources: z.object({
+    cpuMillicores: z.number().int().positive().max(999999),
+    memoryBytes: z.number().int().positive(),
+  }).strict(),
+  images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
+  gitlabCredentialUri: z.string(),
+  model: z.discriminatedUnion("provider", [
+    z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
+    z.object({ provider: z.literal("codex-native-oauth") }).strict(),
+  ]),
+}).strict();
+
+const absoluteFile = z.string().refine(path => isAbsolute(path) && !/[\0\r\n]/.test(path));
+const sessionOptions = z.object({
+  routerOrigin: z.string().refine(origin => {
+    const url = URL.parse(origin);
+    return url?.protocol === "https:" && url.origin === origin;
+  }),
+  routerCaFile: absoluteFile, routerCertFile: absoluteFile, routerKeyFile: absoluteFile,
+  capabilityKeyFile: absoluteFile,
+  images: z.object({
+    session: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
+    checkout: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
+  }).strict().refine(images => images.session.split("@")[1] !== images.checkout.split("@")[1]),
+}).strict();
+
+export type SubstrateSessionOptions = z.infer<typeof sessionOptions>;
+
+export async function readSubstrateSessionRouter(settings: SubstrateSessionOptions) {
+  try {
+    const [ca, cert, key, capabilitySecret] = await Promise.all([
+      readFile(settings.routerCaFile), readFile(settings.routerCertFile), readFile(settings.routerKeyFile),
+      readFile(settings.capabilityKeyFile),
+    ]);
+    if (!ca.length || !cert.length || !key.length || capabilitySecret.length !== 32) throw new Error("Invalid Session runtime files");
+    return { endpoint: { origin: settings.routerOrigin, tls: { ca, cert, key } }, capabilitySecret };
+  } catch {
+    throw new Error("Substrate Session router credentials could not be loaded");
+  }
+}
+
+export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
+
+export function parseSubstrateDeploymentConfig(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
+  const { review, session, ...cleanup } = value as Record<string, unknown>;
+  const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
+  const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
+  if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
+    throw new Error("Substrate Session requires the configured Codex OAuth review project");
+  }
+  return {
+    cleanup: parseSubstrateCleanupConfig(cleanup),
+    ...(selectedReview ? { review: selectedReview } : {}),
+    ...(selectedSession ? { session: selectedSession } : {}),
+  };
+}
+
+export async function readSubstrateDeploymentConfig(path: string) {
+  try {
+    return parseSubstrateDeploymentConfig(JSON.parse(await readFile(path, "utf8")));
+  } catch {
+    throw new Error("Could not load Substrate deployment configuration");
+  }
+}
+
+function httpsOrigin(input: string): URL {
+  const url = URL.parse(input);
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
+    !/^[a-z0-9.-]+$/.test(url.hostname)) {
+    throw new Error("Substrate review endpoints require exact HTTPS hostnames");
+  }
+  return url;
+}
+
+function credentialUri(uri: string): string {
+  if (!/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/.test(uri)) {
+    throw new Error("Substrate review credentials require an egress secret reference");
+  }
+  return uri;
+}
+
+export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBaseUrl: string) {
+  const intake = httpsOrigin(settings.reviewOrigin);
+  const gitlab = httpsOrigin(gitlabBaseUrl);
+  const model = settings.model.provider === "openai-api-key-fixture" ? httpsOrigin("https://api.openai.com") : undefined;
+  const endpoints = [intake, gitlab, ...(model ? [model] : [])];
+  if (new Set(endpoints.map(url => url.host)).size !== endpoints.length) {
+    throw new Error("Substrate review intake, GitLab and model endpoints must be distinct");
+  }
+  const jwt = { actorJwt: { audiences: [SUBSTRATE_REVIEW_AUDIENCE], expirationSeconds: "300" } };
+  const credential = (uri: string) => ({ credentialUri: credentialUri(uri) });
+  const authorizationRule = (url: URL, source: typeof jwt | ReturnType<typeof credential>, prefix = "Bearer "): SubstrateEgressRule => ({
+    https: {
+      hostnames: [url.hostname],
+      ports: { numbers: [Number(url.port || "443")] },
+      effects: { replaceHeaders: [{ header: "Authorization", prefix, ...source }] },
+    },
+  });
+  const rules = [
+    authorizationRule(intake, jwt),
+    authorizationRule(gitlab, credential(settings.gitlabCredentialUri), "Basic "),
+  ];
+  if (model && settings.model.provider === "openai-api-key-fixture") rules.push(authorizationRule(model, credential(settings.model.credentialUri)));
+  return { reviewOrigin: intake.origin, gitlabOrigin: gitlab.origin, rules };
+}

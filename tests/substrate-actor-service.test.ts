@@ -58,7 +58,9 @@ function fixture() {
       return deleted;
     }),
   };
-  return { store, control, service: new SubstrateActorService(store, control) };
+  return { store, control, service: new SubstrateActorService(store, control),
+    simulateSuspend: () => { if (actor) actor = { ...actor, status: { state: 4, assignedNode: "" } }; },
+  };
 }
 
 describe("Substrate Actor service", () => {
@@ -104,6 +106,30 @@ describe("Substrate Actor service", () => {
     expect((await service.start(plan)).progress.state).toBe("running");
     expect(control.createActorEgressPolicy).toHaveBeenCalledTimes(1);
     expect(control.getActorEgressPolicy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("resumes the opening's exact suspended Actor after checking its saved policy", async () => {
+    const { control, service, simulateSuspend } = fixture();
+    const sessionPlan = { ...plan, sessionId: "session-1" };
+    const assertOpening = vi.fn(async () => {});
+    const first = await service.openSessionActor(sessionPlan, assertOpening);
+    simulateSuspend();
+    await expect(service.openSessionActor(sessionPlan, assertOpening)).resolves.toEqual(first);
+    expect(control.createActor).toHaveBeenCalledTimes(1);
+    expect(control.resumeActor).toHaveBeenCalledTimes(2);
+    expect(control.resumeActor.mock.calls[0]).toEqual(control.resumeActor.mock.calls[1]);
+    expect(control.createActorEgressPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails a pending resume when the opening is revoked after identity and policy readback", async () => {
+    const { control, service, simulateSuspend } = fixture();
+    const sessionPlan = { ...plan, sessionId: "session-1" };
+    const assertOpening = vi.fn(async () => {});
+    await service.openSessionActor(sessionPlan, assertOpening);
+    simulateSuspend();
+    assertOpening.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Session opening changed"));
+    await expect(service.openSessionActor(sessionPlan, assertOpening)).rejects.toThrow("Session opening changed");
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a conflicting policy and does not resume the Actor", async () => {

@@ -1,0 +1,133 @@
+import { Agent, request as requestHttps } from "node:https";
+import { z } from "zod";
+
+const endpoint = "/ci-agent/session";
+const packetLimit = 128 * 1024;
+const name = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+const capability = /^[A-Za-z0-9_-]{43}$/;
+const counter = z.number().int().safe().nonnegative();
+const uuid = z.string().uuid();
+const status = z.enum(["idle", "active", "unknown"]);
+const reply = z.object({
+  actorUid: uuid, sessionId: uuid, generation: uuid,
+}).strict();
+const frameBatch = reply.extend({
+  offset: counter,
+  chunks: z.array(z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/)).max(32),
+  exited: z.boolean(),
+});
+const activity = reply.extend({
+  sequence: counter.positive(), inputRevision: counter, main: status, descendants: status, pendingInput: z.boolean(),
+});
+const inputReceipt = reply.extend({ inputRevision: counter });
+const stopReceipt = reply.extend({ stopped: z.literal(true) });
+
+type Operation = "output" | "input" | "activity" | "stop";
+
+export interface SessionActorEndpoint {
+  origin: string;
+  tls: { ca: Buffer; cert: Buffer; key: Buffer };
+}
+
+export interface SessionActorBinding {
+  atespace: string;
+  actorName: string;
+  actorUid: string;
+  sessionId: string;
+  generation: string;
+  capability: string;
+}
+
+export interface SessionActorChannelOptions {
+  endpoint: SessionActorEndpoint;
+  binding: SessionActorBinding;
+  assertAccess(operation: Operation, signal: AbortSignal): Promise<void>;
+}
+
+/** The CI Agent server alone contacts the native Actor ingress router using client mTLS. */
+export class SessionActorChannel {
+  private readonly agent: Agent;
+  private readonly origin: URL;
+
+  constructor(private readonly config: SessionActorChannelOptions) {
+    const origin = URL.parse(config.endpoint.origin);
+    if (!origin || origin.protocol !== "https:" || origin.origin !== config.endpoint.origin ||
+      !name.test(config.binding.atespace) || !name.test(config.binding.actorName) ||
+      !uuid.safeParse(config.binding.actorUid).success || !uuid.safeParse(config.binding.sessionId).success ||
+      !uuid.safeParse(config.binding.generation).success ||
+      !capability.test(config.binding.capability)) {
+      throw new Error("Invalid Substrate Session routing configuration");
+    }
+    this.origin = origin;
+    this.agent = new Agent({ ...config.endpoint.tls, minVersion: "TLSv1.2",
+      rejectUnauthorized: true, keepAlive: true, maxSockets: 4 });
+  }
+
+  async output(after: number, signal: AbortSignal) {
+    if (!counter.safeParse(after).success) throw new Error("Invalid Session output offset");
+    const page = frameBatch.parse(await this.call("output", { after }, signal));
+    const chunks = page.chunks.map(chunk => Buffer.from(chunk, "base64"));
+    if (page.offset !== after + chunks.reduce((size, chunk) => size + chunk.length, 0)) {
+      throw new Error("Substrate Session output sequence changed");
+    }
+    return { ...page, chunks };
+  }
+
+  async input(inputRevision: number, data: Buffer, signal: AbortSignal) {
+    if (!counter.positive().safeParse(inputRevision).success || data.length > 64 * 1024 || !data.length) {
+      throw new Error("Invalid Substrate Session input");
+    }
+    const accepted = inputReceipt.parse(await this.call("input", { inputRevision, data: data.toString("base64") }, signal));
+    if (accepted.inputRevision !== inputRevision) throw new Error("Session PTY input is unconfirmed");
+    return accepted;
+  }
+
+  async activity(signal: AbortSignal) {
+    return activity.parse(await this.call("activity", {}, signal));
+  }
+
+  async stop(signal: AbortSignal) {
+    return stopReceipt.parse(await this.call("stop", {}, signal));
+  }
+
+  close(): void { this.agent.destroy(); }
+
+  private async call(operation: Operation, arguments_: Record<string, unknown>, parent: AbortSignal): Promise<unknown> {
+    const signal = AbortSignal.any([parent, AbortSignal.timeout(operation === "stop" ? 8000 : 4500)]);
+    await this.config.assertAccess(operation, signal);
+    signal.throwIfAborted();
+    const { sessionId, actorUid, actorName, atespace, generation, capability } = this.config.binding;
+    const body = JSON.stringify({ sessionId, actorUid, generation, ...arguments_ });
+    return new Promise((resolve, reject) => {
+      const fail = () => reject(new Error("Substrate Session transport failed"));
+      const request = requestHttps(new URL(`${endpoint}/${operation}`, this.origin), {
+        method: "POST", signal, agent: this.agent,
+        headers: {
+          "ate-target-actor": `${atespace}/${actorName}`, Authorization: `Bearer ${capability}`,
+          "content-type": "application/json", "content-length": Buffer.byteLength(body),
+        },
+      }, response => {
+        if (response.statusCode !== 200) {
+          response.destroy();
+          fail();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        response.on("error", fail).on("aborted", fail).on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > packetLimit) { response.destroy(); fail(); }
+          else chunks.push(chunk);
+        }).on("end", () => {
+          try {
+            const raw = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+            if (raw?.actorUid !== actorUid || raw.sessionId !== sessionId || raw.generation !== generation) throw new Error("Wrong Session binding");
+            resolve(raw);
+          } catch { fail(); }
+        });
+      });
+      request.on("error", fail);
+      request.end(body);
+    });
+  }
+}

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,8 +22,11 @@ import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
+import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { holdSubstrateSessionTeardown } from "../apps/server/src/runtime/substrate/session-teardown.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
+import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
@@ -157,6 +160,127 @@ describePrisma("Substrate Actor run reservations", () => {
     expect((await runs.get("planned"))?.progress.state).toBe("released");
     expect(onError).not.toHaveBeenCalled();
   });
+  it("keeps a live Session over its terminal review and retires only closed, expired, or replaced openings", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const createOpening = async (projectId: number, expiresAt = "2100-01-01T00:00:00.000Z") => {
+      const task = await tasks.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
+        project: { id: projectId, pathWithNamespace: `sample/project-${projectId}` }, payload: {} });
+      await tasks.updateTask(task.id, { status: "COMPLETED" });
+      return tasks.createSession(task.id, "codex", undefined, expiresAt);
+    };
+    const open = await createOpening(1);
+    const expired = await createOpening(2, "2020-01-01T00:00:00.000Z");
+    const closed = await createOpening(3);
+    const replaced = await createOpening(4);
+    async function reserve(runId: string, taskId: string, sessionId?: string) {
+      const actor = { ...intent.actor, name: runId };
+      const row = await runs.reserve({ ...intent, runId, taskId, actor, sessionId });
+      return runs.compareAndSet(runId, row.revision, { state: "running", actorUid: randomUUID() });
+    }
+    const saved = await reserve("session-open", open.taskId, open.id);
+    await reserve("session-expired", expired.taskId, expired.id);
+    await reserve("session-closed", closed.taskId, closed.id);
+    await reserve("session-orphan", replaced.taskId, replaced.id);
+    await reserve("review-finished", open.taskId);
+    await expect(runs.reserve({ ...intent, runId: "session-open", taskId: open.taskId,
+      actor: { ...intent.actor, name: "session-open" }, sessionId: expired.id })).rejects.toThrow("conflicts");
+    await tasks.closeSession(closed.taskId, closed.id);
+    await tasks.closeSession(closed.taskId, closed.id);
+    await tasks.closeSession(replaced.taskId, replaced.id);
+    const next = await tasks.createSession(replaced.taskId, "codex", undefined, replaced.expiresAt, { freshAxIdentity: true });
+    await reserve("session-new-owner", next.taskId, next.id);
+    const cleanup = vi.fn(async (runId: string) => {
+      const run = (await runs.get(runId))!;
+      return runs.compareAndSet(runId, run.revision, { ...run.progress, state: "released" });
+    });
+    const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn());
+    const signal = new AbortController().signal;
+    await sweep(signal);
+    await sweep(signal);
+    expect(cleanup.mock.calls.map(([runId]) => runId)).toEqual(["review-finished", "session-closed", "session-expired", "session-orphan"]);
+    expect((await runs.get("session-open"))?.progress).toEqual(saved?.progress);
+    expect((await runs.get("session-new-owner"))?.progress.state).toBe("running");
+  });
+
+  it("projects only the native Session owner's frozen model while the original opening remains live", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const models = new SubstrateSessionModelStore(db);
+    const targetSha = "a".repeat(40);
+    const source = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW", headSha: targetSha,
+      project: { id: 9, pathWithNamespace: "sample/review-session" }, payload: {} });
+    const opening = await tasks.createSession(source.id, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    await db.agentSession.update({ where: { id: opening.id }, data: { gitlabUserId: 17 } });
+    const binding = { sessionId: opening.id, taskId: source.id, targetSha, gitlabUserId: 17,
+      credentialId: "synthetic-user-binding", model: "fixture-model", authorizedUntil: new Date("2100-01-01T00:00:00.000Z") };
+    await expect(models.stage({ ...binding, gitlabUserId: 18 })).resolves.toBe(false);
+    await expect(models.stage(binding)).resolves.toBe(true);
+    await expect(models.stage({ ...binding, credentialId: "unrelated-user-binding" })).resolves.toBe(false);
+    const actor = { ...intent.actor, uid: randomUUID() };
+    const run = await runs.reserve({ ...intent, taskId: source.id, sessionId: opening.id, targetSha });
+    await runs.compareAndSet(run.runId, 0, { state: "starting", actorUid: actor.uid });
+    await expect(models.active(actor)).resolves.toBeUndefined();
+    const bootId = randomUUID();
+    await db.substrateActorRun.update({ where: { runId: run.runId }, data: { sessionBootId: bootId } });
+    await expect(models.active(actor)).resolves.toMatchObject({ ...binding, bootId });
+    await expect(models.active({ ...actor, uid: randomUUID() })).resolves.toBeUndefined();
+    await tasks.closeSession(source.id, opening.id, 17);
+    await expect(models.active(actor)).resolves.toBeUndefined();
+  });
+
+  it("gives the exact close owner time to stop the PTY and save the original Actor before reaping", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const task = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW",
+      project: { id: 11, pathWithNamespace: "fixture/teardown" }, payload: {} });
+    await tasks.updateTask(task.id, { status: "COMPLETED" });
+    const opening = await tasks.createSession(task.id, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    await db.agentSession.update({ where: { id: opening.id }, data: { gitlabUserId: 17 } });
+    const actorUid = randomUUID();
+    const run = await runs.reserve({ ...intent, taskId: task.id, sessionId: opening.id });
+    await runs.compareAndSet(run.runId, run.revision, { state: "running", actorUid });
+    const bound = { taskId: task.id, sessionId: opening.id, openedAt: opening.createdAt, actorUid, gitlabUserId: 17 };
+    await expect(holdSubstrateSessionTeardown(db, { ...bound, actorUid: randomUUID() })).resolves.toBe(false);
+    await expect(holdSubstrateSessionTeardown(db, bound)).resolves.toBe(true);
+    await tasks.closeSession(task.id, opening.id, 17);
+    const cleanup = vi.fn(async (runId: string) => runs.get(runId));
+    const onError = vi.fn();
+    const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", onError);
+    const signal = new AbortController().signal;
+    await sweep(signal);
+    expect(cleanup).not.toHaveBeenCalled();
+    await expect(holdSubstrateSessionTeardown(db, bound)).resolves.toBe(false);
+    await db.substrateActorRun.update({ where: { runId: run.runId }, data: { sessionTeardownUntil: new Date(0) } });
+    await sweep(signal);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect((await runs.get(run.runId))?.progress).toEqual({ state: "cleanup", actorUid });
+  });
+
+  it("retains the cleanup intent when a closed opening's native Actor name reports another UID", async () => {
+    const db = await freshPrismaClient();
+    const runs = new PrismaActorRunStore(db);
+    const actorUid = randomUUID();
+    const orphan = { ...intent, sessionId: randomUUID() };
+    await runs.reserve(orphan);
+    await runs.compareAndSet(orphan.runId, 0, { state: "running", actorUid });
+    const deleteActor = vi.fn();
+    const service = new SubstrateActorService(runs, {
+      getActor: vi.fn(async () => ({
+        metadata: { ...intent.actor, uid: randomUUID(), version: "1" },
+        actorTemplate: intent.actorTemplate,
+      })),
+      createActor: vi.fn(), getActorEgressPolicy: vi.fn(), createActorEgressPolicy: vi.fn(), resumeActor: vi.fn(), deleteActor,
+    } as ConstructorParameters<typeof SubstrateActorService>[1]);
+    const onError = vi.fn();
+    await createSubstrateActorSweep(db, service, "ci", onError)(new AbortController().signal);
+    expect(deleteActor).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(orphan.runId);
+    expect((await runs.get(orphan.runId))?.progress).toEqual({ state: "cleanup", actorUid });
+  });
 });
 
 describePrisma("Substrate review intake receipts", () => {
@@ -188,19 +312,39 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.input({ ...actor, atespace: "other" })).toBeUndefined();
     expect(await receipts.input({ ...actor, name: "other" })).toBeUndefined();
     expect(await receipts.input(actor, "other-run")).toBeUndefined();
-    expect(await receipts.input(actor)).toEqual({ ...input, runId });
-    await tasks.updateTask(task.id, { runClaimUntil: "2020-01-01T00:00:00.000Z" });
-    expect(await receipts.input(actor)).toBeUndefined();
+    expect(await receipts.input(actor)).toEqual({ ...input, runId, actorUid: actor.uid });
 
     const result = { targetSha: sha, status: "completed" as const, review: { comments: [] } };
-    expect(await receipts.recordResult(runId, actor, { ...result, targetSha: "a".repeat(40) })).toBe("missing");
-    await expect(Promise.all([receipts.recordResult(runId, actor, result), receipts.recordResult(runId, actor, result)]))
+    const manager = generateKeyPairSync("ed25519");
+    const impostor = generateKeyPairSync("ed25519");
+    const key = manager.publicKey.export({ format: "jwk" }).x!;
+    const falseKey = impostor.publicKey.export({ format: "jwk" }).x!;
+    function proof(rawBody: Buffer, keyToSign = manager.privateKey, uid = actor.uid) {
+      const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${runId}\n${uid}\n`);
+      const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]), keyToSign);
+      return { rawBody, signature: signature.toString("base64url") };
+    }
+    const raw = Buffer.from(JSON.stringify(result));
+    expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("unverified");
+    expect(await receipts.bindManagerKey(runId, { ...actor, uid: randomUUID() }, falseKey)).toBe("missing");
+    await expect(Promise.all([receipts.bindManagerKey(runId, actor, key), receipts.bindManagerKey(runId, actor, key)]))
       .resolves.toEqual(["accepted", "accepted"]);
-    expect(await receipts.recordResult(runId, actor, { ...result, review: { comments: [], changeSummary: "Changed" } })).toBe("conflict");
+    expect(await receipts.bindManagerKey(runId, actor, falseKey)).toBe("conflict");
+    await tasks.updateTask(task.id, { runClaimUntil: "2020-01-01T00:00:00.000Z" });
+    expect(await receipts.input(actor)).toBeUndefined();
+    expect(await receipts.recordResult(runId, actor, { ...result, targetSha: "a".repeat(40) }, proof(raw))).toBe("missing");
+    expect(await receipts.recordResult(runId, actor, result, proof(raw, impostor.privateKey))).toBe("unverified");
+    expect(await receipts.recordResult(runId, actor, result, { ...proof(raw), rawBody: Buffer.concat([raw, Buffer.from(" ")]) }))
+      .toBe("unverified");
+    expect(await receipts.recordResult(runId, actor, result, proof(raw, manager.privateKey, randomUUID()))).toBe("unverified");
+    await expect(Promise.all([receipts.recordResult(runId, actor, result, proof(raw)), receipts.recordResult(runId, actor, result, proof(raw))]))
+      .resolves.toEqual(["accepted", "accepted"]);
+    const different = { ...result, review: { comments: [], changeSummary: "Changed" } };
+    expect(await receipts.recordResult(runId, actor, different, proof(Buffer.from(JSON.stringify(different))))).toBe("conflict");
     expect(await receipts.input(actor)).toBeUndefined();
     expect(await receipts.result(task.id, runId)).toEqual(result);
     await tasks.updateTask(task.id, { status: "SUPERSEDED" });
-    expect(await receipts.recordResult(runId, actor, result)).toBe("missing");
+    expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("missing");
   });
 });
 
@@ -1090,6 +1234,36 @@ describePrisma("PrismaTaskStore", () => {
     await store.updateTask(taskId, { status: "SUPERSEDED" });
     await expect(handoffs.write(nextRef, nextDiff)).resolves.toBe("stored");
     expect(await db.$queryRawUnsafe('SELECT "viewId" FROM "ReviewViewHoverHandoff"')).toEqual([{ viewId: nextView.id }]);
+  });
+
+  it("opens a Substrate Session only on the matching completed native source and lets its owner reattach", async () => {
+    const db = await freshPrismaClient(), store = new PrismaTaskStore(db);
+    const headSha = "a".repeat(40);
+    const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", headSha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      project: { id: 33, pathWithNamespace: "sample/native" }, payload: { runnerSubstrateReview: true } });
+    await store.updateTask(task.id, { status: "COMPLETED", startedAt: new Date().toISOString() });
+    const expires = new Date(Date.now() + 60_000).toISOString();
+    const context = { owner: { gitlabUserId: 1, gitlabUsername: "alice" }, substrateSource: { headSha, generation: 1 } };
+    await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
+    await expect(store.createSession(task.id, "codex", undefined, expires, context)).rejects.toMatchObject({ reason: "task_not_resumable" });
+
+    await db.substrateReviewReceipt.create({ data: { runId: task.id, taskId: task.id, targetSha: headSha,
+      input: {}, managerKey: "validated-fixture-key", result: { targetSha: headSha, status: "completed", review: { comments: [] } } } });
+    await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
+    await db.task.update({ where: { id: task.id }, data: { substrateReviewRunId: task.id } });
+    expect((await store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1))?.id).toBe(task.id);
+    const opening = await store.createSession(task.id, "codex", undefined, expires, context);
+    expect((await store.createSession(task.id, "codex", undefined, expires, context)).id).toBe(opening.id);
+    await expect(store.createSession(task.id, "codex", undefined, expires, {
+      ...context, owner: { gitlabUserId: 2, gitlabUsername: "bob" },
+    })).rejects.toMatchObject({ reason: "session_owned_by_other_user" });
+    await expect(store.createSession(task.id, "codex", undefined, expires, {
+      ...context, substrateSource: { headSha, generation: 2 },
+    })).rejects.toMatchObject({ reason: "task_changed" });
+    await store.closeSession(task.id, opening.id, 1);
+    expect((await store.createSession(task.id, "codex", undefined, expires, context)).id).not.toBe(opening.id);
+    expect(await store.closeSession(task.id, opening.id, 1)).toBeUndefined();
   });
 
   it("owns console AX Sessions under the Task lock and closes with both owner and UUID", async () => {

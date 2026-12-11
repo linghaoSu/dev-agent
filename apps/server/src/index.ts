@@ -398,7 +398,19 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
 const dockerLiveQuestion = config.runnerBackend === "docker" && !config.serverEgressProxy && reporter && userAuth.enabled
   ? createDockerLiveQuestionWorker({ db: prisma, store, config, sessions, userAuth,
     resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
+const { substrateActorCleanupConfigFile } = config;
+const substrateRuntime = substrateActorCleanupConfigFile
+  ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
+    configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
+    issuer: config.substrateActorJwtIssuer,
+    onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
+  })) : undefined;
+if (substrateRuntime?.interactive) {
+  if (!userAuth.enabled) throw new Error("Substrate Session requires GitLab OAuth");
+  sessions.installSubstrateSessions(substrateRuntime.interactive.sessions);
+}
 const worker = createWorkerForQueue({
+  substrateReview: substrateRuntime?.dispatcher,
   dockerLiveQuestion,
   ownDockerMrWorkspace: createDockerMrWorkspaceFence(prisma),
   liveQuestionChannel: sessions.liveQuestionChannel.bind(sessions),
@@ -503,12 +515,16 @@ const app = await createServerApp({
   copilotAuth,
   modelUpstream,
   nativeCodexRefreshDb: prisma,
+  ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject
+    ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject } } : {}),
+  substrateSessionIssuer: substrateRuntime?.interactive?.issuer,
   profileOutputFilter,
   restoredFindingReporter: reporter,
   modulePorts,
   // The bot client modulePorts was built with; app.ts only builds its own ports (and reads this) when none is passed (P2-0).
   gitlabBot: gitlabClient,
 });
+substrateRuntime?.interactive?.register(app);
 if (config.substrateActorJwtIssuer) {
   const { registerConfiguredSubstrateReviewIntake } = await import("./runtime/substrate/review-intake.ts");
   registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer);
@@ -590,15 +606,12 @@ let stopCredentialOwnerSweep: (() => Promise<void>) | undefined;
 let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
-const { substrateActorCleanupConfigFile } = config;
-const substrateCleanup = substrateActorCleanupConfigFile
-  ? await import("./runtime/substrate/actor-reaper.ts").then(({ loadSubstrateActorCleanup }) => loadSubstrateActorCleanup(
-    substrateActorCleanupConfigFile, prisma,
-    runId => app.log.warn({ runId }, "Substrate Actor cleanup remains pending"),
-  )) : undefined;
-if (substrateCleanup) {
+if (substrateRuntime) {
+  if (substrateRuntime.dispatcher && !loadedAxBackend) {
+    app.addHook("preClose", async () => { await worker.shutdown(); });
+  }
   app.addHook("onClose", async () => {
-    await Promise.allSettled([substrateCleanup.close(), stopProcessReclaim?.()]);
+    await Promise.allSettled([substrateRuntime.close(), stopProcessReclaim?.()]);
   });
 }
 if (dockerLiveQuestion && !loadedAxBackend) {
@@ -689,7 +702,7 @@ if (loadedAxBackend) {
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
-} else if (substrateCleanup) {
+} else if (substrateRuntime) {
   const shutdown = () => {
     if (substrateClosing) return;
     substrateClosing = true;
@@ -711,7 +724,7 @@ const reconcileSteps = buildReconcileSteps({
   axPrimary: Boolean(axBackend), hasAxBackend: Boolean(loadedAxBackend), worker,
   containersPendingDockerRecovery: retainedDockerReceipts?.containersPendingRecovery,
   reapDockerCredentialReservations: reapDockerCredentials,
-  reapSubstrateActorRuns: substrateCleanup?.reap,
+  reapSubstrateActorRuns: substrateRuntime?.reap,
   interruptProfileBackfills: interruptModuleBackfills,
 });
 
@@ -740,7 +753,7 @@ await startServer({
   listen: async () => { if (!substrateClosing) await app.listen({ host: "0.0.0.0", port: config.port }); },
   onError: async (error) => {
     await app.webhookInbox.stop().catch(() => undefined);
-    await substrateCleanup?.close().catch(() => undefined);
+    await substrateRuntime?.close().catch(() => undefined);
     stopSessionExpirySweep?.();
     stopRetentionSweep?.();
     stopModuleSchedulers?.();
@@ -862,7 +875,7 @@ stopProcessReclaim = axDrain || substrateClosing ? undefined : startProcessTaskR
   retainedDockerReports: { db: prisma, queue },
   reapDockerReceipts: retainedDockerReceipts?.reapTerminalReceipts,
   reapDockerCredentialReservations: reapDockerCredentials,
-  reapSubstrateActorRuns: substrateCleanup?.reap,
+  reapSubstrateActorRuns: substrateRuntime?.reap,
   onError: (error) => app.log.error(error, "Task recovery sweep failed"),
 });
 if (dockerLiveQuestion && !axDrain) {

@@ -45,15 +45,16 @@ type Receipt struct {
 }
 
 type Runner struct {
-	mu       sync.Mutex
-	workdir  string
-	output   string
-	codex    string
-	current  *Receipt
-	process  *os.Process
-	done     chan struct{}
-	stopping bool
-	closing  bool
+	mu          sync.Mutex
+	workdir     string
+	output      string
+	codex       string
+	gatewayArgs []string
+	current     *Receipt
+	process     *os.Process
+	done        chan struct{}
+	stopping    bool
+	closing     bool
 }
 
 func (r *Runner) persist() error {
@@ -152,8 +153,11 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		r.current.State, r.current.Error = "failed", "result_unavailable"
 		return StartFailed
 	}
-	cmd := exec.Command(r.codex, "-a", "never", "exec", "--sandbox", "workspace-write", "--json",
+	args := []string{"-a", "never"}
+	args = append(args, r.gatewayArgs...)
+	args = append(args, "exec", "--sandbox", "workspace-write", "--json",
 		"--output-last-message", filepath.Join(r.output, "answer", "final.txt"), "-")
+	cmd := exec.Command(r.codex, args...)
 	cmd.Dir, cmd.SysProcAttr = r.workdir, childAttributes()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input.Prompt), stdout, stderr
 	cmd.Env = append(os.Environ(), "HOME=/home/node")

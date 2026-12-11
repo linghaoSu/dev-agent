@@ -100,6 +100,7 @@ model Task {
   runClaimUntil    DateTime?
   substrateReviewRunId String?
   substrateReviewReceipts SubstrateReviewReceipt[]
+  substrateSessionModels SubstrateSessionModel[]
   workerPhase      String?
   reportableGeneration Int?
   reportableHeadSha String?
@@ -423,8 +424,20 @@ model AgentSession {
   createdAt       DateTime @default(now())
   task            Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   axRuntime       AxSessionRuntime?
+  substrateIdle  SubstrateSessionIdle?
 
   @@index([status, expiresAt])
+}
+
+/// Idle warning checkpoint for a single owned Substrate Session opening.
+model SubstrateSessionIdle {
+  sessionId      String   @id
+  openedAt       DateTime
+  actorUid       String
+  runOwner       String
+  runClaimUntil  DateTime
+  checkpointJson Json
+  session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 }
 
 /// Private launch inputs are not stored here. An unresolved runtime prevents Session/Task TTL deletion.
@@ -783,6 +796,12 @@ enum SubstrateActorRunState {
 model SubstrateActorRun {
   runId           String                 @id
   taskId          String
+  /// Scalar opening identity. TTL may remove the opening while Actor cleanup is pending.
+  sessionId       String?                @unique
+  sessionBootPublicKey String?
+  sessionBootId   String?
+  sessionBootIssuedAt DateTime?
+  sessionTeardownUntil DateTime?
   atespace        String
   actorName       String
   actorUid        String?                @unique
@@ -801,12 +820,26 @@ model SubstrateActorRun {
   @@index([taskId])
 }
 
+/// The session owner's scoped model selection. Raw OAuth credentials are never stored here.
+model SubstrateSessionModel {
+  sessionId       String       @id
+  taskId          String
+  targetSha       String
+  gitlabUserId    Int
+  credentialId    String
+  model           String
+  effort          String?
+  authorizedUntil DateTime
+  task            Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+}
+
 model SubstrateReviewReceipt {
   runId     String @id
   taskId    String
   targetSha String
   input     Json
   result    Json?
+  managerKey String?
   task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([taskId])

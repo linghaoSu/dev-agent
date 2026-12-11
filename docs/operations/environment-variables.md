@@ -230,9 +230,51 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 
 `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` optionally points to a private JSON file for recovery of Actor runs already persisted by this server. The file contains `address` (`host:port`), `atespace`, and absolute paths to a bearer `tokenFile` or a matching `certFile` and `keyFile`. Set `caFile` to use a private root CA. The Control API connection uses TLS. Use the same control plane and atespace that created the recorded runs. The identity needs permission to get and delete Actors in that atespace.
 
-When omitted, the server leaves the Substrate recovery client closed. This option enables startup and periodic recovery of terminal or orphaned Actors. Task routing is configured separately.
+When omitted, the server leaves the Substrate recovery client closed. This option enables startup and periodic recovery of terminal or orphaned Actors.
 
 `SUBSTRATE_ACTOR_JWT_ISSUER` enables the internal review input and result routes. Set it to the HTTPS origin configured on the Substrate v1.0.1 identity provider. The server fetches signing keys from `/openid/v1/jwks` on that origin. Configure the review Actor egress gateway to inject a bearer Actor JWT with audience `dev-agent-substrate-run-v1`. Actors fetch their current run ID, fixed MR base and head, target branch, and prompt from `/internal/substrate/run/input`. The server verifies the Actor identity and current task claim before supplying inputs, and checks the Actor and head again before storing a result.
+
+The review manager registers its run-scoped Ed25519 public key before starting Codex. Keep its private key on the manager's unshared filesystem. Each result request carries `X-Dev-Agent-Manager-Signature`, covering the run ID, Actor UID, and the request body's exact bytes. CI Agent accepts the first key bound to the run and requires its signature for every result.
+
+### Substrate review trial
+
+The private cleanup JSON can optionally include a `review` object. Removing the object stops new Substrate review admissions and keeps Actor cleanup active. Set `SUBSTRATE_ACTOR_JWT_ISSUER` when admitting review runs. The Control API identity must also be permitted to get and create ActorTemplates, create and resume Actors, and get and create Actor egress policies in the configured atespace.
+
+| JSON field within `review` | Value |
+| --- | --- |
+| `project.id`, `project.pathWithNamespace` | Numeric GitLab project ID and its exact namespace path. Only this project can use the review dispatcher |
+| `workerSelector` | Nonempty key/value labels selecting the trial WorkerPool |
+| `resources.cpuMillicores`, `resources.memoryBytes` | Positive integer budget for the whole Actor |
+| `images.codex`, `images.checkout`, `images.manager` | Three distinct, verified OCI references pinned by SHA-256 digest |
+| `reviewOrigin` | HTTPS origin reachable through the Actor egress gateway for intake and result callbacks |
+| `gitlabCredentialUri` | `ate-secret://` reference to the base64-encoded `username:token` for Git HTTPS Basic authentication. Use a token with `read_repository` scoped to the selected project |
+| `model.provider` | `codex-native-oauth` resolves the task's existing scoped Codex OAuth credential and effective model. `openai-api-key-fixture` is available for isolated tests |
+| `model.credentialUri` | `ate-secret://` reference to an isolated test key, required only for `openai-api-key-fixture` |
+
+The native OAuth mode requires a scoped Codex OAuth credential from the task admission gate and a resolved effective model. It allows HTTPS to the CI Agent intake and GitLab origins. CI Agent streams Responses requests at `/internal/substrate/model/v1/responses` after validating the Actor identity, live task claim, registered manager key, and frozen model binding. CI Agent holds and refreshes the OAuth credential. The Actor sees a placeholder header and the configured model and effort. The fixture mode adds a direct `api.openai.com` rule and refuses tasks with an existing model credential binding.
+
+Configure `reviewOrigin` as the trusted HTTPS origin in front of the web service. Its Nginx configuration forwards only the Substrate discovery, run input, manager-key, result, and fixed Responses paths to the server. If a separate ingress terminates TLS, leave response buffering disabled for Responses and forward the Actor's Authorization header intact.
+
+Pilot enablement requires a verified manager image with manager-key result authorization and a verified Codex image configured for Substrate gVisor and the Responses gateway. CI Agent retains GitLab publication. The trial accepts assigned and slash-triggered Codex reviews for direct same-project MRs when the task needs no retained agent context or unsupported integrations.
+
+The active template identity includes image digests and runtime configuration. Let already started Actors return their results before changing the trial. A pending start whose configured template version changed fails explicitly and can be rerun on a new task. Malformed review settings or a missing issuer fail startup. A task with an existing Substrate route requires its trial runtime to recover.
+
+A private `session` object enables the native terminal on the configured
+Codex OAuth review project. Set `images.session` and `images.checkout` to
+distinct approved SHA-256 OCI references. Set `routerOrigin` to the exact
+HTTPS origin of the private Substrate router. `routerCaFile`, `routerCertFile`,
+and `routerKeyFile` point to the server TLS trust and mTLS client identity
+files. Only the CI Agent client's SPIFFE identity needs Actor ingress access.
+`capabilityKeyFile` points to a stable 32-byte secret shared by CI Agent replicas.
+Leave the `session` object absent until those files and both images are ready.
+
+For the opted-in native Session runtime, the CI Agent ingress forwards the three
+exact paths `/internal/substrate/session/bootstrap`, `/internal/substrate/session/checkout`
+and `/internal/substrate/session/model/v1/responses`. The last path streams model
+output with buffering disabled. Fastify validates the Session Actor JWT before
+supplying the sealed bootstrap or allowing model access. Browser attachments
+continue to use the authenticated task terminal WebSocket. The CI Agent server
+connects to the internal Substrate Actor router using mTLS.
 
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
