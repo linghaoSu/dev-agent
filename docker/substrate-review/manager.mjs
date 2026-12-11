@@ -1,5 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, writeFile } from "node:fs/promises";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseReviewPayload } from "./review-payload.ts";
 import { actorOrigin, checkoutReceipt, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
@@ -10,6 +10,43 @@ const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_0
 const runnerUrl = "http://127.0.0.1:8091";
 const tokenPath = "/run/ci-agent-control/token";
 const output = "/run/ci-agent-output";
+const keyDirectory = "/run/ci-agent-manager";
+const keyPath = `${keyDirectory}/manager.pem`;
+
+async function readManagerKey() {
+  const info = await lstat(keyPath);
+  if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o400) throw new Error("Invalid manager key file");
+  return createPrivateKey(await readSmall(keyPath, 4096));
+}
+
+async function managerPrivateKey() {
+  const directoryInfo = await lstat(keyDirectory);
+  if (!directoryInfo.isDirectory() || directoryInfo.uid !== 0) throw new Error("Invalid manager key directory");
+  await chmod(keyDirectory, 0o700);
+  try { return await readManagerKey(); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+
+  // Publish a full key atomically without replacing a key bound by an earlier boot.
+  const temporaryPath = `${keyPath}.${randomBytes(16).toString("hex")}`;
+  const file = await open(temporaryPath, "wx", 0o400);
+  try {
+    try {
+      const { privateKey } = generateKeyPairSync("ed25519");
+      await file.writeFile(privateKey.export({ type: "pkcs8", format: "pem" }));
+      await file.sync();
+    } finally { await file.close(); }
+    try { await link(temporaryPath, keyPath); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    const directory = await open(keyDirectory, "r");
+    try { await directory.sync(); } finally { await directory.close(); }
+    return await readManagerKey();
+  } finally { await unlink(temporaryPath); }
+}
+
+function resultSignature(key, input, body) {
+  const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${input.runId}\n${input.actorUid}\n`);
+  return sign(null, Buffer.concat([context, createHash("sha256").update(body).digest()]), key).toString("base64url");
+}
 
 async function provisionToken() {
   const directory = dirname(tokenPath);
@@ -73,6 +110,15 @@ async function runReview(input, token) {
   const review = parseReviewPayload(json);
   const raw = JSON.parse(json);
   const findings = raw?.comments ?? raw?.findings ?? raw?.reviewComments ?? raw?.review_comments;
+  const verdicts = input.reviewMode === "updated" ? raw?.resolvedDiscussions ?? raw?.resolved_discussions : undefined;
+  if (verdicts !== undefined && (!Array.isArray(verdicts) || verdicts.length > 30 || verdicts.some(verdict =>
+    typeof verdict?.discussionId !== "string" || !verdict.discussionId.trim() || verdict.discussionId.trim().length > 128
+    || typeof verdict.evidence !== "string" || !verdict.evidence.trim() || verdict.evidence.trim().length > 2000))) {
+    throw new Error("Invalid structured discussion verdicts");
+  }
+  if (review && verdicts) review.resolvedDiscussions = verdicts.map(verdict => ({
+    discussionId: verdict.discussionId.trim(), evidence: verdict.evidence.trim(),
+  }));
   const result = { targetSha, status: "completed", review };
   if (!review || (Array.isArray(findings) && findings.length !== review.comments.length)
     || review.comments.length > 200 || review.comments.some(comment =>
@@ -87,6 +133,12 @@ try {
   const origin = actorOrigin();
   const token = await provisionToken();
   const input = await discoverReview(origin, signal);
+  if (input.reviewMode !== undefined && input.reviewMode !== "updated") throw new Error("Invalid review input");
+  const key = await managerPrivateKey();
+  const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
+  const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
+  await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
+    codeOnly: true, pending: [404] }), signal);
   let result;
   try { result = await runReview(input, token); }
   catch {
@@ -97,7 +149,9 @@ try {
     result = { targetSha: input.targetSha, status: "failed" };
   }
   const resultSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-  await poll(() => request(`${origin}/internal/substrate/runs/${input.runId}/result`, {
-    method: "PUT", body: result, signal: resultSignal, codeOnly: true,
+  const body = JSON.stringify(result);
+  const signature = resultSignature(key, input, body);
+  await poll(() => request(`${runPath}/result`, {
+    method: "PUT", body, signature, signal: resultSignal, codeOnly: true,
   }), resultSignal);
 } catch { console.error("Review manager failed"); process.exitCode = 1; }
