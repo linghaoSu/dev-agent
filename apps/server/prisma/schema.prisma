@@ -785,6 +785,7 @@ model SubstrateActorRun {
   taskId          String
   /// Scalar opening identity. TTL may remove the opening while Actor cleanup is pending.
   sessionId       String?                @unique
+  sessionTeardownUntil DateTime?
   atespace        String
   actorName       String
   actorUid        String?                @unique

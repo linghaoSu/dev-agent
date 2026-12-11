@@ -62,6 +62,7 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
         revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP
       WHERE "runId" = ${runId} AND revision = ${revision} AND state <> 'released'
         AND "sessionId" IS NOT DISTINCT FROM ${sessionId}::text
+        AND ("sessionTeardownUntil" IS NULL OR "sessionTeardownUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
       RETURNING state::text AS state
     `);
     return claimed?.state;
@@ -81,7 +82,9 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
       LEFT JOIN "AgentSession" AS opening ON opening.id = run."sessionId" AND opening."taskId" = run."taskId"
       WHERE run.atespace = ${atespace} AND run.state <> 'released' AND run."runId" > ${after}
         AND ((run."sessionId" IS NULL AND (run.state = 'cleanup' OR task.id IS NULL OR task.status::text IN (${terminal})))
-          OR (run."sessionId" IS NOT NULL AND (opening.id IS NULL OR opening.status <> 'OPEN'
+          OR (run."sessionId" IS NOT NULL AND
+            (run."sessionTeardownUntil" IS NULL OR run."sessionTeardownUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
+            AND (opening.id IS NULL OR opening.status <> 'OPEN'
             OR opening."expiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC'))))
       ORDER BY run."runId" LIMIT ${BATCH_SIZE}
     `);
