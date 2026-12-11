@@ -3,10 +3,16 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, fetchAxWorkerPools, type AxPoolWorker, type AxWorkerAssignment, type AxWorkerPool, type AxWorkerPoolsOverview } from "../../api.ts";
-import { formatTimestamp, timeFormatter } from "../../components/shared.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
 
 const blank = "—";
+const workerTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+const workerTimestampFormatter = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
 
 function durationSince(start: string, observed: string) {
   const elapsed = Date.parse(observed) - Date.parse(start);
@@ -16,18 +22,14 @@ function durationSince(start: string, observed: string) {
   return hours ? `约 ${hours} 小时 ${minutes % 60} 分钟` : minutes ? `约 ${minutes} 分钟` : "不到 1 分钟";
 }
 
-function WorkerAssignment({ assignment, observedAt }: { assignment: AxWorkerAssignment; observedAt: string }) {
-  const { task, actorId, createdAt } = assignment;
+function WorkerAssignment({ assignment }: { assignment: AxWorkerAssignment }) {
+  const { task, actorId } = assignment;
   const path = task?.projectPath || (task && `项目 #${task.projectId}`);
   const label = task?.mergeRequestIid ? `${path} !${task.mergeRequestIid}` : path;
-  const duration = createdAt && durationSince(createdAt, observedAt);
   return (
     <div className="ax-worker-assignment">
       {task ? <Link className="ax-worker-task" to={`/tasks?task=${encodeURIComponent(task.id)}`}>{label}</Link>
         : <strong>{assignment.taskAccess === "hidden" ? "无权查看关联任务" : "AX 内部占用"}</strong>}
-      {createdAt && <div className="ax-worker-since">
-        <span>占用开始</span> <time dateTime={createdAt}>{formatTimestamp(createdAt)}</time> {duration}
-      </div>}
       <details>
         <summary>完整标识</summary>
         <dl>
@@ -41,26 +43,51 @@ function WorkerAssignment({ assignment, observedAt }: { assignment: AxWorkerAssi
   );
 }
 
-function WorkerRow({ worker, observedAt }: { worker: AxPoolWorker; observedAt: string }) {
+function AssignmentStart({ createdAt, observedAt }: { createdAt: string | null; observedAt: string }) {
+  if (!createdAt) return <span className="pp-note">未记录</span>;
+  const duration = durationSince(createdAt, observedAt);
+  return (
+    <div className="ax-worker-since">
+      <span className="ax-worker-mobile-label">占用开始</span>
+      <time dateTime={createdAt}>{workerTimestampFormatter.format(new Date(createdAt))}</time>
+      {duration && <span>{duration}</span>}
+    </div>
+  );
+}
+
+function WorkerRows({ worker, observedAt }: { worker: AxPoolWorker; observedAt: string }) {
   const occupied = worker.assignmentCount > 0 || worker.assignments.length > 0;
   const draining = worker.state === "draining";
+  const hasHiddenAssignments = worker.assignmentCount > worker.assignments.length;
+  const assignments = hasHiddenAssignments ? [...worker.assignments, null] : worker.assignments;
   const status = occupied ? "占用" : worker.available ? "空闲" : draining ? "停止接单"
     : worker.ready === null ? "未知" : worker.ready ? "已激活" : "未激活";
+  const rowSpan = Math.max(assignments.length, 1);
+  const identity = <>
+    <th role="rowheader" rowSpan={rowSpan} scope="rowgroup"><code>{worker.name}</code></th>
+    <td role="cell" rowSpan={rowSpan}>
+      <span className="ax-worker-state" data-tone={occupied || draining ? "warn" : worker.available ? "ok" : "neutral"}>{status}</span>
+      {occupied && draining && <span className="ax-worker-state-note">停止接单</span>}
+    </td>
+  </>;
   return (
-    <tr role="row">
-      <th role="rowheader" scope="row"><code>{worker.name}</code></th>
-      <td role="cell">
-        <span className="ax-worker-state" data-tone={occupied || draining ? "warn" : worker.available ? "ok" : "neutral"}>{status}</span>
-        {occupied && draining && <span className="ax-worker-state-note">停止接单</span>}
-      </td>
-      <td role="cell" className={!occupied ? "ax-worker-no-assignment" : undefined}>
-        {worker.assignments.map((assignment) => (
-          <WorkerAssignment assignment={assignment} key={assignment.actorId} observedAt={observedAt} />
-        ))}
-        {worker.assignmentCount > worker.assignments.length && <p className="pp-note">部分占用详情不可见</p>}
-        {!occupied && <span aria-hidden="true">{blank}</span>}
-      </td>
-    </tr>
+    <tbody role="rowgroup">
+      {assignments.length ? assignments.map((assignment, index) => (
+        <tr key={assignment?.actorId ?? "hidden"} role="row">
+          {index === 0 && identity}
+          <td className="ax-worker-assignee-cell" role="cell">
+            {assignment ? <WorkerAssignment assignment={assignment} /> : <span className="pp-note">部分占用详情不可见</span>}
+          </td>
+          <td className={assignment ? "ax-worker-start-cell" : "ax-worker-no-assignment"} role="cell">
+            {assignment ? <AssignmentStart createdAt={assignment.createdAt} observedAt={observedAt} /> : blank}
+          </td>
+        </tr>
+      )) : <tr role="row">
+        {identity}
+        <td className="ax-worker-no-assignment" role="cell">{blank}</td>
+        <td className="ax-worker-no-assignment" role="cell">{blank}</td>
+      </tr>}
+    </tbody>
   );
 }
 
@@ -88,8 +115,8 @@ function WorkerPool({ pool, observedAt }: { pool: AxWorkerPool; observedAt: stri
       </div>
       {workers.length ? (
         <table aria-label={`${pool.name} Worker 列表`} className="ax-worker-table" role="table">
-          <thead role="rowgroup"><tr role="row"><th scope="col">Worker</th><th scope="col">状态</th><th scope="col">当前占用</th></tr></thead>
-          <tbody role="rowgroup">{workers.map((worker) => <WorkerRow worker={worker} key={worker.id} observedAt={observedAt} />)}</tbody>
+          <thead role="rowgroup"><tr role="row"><th scope="col">Worker</th><th scope="col">状态</th><th scope="col">当前占用</th><th scope="col">占用开始</th></tr></thead>
+          {workers.map((worker) => <WorkerRows worker={worker} key={worker.id} observedAt={observedAt} />)}
         </table>
       ) : <p className="pp-note">{pool.registeredWorkers === 0 ? "暂无已注册 Worker。" : "暂无 Worker 明细。"}</p>}
     </section>
@@ -126,7 +153,7 @@ export function AxWorkerPanel() {
       <div className="settings-label ax-worker-panel-head">
         <h3 id="ax-worker-heading">AX Worker</h3>
         <div>
-          {result && error !== "denied" && <span className="pp-note">观测时间 <time dateTime={result.observedAt} title={formatTimestamp(result.observedAt)}>{timeFormatter.format(new Date(result.observedAt))}</time></span>}
+          {result && error !== "denied" && <span className="pp-note">观测时间 <time dateTime={result.observedAt} title={workerTimestampFormatter.format(new Date(result.observedAt))}>{workerTimeFormatter.format(new Date(result.observedAt))}</time></span>}
           {error !== "denied" && <button className="text-button" disabled={loading} onClick={() => setRevision((value) => value + 1)} type="button">
             <RefreshCw aria-hidden="true" size={14} />刷新
           </button>}

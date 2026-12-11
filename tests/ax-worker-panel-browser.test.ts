@@ -40,6 +40,10 @@ const workers = [
   { ...worker(4), available: false, assignmentCount: 1 },
   ...[5, 6, 7, 8, 9].map((number) => worker(number)),
 ];
+if (mode === "multiple") {
+  workers[1].assignments.push({ actorId: "actor/demo/second", createdAt: "2026-12-11T05:25:00.000Z", task: null });
+  workers[1].assignmentCount += 1;
+}
 const pool = {
   id: "main", name: "ax-main", namespace: "sample", desiredReplicas: 12, registeredWorkers: 9,
   readyReplicas: 9, schedulableWorkers: 8, freeWorkers: 6, occupiedWorkers: 3,
@@ -101,7 +105,7 @@ try {
     refresh().click();
     await waitFor(() => has("暂无 AX Worker 池"), "An empty successful result looked like an outage");
   } else {
-    await waitFor(() => panel()?.querySelectorAll(".ax-worker-table tbody tr").length === 9 && !refresh().disabled,
+    await waitFor(() => panel()?.querySelectorAll(".ax-worker-table tbody").length === 9 && !refresh().disabled,
       "Manager did not receive the worker snapshot");
     const counts = [...panel().querySelectorAll(".ax-worker-metrics dd")].map(el => el.textContent.trim());
     check(counts.join(" ") === "12 9 9 6 3", "Capacity counters were conflated");
@@ -112,8 +116,15 @@ try {
     check(first.querySelector("th").textContent === "ax-main-02", "An idle worker preceded the in-use worker");
     const link = first.querySelector('a[href="/tasks?task=task-demo-205-0007"]');
     check(link?.textContent === "sample/frontend !205" && link.closest("tr") === first, "Authorized task link missing");
-    check(first.textContent.includes("13:07:12") && first.textContent.includes("约 1 小时 18 分钟"),
-      "The occupancy time and duration did not use the matching observation");
+    const timestamp = first.querySelector(".ax-worker-start-cell");
+    check(timestamp.textContent.includes("13:07:12") && timestamp.textContent.includes("约 1 小时 18 分钟")
+      && !link.closest("td").textContent.includes("13:07:12") && has("观测时间 14:25:06"),
+      "The occupancy time did not use the separate matching observation in Shanghai time");
+    if (mode === "multiple") {
+      const second = first.nextElementSibling;
+      check(first.querySelector("th").rowSpan === 2 && second.querySelector(".ax-worker-start-cell").textContent.includes("13:25:00"),
+        "Multiple assignments did not stay under the same Worker with independent start times");
+    }
     if (mode === "denied") {
       refresh().click();
       await waitFor(() => has("当前账号无权查看"), "Access removal did not show the denial");
@@ -121,12 +132,12 @@ try {
     } else {
       const details = first.querySelector("details");
       check(!details.open, "Full identifiers were expanded by default");
-      await frame("overview-1440");
-      await frame("overview-390");
+      await frame(mode === "multiple" ? "multiple-1440" : "overview-1440");
+      await frame(mode === "multiple" ? "multiple-390" : "overview-390");
       details.querySelector("summary").click();
       await waitFor(() => details.open && details.textContent.includes("@alice") && details.textContent.includes("exec-demo-205-b7f1"),
         "Authorized trigger and execution identity were not visible");
-      await frame("assignment-390");
+      await frame(mode === "multiple" ? "multiple-expanded-390" : "assignment-390");
     }
   }
   await networkFetch("/receipt", { method: "POST", body: JSON.stringify({ mode }) });
@@ -142,7 +153,7 @@ const layout = `(() => {
     && document.documentElement.scrollWidth <= innerWidth;
 })()`;
 
-it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable"])(
+it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable", "multiple"])(
   "limits AX Worker status to authorized system readers and renders real capacity facts (%s)",
   async (mode) => {
     const bundle = await esbuild.build({
