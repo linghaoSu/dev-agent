@@ -5,7 +5,7 @@ import path from "node:path";
 import { serializeFileWrites, writeSecretFile } from "./file-write-queue.ts";
 import type { AppConfig } from "./config.ts";
 import { decrypt, encrypt, MissingEncryptionKeyError } from "./token-cipher.ts";
-import type { AgentCredentialStore } from "./store.ts";
+import type { AgentCredentialStore, CredentialUpdateGuard } from "./store.ts";
 
 /**
  * Authentication for model providers used by the agent CLIs.
@@ -565,6 +565,7 @@ export class CopilotAuthManager {
   async pollDeviceFlowForCredential(
     credentialId: string,
     deviceCode: string,
+    expected?: CredentialUpdateGuard,
   ): Promise<
     | { pending: true; slowDown: boolean }
     | { pending: false; login?: string; connectedAt: string; fingerprint: string }
@@ -620,9 +621,9 @@ export class CopilotAuthManager {
       verifiedAt: connectedAt,
       verificationCode: "ok",
       disabledReason: null,
-    });
+    }, expected);
     if (!updated) {
-      throw new ProviderAuthError(409, "连接已被删除操作取消，请重新发起连接");
+      throw new ProviderAuthError(409, "凭证状态已变更，请刷新后再试");
     }
     // The pick memo may be holding a stale "no usable row" decision.
     this.systemCopilotPick = undefined;

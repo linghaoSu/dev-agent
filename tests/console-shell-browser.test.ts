@@ -21,9 +21,12 @@ import { App } from "./src/App.tsx";
 
 const manager = location.pathname === "/skills";
 const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle");
+const resumeCopilot = new URL(location.href).searchParams.has("resume-copilot");
 const verifiedToday = new Date();
 verifiedToday.setHours(9, 12, 0, 0);
 let interactiveStarts = 0;
+let copilotStarts = 0;
+let copilotCompleted = false;
 const networkFetch = window.fetch.bind(window);
 const responses = {
   "/api/auth/gitlab/me": {
@@ -52,6 +55,8 @@ const responses = {
         verifiedOk: true, verifiedAt: "2026-11-20T09:00:00Z" },
     { id: lifecycle ? "expired" : "pending", label: "alice-copilot", method: "copilot",
       createdAt: "2026-11-23T08:00:00Z", copilotPending: true, copilotPendingExpired: lifecycle },
+    ...(resumeCopilot ? [{ id: "second", label: "alice-copilot-alt", method: "copilot",
+      createdAt: "2026-11-23T09:00:00Z", copilotPending: true }] : []),
   ].map((row) => ({ ...row, ownerUsername: "alice", ownerGitlabUserId: 42, storageDir: "fixture-material-must-not-render" })) },
   "/api/credentials/healthy/verify": {
     verified: { ok: true, at: verifiedToday.toISOString(), code: "verified", message: "验证通过" },
@@ -66,6 +71,23 @@ window.fetch = (input, options) => {
     if (options?.method !== "POST") return Promise.resolve(Response.json({}));
     interactiveStarts += 1;
     return Promise.resolve(Response.json({ error: "测试用 Runner 暂时不可用" }, { status: 503 }));
+  }
+  if (resumeCopilot && pathname === "/api/credentials/copilot/device-flow") {
+    check(options?.method === "POST" && JSON.parse(options.body).credentialId === "second", "Start did not target the second pending credential");
+    copilotStarts += 1;
+    return Promise.resolve(Response.json({
+      credentialId: "second", deviceCode: "fixture-" + copilotStarts, userCode: "DEMO-000" + copilotStarts,
+      verificationUri: "https://github.com/login/device", intervalSeconds: 0.3, expiresInSeconds: 900,
+    }, { status: 201 }));
+  }
+  if (resumeCopilot && pathname === "/api/credentials/second/copilot/device-flow/poll") {
+    const code = JSON.parse(options.body).deviceCode;
+    check(code === "fixture-" + copilotStarts, "Closed attempt polled after restart");
+    if (copilotStarts === 1) return Promise.resolve(Response.json({ pending: true }));
+    const row = responses["/api/credentials"].credentials.find(({ id }) => id === "second");
+    Object.assign(row, { copilotPending: false, verifiedOk: true, verifiedAt: verifiedToday.toISOString() });
+    copilotCompleted = true;
+    return Promise.resolve(Response.json({ pending: false, credential: row }));
   }
   if (pathname in responses) return Promise.resolve(Response.json(responses[pathname]));
   return Promise.resolve(Response.json({ error: "Unconfigured fixture endpoint" }, { status: 404 }));
@@ -207,7 +229,24 @@ try {
     check(document.querySelector('[data-testid="cred-row-healthy"] .cred-acts > [data-testid="cred-audit-healthy"]'),
       "Healthy credential history is missing from the row");
     check(!document.body.textContent.includes("fixture-material-must-not-render"), "Credential material reached the page");
-    if (lifecycle) {
+    if (resumeCopilot) {
+      await waitFor(() => primary("pending") && primary("second"), "Both pending credentials did not load");
+      check(primary("second").textContent.trim() === "完成授权", "Pending row has no completion action");
+      await capture("credentials-copilot-desktop");
+      await capture("credentials-copilot-narrow");
+      const close = () => document.querySelector('[data-testid="cred-copilot-close"]').click();
+      const userCode = () => document.querySelector('[data-testid="cred-copilot-code"]')?.textContent;
+      primary("second").click();
+      await waitFor(() => userCode() === "DEMO-0001", "Selected row did not open its flow");
+      await capture("credentials-copilot-code-desktop");
+      close();
+      await waitFor(() => !document.querySelector('[data-testid="cred-copilot-dialog"]'), "First flow stayed open after close");
+      primary("second").click();
+      await waitFor(() => copilotCompleted && document.querySelector('[data-testid="cred-copilot-done"]'), "Restarted flow did not complete");
+      close();
+      await waitFor(() => primary("second")?.textContent.trim() === "验证", "Completed row did not refresh");
+      check(copilotStarts === 2 && primary("pending").textContent.trim() === "完成授权", "Another pending row changed during completion");
+    } else if (lifecycle) {
       check(primary("stopped").textContent.trim() === "交互登录" && primary("expired").textContent.trim() === "删除",
         "Recovery or expiry actions did not follow their credential state");
       primary("healthy").click();
@@ -250,6 +289,7 @@ it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/skills", true],
   ["/skills?credentials-lifecycle=1", true],
+  ["/skills?resume-copilot=1", true],
 ] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",

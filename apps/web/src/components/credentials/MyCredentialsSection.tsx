@@ -522,8 +522,8 @@ export function MyCredentialsSection({
   >(null);
   // Read by the polling loop's own callback so closing the dialog stops it
   // without waiting for the interval to elapse.
-  const copilotAbort = useRef(false);
-  useEffect(() => () => { copilotAbort.current = true; }, []);
+  const copilotAttempt = useRef(0);
+  useEffect(() => () => { copilotAttempt.current += 1; }, []);
 
   const reportUnauthorized = useCallback(
     (error: unknown) => {
@@ -566,7 +566,7 @@ export function MyCredentialsSection({
   }, []);
 
   const closeCopilot = useCallback(() => {
-    copilotAbort.current = true;
+    copilotAttempt.current += 1;
     setCopilot(null);
     // The row exists from the first request onward (pending or connected), so
     // the list must be refreshed on every close path, cancel included.
@@ -578,30 +578,33 @@ export function MyCredentialsSection({
    * authorizes, the code expires or the dialog closes. RFC 8628's `slow_down`
    * adds 5 seconds permanently, which the server relays verbatim.
    */
-  const startCopilot = useCallback(async (label?: string) => {
-    copilotAbort.current = false;
+  const startCopilot = useCallback(async (target: Parameters<typeof startMyCopilotDeviceFlow>[0]) => {
+    const attempt = ++copilotAttempt.current;
     setCopilot({ error: null, done: false });
     let flow: CopilotCredentialDeviceFlow;
     try {
-      flow = await startMyCopilotDeviceFlow(label);
+      flow = await startMyCopilotDeviceFlow(target);
     } catch (error) {
+      if (attempt !== copilotAttempt.current) return;
       reportUnauthorized(error);
       setCopilot({ error: copilotFlowErrorMessage(error), done: false });
       return;
     }
+    if (attempt !== copilotAttempt.current) return;
     setCopilot({ flow, error: null, done: false });
     await reload();
     let intervalMs = flow.intervalSeconds * 1000;
     const deadline = Date.now() + flow.expiresInSeconds * 1000;
-    while (!copilotAbort.current) {
+    while (attempt === copilotAttempt.current) {
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
-      if (copilotAbort.current) return;
+      if (attempt !== copilotAttempt.current) return;
       if (Date.now() > deadline) {
         setCopilot({ flow, error: "授权码已过期，请重新发起连接", done: false });
         return;
       }
       try {
         const result = await pollMyCopilotDeviceFlow(flow.credentialId, flow.deviceCode);
+        if (attempt !== copilotAttempt.current) return;
         if (!result.pending) {
           setCopilot({ flow, error: null, done: true });
           await reload();
@@ -609,6 +612,7 @@ export function MyCredentialsSection({
         }
         if (result.slowDown) intervalMs += 5000;
       } catch (error) {
+        if (attempt !== copilotAttempt.current) return;
         reportUnauthorized(error);
         setCopilot({ flow, error: copilotFlowErrorMessage(error), done: false });
         await reload();
@@ -718,7 +722,7 @@ export function MyCredentialsSection({
     }
     if (state.source === "copilot") {
       closeDialog();
-      await startCopilot(state.label.trim());
+      await startCopilot({ label: state.label.trim() });
       return;
     }
     setDialog({ ...state, submitting: true, error: null });
@@ -844,6 +848,7 @@ export function MyCredentialsSection({
             key={row.id}
             notice={rowNotice[row.id]}
             onAudit={() => setAuditRow(row)}
+            onCompleteCopilot={() => void startCopilot({ credentialId: row.id })}
             onDelete={() => setPendingDelete(row)}
             onDismissDetail={() => setProbeDetail((map) => withoutProbeDetail(map, row.id))}
             loggingIn={loginStarting.has(row.id)}
@@ -912,6 +917,7 @@ export function CredentialRow({
   notice,
   verifying,
   onAudit,
+  onCompleteCopilot,
   onDelete,
   onDismissDetail,
   onInteractiveLogin,
@@ -924,6 +930,7 @@ export function CredentialRow({
   notice?: { tone: "ok" | "warn" | "err"; text: string };
   verifying: boolean;
   onAudit?: () => void;
+  onCompleteCopilot?: () => void;
   onDelete: () => void;
   onDismissDetail: () => void;
   onInteractiveLogin?: () => void;
@@ -932,13 +939,21 @@ export function CredentialRow({
   const status = credentialStatus(credential);
   const blockReason = verifyBlockReason(credential);
   const loginBlockReason = interactiveLoginBlockReason(credential);
-  let primaryAction: "verify" | "login" | "delete" | "audit" = "verify";
+  const canCompleteCopilot = canWrite && onCompleteCopilot && credential.copilotPending && !credential.copilotPendingExpired;
+  let primaryAction: "verify" | "login" | "delete" | "audit" | "copilot" = "verify";
   if (!canWrite || blockReason) primaryAction = "audit";
   if (canWrite && credential.copilotPendingExpired) primaryAction = "delete";
   if (canWrite && !verifying && !loginBlockReason && (loggingIn || credential.verifiedOk === false || credential.disabledReason)) {
     primaryAction = "login";
   }
+  if (canCompleteCopilot) primaryAction = "copilot";
   const actions = {
+    copilot: canCompleteCopilot ? (
+      <button key="copilot" className="btn" data-testid={`cred-complete-${credential.id}`}
+        onClick={onCompleteCopilot} type="button">
+        完成授权
+      </button>
+    ) : null,
     verify: (
       <button key="verify"
         className="btn"
