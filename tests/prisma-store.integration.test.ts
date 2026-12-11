@@ -1749,6 +1749,29 @@ describePrisma("PrismaTaskStore", () => {
     expect((await store.getTask(task.id))?.statusNoteState).toBe("CREATING");
   });
 
+  it("settles a Profile Harvest task once across replicas and rolls back its marker on failure", async () => {
+    const first = new PrismaTaskStore(await freshPrismaClient());
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const project = createReviewInput().project;
+    const task = await first.createTask({ trigger: "PROFILE_HARVEST", project, agent: "codex", payload: { existing: true } });
+    const month = "2026-11";
+    await first.updateProfileHarvestState(project.id, { monthKey: month, monthTokens: 2_147_483_640 });
+    await expect(first.settleProfileHarvestTokens(project.id, task.id, month, 40)).rejects.toThrow();
+    expect((await first.getTask(task.id))?.payload).toEqual({ existing: true });
+    expect((await first.getProfileHarvestState(project.id)).monthTokens).toBe(2_147_483_640);
+
+    await first.updateProfileHarvestState(project.id, { monthTokens: 100 });
+    await Promise.all([first, second].map(store => store.settleProfileHarvestTokens(project.id, task.id, month, 40)));
+    expect((await first.getProfileHarvestState(project.id)).monthTokens).toBe(140);
+    expect((await first.getTask(task.id))?.payload).toEqual({ existing: true, profileHarvestTokensSettled: 40 });
+
+    await first.rollProfileHarvestMonth("2026-12");
+    const late = await first.createTask({ trigger: "PROFILE_HARVEST", project, agent: "codex", payload: {}, dedupeSuffix: "old" });
+    await second.settleProfileHarvestTokens(project.id, late.id, month, 40);
+    expect(await first.getProfileHarvestState(project.id)).toMatchObject({ monthKey: "2026-12", monthTokens: 0 });
+    expect((await first.getTask(late.id))?.payload).toEqual({});
+  });
+
   /**
    * The backfill replays a task's whole log history, so it hits the same
    * split-frame hazard `getLogs` does: one usage JSON frame delivered as two

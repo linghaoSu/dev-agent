@@ -26,6 +26,9 @@ const NOW = new Date("2026-11-17T03:00:00.000Z");
 const PROJECT = 2048;
 const scope = projectProfileScope(PROJECT);
 const TASK = { id: "harvest-1", project: { id: PROJECT, pathWithNamespace: "fe/app", webUrl: "https://gitlab.example/fe/app" }, createdAt: NOW.toISOString() };
+const harvestTask = (store: InMemoryStore, key: string) =>
+  store.createTask({ trigger: "PROFILE_HARVEST", project: TASK.project, agent: "codex", payload: {}, dedupeSuffix: key });
+
 const DAY = 24 * 60 * 60 * 1000;
 
 beforeEach(() => {
@@ -93,8 +96,8 @@ function output(candidates: ParsedHarvestOutput["candidates"], replies: Array<[s
   return { candidates, replies: new Map(replies), dropped: 0 };
 }
 
-const apply = (store: InMemoryStore, input: ProfileHarvestCollection, parsed?: ParsedHarvestOutput) =>
-  applyProfileHarvest({ store }, { task: TASK, collection: input, ...(parsed ? { output: parsed } : {}), now: NOW });
+const apply = (store: InMemoryStore, input: ProfileHarvestCollection, parsed?: ParsedHarvestOutput, task = TASK) =>
+  applyProfileHarvest({ store }, { task, collection: input, ...(parsed ? { output: parsed } : {}), now: NOW });
 
 describe("parseProfileHarvestOutput (§2.2.9 输出契约)", () => {
   const context = {
@@ -312,19 +315,20 @@ describe("applyProfileHarvest", () => {
 describe("harvest state: cursor, tokens, failures (acceptance 3, 5)", () => {
   it("moves the cursor, last run and task, adds the month's tokens, and clears failures", async () => {
     const store = new InMemoryStore();
+    const task = await harvestTask(store, "daily");
     await store.updateProfileHarvestState(PROJECT, { enabled: true, monthKey: "2026-11", monthTokens: 1000, consecutiveFailures: 2, lastError: "boom" });
     vi.spyOn(store, "listTokenUsageEvents").mockResolvedValue([
-      { id: "e1", logId: "l1", frameIndex: 0, taskId: TASK.id, projectPath: "fe/app", timestamp: NOW.toISOString(), inputTokens: 300, outputTokens: 200, cachedInputTokens: 0, totalTokens: 500 },
+      { id: "e1", logId: "l1", frameIndex: 0, taskId: task.id, projectPath: "fe/app", timestamp: NOW.toISOString(), inputTokens: 300, outputTokens: 200, cachedInputTokens: 0, totalTokens: 500 },
       { id: "e2", logId: "l2", frameIndex: 0, taskId: "other", projectPath: "fe/app", timestamp: NOW.toISOString(), inputTokens: 9, outputTokens: 9, cachedInputTokens: 0, totalTokens: 18 },
     ]);
-    const result = await apply(store, collection([note(12, 1)]), output([]));
+    const result = await apply(store, collection([note(12, 1)]), output([]), task);
     expect(result.tokens).toBe(500);
     const state = await store.getProfileHarvestState(PROJECT);
     expect(state).toMatchObject({
       cursorAt: "2026-11-16T08:00:00.000Z",
       cursorIid: 12,
       lastRunAt: NOW.toISOString(),
-      lastTaskId: TASK.id,
+      lastTaskId: task.id,
       monthTokens: 1500,
       consecutiveFailures: 0,
     });
@@ -334,11 +338,11 @@ describe("harvest state: cursor, tokens, failures (acceptance 3, 5)", () => {
   it("pauses with monthly_cap once the month's tokens reach the cap, and starts a new month from zero", async () => {
     const store = new InMemoryStore();
     await store.updateProfileHarvestState(PROJECT, { enabled: true, monthKey: "2026-11", monthTokens: 1_499_000 });
-    await finishHarvestState(store, PROJECT, "t2", undefined, 2_000, NOW);
+    await finishHarvestState(store, PROJECT, (await harvestTask(store, "t2")).id, undefined, 2_000, NOW);
     expect(await store.getProfileHarvestState(PROJECT)).toMatchObject({ monthTokens: 1_501_000, pausedReason: "monthly_cap" });
 
     await store.updateProfileHarvestState(PROJECT, { monthKey: "2026-10" });
-    await finishHarvestState(store, PROJECT, "t3", undefined, 10, NOW);
+    await finishHarvestState(store, PROJECT, (await harvestTask(store, "t3")).id, undefined, 10, NOW);
     const state = await store.getProfileHarvestState(PROJECT);
     expect(state).toMatchObject({ monthKey: "2026-11", monthTokens: 10 });
     expect(state.pausedReason).toBeUndefined();
@@ -391,22 +395,6 @@ describe("token settlement and the monotonic cursor (copilot !283 review)", () =
     await settleHarvestTokens(store, PROJECT, task.id, 400, NOW);
     expect((await store.getProfileHarvestState(PROJECT)).monthTokens).toBe(500);
     expect((await store.getTask(task.id))!.payload).toMatchObject({ profileHarvestTokensSettled: 400 });
-  });
-
-  it("settles again when the month count failed, so a transient error loses no tokens", async () => {
-    const store = new InMemoryStore();
-    const { task } = await store.tryCreateTask({ trigger: "PROFILE_HARVEST", project: TASK.project, agent: "codex", payload: {}, dedupeSuffix: "2026-11-17" });
-    await store.updateProfileHarvestState(PROJECT, { enabled: true, monthKey: "2026-11", monthTokens: 100 });
-    const increment = store.incrementProfileHarvestTokens.bind(store);
-    let fail = true;
-    store.incrementProfileHarvestTokens = async (...args) => {
-      if (fail) { fail = false; throw new Error("db down"); }
-      return increment(...args);
-    };
-    await expect(settleHarvestTokens(store, PROJECT, task.id, 400, NOW)).rejects.toThrow("db down");
-    expect((await store.getTask(task.id))!.payload).not.toHaveProperty("profileHarvestTokensSettled");
-    await settleHarvestTokens(store, PROJECT, task.id, 400, NOW);
-    expect((await store.getProfileHarvestState(PROJECT)).monthTokens).toBe(500);
   });
 
   it("counts a failed run's tokens against the month and pauses at the cap, leaving the cursor", async () => {
