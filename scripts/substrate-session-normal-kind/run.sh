@@ -41,8 +41,16 @@ session=localhost:5001/ci-agent-normal-session:terminal
 checkout=localhost:5001/ci-agent-normal-session:checkout
 manager=localhost:5001/ci-agent-normal-session:manager
 receiver=localhost:5001/ci-agent-normal-session:receiver
-docker build -t "$stock" -f docker/substrate-codex-runner.Dockerfile .
-docker build --build-arg "CODEX_BASE=$stock" -t "$session" -f docker/substrate-codex-session.Dockerfile .
+# Exercise the already-published CLI/base closure that the release candidate will extend.
+signed_stock=ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:393515f4efa90f1a050b0df221e1b7ee417d66969a8941b3ca37eca7825bf927
+signed_recipe=60668d51a33ae1cb5cdc25968d988f3732f28a6c
+gh attestation verify "oci://$signed_stock" --repo linghaoSu/dev-agent \
+  --signer-workflow linghaoSu/dev-agent/.github/workflows/substrate-addon-image.yml \
+  --source-ref refs/heads/main --source-digest "$signed_recipe" --deny-self-hosted-runners
+docker pull --platform linux/amd64 "$signed_stock"
+test "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$signed_stock")" = 0.174.0
+docker tag "$signed_stock" "$stock"
+docker build --build-arg "CODEX_BASE=$signed_stock" -t "$session" -f docker/substrate-codex-session.Dockerfile .
 docker build -t "$checkout" -f docker/substrate-review-checkout.Dockerfile .
 docker build -t "$manager" -f docker/substrate-review-manager.Dockerfile .
 docker build -t "$receiver" -f "$fixture/receiver.Dockerfile" .
