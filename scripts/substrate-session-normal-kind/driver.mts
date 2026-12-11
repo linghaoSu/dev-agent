@@ -6,6 +6,7 @@ import Fastify from "fastify";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { readSubstrateDeploymentConfig } from "../../apps/server/src/runtime/substrate/review-config.ts";
 import { SubstrateControlClient, SubstrateControlError } from "../../packages/runner/src/substrate/control.ts";
+import { openFixtureActivity } from "./activity.mts";
 import { verifyNormalSessionOpening } from "./application.mts";
 import { armFixtureWarning } from "./clock.mts";
 import { createFixtureGitLabApi, createFixtureGitLabCredentials } from "./gitlab-auth.mts";
@@ -71,6 +72,7 @@ async function prove() {
   let services: Awaited<ReturnType<typeof startFixtureServices>> | undefined;
   let terminal: NormalSessionProofTerminal | undefined;
   let foreign: NormalSessionProofTerminal | undefined;
+  let activity: Awaited<ReturnType<typeof openFixtureActivity>> | undefined;
   let attachFailure: ReturnType<typeof failureDetails> | undefined;
   let sessionId: string | undefined;
   let stage = "synthetic-gitlab";
@@ -95,14 +97,22 @@ async function prove() {
     terminal = new NormalSessionProofTerminal(opening.taskId, endpoint, { origin, cookie: ownerCookie }, ca, endpoint.hostname);
     stage = "normal-terminal-and-model";
     await completeFixtureConsent(terminal, maxRuntime);
+    activity = await openFixtureActivity(services, opening, boundRecipe);
     await submitFixtureMessage(terminal, maxRuntime);
     while (!model.evidence.childSeen || !model.evidence.titleCalls) await delay(250, undefined, { signal: maxRuntime });
+    stage = "normal-child-confirmed-active";
+    const active = await activity.waitFor(state => state.main === "idle" && state.descendants === "active" && !state.pendingInput,
+      AbortSignal.any([maxRuntime, AbortSignal.timeout(85_000)]));
     model.releaseChild();
     while (!(await terminal.visible()).includes("Session proof reply from synthetic upstream")) {
       await delay(250, undefined, { signal: maxRuntime });
     }
-    stage = "normal-proxy-warning-and-input";
+    stage = "normal-child-confirmed-idle";
+    await activity.waitFor(state => state.sequence > active.sequence && state.inputRevision >= active.inputRevision &&
+      state.main === "idle" && state.descendants === "idle" && !state.pendingInput, maxRuntime);
+    stage = "normal-idle-arm";
     await armFixtureWarning(services.prisma, opening, maxRuntime);
+    stage = "normal-proxy-warning-and-input";
     await verifyWarningAndAcceptedInput(terminal, maxRuntime);
     assert.equal((await services.store.getSession(opening.taskId))?.status, "OPEN");
     stage = "normal-owner-close";
@@ -112,7 +122,8 @@ async function prove() {
     assert.equal((await services.store.getSession(opening.taskId))?.status, "CLOSED");
     await writeFile("/proof/substrate-session-normal-kind.json", JSON.stringify({
       normalOpening: true, signedAlias: true, foreignDenied: true, terminal: true, model: model.evidence,
-      proxyPing: terminal.pings > 0, confirmedIdleWarning: true, warningResetByAcceptedInput: true, ownerClosed: true,
+      childObservedActiveThenIdle: true, proxyPing: terminal.pings > 0, confirmedIdleWarning: true,
+      warningResetByAcceptedInput: true, ownerClosed: true,
     }, null, 2), { mode: 0o600 });
   } catch (error) {
     // The fixture never logs terminal bytes, HTTP bodies, or credential-bearing request headers.
@@ -120,9 +131,11 @@ async function prove() {
       select: { state: true, actorUid: true, policyUid: true, sessionBootId: true } }).catch(() => undefined);
     console.error("Normal Session proof failed", { stage, model: model.evidence, closed: terminal?.closed, pings: terminal?.pings,
       assertion: error instanceof assert.AssertionError, timeout: maxRuntime.aborted, ...failureDetails(error), attachFailure,
+      activity: activity?.last,
       run: run ? { state: run.state, actorBound: Boolean(run.actorUid), policyBound: Boolean(run.policyUid), bootBound: Boolean(run.sessionBootId) } : undefined });
     process.exitCode = 1;
   } finally {
+    activity?.close();
     terminal?.dispose();
     foreign?.dispose();
     await Promise.all([services?.close(), fake.close()]);

@@ -95,5 +95,5 @@ if [[ ! -s "$result" ]]; then
   echo "The isolated Session receiver stopped before writing an acceptance result."
   exit 1
 fi
-jq -e '.normalOpening and .signedAlias and .foreignDenied and .terminal and .model.childSeen and .proxyPing and
+jq -e '.normalOpening and .signedAlias and .foreignDenied and .terminal and .model.childSeen and .childObservedActiveThenIdle and .proxyPing and
   .confirmedIdleWarning and .warningResetByAcceptedInput and .ownerClosed' "$result"
