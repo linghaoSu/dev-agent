@@ -37,7 +37,7 @@ import { createCodexTaskSubagentReader } from "./agents/codex/subagent-history.t
 import { systemRowPreferred } from "./run-preference.ts";
 import { registerGitCredentialRoute } from "./http/git-credential.ts";
 import type { ActorTokenFeed } from "./git-credential-grant.ts";
-import { createProviderAssembly } from "./http/provider-assembly.ts";
+import { createProviderAssembly, type ProviderAssemblyDeps } from "./http/provider-assembly.ts";
 import type { ModelUpstream } from "./outbound-http.ts";
 import { registerCredentialBindingRoutes } from "./http/credential-bindings.ts";
 import { createModuleOutputFilter, moduleEffectiveSettings, moduleLifecycleHooks, moduleRequestHooks, moduleTaskConsoleHooks, registerCapabilityModules } from "./modules/index.ts";
@@ -214,6 +214,7 @@ export interface ServerAppDependencies {
    */
   modelUpstream?: ModelUpstream;
   nativeCodexRefreshDb?: PrismaClient;
+  substrateCodexModel?: ProviderAssemblyDeps["substrateCodexModel"];
   /** Explicit controlled-runtime assembly. Omitted by ordinary Compose and
    * legacy executions (the control routes are then not registered); watching
    * remains available independently. */
@@ -285,6 +286,7 @@ export async function createServerApp({
   copilotAuth: injectedCopilotAuth,
   modelUpstream,
   nativeCodexRefreshDb,
+  substrateCodexModel,
   actorTokenFeed,
   cliControl,
   profileOutputFilter: injectedOutputFilter,
@@ -330,7 +332,7 @@ export async function createServerApp({
   // Upstream provider plumbing, operator log redaction and the provider / gateway proxies
   // (http/provider-assembly.ts, consolidation-plan-2026-11「阶段一零散退出项」S3): before cors and every other route, as before.
   const { operatorLogRedactor, credentialEncryptionKey, copilotAuth } = await createProviderAssembly({
-    fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb,
+    fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel,
   });
   // 每一条取消路径都要带上它：用户在控制台点「取消任务」走的正是 http/task-actions.ts 取消路由里的三个调用点，
   // 漏传会让被取消任务的容器在 TTL 到期前仍能用原凭证转发。
