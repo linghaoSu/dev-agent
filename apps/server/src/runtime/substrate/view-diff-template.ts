@@ -28,12 +28,47 @@ export function buildViewDiffActorTemplate(options: ViewDiffTemplateOptions) {
   return buildViewToolTemplate(options, { name: "view-diff", env: "CI_AGENT_VIEW_DIFF", audience: VIEW_DIFF_AUDIENCE });
 }
 
-export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOptions, "viewDiffOrigin"> & { viewHoverOrigin: string }) {
-  return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin },
+export interface GoHoverNetwork { goProxy: string; goSumDb: string; }
+
+export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOptions, "viewDiffOrigin"> & {
+  viewHoverOrigin: string;
+  goNetwork?: GoHoverNetwork;
+}) {
+  const go = options.goNetwork;
+  if (!go) return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin },
     { name: "view-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE });
+  const proxies = go.goProxy.split(",").map(value => value.trim());
+  if (proxies.at(-1) === "direct") proxies.pop();
+  if (!proxies.length) throw new Error("Native Go hover requires an HTTPS module proxy");
+  const sumDb = go.goSumDb.trim();
+  const configuredSumDb = sumDb.split(/\s+/);
+  const checkOrigin = sumDb === "off" ? undefined
+    : configuredSumDb[1] || `https://${configuredSumDb[0]?.split("+")[0] || "sum.golang.org"}`;
+  const hosts = [...proxies, ...(checkOrigin ? [checkOrigin] : [])].map(value => {
+    const url = URL.parse(value);
+    if (!url || value.includes("|") || url.protocol !== "https:" || !/^[a-z0-9.-]+$/.test(url.hostname) || url.username || url.password || url.search || url.hash
+      || [origin(options.viewHoverOrigin).hostname, origin(options.repositoryOrigin).hostname].includes(url.hostname)) {
+      throw new Error("Native Go module traffic must use a separate HTTPS package service");
+    }
+    return url;
+  });
+  const networkRules: SubstrateEgressRule[] = [...new Map(hosts.map(url => [url.origin, url])).values()].map(url => ({
+    https: { hostnames: [url.hostname], ports: { numbers: [Number(url.port || 443)] } },
+  }));
+  return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin }, {
+    name: "view-go-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE, networkRules,
+    extraEnv: [{ name: "CI_AGENT_GO_PROXY", value: proxies.join(",") }, { name: "CI_AGENT_GO_SUMDB", value: sumDb },
+      { name: "SSL_CERT_FILE", value: `${trust}/roots.pem` }],
+  });
 }
 
-function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: { name: string; env: string; audience: string }) {
+function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: {
+  name: string;
+  env: string;
+  audience: string;
+  extraEnv?: Array<{ name: string; value: string }>;
+  networkRules?: SubstrateEgressRule[];
+}) {
   const { atespace, workerSelector, resources: { cpuMillicores, memoryBytes }, image, gitlabReadCredentialUri } = options;
   const viewDiff = origin(options.viewDiffOrigin);
   const repository = origin(options.repositoryOrigin);
@@ -57,6 +92,7 @@ function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: { name: s
         { name: "GIT_SSL_CAINFO", value: `${trust}/roots.pem` },
         { name: tool.env + "_ORIGIN", value: viewDiff.origin },
         { name: tool.env + "_REPOSITORY_ORIGIN", value: repository.origin },
+        ...(tool.extraEnv ?? []),
       ],
       volumeMounts: [{ name: "trust", mountPath: trust }],
     }],
@@ -72,6 +108,7 @@ function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: { name: s
       hostnames: [repository.hostname], ports: { numbers: [Number(repository.port || 443)] },
       effects: { replaceHeaders: [{ header: "Authorization", prefix: "Basic ", credentialUri: gitlabReadCredentialUri }] },
     } },
+    ...(tool.networkRules ?? []),
   ];
   return { template: { ...template, metadata: { atespace, name: `ci-${tool.name}-${templateVersion}` } }, templateVersion, rules };
 }

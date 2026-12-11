@@ -26,7 +26,7 @@ import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorT
 import type { NativeHoverProtocol } from "../../ports/review-view-hover.ts";
 import { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
-import { buildViewDiffActorTemplate, buildViewHoverActorTemplate } from "./view-diff-template.ts";
+import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
 
@@ -79,10 +79,14 @@ export function viewDiffActorPlan(control: Control, atespace: string, options: S
   };
 }
 
-function viewHoverActorPlan(control: Control, atespace: string, options: SubstrateViewHoverOptions, gitlabBaseUrl: string) {
+function viewHoverActorPlan(control: Control, atespace: string, options: SubstrateViewHoverOptions, gitlabBaseUrl: string,
+  goNetwork?: GoHoverNetwork) {
   const gitlab = new URL(gitlabBaseUrl);
   if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view hover");
-  const { template, templateVersion, rules } = buildViewHoverActorTemplate({ atespace, ...options, repositoryOrigin: gitlab.origin });
+  if (options.language === "go" && !goNetwork) throw new Error("Native Go hover requires active Go hover settings");
+  const { template, templateVersion, rules } = buildViewHoverActorTemplate({
+    atespace, ...options, repositoryOrigin: gitlab.origin, ...(options.language === "go" ? { goNetwork } : {}),
+  });
   return {
     repositoryOrigin: gitlab.origin,
     plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
@@ -199,6 +203,7 @@ export async function loadSubstrateRuntime(input: {
   gitlabBaseUrl: string;
   issuer?: string;
   hoverProtocol?: NativeHoverProtocol;
+  goHoverNetwork?: GoHoverNetwork;
   db: PrismaClient;
   store?: TaskStore;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
@@ -276,10 +281,10 @@ export async function loadSubstrateRuntime(input: {
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
       review, settings: session, control, runs, actors,
     }) : undefined;
-    const hoverPlan = viewHover && viewHoverActorPlan(control, atespace, viewHover, input.gitlabBaseUrl);
+    const hoverPlan = viewHover && viewHoverActorPlan(control, atespace, viewHover, input.gitlabBaseUrl, input.goHoverNetwork);
     const viewHoverReceipts = hoverPlan && input.hoverProtocol && new SubstrateViewHoverReceipts(input.db, hoverPlan.repositoryOrigin, input.hoverProtocol);
     const nativeViewHover = viewHover && hoverPlan && viewHoverReceipts && new SubstrateViewHoverDispatcher({
-      project: viewHover.project, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
+      project: viewHover.project, language: viewHover.language, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
       receipts: viewHoverReceipts, runs, actors, plan: hoverPlan.plan,
     });
     return {

@@ -11,6 +11,7 @@ const retryable = new Set([4, 8, 10, 14]);
 
 interface DispatchDeps {
   project: { id: number; pathWithNamespace: string };
+  language?: "ts" | "go";
   gitlabBaseUrl: string;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read">;
@@ -21,6 +22,8 @@ interface DispatchDeps {
 
 export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
   constructor(private readonly deps: DispatchDeps) {}
+
+  get language() { return this.deps.language; }
 
   supports(task: Task): boolean {
     const { project } = this.deps;

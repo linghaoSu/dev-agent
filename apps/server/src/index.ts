@@ -9,7 +9,7 @@ import { createTaskLaunchGate } from "./task-launch-request.ts";
 import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-support.ts";
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import { axGuestAuthWarning } from "./runtime/ax/client-options.ts";
-import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, gitlabUserAuthConfigured, loadConfig } from "./config.ts";
+import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, gitlabUserAuthConfigured, loadConfig, reviewViewHoverConfig } from "./config.ts";
 import { reapClosedAxBrowserSessions } from "./runtime/ax/browser-session-binding.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
 import {
@@ -209,11 +209,13 @@ const workspaceProvider = new WorkspaceProvider({
   defaultBranch: config.defaultBranch,
 });
 const { substrateActorCleanupConfigFile } = config;
+const goHoverNetwork = reviewViewHoverConfig(config);
 const substrateRuntime = substrateActorCleanupConfigFile
   ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
     configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
     hoverProtocol: moduleNativeHoverProtocol,
+    ...(goHoverNetwork ? { goHoverNetwork } : {}),
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
   })) : undefined;
 // Task handlers by trigger (consolidation-plan-2026-11「1.3 的 MR 拆分」H1): the capability modules' handlers through the

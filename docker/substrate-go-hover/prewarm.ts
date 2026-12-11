@@ -43,7 +43,7 @@ export function goPrewarmEnvironment(config: Config) {
   if (configured.at(-1) === "direct") configured.pop();
   if (!configured.length || !configured.every(value => {
     const parsed = URL.parse(value);
-    return parsed?.protocol === "https:" && !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+    return !value.includes("|") && parsed?.protocol === "https:" && !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
   })) throw new Error("Native Go preparation requires a permitted HTTPS module proxy");
   const base = {
     PATH: "/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin",

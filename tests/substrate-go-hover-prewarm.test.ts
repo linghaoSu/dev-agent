@@ -72,7 +72,7 @@ describe("native Go dependency preparation", () => {
 
   it("requires a credential-free HTTPS module proxy when preparing", () => {
     const config = { snapshotRoot: "/snapshots", cache: "/cache", tools: "/tools" };
-    for (const proxy of ["direct", "off", "http://package.example.test", "https://user@package.example.test"]) {
+    for (const proxy of ["direct", "off", "http://package.example.test", "https://user@package.example.test", "https://package.example.test/go|direct"]) {
       expect(() => goPrewarmEnvironment({ ...config, proxy })).toThrow("permitted HTTPS module proxy");
     }
   });
@@ -99,5 +99,25 @@ describe("native Go hover transport", () => {
     expect(parseSubstrateViewHoverResult({ ...result, result: { ...result.result, head: {
       ...result.result.head, files: { "other.go": { tokens: [] } },
     } } }, accepted)).toBeUndefined();
+  });
+});
+
+describe("native Go hover Actor network", () => {
+  it("uses the existing proxy configuration without granting GitLab credentials to package servers", async () => {
+    const { buildViewHoverActorTemplate } = await import("../apps/server/src/runtime/substrate/view-diff-template.ts");
+    const input = { atespace: "ci", workerSelector: { pool: "isolated" },
+      resources: { cpuMillicores: 1000, memoryBytes: 1024 ** 3 }, image: `registry.example.test/go-hover@sha256:${"a".repeat(64)}`,
+      viewHoverOrigin: "https://agent.example.test", repositoryOrigin: "https://git.example.test",
+      gitlabReadCredentialUri: "ate-secret://ci/connector/gitlab-read" };
+    const template = buildViewHoverActorTemplate({ ...input, goNetwork: { goProxy: "https://proxy.example.test/go,direct", goSumDb: "" } });
+    expect(template.template.containers[0]?.env).toContainEqual({ name: "CI_AGENT_GO_PROXY", value: "https://proxy.example.test/go" });
+    expect(template.rules).toEqual([
+      { https: { hostnames: ["agent.example.test"], ports: { numbers: [443] }, effects: { replaceHeaders: [expect.any(Object)] } } },
+      { https: { hostnames: ["git.example.test"], ports: { numbers: [443] }, effects: { replaceHeaders: [expect.any(Object)] } } },
+      { https: { hostnames: ["proxy.example.test"], ports: { numbers: [443] } } },
+      { https: { hostnames: ["sum.golang.org"], ports: { numbers: [443] } } },
+    ]);
+    expect(() => buildViewHoverActorTemplate({ ...input, goNetwork: { goProxy: "https://git.example.test", goSumDb: "" } }))
+      .toThrow("separate HTTPS package service");
   });
 });

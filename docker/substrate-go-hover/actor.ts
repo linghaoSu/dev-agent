@@ -8,7 +8,6 @@ import { prewarmGoSnapshots } from "./prewarm.ts";
 import { extractPreparedGoHover } from "./extract.ts";
 import { materializeGoHoverSnapshots } from "./snapshots.ts";
 
-const cache = "/run/ci-agent-go-cache";
 const signal = AbortSignal.timeout(10 * 60_000);
 const origin = actorOrigin(process.env.CI_AGENT_VIEW_HOVER_ORIGIN ?? "");
 const repositoryOrigin = actorOrigin(process.env.CI_AGENT_VIEW_HOVER_REPOSITORY_ORIGIN ?? "");
@@ -35,7 +34,7 @@ try {
   try {
     const work = async () => {
       const remaining = () => Math.floor(input.budgetMs - (performance.now() - start));
-      const config = { snapshotRoot: workspace, cache, tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
+      const config = { snapshotRoot: workspace, cache: join(workspace, "go-cache"), tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
         sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE };
       const baseSha = input.targets.some(target => target.oldPath) ? input.baseSha : undefined;
       await materializeGoHoverSnapshots({ headSha: input.headSha, baseSha, repositoryUrl: input.repositoryUrl },
