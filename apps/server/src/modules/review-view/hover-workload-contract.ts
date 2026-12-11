@@ -29,11 +29,16 @@ function target(value: unknown): value is HoverTarget {
     && lines(value.lines) && lines(value.addedLines) && lines(value.deletedLines);
 }
 
-export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: string): SubstrateViewHoverInput | undefined {
+export function supportsGoHover(targets: readonly Pick<HoverTarget, "path" | "oldPath">[]): boolean {
+  return targets.length > 0 && targets.every(target => target.path.endsWith(".go") && (!target.oldPath || target.oldPath.endsWith(".go")));
+}
+
+export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: string,
+  supports: (targets: readonly HoverTarget[]) => boolean = supportsBundledTypescriptHover): SubstrateViewHoverInput | undefined {
   if (!object(value) || typeof value.runId !== "string" || !runId.test(value.runId) ||
       typeof value.repositoryUrl !== "string" || typeof value.headSha !== "string" || !sha.test(value.headSha) ||
       typeof value.baseSha !== "string" || !sha.test(value.baseSha) || !Array.isArray(value.targets) ||
-      value.targets.length > 128 || !value.targets.every(target) || !supportsBundledTypescriptHover(value.targets) ||
+      value.targets.length > 128 || !value.targets.every(target) || !supports(value.targets) ||
       !integer(value.maxTokensPerFile, 1_000_000) || !integer(value.fullFileMaxLines, 100_000, 0) ||
       !integer(value.budgetMs, 300_000)) return undefined;
   const repository = URL.parse(value.repositoryUrl);
@@ -53,6 +58,13 @@ export function parseSubstrateViewHoverResult(value: unknown, input: SubstrateVi
   try {
     const bytes = Buffer.from(JSON.stringify(value.result));
     if (bytes.byteLength > MAX_RESULT_BYTES) return undefined;
+    if (supportsGoHover(input.targets)) {
+      const { go, base } = value.result;
+      if (go !== undefined && (!object(go) || typeof go.version !== "string" || !/^go1\.\d+(?:\.\d+|(?:beta|rc)\d+)?$/.test(go.version))) return undefined;
+      if (!Array.isArray(head.diagnostics) || !Array.isArray(head.unindexed)
+        || (base !== undefined && (!object(base) || !Array.isArray(base.diagnostics) || !Array.isArray(base.failed)))) return undefined;
+      return { status: "ready", result: value.result } as const;
+    }
     return { status: "ready", result: parseBundledHoverSnapshotResult(bytes, input.targets.some(target => target.oldPath !== null)) } as const;
   } catch { return undefined; }
 }
