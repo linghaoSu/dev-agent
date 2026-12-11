@@ -2355,7 +2355,10 @@ describe("Worker", () => {
     const task = await store.createTask({
       ...createStatusInput(), trigger: "MR_FIX_PLAN", command: { kind: "fix", instruction: "Handle an empty task list" },
       mergeRequest: { iid: 29, title: "Fix empty task list", sourceBranch: "feature", targetBranch: "main" }, headSha, generation: 1,
-      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+      payload: {
+        runnerContextReuse: { inheritContext: true, target: "mr_fix_plan" },
+        providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+      },
     });
     await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
       generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });

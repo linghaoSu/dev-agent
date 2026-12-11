@@ -160,7 +160,12 @@ func (r *Runner) agentCommand() *exec.Cmd {
 		return r.claude.command(r.executable, answer)
 	}
 	args := append([]string{"-a", "never"}, r.gatewayArgs...)
-	args = append(args, "exec", "--sandbox", "workspace-write", "--json", "--output-last-message", answer, "-")
+	args = append(args, "exec")
+	if r.reference != "" {
+		// start verifies the separate read-only reference before launching in scratch.
+		args = append(args, "--skip-git-repo-check")
+	}
+	args = append(args, "--sandbox", "workspace-write", "--json", "--output-last-message", answer, "-")
 	cmd := exec.Command(r.executable, args...)
 	cmd.Env = append(os.Environ(), "HOME=/home/node")
 	return cmd

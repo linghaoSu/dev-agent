@@ -99,11 +99,13 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     const { substrateActorVerifier } = await import("../runtime/substrate/review-intake.ts");
     const { SubstrateReviewReceipts } = await import("../runtime/substrate/review-receipt.ts");
     const { authorizeSubstrateCodexModel } = await import("../runtime/substrate/review-model-binding.ts");
+    const { writeReviewModelUsage } = await import("../runtime/substrate/review-usage.ts");
     await registerSubstrateCodexGateway(fastify, {
       modelUpstream: modelUpstream ?? { fetch },
       authorize: authorizeSubstrateCodexModel({
         project: substrateCodexModel.project, store, receipts: new SubstrateReviewReceipts(nativeCodexRefreshDb),
         verify: substrateActorVerifier(substrateCodexModel.issuer), getAuthorization: nativeCodexAuthorization,
+        recordUsage: (binding, usage) => writeReviewModelUsage(nativeCodexRefreshDb, { ...binding, project: substrateCodexModel.project }, usage),
       }),
     });
   }
