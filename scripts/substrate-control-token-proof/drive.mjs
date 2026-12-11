@@ -20,6 +20,7 @@ try {
   await assert.rejects(control.createActor({ metadata: denied, actorTemplate: metadata }), { code: 7 });
   template = await control.createActorTemplate({
     metadata,
+    resources: { limits: { cpuMillicores: "200", memoryBytes: "134217728" } },
     containers: [{ name: "probe", image: "docker.io/library/alpine@sha256:4b7ce07002c69e8f3d704a9c5d6fd3053be500b7f1c69fc0d80990c2ad8dd412" }],
   });
   actor = await control.createActor({ metadata, actorTemplate: metadata });
