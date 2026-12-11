@@ -1087,7 +1087,9 @@ export class SessionManager {
   private async performRevalidateAuthorizations(): Promise<void> {
     if (!this.authorizationValidator) return;
     await Promise.all([...this.authorizations.entries()].map(async ([taskId, authorization]) => {
-      const opening = this.axSessionTask(taskId) ? this.localSessionOpenings.get(taskId) : undefined;
+      const process = this.processes.get(taskId);
+      const durable = this.axSessionTask(taskId) || (process && this.substrateHandles.has(process));
+      const opening = durable ? this.localSessionOpenings.get(taskId) : undefined;
       let allowed = false;
       try {
         allowed = Boolean(await this.authorizationValidator!(
@@ -1476,6 +1478,12 @@ export class SessionManager {
   }
 
   private async performClose(taskId: string, opening?: SessionOpening): Promise<void> {
+    const active = this.processes.get(taskId);
+    const nativeOpening = active && this.substrateHandles.has(active) && this.processSessionOpenings.get(active);
+    if (nativeOpening && (!opening || sameSessionOpening(nativeOpening, opening))) {
+      await this.substrateSessions?.prepareClose?.(taskId, nativeOpening).catch(() => undefined);
+      opening ??= nativeOpening;
+    }
     // Internal AX expiry callbacks must not close a replacement opened by a
     // different server worker while the old process's close event is in flight.
     let closedSession = opening ? await this.store.closeSession(taskId, opening.id, undefined, opening.createdAt) : undefined;
