@@ -10,6 +10,8 @@ const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_0
 const runnerUrl = "http://127.0.0.1:8091";
 const tokenPath = "/run/ci-agent-control/token";
 const output = "/run/ci-agent-output";
+const browserPending = 425;
+const browserStartupMs = 45_000;
 const keyDirectory = "/run/ci-agent-manager";
 const keyPath = `${keyDirectory}/manager.pem`;
 
@@ -91,7 +93,18 @@ async function runReview(input, token) {
   const digest = createHash("sha256").update(prompt).digest("hex");
   const body = { targetSha, prompt };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
-  await poll(() => request(runUrl, { method: "PUT", body, signal, token, codeOnly: true }), signal);
+  const start = { method: "PUT", body, token, codeOnly: true };
+  const status = await poll(() => request(runUrl, { ...start, signal, allowedStatus: browserPending }), signal);
+  if (status === browserPending) {
+    const deadline = AbortSignal.timeout(browserStartupMs);
+    const startupSignal = AbortSignal.any([signal, deadline]);
+    try {
+      await poll(() => request(runUrl, { ...start, signal: startupSignal, pending: [browserPending] }), startupSignal);
+    } catch (error) {
+      if (deadline.aborted && !signal.aborted) console.error("Playwright was not ready before the Runner startup deadline");
+      throw error;
+    }
+  }
   const terminal = await poll(async () => {
     const status = await request(runUrl, { signal, token });
     if (!status) return undefined;
