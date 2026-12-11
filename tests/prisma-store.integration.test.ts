@@ -27,6 +27,7 @@ import { SubstrateActorService } from "../apps/server/src/runtime/substrate/acto
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
+import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
 import { substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
@@ -387,6 +388,43 @@ describePrisma("Substrate review intake receipts", () => {
       expect(client.resolveMergeRequestDiscussion).toHaveBeenCalledTimes(1);
       expect(client.resolveMergeRequestDiscussion).toHaveBeenCalledWith(task.project.id, 17, "fixed-thread", true);
     } finally { await app.close(); }
+  });
+});
+
+describePrisma("Substrate review index receipts", () => {
+  it("accepts the exact index Actor and current task claim across a reclaim", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const actors = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewIndexReceipts(db, "https://git.example.test");
+    const headSha = "d".repeat(40), previousHeadSha = "c".repeat(40);
+    const task = await store.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha,
+      mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" },
+      project: { id: 1, pathWithNamespace: "group/project" }, payload: { runnerSubstrateReview: true } });
+    const claim = { taskId: task.id, runOwner: "first" };
+    await store.updateTask(task.id, { status: "RUNNING", runOwner: claim.runOwner, runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const value = { headSha, previousHeadSha, commits: [headSha], repositoryUrl: "https://git.example.test/group/project.git" };
+    await expect(receipts.stage({ ...claim, runOwner: "stale" }, value)).resolves.toBeUndefined();
+    await expect(receipts.stage(claim, { ...value, headSha: previousHeadSha })).resolves.toBeUndefined();
+    const input = (await receipts.stage(claim, value))!;
+    expect(input).toMatchObject(value);
+    expect(input.runId).not.toBe(task.id);
+    const actor = { atespace: "ci", name: "index-fixture", uid: randomUUID() };
+    await actors.reserve({ actor, runId: input.runId, taskId: task.id, targetSha: headSha, planHash: "fixture", templateVersion: "fixture",
+      actorTemplate: { atespace: "ci", name: "index-template" } });
+    await actors.compareAndSet(input.runId, 0, { state: "starting", actorUid: actor.uid });
+    expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
+    expect(await receipts.input(actor)).toEqual(input);
+    const result = { headSha, status: "completed", indexes: [{ sha: headSha, gzip: "Zml4dHVyZQ==" }] };
+    await expect(receipts.recordResult(actor, input.runId, { ...result, headSha: previousHeadSha })).resolves.toBe("invalid");
+    await store.updateTask(task.id, { runOwner: "second" });
+    await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("missing");
+    const reclaimed = { ...claim, runOwner: "second" };
+    await expect(receipts.stage(reclaimed, value)).resolves.toEqual(input);
+    await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("accepted");
+    await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("accepted");
+    await expect(receipts.result(claim, input)).resolves.toBeUndefined();
+    await expect(receipts.result(reclaimed, input)).resolves.toEqual(result);
   });
 });
 
