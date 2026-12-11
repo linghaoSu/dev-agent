@@ -91,9 +91,21 @@ spec:
   selector: {app: receipt}
   ports:
     - {port: 7070, targetPort: 7070}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: receipt-denied
+  namespace: sub-smoke
+spec:
+  selector: {app: receipt}
+  ports:
+    - {port: 7070, targetPort: 7070}
 EOF
 
 kubectl -n sub-smoke rollout status deployment/receipt --timeout=180s
+kubectl -n sub-smoke get endpointslice -l kubernetes.io/service-name=receipt-denied -o json |
+  jq -e 'any(.items[].endpoints[]; .conditions.ready)' >/dev/null
 kubectl -n ate-system port-forward service/api 18443:443 >"$RUNNER_TEMP/substrate-smoke-api.log" 2>&1 &
 api_forward=$!
 kubectl -n sub-smoke port-forward service/receipt 17070:7070 >"$RUNNER_TEMP/substrate-smoke-receipt.log" 2>&1 &

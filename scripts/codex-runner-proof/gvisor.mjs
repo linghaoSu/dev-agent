@@ -82,7 +82,10 @@ try {
   assert.equal(evidence.audience, audience);
   assert.equal(evidence.subject, `actor/${atespace}/${name}`);
   console.log(JSON.stringify({ event: "gvisor-codex-sandbox-result", ...evidence, image, node: current.status.assignedNode, assignment: current.status.workerAssignment }));
-  assert.deepEqual(evidence.payload, { baseline: true, sandboxExit: 0, workspaceWrite: true, outsideWriteBlocked: true, diagnostics: "" });
+  assert.deepEqual(evidence.payload, {
+    baseline: true, sandboxExit: 0, workspaceWrite: true, outsideWriteBlocked: true,
+    network: { uid: 1000, gid: 1000, egressAllowed: true, egressDenied: true }, diagnostics: "",
+  });
 } finally {
   try {
     // Query the fresh version and ensure cleanup still targets the created UID.
