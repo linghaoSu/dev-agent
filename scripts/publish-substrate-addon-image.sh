@@ -24,6 +24,12 @@ case "$COMPONENT" in
     image_version=$RELEASE_TAG
     build_args=()
     ;;
+  profile-checkout)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/substrate-project-reference.Dockerfile
+    image_version=$RELEASE_TAG
+    build_args=()
+    ;;
   *) exit 2 ;;
 esac
 work=$(mktemp -d "$RUNNER_TEMP/substrate-addon.XXXXXXXX")
