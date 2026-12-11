@@ -143,7 +143,9 @@ its publisher. The verifier does not run the add-on.
 ## Publish and verify Substrate review images
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
-Dev Agent release. Select `codex`, `manager`, `checkout`, or `review-index`.
+Dev Agent release. Select `codex`, `manager`, `checkout`, `review-index`, or
+`playwright`. The `playwright` component builds the dedicated browser sidecar
+target for review templates with browser access.
 Supply the exact CLI version for `codex`. The other components are versioned
 using the selected Dev Agent release tag. Each invocation builds one image and attaches
 one signed digest receipt. The core release image manifest stays separate.
@@ -167,3 +169,17 @@ Actor template images. Configure the verified `review-index` image through
 `review.indexImage` when enabling native incremental review with missing-index
 builds. Verify image availability from the actual Substrate WorkerPool, which
 uses the atelet Actor image cache.
+
+### Native Substrate Claude review image
+
+The independent native image uses `docker/substrate-claude-runner.Dockerfile`
+and the frozen Claude Code npm package. Its Runner uses the common checkout,
+cancellation, and exit-receipt protocol. The review process is limited to
+`Read`, `Grep`, and `Glob`. Its final answer is copied to the manager's
+expected location only after a single successful Claude result event and a
+zero exit status.
+
+A future review template can select the image by digest when the CI Agent
+application serves the dedicated `/internal/substrate/claude/v1/messages`
+route. Only the scoped gateway address and model configuration belong in the
+Actor template. Keep the provider credential on the CI Agent side.
