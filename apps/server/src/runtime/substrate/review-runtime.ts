@@ -78,7 +78,7 @@ export async function loadSubstrateRuntime(input: {
   gitlabBaseUrl: string;
   issuer?: string;
   db: PrismaClient;
-  gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha">;
+  gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
   onCleanupError(runId: string): void;
 }) {
   const { cleanup: { atespace, ...connection }, review, dependencyScan } = await readSubstrateDeploymentConfig(input.configFile);
@@ -94,6 +94,9 @@ export async function loadSubstrateRuntime(input: {
     const runs = new PrismaActorRunStore(input.db);
     const actors = new SubstrateActorService(runs, control);
     const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError);
+    if ((review?.allowMrFixPlan || review?.allowIssuePlan) && review.model.provider !== "codex-native-oauth") {
+      throw new Error("Substrate plans require native Codex OAuth");
+    }
     const index = review?.allowUpdatedReview && review.indexImage ? buildReadOnlyActorTemplate({
       atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
       scanOrigin: review.reviewOrigin, repositoryOrigin: new URL(input.gitlabBaseUrl).origin,
@@ -110,7 +113,8 @@ export async function loadSubstrateRuntime(input: {
     });
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
-      modelProvider: review.model.provider, allowUpdatedReview: review.allowUpdatedReview,
+      modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+      allowUpdatedReview: review.allowUpdatedReview,
       buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;

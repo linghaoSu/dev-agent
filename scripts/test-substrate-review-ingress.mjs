@@ -19,15 +19,18 @@ const authorization = "Bearer synthetic.actor.jwt";
 const received = [];
 let finishModel;
 const upstream = createServer((request, response) => {
-  request.resume();
-  const { url, method, headers } = request;
-  received.push({ url, method, authorization: headers.authorization });
-  if (headers.authorization !== authorization) return response.writeHead(401).end();
-  if (url === model || url === sessionModel) {
-    response.writeHead(200, { "content-type": "text/event-stream" });
-    response.write("data: first\n\n");
-    finishModel = () => response.end("data: final\n\n");
-  } else response.writeHead(204).end();
+  let bodyBytes = 0;
+  request.on("data", chunk => { bodyBytes += chunk.length; });
+  request.once("end", () => {
+    const { url, method, headers } = request;
+    received.push({ url, method, authorization: headers.authorization, bodyBytes });
+    if (headers.authorization !== authorization) return response.writeHead(401).end();
+    if (url === model || url === sessionModel) {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("data: first\n\n");
+      finishModel = () => response.end("data: final\n\n");
+    } else response.writeHead(204).end();
+  });
 });
 const root = await mkdtemp(path.join(tmpdir(), "substrate-nginx-"));
 const probe = createServer();
@@ -69,10 +72,12 @@ http {
   for (const [url, method] of [[discovery, "GET"], [run + "/input", "GET"], [run + "/manager-key", "PUT"], [run + "/result", "PUT"],
     [sessionBoot, "POST"], [sessionCheckout, "GET"], [indexInput, "GET"], [indexResult, "PUT"]]) {
     assert.equal((await call(url, { method, headers })).status, 204);
-    assert.deepEqual(received.at(-1), { url, method, authorization });
+    assert.deepEqual(received.at(-1), { url, method, authorization, bodyBytes: 0 });
   }
   assert.equal((await call(run + "/result", { method: "PUT", headers, body: "a".repeat(512 * 1024) })).status, 204);
+  assert.equal(received.at(-1)?.bodyBytes, 512 * 1024);
   assert.equal((await call(sessionBoot, { method: "POST", headers, body: "a".repeat(4096) })).status, 204);
+  assert.equal(received.at(-1)?.bodyBytes, 4096);
   assert.equal((await call(sessionBoot, { method: "POST", body: "{}" })).status, 401);
   assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024) })).status, 204);
   assert.equal((await call(indexInput)).status, 401);
