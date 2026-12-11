@@ -37,6 +37,7 @@ interface SessionEntryEvidence {
   otherCookie: string;
   webhookHeader: { "x-gitlab-token": string };
   openNote: object;
+  otherOpenNote: object;
 }
 
 /** Exercise the console and signed webhook routes before the external WebSocket drives the genuine terminal. */
@@ -58,6 +59,15 @@ export async function verifyNormalSessionOpening(fixture: SessionEntryEvidence):
   assert.equal(aliasBody.status, "session_opened");
   assert.equal(aliasBody.taskId, taskId);
   assert.equal((await store.getSession(taskId))?.id, first.id);
+
+  const deniedAlias = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: fixture.webhookHeader,
+    payload: fixture.otherOpenNote });
+  assert.equal(deniedAlias.statusCode, 200);
+  assert.deepEqual(deniedAlias.json(), { status: "session_open_failed", reason: "session_owned_by_other_user" });
+  assert.equal(deniedAlias.body.includes(first.id), false);
+  const owned = await app.inject({ url: path, headers: ownerHeaders });
+  assert.equal(owned.statusCode, 200);
+  assert.equal(owned.json<{ session?: { id: string } }>().session?.id, first.id);
 
   const detail = await app.inject({ url: path, headers: otherHeaders });
   assert.equal(detail.statusCode, 200);
