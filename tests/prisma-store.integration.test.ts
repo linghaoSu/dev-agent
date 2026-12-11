@@ -29,6 +29,7 @@ import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
 import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
 import { substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { applyReviewAutoResolve, resolvedDiscussionsOfLogs } from "../apps/server/src/review-auto-resolve.ts";
@@ -55,7 +56,8 @@ const describePrisma = testDatabaseUrl ? describe : describe.skip;
 const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js";
 
 type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0]
-  & Parameters<typeof createSubstrateActorSweep>[0] & ConstructorParameters<typeof SubstrateReviewReceipts>[0] & {
+  & Parameters<typeof createSubstrateActorSweep>[0] & ConstructorParameters<typeof SubstrateReviewReceipts>[0]
+  & Parameters<typeof writeReviewModelUsage>[0] & {
   $disconnect(): Promise<void>;
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -1747,6 +1749,29 @@ describePrisma("PrismaTaskStore", () => {
 
     expect(claims.filter(Boolean)).toHaveLength(1);
     expect((await store.getTask(task.id))?.statusNoteState).toBe("CREATING");
+  });
+
+  it("counts each authorized native upstream response once after task cancellation", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const input = createReviewInput({ headSha: "native-usage", triggerActor: { gitlabUserId: 4, username: "fixture-user" } });
+    const task = await store.createTask(input);
+    await store.updateTask(task.id, { status: "CANCELLED" });
+
+    const binding = { taskId: task.id, model: "bound-model", project: input.project };
+    const usage = { responseId: "resp_first", model: "actual-model", inputTokens: 18, outputTokens: 6, cachedInputTokens: 3, totalTokens: 24 };
+    await Promise.all([writeReviewModelUsage(prisma, binding, usage), writeReviewModelUsage(prisma, binding, usage)]);
+    await writeReviewModelUsage(prisma, binding, { ...usage, responseId: "resp_second", model: undefined });
+    await writeReviewModelUsage(prisma, { ...binding, project: { ...input.project, id: 999 } }, { ...usage, responseId: "resp_foreign" });
+
+    const events = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
+    expect(events).toHaveLength(2);
+    expect(events.map(({ taskId, projectId, agent, triggerActorUsername, model, inputTokens, outputTokens, cachedInputTokens, totalTokens }) =>
+      ({ taskId, projectId, agent, triggerActorUsername, model, inputTokens, outputTokens, cachedInputTokens, totalTokens }),
+    )).toEqual(expect.arrayContaining(["actual-model", "bound-model"].map(model => ({
+      taskId: task.id, projectId: input.project.id, agent: "codex", triggerActorUsername: "fixture-user",
+      model, inputTokens: 18, outputTokens: 6, cachedInputTokens: 3, totalTokens: 24,
+    }))));
   });
 
   /**
