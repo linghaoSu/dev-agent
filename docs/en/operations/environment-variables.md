@@ -231,3 +231,5 @@ See the Compose deployment guide and the example environment files.
 The private Substrate `review.allowUpdatedReview` setting enables new Codex MR update reviews for the configured project. It requires `codex-native-oauth` and a manager image that signs updated-review discussion verdicts.
 
 The optional private `review.changeNotice` object selects verified checkout and manager image digests for native project change notices. Use native Codex OAuth and a Coding Runner built for the fixed read-only reference. Existing draft review by a Maintainer still applies.
+
+The profile ActorTemplate sets `CI_AGENT_CODEX_PROJECT_REFERENCE` for its Coding Runner and `CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN` for its read-only checkout. The configured GitLab origin supplies the latter.
