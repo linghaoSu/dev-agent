@@ -48,7 +48,8 @@ type Runner struct {
 	mu          sync.Mutex
 	workdir     string
 	output      string
-	codex       string
+	executable  string
+	claude      *claudeReview
 	gatewayArgs []string
 	current     *Receipt
 	process     *os.Process
@@ -121,6 +122,18 @@ func childAttributes() *syscall.SysProcAttr {
 	}
 }
 
+func (r *Runner) agentCommand() *exec.Cmd {
+	answer := filepath.Join(r.output, "answer", "final.txt")
+	if r.claude != nil {
+		return r.claude.command(r.executable, answer)
+	}
+	args := append([]string{"-a", "never"}, r.gatewayArgs...)
+	args = append(args, "exec", "--sandbox", "workspace-write", "--json", "--output-last-message", answer, "-")
+	cmd := exec.Command(r.executable, args...)
+	cmd.Env = append(os.Environ(), "HOME=/home/node")
+	return cmd
+}
+
 func (r *Runner) start(id string, input StartRequest) StartStatus {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))
 	if r.current != nil {
@@ -153,14 +166,9 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		r.current.State, r.current.Error = "failed", "result_unavailable"
 		return StartFailed
 	}
-	args := []string{"-a", "never"}
-	args = append(args, r.gatewayArgs...)
-	args = append(args, "exec", "--sandbox", "workspace-write", "--json",
-		"--output-last-message", filepath.Join(r.output, "answer", "final.txt"), "-")
-	cmd := exec.Command(r.codex, args...)
+	cmd := r.agentCommand()
 	cmd.Dir, cmd.SysProcAttr = r.workdir, childAttributes()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input.Prompt), stdout, stderr
-	cmd.Env = append(os.Environ(), "HOME=/home/node")
 	if err := cmd.Start(); err != nil {
 		stdout.Close()
 		stderr.Close()
@@ -243,8 +251,8 @@ func (r *Runner) stop() {
 }
 
 // New creates a one-run supervisor. Call Prepare before exposing its controls.
-func New(workdir, output, codex string) *Runner {
-	return &Runner{workdir: workdir, output: output, codex: codex}
+func New(workdir, output, executable string) *Runner {
+	return &Runner{workdir: workdir, output: output, executable: executable}
 }
 
 func (r *Runner) Start(id string, input StartRequest) (Receipt, StartStatus) {
