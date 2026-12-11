@@ -221,7 +221,9 @@ export function TokenUsageDashboardView({
   );
 }
 
-function PeriodSummaryGrid({ dashboard }: { dashboard: TokenUsageDashboard }) {
+const projectPeriodTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
+
+function PeriodSummaryGrid({ dashboard, project = false }: { dashboard: TokenUsageDashboard; project?: boolean }) {
   return (
     <div className="token-period-grid">
       {(Object.keys(periodLabels) as PeriodKey[]).map((period) => (
@@ -230,6 +232,7 @@ function PeriodSummaryGrid({ dashboard }: { dashboard: TokenUsageDashboard }) {
           label={periodLabels[period]}
           period={dashboard.periods[period]}
           operations={dashboard.operations?.periods[period]}
+          formatHeadline={project ? projectPeriodTokens.format : undefined}
         />
       ))}
     </div>
@@ -255,7 +258,7 @@ export function ProjectUsageOverview({ dashboard, projectId }: { dashboard: Toke
   }));
   return (
     <section className="token-dashboard project-usage-overview" aria-label="项目用量概览">
-      <PeriodSummaryGrid dashboard={dashboard} />
+      <PeriodSummaryGrid dashboard={dashboard} project />
       <div className="token-chart-grid">
         {reviewPeriod ? (
           <ReviewViewPanel parts={reviewPeriod.reviewView} generation={undefined} notGenerated={0}
@@ -716,10 +719,12 @@ function PeriodSummaryCard({
   label,
   period,
   operations,
+  formatHeadline = formatTokenCount,
 }: {
   label: string;
   period: TokenUsagePeriod;
   operations?: OperationsPeriodStats;
+  formatHeadline?: (value: number) => string;
 }) {
   const previous = period.previous;
   return (
@@ -732,7 +737,7 @@ function PeriodSummaryCard({
         <span>{dateFormatter.format(new Date(period.startAt))}起 · 上海时间</span>
       </header>
       <div className="token-period-headline">
-        <strong>{formatTokenCount(period.total.totalTokens)}</strong>
+        <strong>{formatHeadline(period.total.totalTokens)}</strong>
         {period.estimatedCostUsd !== undefined && (
           <em title={period.unpricedTokens > 0
             ? `按模型定价估算，仅供参考；另有 ${formatTokenCount(period.unpricedTokens)} tokens 未识别定价，未计入`
