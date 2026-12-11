@@ -223,7 +223,7 @@ export function TaskQueuePanel({
             </Link>
           </li>
         ))}{outdatedSlots.map((item) => (
-          <li key={`${item.scope.kind}:${item.scope.ref}:${item.slot}:${item.skill}`}>
+          <li key={`${item.scope.kind}:${"ref" in item.scope ? item.scope.ref : ""}:${item.slot}:${item.skill}`}>
             <Link to={settingsLink(item.scope, { label: item.label, slot: item.slot })}>
               <span className="queue-attention-entry">
                 <strong>{item.skill}</strong><small>{item.label} · 可升级至 {item.version.slice(0, 12)}</small>
