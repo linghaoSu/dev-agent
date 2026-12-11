@@ -11,6 +11,7 @@ type Control = Pick<SubstrateControlClient,
 export interface ActorRunPlan {
   runId: string;
   taskId: string;
+  sessionId?: string;
   atespace: string;
   actorTemplate: SubstrateRef;
   templateVersion: string;
