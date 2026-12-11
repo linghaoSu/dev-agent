@@ -118,10 +118,11 @@ describe("AX WorkerPool snapshots", () => {
     expect((await read()).size).toBe(0);
   });
 
-  it("keeps Kubernetes readiness unknown when the pool status is absent", async () => {
-    const read = async () => ({ metadata: { namespace: "ops", name: "reference", uid: uid(1) }, spec: { replicas: 0 } });
+  it.each([[undefined, null], [{ selector: "ate.dev/worker-pool=another" }, null], [{ selector: "ate.dev/worker-pool=reference" }, 0]])(
+    "interprets omitted Kubernetes readiness according to the controller's status %j", async (status, readyReplicas) => {
+    const read = async () => ({ metadata: { namespace: "ops", name: "reference", uid: uid(1) }, spec: { replicas: 0 }, status });
     expect(await getKubernetesWorkerPool(read, { namespace: "ops", name: "reference" }, new AbortController().signal))
-      .toMatchObject({ desiredReplicas: 0, readyReplicas: null });
+      .toMatchObject({ desiredReplicas: 0, readyReplicas });
   });
 
   it("returns 403 before trying to read and 503 for an unavailable operator source", async () => {
