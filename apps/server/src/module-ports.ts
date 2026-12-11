@@ -57,12 +57,18 @@ export interface TaskEnqueuePortDeps {
   projectSnapshot?: {
     config: Pick<AppConfig, "runnerBackend" | "axProjects">;
     gitlab?: Pick<ModuleGitLabClient, "getProject" | "getBranchHeadSha">;
+    substrateChangeNoticeProject?: Pick<ModuleTaskRequest["project"], "id" | "pathWithNamespace">;
   };
 }
 
 export function taskEnqueuePort(deps: TaskEnqueuePortDeps): TaskEnqueuePort {
+  const selectsNativeNotice = ({ trigger, agent, mergeRequest, project }: ModuleTaskRequest) => {
+    const selected = deps.projectSnapshot?.substrateChangeNoticeProject;
+    return selected && trigger === "PROFILE_CHANGE_NOTICE" && agent === "codex" && !mergeRequest
+      && project.id === selected.id && project.pathWithNamespace === selected.pathWithNamespace;
+  };
   const runnerRefusal = async (request: ModuleTaskRequest): Promise<string | undefined> => {
-    if (!deps.runnerSupport) return undefined;
+    if (!deps.runnerSupport || selectsNativeNotice(request)) return undefined;
     const support = await deps.runnerSupport(request);
     return support.status === "rejected" ? support.reason : undefined;
   };
@@ -73,19 +79,23 @@ export function taskEnqueuePort(deps: TaskEnqueuePortDeps): TaskEnqueuePort {
       if (refused !== undefined) return { created: false, refused };
       const input = createTaskInputOf(request);
       const snapshot = deps.projectSnapshot;
-      if (snapshot && !input.mergeRequest &&
-          (input.trigger === "PROFILE_HARVEST" || input.trigger === "PROFILE_CHANGE_NOTICE") &&
-          scopedAxProjectAllowed(snapshot.config, input.project)) {
+      const native = selectsNativeNotice(request);
+      if (snapshot && !input.mergeRequest && (native ||
+        ((input.trigger === "PROFILE_HARVEST" || input.trigger === "PROFILE_CHANGE_NOTICE")
+          && scopedAxProjectAllowed(snapshot.config, input.project)))) {
+        const runtime = native ? "Substrate" : "AX";
         const { gitlab } = snapshot;
-        if (!gitlab) return { created: false, refused: "无法读取项目的提交，未创建 AX 任务。" };
+        if (!gitlab) return { created: false, refused: `无法读取项目的提交，未创建 ${runtime} 任务。` };
         const project = await gitlab.getProject(input.project.id);
         if (!project?.default_branch || project.id !== input.project.id || project.path_with_namespace !== input.project.pathWithNamespace) {
-          return { created: false, refused: "无法确认项目的默认分支，未创建 AX 任务。" };
+          return { created: false, refused: `无法确认项目的默认分支，未创建 ${runtime} 任务。` };
         }
-        input.headSha ??= await gitlab.getBranchHeadSha(project.id, project.default_branch);
-        if (!/^[a-f0-9]{40}$/.test(input.headSha)) {
-          return { created: false, refused: "无法确认项目的提交，未创建 AX 任务。" };
+        const headSha = native ? await gitlab.getBranchHeadSha(project.id, project.default_branch)
+          : input.headSha ?? await gitlab.getBranchHeadSha(project.id, project.default_branch);
+        if (!/^[a-f0-9]{40}$/.test(headSha) || (native && input.headSha !== undefined && input.headSha !== headSha)) {
+          return { created: false, refused: `无法确认项目的提交，未创建 ${runtime} 任务。` };
         }
+        input.headSha = headSha;
         input.project = { ...input.project, defaultBranch: project.default_branch };
       }
       const result = await deps.store.tryCreateTask(input);
@@ -115,6 +125,7 @@ export interface ModulePortsDeps {
   store: TaskEnqueuePortDeps["store"] & Pick<TaskStore, "getMergeRequestLifecycle"> & ModelCredentialStore & Pick<TaskStore, "getProfileSettings" | "getProfileHarvestState">;
   config: AppConfig;
   scopedAxToolRun?: ContainerExecutionPort["scopedAxRun"];
+  substrateChangeNoticeProject?: NonNullable<TaskEnqueuePortDeps["projectSnapshot"]>["substrateChangeNoticeProject"];
   userAuth: Pick<GitLabUserAuth, "projectAccessLevel">;
   enqueue: (taskId: string) => Promise<void>;
   /** 任务入队端口的运行环境判定（阶段二 2.0 E2b-2）；生产由 index.ts 交与入队闸门同一个实例，不给时不判定。 */
@@ -154,7 +165,8 @@ export function createModulePorts(deps: ModulePortsDeps): ModulePorts {
   const rateLimitedBots = new Map<number, ModuleGitLabClient>();
   return {
     tasks: taskEnqueuePort({ store: deps.store, enqueue: deps.enqueue, ...(deps.runnerSupport ? { runnerSupport: deps.runnerSupport } : {}),
-      projectSnapshot: { config, ...(deps.gitlabBot ? { gitlab: deps.gitlabBot } : {}) } }),
+      projectSnapshot: { config, ...(deps.gitlabBot ? { gitlab: deps.gitlabBot } : {}),
+        substrateChangeNoticeProject: deps.substrateChangeNoticeProject } }),
     containers: {
       ...dockerContainerExecution({ runnerImage: () => runnerImageForAgent(config, config.defaultAgent), log: deps.log }),
       ...(deps.scopedAxToolRun ? { scopedAxRun: deps.scopedAxToolRun,

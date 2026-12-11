@@ -61,8 +61,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       if (nativeOAuth && (saved?.gateway !== "codex-native-oauth" || !saved.model || !saved.credentialId)) {
         throw new Error("Substrate review requires a saved Codex OAuth model binding");
       }
+      const projectNotice = task?.trigger === "PROFILE_CHANGE_NOTICE" ? review.changeNotice : undefined;
       const { template, templateVersion } = nativeOAuth && saved?.model
-        ? buildReviewActorTemplate({ atespace, ...review, reviewOrigin, modelGateway: { model: saved.model, effort: saved.modelEffort } })
+        ? buildReviewActorTemplate({ atespace, ...review, reviewOrigin, modelGateway: { model: saved.model, effort: saved.modelEffort },
+          ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,
+            images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}) })
         : baseTemplate;
       if (prior && prior.templateVersion !== templateVersion) {
         throw new Error("Substrate review cannot resume startup on a different template version");
@@ -84,6 +87,9 @@ export async function loadSubstrateRuntime(input: {
   const { cleanup: { atespace, ...connection }, review, dependencyScan } = await readSubstrateDeploymentConfig(input.configFile);
   if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
     throw new Error("Native updated review requires native Codex OAuth");
+  }
+  if (review?.changeNotice && review.model.provider !== "codex-native-oauth") {
+    throw new Error("Native project notices require native Codex OAuth");
   }
   if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
   if (dependencyScan && !input.issuer) throw new Error("Substrate dependency scan requires an Actor JWT issuer");
@@ -116,6 +122,7 @@ export async function loadSubstrateRuntime(input: {
       modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
       allowUpdatedReview: review.allowUpdatedReview,
       buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
+      allowProjectChangeNotice: review.changeNotice !== undefined,
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
@@ -126,6 +133,7 @@ export async function loadSubstrateRuntime(input: {
     });
     return {
       dispatcher,
+      changeNoticeProject: review?.changeNotice ? review.project : undefined,
       dependencyGoScan,
       scanReceipts,
       reviewIndexReceipts,
