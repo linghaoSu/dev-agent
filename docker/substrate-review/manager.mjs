@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { parseReviewPayload } from "./review-payload.ts";
 import { prepareProjectNotice } from "./profile-input.mjs";
@@ -46,8 +47,8 @@ async function managerPrivateKey() {
   } finally { await unlink(temporaryPath); }
 }
 
-function resultSignature(key, input, body) {
-  const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${input.runId}\n${input.actorUid}\n`);
+function resultSignature(key, input, body, kind) {
+  const context = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${input.runId}\n${input.actorUid}\n`);
   return sign(null, Buffer.concat([context, createHash("sha256").update(body).digest()]), key).toString("base64url");
 }
 
@@ -83,9 +84,40 @@ async function waitForCheckout(input) {
   }, signal);
 }
 
+function approvedImplementation(input) {
+  return input.outputKind === "approved-mr-implementation" || input.outputKind === "approved-issue-implementation";
+}
+
 function validateReceipt(receipt, input, digest) {
-  if (receipt.runId !== input.runId || receipt.targetSha !== input.targetSha || receipt.promptDigest !== digest) {
+  if (receipt.runId !== input.runId || receipt.targetSha !== input.targetSha || receipt.promptDigest !== digest
+    || (receipt.implementation === true) !== approvedImplementation(input)) {
     throw new Error("Runner receipt does not match review input");
+  }
+}
+
+async function implementationCandidate(input, saved, terminal) {
+  const candidate = saved.candidate;
+  if (!candidate || !/^[a-f0-9]{40}$/.test(candidate.candidateSha) || !/^[a-f0-9]{40}$/.test(candidate.candidateTree)
+    || !/^[a-f0-9]{64}$/.test(candidate.bundleSha256) || candidate.candidateSha === input.targetSha
+    || candidate.candidateSha !== terminal.candidate?.candidateSha || candidate.candidateTree !== terminal.candidate?.candidateTree
+    || candidate.bundleSha256 !== terminal.candidate?.bundleSha256) throw new Error("Invalid implementation candidate receipt");
+  const bundle = await open(`${output}/git-candidate.bundle`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await bundle.stat();
+    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o640 || !info.size || info.size > 8 * 1024 * 1024) {
+      throw new Error("Invalid implementation candidate file");
+    }
+    const bytes = Buffer.alloc(info.size + 1);
+    const { bytesRead } = await bundle.read(bytes);
+    const content = bytes.subarray(0, bytesRead);
+    if (bytesRead !== info.size || createHash("sha256").update(content).digest("hex") !== candidate.bundleSha256) {
+      throw new Error("Invalid implementation candidate digest");
+    }
+    return { status: "git-candidate", targetSha: input.targetSha, baseSha: input.baseSha,
+      candidateSha: candidate.candidateSha, candidateTree: candidate.candidateTree,
+      bundleSha256: candidate.bundleSha256, bundle: content.toString("base64url") };
+  } finally {
+    await bundle.close();
   }
 }
 
@@ -96,7 +128,7 @@ async function runReview(input, token) {
   const { runId, targetSha, prompt } = input;
   const runUrl = `${runnerUrl}/runs/${runId}`;
   const digest = createHash("sha256").update(prompt).digest("hex");
-  const body = { targetSha, prompt };
+  const body = { targetSha, prompt, ...(approvedImplementation(input) ? { implementation: true } : {}) };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
   const start = { method: "PUT", body, token, codeOnly: true };
   const status = await poll(() => request(runUrl, { ...start, signal, allowedStatus: browserPending }), signal);
@@ -122,6 +154,8 @@ async function runReview(input, token) {
     || !["exited", "failed", "cancelled"].includes(saved.state)) throw new Error("Runner result was not durable");
   if (saved.state !== "exited" || saved.exitCode !== 0) return { targetSha, status: "failed",
     ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
+
+  if (approvedImplementation(input)) return implementationCandidate(input, saved, terminal);
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
   if (input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
@@ -165,12 +199,18 @@ try {
   const origin = actorOrigin();
   const token = await provisionToken();
   const input = await discoverReview(origin, signal);
+  const implementation = approvedImplementation(input);
+  const issue = input.outputKind === "issue-plan" || input.outputKind === "approved-issue-implementation";
   if ((input.reviewMode !== undefined && input.reviewMode !== "updated")
-    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && input.outputKind !== "issue-plan")
+    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && !issue && !implementation)
     || (input.outputKind !== undefined && input.reviewMode !== undefined)
-    || (input.outputKind === "issue-plan"
-      ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha
-      : input.issueIid !== undefined)) throw new Error("Invalid manager input");
+    || (issue ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha : input.issueIid !== undefined)
+    || (implementation && (input.workspaceKind !== undefined || input.baseSha !== input.targetSha
+      || !/^[a-f0-9]{40}$/.test(input.targetSha) || typeof input.approvedPlan?.artifactId !== "string"
+      || !input.approvedPlan.artifactId || input.approvedPlan.artifactId.length > 128
+      || !/^[a-f0-9]{64}$/.test(input.approvedPlan?.planHash ?? "")
+      || (issue ? input.sourceBranch !== undefined : typeof input.sourceBranch !== "string" || !input.sourceBranch)))
+    || (!implementation && (input.approvedPlan !== undefined || input.sourceBranch !== undefined))) throw new Error("Invalid manager input");
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
@@ -186,9 +226,11 @@ try {
     result = { targetSha: input.targetSha, status: "failed" };
   }
   const resultSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-  const body = JSON.stringify(result);
-  const signature = resultSignature(key, input, body);
-  await poll(() => request(`${runPath}/result`, {
+  const { status, ...candidate } = result;
+  const kind = status === "git-candidate" ? "git-candidate" : "result";
+  const body = JSON.stringify(kind === "git-candidate" ? candidate : result);
+  const signature = resultSignature(key, input, body, kind);
+  await poll(() => request(`${runPath}/${kind}`, {
     method: "PUT", body, signature, signal: resultSignal, codeOnly: true,
   }), resultSignal);
 } catch { console.error("Review manager failed"); process.exitCode = 1; }
