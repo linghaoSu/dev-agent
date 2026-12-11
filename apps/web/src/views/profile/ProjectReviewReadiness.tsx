@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleHelp } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -14,6 +14,7 @@ import {
   type ProjectSettingSource,
 } from "../../api.ts";
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
+import { copyText } from "../../lib/clipboard.ts";
 
 type Readiness = {
   effective?: ProjectEffectiveSettings;
@@ -49,11 +50,16 @@ function ReadinessRow({ label, status, children }: {
   return <div className={status}><dt><Icon aria-hidden="true" size={16} />{label}</dt>{children}</div>;
 }
 
-export function ProjectReviewReadiness({ projectId, connection }: {
+export function ProjectReviewReadiness({ projectId, connection, overview = false, hasReportedReview, onConfirmed }: {
   projectId: number;
   connection: ProjectConnectPreviewItem | null | undefined;
+  overview?: boolean;
+  hasReportedReview?: boolean;
+  onConfirmed?: (count: number) => void;
 }) {
   const [open, setOpen] = useState(true);
+  const [copyFeedback, setCopyFeedback] = useState("");
+  const detailId = useId();
   const [readiness, setReadiness] = useState<Readiness>();
   const [binding, setBinding] = useState<CredentialBinding>();
   useEffect(() => {
@@ -125,18 +131,24 @@ export function ProjectReviewReadiness({ projectId, connection }: {
   const confirmed = checks.filter(Boolean).length;
   const allConfirmed = confirmed === checks.length;
   const ToggleIcon = open ? ChevronDown : ChevronRight;
+  const canOpenMergeRequests = Boolean(reviewUrl) && !credentialMissing && !credentialInvalid;
+  const observedChecks = readiness !== undefined && connection !== undefined;
+  useEffect(() => {
+    if (observedChecks) onConfirmed?.(confirmed);
+  }, [confirmed, observedChecks, onConfirmed]);
 
   return (
     <section className="pp-card project-review-readiness" aria-label="首评审就绪">
       <div className="pp-card-head">
-        <h2><button aria-controls="project-readiness-detail" aria-expanded={open}
+        <h2>{overview ? "就绪清单" : <button aria-controls={detailId} aria-expanded={open}
           className="project-readiness-toggle" onClick={() => setOpen(!open)} type="button">
           <ToggleIcon aria-hidden="true" size={14} />首评审就绪
-        </button></h2>
+        </button>}</h2>
         {readiness && <span className={allConfirmed ? "pp-count" : "pp-count warn"}
           aria-label={`已确认 ${confirmed} 项，共 ${checks.length} 项`}>{confirmed}/{checks.length}</span>}
+        {overview && <span className="pp-note">{hasReportedReview ? "已有成功回写的评审" : "尚未确认有成功回写的评审"}</span>}
       </div>
-      <div id="project-readiness-detail" hidden={!open}>
+      <div id={detailId} hidden={!open}>
         <dl className="project-readiness-items">
           <ReadinessRow label="机器人与 Webhook" status={connectionReady ? "confirmed" : connectionUnknown ? "unknown" : "invalid"}>
             <dd>{connectionReady ? "机器人权限和 Webhook 已就绪" : connectionUnknown ? unknown : "还有配置待完成"}</dd>
@@ -159,9 +171,15 @@ export function ProjectReviewReadiness({ projectId, connection }: {
               ? <>在 GitLab 将 <code>{botUsername}</code> 设为{reviewTrigger === "assignee" ? "经办人" : "评审人"}。</>
               : unknown}</dd>
             <dd className="pp-note">也可在合并请求中评论 <code>/review</code>。</dd>
+            {overview && botUsername && <dd className="project-readiness-copy">
+              <button className="text-button" type="button" onClick={async () =>
+                setCopyFeedback(await copyText(botUsername) ? "已复制" : "复制失败")}>复制账号名</button>
+              {canOpenMergeRequests && <a href={reviewUrl} rel="noreferrer" target="_blank">查看 GitLab 合并请求</a>}
+              <span role="status">{copyFeedback}</span>
+            </dd>}
           </ReadinessRow>
         </dl>
-        {readiness && reviewUrl && !credentialMissing && !credentialInvalid && (
+        {!overview && readiness && canOpenMergeRequests && (
           <div className={credentialReady ? "pp-card-foot project-first-review" : "pp-card-foot project-readiness-gitlab"}>
             <a className={credentialReady ? "text-button primary-button" : "text-button"} href={reviewUrl} rel="noreferrer" target="_blank">
               {credentialReady ? "前往 GitLab 合并请求" : "查看 GitLab 合并请求"}

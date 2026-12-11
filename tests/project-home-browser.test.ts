@@ -116,13 +116,14 @@ async function capture(page) {
 }
 
 try {
-  await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
+  await waitFor(() => summary()?.textContent.includes("project-123") && document.body.textContent.includes("37"), "Direct project usage did not load");
   const first = summary();
   const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
   await waitFor(() => !first.querySelector(".project-star").disabled, "Project header star did not load");
   first.querySelector(".project-star").click();
   await waitFor(() => pressed(first) === "true", "Project detail could not add a star");
   const tabs = [];
+  let sourceVisible = false;
   for (const [tab, path, content] of [
     ["项目约定", "/rules", "还没有规则"], ["设置", "/settings", "运行偏好"],
     ["接入", "/connection", "已配置"], ["概览", "", "评审偏好"], ["用量", "/usage", "37"],
@@ -149,7 +150,10 @@ try {
     }
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
     if (path === "") {
-      await waitFor(() => document.body.textContent.includes("输出侧过滤"), "Project overview controls did not load");
+      await waitFor(() => document.body.textContent.includes("输出侧过滤")
+        && [...document.querySelectorAll(".pp-card")].some((element) => element.textContent.includes("test-default")), "Project overview controls did not load");
+      const runtime = [...document.querySelectorAll(".pp-card")].find((element) => element.textContent.includes("当前生效的运行设置"));
+      sourceVisible = runtime?.textContent.includes("群组 sample") && !first.textContent.includes("test-default");
       await capture("project-detail");
     }
   }
@@ -171,7 +175,7 @@ try {
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
+    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: sourceVisible, repositoryRequests, reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });

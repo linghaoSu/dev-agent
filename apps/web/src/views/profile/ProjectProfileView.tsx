@@ -2,22 +2,23 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ProjectConnectionTab, ProjectRunnerSettings, ProjectUsageTab } from "./ProjectProfileTabs.tsx";
 import { BreakingCard, DependenciesPage, DependencyCard, NoticesPage } from "./ProfileDependencies.tsx";
 import { IntegratedDetailPage, IntegratedListPage } from "./ProfileIntegrated.tsx";
-import { Link, Navigate, NavLink, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import type { ProfileHarvestView, ProfileOutputFilterView, ProfileRule, ProfileSettings, ProjectProfileView as ProfileData } from "@ci-agent/shared";
 import { DEFAULT_PROFILE_SETTINGS, PROFILE_SETTINGS_LIMITS } from "@ci-agent/shared";
-import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectProfile, saveProfileSettings } from "../../api.ts";
+import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectConnectStatus, fetchProjectProfile, saveProfileSettings, type ProjectConnectPreviewItem } from "../../api.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
 import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, relativeDay, ruleId, statusCounts, summarizeActiveProfileRules } from "./model.ts";
 import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileHarvest.tsx";
 import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
-import { ProjectSummary } from "./ProjectSummary.tsx";
+import { ProjectEffectiveRuntime, ProjectSummary } from "./ProjectSummary.tsx";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { conventionPages, ProfileConventionsLayout, ProfileConventionsOverview } from "./ProfileConventions.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
 import { RuleEditorPage, RuleListPage } from "./ProfileRulesPages.tsx";
 import { OutcomeStatsPage } from "./ProfileStatsPage.tsx";
 import { ProjectRelatedTasks } from "./ProjectRelatedTasks.tsx";
+import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
 
 /**
  * 项目画像 (docs/design/project-profile-design.md §2.1.4): one page per
@@ -64,6 +65,9 @@ function ProjectProfileRoute() {
 
 function ProjectProfileShell({ projectId }: { projectId: string }) {
   const location = useLocation();
+  const navigate = useNavigate();
+  const [readinessChoice, setReadinessChoice] = useState<boolean>();
+  const [readinessCount, setReadinessCount] = useState<number>();
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionPages.some(([page]) => page === activeTab);
   const [preferenceRevision, setPreferenceRevision] = useState(0);
@@ -137,6 +141,7 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   }
   if (!profile) return <div className="pp-page"><p className="pp-note">加载中…</p></div>;
 
+  const readinessOpen = readinessChoice ?? profile.hasRetainedReportedReview !== true;
   const context: ProfileContext = {
     projectId,
     profile,
@@ -164,9 +169,20 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   );
   const routes = (
     <Routes>
-      <Route index element={<OverviewPage context={context} />} />
+      <Route index element={<>
+        <div className="project-overview-readiness" id="project-overview-readiness" hidden={!readinessOpen}>
+          {readinessOpen && <OverviewReadiness projectId={profile.projectId} hasReportedReview={profile.hasRetainedReportedReview}
+            canCheckConnection={profile.role === "maintainer"} onConfirmed={setReadinessCount} />}
+        </div>
+        <ProjectEffectiveRuntime profile={profile} preferenceRevision={preferenceRevision} />
+        <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
+        <OverviewPage context={context} />
+      </>} />
       <Route path="settings" element={<>
-        <ProjectRunnerSettings profile={profile} onSaved={() => setPreferenceRevision((value) => value + 1)} />
+        <ProjectRunnerSettings profile={profile} onSaved={() => {
+          setPreferenceRevision((value) => value + 1);
+          setReadinessCount(undefined);
+        }} />
         <SettingsCard context={context} />
       </>} />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
@@ -188,9 +204,15 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
   return (
     <div className="pp-page">
       <div className="pp-head">
-        <ProjectSummary profile={profile} preferenceRevision={preferenceRevision} />
+        <ProjectSummary profile={profile} readinessOpen={!activeTab && readinessOpen}
+          readinessCount={!activeTab ? readinessCount : undefined} onOpenReadiness={() => {
+          if (!activeTab) setReadinessChoice(!readinessOpen);
+          else {
+            setReadinessChoice(true);
+            void navigate(`/profile/${projectId}`);
+          }
+        }} />
       </div>
-      <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
       {profile.actingAsSystemManager ? (
         <InlineNotice tone="info">你以系统管理员身份查看本项目，修改会在审计里标注。</InlineNotice>
       ) : null}
@@ -208,6 +230,26 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
         : routes}
     </div>
   );
+}
+
+function OverviewReadiness({ projectId, canCheckConnection, hasReportedReview, onConfirmed }: {
+  projectId: number;
+  canCheckConnection: boolean;
+  hasReportedReview?: boolean;
+  onConfirmed: (count: number) => void;
+}) {
+  const [connection, setConnection] = useState<ProjectConnectPreviewItem | null>();
+  useEffect(() => {
+    if (!canCheckConnection) return;
+    let current = true;
+    void fetchProjectConnectStatus([projectId]).then(
+      ({ projects }) => { if (current) setConnection(projects[0] ?? null); },
+      () => { if (current) setConnection(null); },
+    );
+    return () => { current = false; };
+  }, [canCheckConnection, projectId]);
+  return <ProjectReviewReadiness projectId={projectId} connection={canCheckConnection ? connection : null}
+    hasReportedReview={hasReportedReview} onConfirmed={onConfirmed} overview />;
 }
 
 function OverviewPage({ context }: { context: ProfileContext }) {

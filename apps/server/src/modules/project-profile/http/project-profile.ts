@@ -76,6 +76,8 @@ export interface ProjectProfileRoutesDeps {
   store: Pick<
     TaskQueueStore,
     | "getKnownProjectPath"
+    | "hasRetainedReportedReview"
+    | "listConnectedProjects"
     | "listProjectTasksByTrigger"
   > & Pick<
     ProjectProfileStore,
@@ -173,15 +175,20 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
 
   const view = async (projectId: number, caller: ProfileCaller): Promise<ProjectProfileView> => {
     const scope = projectProfileScope(projectId);
-    const [rules, settings, projectPath] = await Promise.all([
+    const [rules, settings, taskPath, hasRetainedReportedReview, connected] = await Promise.all([
       store.listProfileRules(scope),
       store.getProfileSettings(scope),
       store.getKnownProjectPath(projectId),
+      store.hasRetainedReportedReview(projectId).catch(() => undefined),
+      store.listConnectedProjects([projectId]).catch(() => undefined),
     ]);
+    const projectPath = connected?.[0]?.path ?? taskPath;
     return {
       ...scope,
       projectId,
       ...(projectPath ? { projectPath } : {}),
+      ...(hasRetainedReportedReview === undefined ? {} : { hasRetainedReportedReview }),
+      ...(connected === undefined ? {} : { hasConnectionRecord: connected.length > 0 }),
       settings,
       rules,
       role: caller.role,

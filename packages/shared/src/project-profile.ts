@@ -609,6 +609,10 @@ export type ProfileRole = "maintainer" | "developer" | "reporter";
 export interface ProjectProfileView extends ProfileScope {
   projectId: number;
   projectPath?: string;
+  /** A successful GitLab writeback is present in retained MR review tasks. */
+  hasRetainedReportedReview?: boolean;
+  /** The connected-project catalog has evidence of this project. */
+  hasConnectionRecord?: boolean;
   settings: ProfileSettings;
   /** Every rule of the scope, whatever its status, newest seq last. */
   rules: ProfileRule[];

@@ -11665,7 +11665,7 @@ a.actor-badge:hover .actor-name {
 .pp-project-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--text-muted); }
 .pp-project-line code { color: var(--text); font-family: var(--mono); }
 .pp-tag { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface-muted); font-size: 12px; }
-/* Project identity and effective defaults stay above the project tabs. */
+/* Project identity and access above the project tabs. */
 .project-summary {
   flex: 1;
   min-width: 0;
@@ -11673,12 +11673,30 @@ a.actor-badge:hover .actor-name {
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px 32px;
-  padding: 12px 0 8px;
+  gap: 10px 32px;
+  padding: 8px 0 4px;
 }
 
+.project-summary-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.project-summary-identity > div { min-width: 0; }
+.project-summary-icon {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--surface-3);
+  color: var(--accent-strong);
+}
+.project-summary-path { margin: 3px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-overview-readiness .project-review-readiness { margin: 0; }
+.project-overview-readiness .pp-card-head { justify-content: flex-start; gap: 8px; flex-wrap: wrap; }
+.project-summary-readiness-count { font-variant-numeric: tabular-nums; }
+.project-readiness-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+
 .project-summary h1 {
-  margin: 8px 0 4px;
+  margin: 0;
   font-size: 21px;
   font-weight: 650;
   overflow-wrap: anywhere;
@@ -11704,7 +11722,12 @@ a.actor-badge:hover .actor-name {
 }
 
 .project-summary-settings {
-  flex-basis: 100%;
+  margin-top: 10px;
+}
+
+@media (max-width: 520px) {
+  .project-summary-details { gap: 8px 16px; }
+  .pp-page > .pp-tabs .pp-tab { padding-inline: 9px; }
 }
 
 .pp-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); overflow-x: auto; }

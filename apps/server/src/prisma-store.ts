@@ -3423,6 +3423,21 @@ export class PrismaTaskStore implements TaskStore {
     };
   }
 
+  async hasRetainedReportedReview(projectId: number): Promise<boolean> {
+    const task = await this.prisma.task.findFirst({
+      where: {
+        projectId,
+        mergeRequestIid: { not: null },
+        privateReviewQuestion: false,
+        trigger: { in: [...PROFILE_REVIEW_TRIGGERS] },
+        status: { in: ["COMPLETED", "COMPLETED_WITH_POLICY_VIOLATION"] },
+        reportStatus: "REPORTED",
+      },
+      select: { id: true },
+    });
+    return task !== null;
+  }
+
   async listProjectTasksByTrigger(projectId: number, trigger: TriggerType, limit: number): Promise<Task[]> {
     if (limit <= 0) return [];
     const rows = await this.prisma.task.findMany({

@@ -111,6 +111,32 @@ describePrisma("connected project directory", () => {
   });
 });
 
+describePrisma("project review writeback evidence", () => {
+  it("requires a visible retained and successfully reported review in the requested project", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const seed = (projectId: number, iid: number) => store.createTask({
+      trigger: "MR_ASSIGNED_REVIEW", agent: "codex", payload: {},
+      project: { id: projectId, pathWithNamespace: `sample/project-${projectId}` },
+      mergeRequest: { iid, title: "Review", sourceBranch: "feature", targetBranch: "main" },
+    });
+    const privateTask = await seed(10, 21);
+    const failed = await seed(10, 22);
+    const unreported = await seed(10, 23);
+    const elsewhere = await seed(11, 21);
+    await store.updateTask(privateTask.id, { status: "COMPLETED", reportStatus: "REPORTED" });
+    await db.$executeRawUnsafe('UPDATE "Task" SET "privateReviewQuestion" = TRUE WHERE id = $1', privateTask.id);
+    await store.updateTask(failed.id, { status: "FAILED", reportStatus: "REPORTED" });
+    await store.updateTask(unreported.id, { status: "COMPLETED", reportStatus: "SUPPRESSED" });
+    await store.updateTask(elsewhere.id, { status: "COMPLETED", reportStatus: "REPORTED" });
+    expect(await store.hasRetainedReportedReview(10)).toBe(false);
+    expect(await store.hasRetainedReportedReview(11)).toBe(true);
+
+    await store.updateTask(unreported.id, { status: "COMPLETED_WITH_POLICY_VIOLATION", reportStatus: "REPORTED" });
+    expect(await store.hasRetainedReportedReview(10)).toBe(true);
+  });
+});
+
 describePrisma("Cursor enum removal migration", () => {
   it("rolls back on a stale preference and preserves existing supported tasks and sessions", async () => {
     const db = await freshPrismaClient();
