@@ -1,0 +1,82 @@
+// Wire projection of the Apache-2.0 Agent Substrate v1.0.1 Control API.
+// https://github.com/agent-substrate/substrate/blob/20778a6dbb01f13024642851bb592bf67c9fec05/api/ateapi/v1/ateapi.proto
+syntax = "proto3";
+package substrate.ateapi.v1;
+
+service Control {
+  rpc CreateActorTemplate(CreateActorTemplateRequest) returns (ActorTemplate);
+  rpc GetActorTemplate(GetActorTemplateRequest) returns (ActorTemplate);
+  rpc DeleteActorTemplate(DeleteActorTemplateRequest) returns (ActorTemplate);
+  rpc CreateActor(CreateActorRequest) returns (Actor);
+  rpc GetActor(GetActorRequest) returns (Actor);
+  rpc CreateActorEgressPolicy(CreateActorEgressPolicyRequest) returns (EgressPolicy);
+  rpc GetActorEgressPolicy(GetActorEgressPolicyRequest) returns (EgressPolicy);
+  rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse);
+  rpc DeleteActor(DeleteActorRequest) returns (Actor);
+}
+
+message ObjectRef { string atespace = 1; string name = 2; }
+message ResourceMetadata { string atespace = 1; string name = 2; string uid = 3; int64 version = 4; }
+message DeleteOptions { int64 version = 1; string uid = 2; }
+message Selector { map<string, string> match_labels = 1; }
+message EnvVar { string name = 1; string value = 2; }
+message Container {
+  string name = 1;
+  string image = 2;
+  repeated string command = 3;
+  repeated string args = 4;
+  repeated EnvVar env = 5;
+}
+message ActorTemplate {
+  ResourceMetadata metadata = 1;
+  Selector worker_selector = 2;
+  repeated Container containers = 3;
+  ResourceRequirements resources = 6;
+}
+message ResourceRequirements { Resources limits = 1; }
+message Resources { int64 cpu_millicores = 1; int64 memory_bytes = 2; }
+message Actor {
+  ResourceMetadata metadata = 1;
+  ObjectRef actor_template = 2;
+  Selector worker_selector = 3;
+  ObjectRef source_tag = 4;
+  ActorStatus status = 5;
+}
+message ActorStatus {
+  int32 state = 1;
+  WorkerAssignment worker_assignment = 2;
+  string assigned_node = 5;
+}
+message WorkerAssignment {
+  string worker_namespace = 1;
+  string worker_pool = 2;
+  string worker_pod = 3;
+  string worker_pod_uid = 4;
+  ObjectRef worker = 6;
+}
+message EgressPolicy { ResourceMetadata metadata = 1; repeated EgressRule rules = 2; }
+message EgressRule { HttpRule http = 1; HttpsRule https = 2; TlsPassthroughRule tls_passthrough = 3; }
+message HttpRule { repeated string hostnames = 1; Ports ports = 2; HttpRuleEffects effects = 3; }
+message HttpsRule { repeated string hostnames = 1; Ports ports = 2; HttpRuleEffects effects = 3; }
+message TlsPassthroughRule { repeated string hostnames = 1; Ports ports = 2; }
+message Ports { AllPorts all = 1; repeated int32 numbers = 2; }
+message AllPorts {}
+message HttpRuleEffects { repeated CredentialHeader replace_headers = 1; }
+message CredentialHeader {
+  string header = 1;
+  string prefix = 2;
+  string credential_uri = 3;
+  ActorJwtSource actor_jwt = 4;
+}
+message ActorJwtSource { repeated string audiences = 1; int64 expiration_seconds = 2; }
+
+message CreateActorTemplateRequest { ActorTemplate actor_template = 1; }
+message GetActorTemplateRequest { ObjectRef actor_template = 1; }
+message DeleteActorTemplateRequest { ObjectRef actor_template = 1; DeleteOptions options = 2; }
+message CreateActorRequest { Actor actor = 1; }
+message GetActorRequest { ObjectRef actor = 1; }
+message CreateActorEgressPolicyRequest { ObjectRef actor = 1; EgressPolicy egress_policy = 2; }
+message GetActorEgressPolicyRequest { ObjectRef actor = 1; string name = 2; }
+message ResumeActorRequest { ObjectRef actor = 1; }
+message ResumeActorResponse { Actor actor = 1; bool resumed = 2; }
+message DeleteActorRequest { ObjectRef actor = 1; DeleteOptions options = 2; }

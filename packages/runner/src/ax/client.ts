@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
-import { unaryRpc } from "./grpc.ts";
+import { unaryRpc } from "../transport/grpc.ts";
 
 export interface AxTaskRef {
   name: string;
