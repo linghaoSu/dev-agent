@@ -214,6 +214,7 @@ export interface AppConfig {
    * file SERVER_EGRESS_PROXY_AUTH_FILE (gateway.serverEgressProxyAuthFile, one `username:password` line). Only present when set.
    */
   serverEgressProxy?: { url: string; authFile?: string };
+  axWorkerOperatorConfigFile?: string;
   artifactSweepIntervalMs?: number;
   browserRecordingEnabled?: boolean;
   /**
@@ -861,6 +862,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   assertDatabaseTaskStore(env.TASK_STORE);
   const runnerBackend = parseRunnerBackend(env.RUNNER_BACKEND);
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
+  const axWorkerOperatorConfigFile = env.AX_WORKER_OPERATOR_CONFIG_FILE?.trim();
   // 2.9 R1: a rollout list keeps docker as the main backend and needs the AX configuration all the same.
   const axProjects = parseList(env.RUNNER_AX_PROJECTS).map((entry) => entry.trim()).filter(Boolean);
   if (axProjects.length > 0 && runnerBackend !== "docker") {
@@ -1087,6 +1089,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     providerProxyLegacyToken: parseBooleanWithDefault(env.PROVIDER_PROXY_LEGACY_TOKEN, true),
     // 2.8 N1: only present when set, so an unset deployment's config is exactly as before.
     ...serverEgressProxyFromEnv(env),
+    ...(axWorkerOperatorConfigFile ? { axWorkerOperatorConfigFile } : {}),
     artifactSweepIntervalMs: parseNonNegativeInteger(env.ARTIFACT_SWEEP_INTERVAL_MS, 60_000),
     browserRecordingEnabled: parseBooleanWithDefault(env.BROWSER_RECORDING_ENABLED, true),
     ...parseIntegrationParamConfig(env.INTEGRATION_PARAM_PREFIXES, env.INTEGRATION_PARAMS),

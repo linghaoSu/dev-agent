@@ -81,6 +81,7 @@ import { registerPreferenceRoutes } from "./http/preferences.ts";
 import { registerProjectPromptRoutes } from "./http/project-prompt.ts";
 import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
 import { registerSystemVersionRoutes } from "./http/system-version.ts";
+import { registerAxWorkerPoolRoutes, type AxWorkerPoolOperator } from "./http/ax-worker-pools.ts";
 import { createSystemVersionReader } from "./system-version.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
 import type { ReviewViewProfileFiltered } from "@ci-agent/shared";
@@ -101,6 +102,7 @@ export interface ServerAppDependencies {
   axCredentialDb?: PrismaClient;
   /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
   axBrowserSessions?: { previewStatus(task: Task): Promise<"pending" | "ready" | undefined> };
+  axWorkerPoolOperator?: AxWorkerPoolOperator;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
   /** An independent AX browser publisher. The Agent's Guest is not a publisher. */
@@ -259,6 +261,7 @@ export async function createServerApp({
   axCredentialDb,
   dockerCredentialProbeOwner,
   axBrowserSessions,
+  axWorkerPoolOperator,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
   axPlaywrightPreview: suppliedAxPlaywrightPreview,
   hoverDiffPostgres,
@@ -447,6 +450,7 @@ export async function createServerApp({
     isManager: isAgentAuthManager,
     read: createSystemVersionReader({ config, store, runner, ...(gitlabClient ? { gitlab: gitlabClient } : {}), log: (message) => fastify.log.warn(message) }),
   });
+  registerAxWorkerPoolRoutes(fastify, { isSystemManager, hasProjectAccess }, axWorkerPoolOperator);
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
     config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
