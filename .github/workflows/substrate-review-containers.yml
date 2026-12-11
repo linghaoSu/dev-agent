@@ -1,0 +1,28 @@
+name: Verify Substrate review containers
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/substrate-review-containers.yml
+      - fixtures/substrate-review-containers/**
+      - docker/substrate-review/**
+      - docker/substrate-review-*.Dockerfile
+
+permissions:
+  contents: read
+
+jobs:
+  review-checkout-and-manager:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-review-containers-smoke'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26"
+      - run: docker build --tag substrate-review-manager --file docker/substrate-review-manager.Dockerfile .
+      - run: docker build --tag substrate-review-checkout --file docker/substrate-review-checkout.Dockerfile .
+      - run: node fixtures/substrate-review-containers/smoke.mjs
