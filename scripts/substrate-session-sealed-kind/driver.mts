@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
@@ -83,11 +84,13 @@ async function readReply(channel: SessionActorChannel): Promise<void> {
     offset = page.offset;
     terminal += Buffer.concat(page.chunks).toString("utf8");
     if (stripVTControlCharacters(terminal).includes("Session proof reply from synthetic upstream")) return true;
+    if (page.exited) throw new Error("Stock Codex exited before the synthetic response");
   });
 }
 
 let actorUid: string | undefined;
 let channel: SessionActorChannel | undefined;
+let stage = "launch";
 try {
   await api.createActorTemplate(template, signal);
   const created = await api.createActor({ metadata: ref, actorTemplate: template.metadata }, signal);
@@ -97,14 +100,20 @@ try {
     ports: { numbers: [443] }, effects: { replaceHeaders: [{ header: "Authorization", prefix: "Bearer ",
       actorJwt: { audiences: [SUBSTRATE_SESSION_AUDIENCE], expirationSeconds: "300" } }] },
   } }], signal);
+  stage = "initial-boot";
   const first = await boot();
   const binding = channelBinding(first);
   channel = new SessionActorChannel({ endpoint, binding, assertAccess: async () => {} });
+  stage = "initial-census";
   await until(async () => {
     const state = await channel!.activity(signal).catch(() => undefined);
     if (state?.main === "idle" && state.descendants === "idle") return state;
+    if ((await channel!.output(0, signal).catch(() => undefined))?.exited) {
+      throw new Error("Stock Codex exited before the initial census");
+    }
   }, 90_000);
 
+  stage = "terminal-input";
   const visitor = new SessionActorChannel({ endpoint, binding: { ...binding, capability: randomBytes(32).toString("base64url") },
     assertAccess: async () => {} });
   await assert.rejects(visitor.resize(133, 45, signal));
@@ -115,6 +124,7 @@ try {
   assert.equal((await channel.input(1, Buffer.from("Session proof message"), signal)).inputRevision, 1);
   assert.equal((await channel.input(2, Buffer.from("\r"), signal)).inputRevision, 2);
   await readReply(channel);
+  stage = "child-census";
   await until(async () => {
     const state = await channel!.activity(signal);
     const childSeen = (await fixture("GET")).evidence?.childSeen;
@@ -128,6 +138,7 @@ try {
   });
   const modelCalls = (await fixture("GET")).evidence?.modelCalls;
   assert.ok(modelCalls && modelCalls >= 3);
+  stage = "suspend-and-restore";
   await channel.stop(signal);
   const suspended = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
   assert.equal(suspended.metadata.uid, actorUid);
@@ -150,6 +161,27 @@ try {
     rejectedForeignCapability: true, staleBootRejected: true, recoveredOwnedThread: true, mainIdleWhileChildActive: true, modelCalls,
     snapshotGeneration: suspended.status.lastAssignedGeneration,
   }, null, 2));
+} catch (error) {
+  const probeSignal = AbortSignal.timeout(6000);
+  const [state, output, fixtureState] = await Promise.all([
+    channel?.activity(probeSignal).catch(() => undefined),
+    channel?.output(0, probeSignal).catch(() => undefined),
+    fixture("GET").catch(() => undefined),
+  ]);
+  const terminal = stripVTControlCharacters(Buffer.concat(output?.chunks ?? []).toString("utf8"));
+  const terminalFailure = terminal.match(/Could not run the private Codex terminal peer (binding|app-server|terminal-relay|terminal)|Private Codex terminal exited (?:[0-9]{1,3})/u)?.[0];
+  console.error("Sealed Session proof stage", { stage, terminalFailure, exited: output?.exited,
+    main: state?.main, descendants: state?.descendants, modelCalls: fixtureState?.evidence?.modelCalls });
+  if (actorUid && process.env.SMOKE_ATE) {
+    try {
+      const logs = execFileSync(process.env.SMOKE_ATE, ["--token-file", process.env.SMOKE_TOKEN!,
+        "logs", "actor", ref.name, "--atespace", atespace, "--container", "session"],
+      { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
+      const markers = logs.match(/Substrate Session (?:runner could not start (?:binding|home|workspace|terminal|listener)|PTY allocation failed (?:EACCES|ENOENT|EAGAIN|EPERM|unknown)|PTY exited [0-9]{1,3})/gu);
+      if (markers?.length) console.error("Session runner diagnostics", [...new Set(markers)]);
+    } catch { console.error("Session runner diagnostic receipt unavailable"); }
+  }
+  throw error;
 } finally {
   channel?.close();
   const remaining = await api.getActor(ref, AbortSignal.timeout(8000));

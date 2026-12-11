@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   session-actor:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-session-sealed-kind'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-session-native-resize'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
