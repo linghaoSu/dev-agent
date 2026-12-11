@@ -209,7 +209,7 @@ try {
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
   const starRemoved = pressed(summary()) === "false";
-  document.querySelector('.nav-list a[href="/usage"]').click();
+  document.querySelector('.nav-list a[href="/dashboard"]').click();
   await waitFor(() => document.querySelector('.token-custom-range input[name="from"]'), "Global usage filters did not load");
   await applyDates("2026-11-18", "2026-11-21");
   await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("24"), "Global usage range did not load");
