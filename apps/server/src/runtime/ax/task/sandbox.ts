@@ -231,10 +231,17 @@ export async function ensureTaskAxSandbox(input: {
     if (markers?.length !== 1 || markers[0]?.status !== "True" || markers[0].reason !== "OriginalActorReleased") return;
     // Re-read under this claim. A newly saved checkpoint or changed launch owns its recovery.
     const current = await claimed();
-    if (current.runnerExecution || current.workspacePath || current.containerId || !isDeepStrictEqual(readBinding(current), startupBinding)) return;
-    if (input.controlledLaunch && !await input.confirmControlledStartupUnstarted?.(current).catch(() => false)) return;
+    if (!sameUnstartedLaunch(current)) return;
+    if (input.controlledLaunch) {
+      if (!await input.confirmControlledStartupUnstarted?.(current).catch(() => false)) return;
+      if (!sameUnstartedLaunch(await claimed())) return;
+    }
     throw axRefusal("AX 控制面确认原工位启动失败，任务尚未启动。请查看 AX 工位启动日志",
       "AX confirmed the original startup failure");
+  }
+
+  function sameUnstartedLaunch(current: Task): boolean {
+    return !current.runnerExecution && !current.workspacePath && !current.containerId && isDeepStrictEqual(readBinding(current), startupBinding);
   }
 
   function remaining(): number {

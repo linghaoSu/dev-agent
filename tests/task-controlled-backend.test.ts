@@ -84,7 +84,7 @@ function streamNative(f: Awaited<ReturnType<typeof fixture>>, bytes: number): st
 }
 
 describe("AX controlled backend creation authority", () => {
-  it.each(["confirmed", "control or credential state", "unavailable state", "missing marker"] as const)(
+  it.each(["confirmed", "control or credential state", "unavailable state", "lease replaced after proof", "missing marker"] as const)(
     "recognizes a failed startup without treating an existing controlled execution as unstarted (%s)", async mode => {
       const f = await fixture(native, "amd64", undefined, true);
       const incarnation = { id: "original-controlled-task", created: { seconds: "1796688000", nanos: 0 } };
@@ -104,10 +104,12 @@ describe("AX controlled backend creation authority", () => {
       });
       const confirmNoControlledStartupState = vi.fn(async () => {
         if (mode === "unavailable state") throw new Error("synthetic state read unavailable");
+        if (mode === "lease replaced after proof") await f.store.updateTask(f.task.id, { runOwner: "new-owner" });
         return mode !== "control or credential state";
       });
       const result = ensureTaskAxControlledBackend({ ...f.input, confirmNoControlledStartupState });
       if (mode === "confirmed") await expect(result).rejects.toBeInstanceOf(AxDeterministicRefusalError);
+      else if (mode === "lease replaced after proof") await expect(result).rejects.toThrow("AX sandbox requires a live Task claim");
       else await expect(result).rejects.toThrow("opaque AX Resume error");
       expect((await f.saved()).runnerSandbox.incarnation).toEqual(incarnation);
       expect((await f.saved()).runnerControlledBackend.state).toBe("create-intent");
