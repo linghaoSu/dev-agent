@@ -820,6 +820,7 @@ model SubstrateDependencyScanReceipt {
   targetSha  String
   input      Json
   result     Json?
+  indexGzip  Bytes?
   task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@unique([taskId, generation])
