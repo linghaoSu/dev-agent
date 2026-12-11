@@ -25,7 +25,7 @@ const atespace = "ci-agent-smoke";
 const ref = { atespace, name: "session-proof" };
 const signal = AbortSignal.timeout(360_000);
 
-type ProofState = { targetSha: string; modelCalls: number; childSeen?: boolean; actorUid?: string; sessionId?: string;
+type ProofState = { targetSha: string; modelCalls: number; childSeen?: boolean; childReleased?: boolean; actorUid?: string; sessionId?: string;
   generation?: string; gitlabUserId?: number; checkoutStatus?: number;
   gitAdvertisementStatus?: number; gitPackStatus?: number; modelRouteRequests?: number; modelRouteStatus?: number };
 
@@ -223,14 +223,15 @@ try {
     bytesRead: terminal?.bytesRead, terminalReports: terminal?.reportCount, main: state?.main, descendants: state?.descendants, modelCalls: evidence?.modelCalls,
     actorState: actor?.status.state, checkoutStatus: evidence?.checkoutStatus,
     gitAdvertisementStatus: evidence?.gitAdvertisementStatus, gitPackStatus: evidence?.gitPackStatus,
-    modelRouteRequests: evidence?.modelRouteRequests, modelRouteStatus: evidence?.modelRouteStatus, router: diagnostics });
+    modelRouteRequests: evidence?.modelRouteRequests, modelRouteStatus: evidence?.modelRouteStatus,
+    childSeen: evidence?.childSeen, childReleased: evidence?.childReleased, router: diagnostics });
   if (actorUid && process.env.SMOKE_ATE) {
     for (const container of ["coding-agent", "gitlab-checkout"]) {
       try {
         const logs = execFileSync(process.env.SMOKE_ATE, ["--token-file", process.env.SMOKE_TOKEN!,
           "logs", "actor", ref.name, "--atespace", atespace, "--source", "containers", "--container", container],
         { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
-        const markers = logs.match(/Substrate Session (?:runner could not start (?:binding|home|workspace|terminal|listener)|PTY allocation failed (?:EACCES|ENOENT|EAGAIN|EPERM|unknown)|PTY exited [0-9]{1,3})|Review checkout failed/gu);
+        const markers = logs.match(/Substrate Session (?:runner could not start (?:binding|home|workspace|terminal|listener)|PTY allocation failed (?:EACCES|ENOENT|EAGAIN|EPERM|unknown)|PTY exited [0-9]{1,3})|Review checkout failed|Synthetic Session census [a-z0-9 /:=-]{1,110}/gu);
         console.error("Session container diagnostics", { container, markers: [...new Set(markers ?? [])] });
       } catch { console.error("Session container diagnostic receipt unavailable", container); }
     }

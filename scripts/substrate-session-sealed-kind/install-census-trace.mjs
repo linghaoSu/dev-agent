@@ -1,0 +1,61 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const directory = "/opt/ci-agent/session";
+function patch(file, edits, prepend = "") {
+  const path = join(directory, file);
+  let text = readFileSync(path, "utf8");
+  for (const [before, after] of edits) {
+    if (text.split(before).length !== 2) throw new Error(`Pinned fixture trace seam changed in ${file}`);
+    text = text.replace(before, after);
+  }
+  writeFileSync(path, prepend + text);
+}
+const traceImport = 'import { traceCensus } from "./fixture-census-trace.mjs";\n';
+patch("codex-session-observer.ts", [
+  ['if (message.error) request?.reject(new Error("Codex census RPC failed"));',
+    `if (message.error) {
+      const code = record(message.error)?.code;
+      traceCensus("rpc-error=" + (typeof code === "number" && Number.isSafeInteger(code) && code >= -32768 && code <= 0 ? code : "unknown"));
+      request?.reject(new Error("Codex census RPC failed"));
+    }`],
+  ['this.sendNative(JSON.stringify({ id, method, params })).catch(pending.reject)',
+    '(traceCensus("rpc " + method), this.sendNative(JSON.stringify({ id, method, params }))).catch(pending.reject)'],
+  ['if (!this.connected || !census || signal.aborted) return unknown;',
+    'if (!this.connected || !census || signal.aborted) { traceCensus("observer-root-unavailable"); return unknown; }'],
+], traceImport);
+patch("codex-session-census.ts", [
+  ['if (!this.connected || this.incompleteActivity) return unknown;',
+    'if (!this.connected || this.incompleteActivity) { traceCensus(this.incompleteActivity ? "incomplete-child-event" : "census-disconnected"); return unknown; }'],
+  ['const ids = await this.loadedThreads(signal);',
+    'const ids = await this.loadedThreads(signal);\n      traceCensus("loaded=" + Math.min(ids.size, 16));'],
+  ['(thread.parentThreadId !== null && !id(thread.parentThreadId))) throw new Error("Codex session thread is not owned");',
+    `(thread.parentThreadId !== null && !id(thread.parentThreadId))) {
+      if (!frame(thread)) traceCensus("thread-missing");
+      else if (thread.id !== threadId) traceCensus("thread-id-mismatch");
+      else if (thread.sessionId !== this.root.sessionId) traceCensus("session-id-mismatch");
+      else traceCensus("invalid-parent-id");
+      throw new Error("Codex session thread is not owned");
+    }`],
+  ['const type = frame(thread.status) ? thread.status.type : undefined;',
+    `const type = frame(thread.status) ? thread.status.type : undefined;
+    const status = type === "idle" ? "idle" : type === "active" ? "active" : type === "notLoaded" ? "not-loaded" : "unknown";
+    traceCensus((threadId === this.root.threadId ? "root-status=" : "child-status=") + status);`],
+  ['if (signal.aborted || this.revision !== version || !main || main.parent !== null) return unknown;',
+    'if (signal.aborted || this.revision !== version || !main || main.parent !== null) { traceCensus("root-roster-unconfirmed"); return unknown; }'],
+  ['if (!parent || visited.has(cursor)) return unknown;',
+    'if (!parent || visited.has(cursor)) { traceCensus("lineage-unconfirmed"); return unknown; }'],
+  ['this.children.set(item.agentThreadId, state);',
+    'traceCensus("activity-child-event=" + state);\n      this.children.set(item.agentThreadId, state);'],
+  ['this.children.set(child, state);', 'traceCensus("collab-child-event=" + state);\n        this.children.set(child, state);'],
+  ['} catch {\n      // Protocol and transport',
+    '} catch {\n      traceCensus("census-rpc-or-identity-error");\n      // Protocol and transport'],
+], traceImport);
+patch("pty.mjs", [
+  ['const waiter = waiters.get(receipt.id);',
+    `if (peer && typeof receipt.fixtureCensus === "string" && /^[a-z0-9][a-z0-9 /:=-]{0,110}$/u.test(receipt.fixtureCensus)) {
+        console.error("Synthetic Session census " + receipt.fixtureCensus);
+        return;
+      }
+      const waiter = waiters.get(receipt.id);`],
+]);

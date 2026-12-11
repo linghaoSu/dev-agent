@@ -39,11 +39,13 @@ done
 grep -qE 'ci-agent-smoke[[:space:]]+WORKER_STATE_ACTIVE' <<< "$workers"
 
 stock=localhost:5001/ci-agent-session-codex:stock
-session=localhost:5001/ci-agent-session-codex:runtime
+session_base=localhost:5001/ci-agent-session-codex:runtime
+session=localhost:5001/ci-agent-session-codex:proof
 checkout=localhost:5001/ci-agent-session-checkout:smoke
 receiver=localhost:5001/ci-agent-session-proof-receiver:smoke
 docker build -t "$stock" -f docker/substrate-codex-runner.Dockerfile .
-docker build --build-arg "CODEX_BASE=$stock" -t "$session" -f docker/substrate-codex-session.Dockerfile .
+docker build --build-arg "CODEX_BASE=$stock" -t "$session_base" -f docker/substrate-codex-session.Dockerfile .
+docker build --build-arg "SESSION_BASE=$session_base" -t "$session" -f scripts/substrate-session-sealed-kind/census.Dockerfile .
 docker build -t "$checkout" -f docker/substrate-review-checkout.Dockerfile .
 docker build -t "$receiver" -f scripts/substrate-session-sealed-kind/receiver.Dockerfile .
 for image in "$session" "$checkout" "$receiver"; do docker push "$image"; done
