@@ -344,7 +344,7 @@ describePrisma("Substrate review intake receipts", () => {
     const { publicKey } = generateKeyPairSync("ed25519");
     expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     expect(await receipts.modelBinding(actor, project, gateway))
-      .toEqual(allowed ? { runId: task.id, model, credentialId: credential.id } : undefined);
+      .toEqual(allowed ? { runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
     const differentGateway = gateway === "claude-apikey" ? "codex-native-oauth" : "claude-apikey";
     expect(await receipts.modelBinding(actor, project, differentGateway)).toBeUndefined();
     await tasks.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
