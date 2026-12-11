@@ -5,6 +5,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Task } from "@ci-agent/shared";
 import type { AppConfig } from "../config.ts";
+import { isPinnedSubstrateReview } from "../runner-route.ts";
 import type { TaskStore } from "../store.ts";
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { isUsernameInList } from "./credentials.ts";
@@ -35,11 +36,14 @@ export function authorizeAxSessionModel(store: Pick<TaskStore, "getTask" | "getM
 }
 
 export function authorizeChatGptSessionModel(store: Pick<TaskStore, "getTask" | "getSession" | "getMergeRequestLifecycle">,
-  userAuth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess">) {
+  userAuth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess">,
+  lane: "existing" | "substrate" = "existing") {
   return async ({ taskId, sessionId, gitlabUserId }: { taskId: string; sessionId: string; gitlabUserId: number }) => {
     const [task, opening] = await Promise.all([store.getTask(taskId), store.getSession(taskId)]);
-    if (task?.agent !== "codex" || !task.mergeRequest ||
-        (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined || opening?.id !== sessionId || opening.gitlabUserId !== gitlabUserId ||
+    if (task?.agent !== "codex" || !task.mergeRequest) return false;
+    const matchingLane = lane === "substrate" ? isPinnedSubstrateReview(task)
+      : (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend === undefined;
+    if (!matchingLane || opening?.id !== sessionId || opening.gitlabUserId !== gitlabUserId ||
         opening.status !== "OPEN" || !await developerOAuthExpiry(userAuth, gitlabUserId, task.project.id)) return false;
     const [lifecycle, session] = await Promise.all([
       store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid), store.getSession(taskId),

@@ -1,7 +1,12 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/index.ts";
 import { parseSubstrateDeploymentConfig, reviewEgressSettings } from "../apps/server/src/runtime/substrate/review-config.ts";
-import { dependencyScanActorPlan, reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
+import { dependencyScanActorPlan, loadSubstrateRuntime, reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
 import { SubstrateControlError, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
 
 const cleanup = { address: "control.example.invalid:443", atespace: "trial", tokenFile: "/run/secrets/substrate-token" };
@@ -45,6 +50,53 @@ describe("Substrate review runtime composition", () => {
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session: {
       ...session, routerKeyFile: "relative-path.pem",
     } })).toThrow();
+  });
+
+  it("registers private Session intake on a configured runtime alongside native review indexing", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "ci-agent-session-runtime-"));
+    const app = Fastify();
+    const configFile = join(directory, "runtime.json");
+    const ca = join(directory, "router-ca.pem"), cert = join(directory, "router-client.pem");
+    const key = join(directory, "router-key.pem"), secret = join(directory, "session-key");
+    const session = {
+      routerOrigin: "https://router.example.invalid", routerCaFile: ca, routerCertFile: cert,
+      routerKeyFile: key, capabilityKeyFile: secret, images: { session: pin("session", "d"), checkout: pin("checkout", "b") },
+    };
+    const oauth = { ...review, model: { provider: "codex-native-oauth" as const },
+      allowUpdatedReview: true, indexImage: pin("review-index", "e") };
+    const input = { configFile, gitlabBaseUrl: "https://gitlab.example.invalid", issuer: "https://issuer.example.invalid",
+      db: {} as Parameters<typeof loadSubstrateRuntime>[0]["db"], store: new InMemoryStore(), onCleanupError: vi.fn(),
+      gitlab: { getProject: async () => ({ id: review.project.id, path_with_namespace: review.project.pathWithNamespace }),
+        getMergeRequest: async () => { throw new Error("Unexpected GitLab request"); },
+        getBranchHeadSha: async () => { throw new Error("Unexpected GitLab request"); } },
+    };
+    const load = async (settings: object) => {
+      await writeFile(configFile, JSON.stringify(settings));
+      return loadSubstrateRuntime(input);
+    };
+    try {
+      const disabled = await load({ ...cleanup, review: oauth });
+      try {
+        expect(disabled.interactive).toBeUndefined();
+        expect(disabled.reviewIndexReceipts).toBeDefined();
+      } finally { await disabled.close(); }
+      await Promise.all([writeFile(ca, "synthetic-ca"), writeFile(cert, "synthetic-cert"),
+        writeFile(key, "synthetic-key"), writeFile(secret, Buffer.alloc(32, 1))]);
+      const configured = await load({ ...cleanup, review: oauth, session });
+      try {
+        expect(configured.reviewIndexReceipts).toBeDefined();
+        expect(configured.interactive?.sessions.acceptsProject(review.project.id)).toBe(true);
+        expect(configured.interactive?.sessions.acceptsProject(review.project.id + 1)).toBe(false);
+        configured.interactive?.register(app);
+        expect((await app.inject({ method: "POST", url: "/internal/substrate/session/bootstrap" })).statusCode).toBe(401);
+        expect((await app.inject({ url: "/internal/substrate/session/checkout" })).statusCode).toBe(401);
+      } finally { await configured.close(); }
+      await writeFile(secret, Buffer.alloc(31, 1));
+      await expect(load({ ...cleanup, review: oauth, session })).rejects.toThrow("router credentials could not be loaded");
+    } finally {
+      await app.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("builds only the three exact TLS rules and uses secret references", () => {

@@ -12,7 +12,7 @@ export function actorOrigin() {
   return url.origin;
 }
 
-export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [] }) {
+export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [], allowedStatus }) {
   let response;
   try {
     response = await fetch(url, {
@@ -27,6 +27,7 @@ export async function request(url, { signal, token = actorToken, method = "GET",
   }
   if (!response.ok || codeOnly) await response.body?.cancel().catch(() => undefined);
   if ([429, 502, 503, 504, ...pending].includes(response.status)) return undefined;
+  if (codeOnly && response.status === allowedStatus) return response.status;
   if (!response.ok) throw new Error(`Request failed with HTTP ${response.status}`);
   return codeOnly ? response.status : response.json();
 }
