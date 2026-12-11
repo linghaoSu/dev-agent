@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, chown, lstat, open } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { chmod, chown, lstat, open, rename, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -10,6 +11,7 @@ import { requestSessionBinding } from "./bootstrap.mjs";
 
 const path = "/run/ci-agent-session-control/binding.json";
 const home = "/run/ci-agent-session-home";
+const rootPath = "/run/ci-agent-session-control/owned-root.json";
 const fingerprint = /^[a-f0-9]{40}$/;
 const modelPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const effortPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
@@ -37,6 +39,34 @@ function verifyBinding(input) {
     (effort !== undefined && (typeof effort !== "string" || !effortPattern.test(effort))) ||
     (resume !== undefined && (typeof resume !== "string" || !uuid.test(resume)))) throw new Error("Invalid Session runner binding");
   return { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision };
+}
+
+async function loadOwnedRoot(actorUid, sessionId, headSha) {
+  const file = await open(rootPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    .catch(error => { if (error.code !== "ENOENT") throw error; });
+  if (!file) return;
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o777) !== 0o400 || stat.size > 512) {
+      throw new Error("Invalid durable Session thread");
+    }
+    const receipt = JSON.parse(await file.readFile("utf8"));
+    if (receipt.actorUid !== actorUid || receipt.sessionId !== sessionId || receipt.headSha !== headSha ||
+      typeof receipt.rootThreadId !== "string" || !uuid.test(receipt.rootThreadId)) throw new Error("Invalid durable Session owner");
+    return receipt.rootThreadId;
+  } finally { await file.close(); }
+}
+
+async function storeOwnedRoot(receipt) {
+  const temporary = rootPath + "." + randomUUID();
+  try {
+    const file = await open(temporary, "wx", 0o400);
+    try { await file.writeFile(JSON.stringify(receipt)); await file.sync(); }
+    finally { await file.close(); }
+    await rename(temporary, rootPath);
+    const directory = await open("/run/ci-agent-session-control", "r");
+    try { await directory.sync(); } finally { await directory.close(); }
+  } finally { await rm(temporary, { force: true }); }
 }
 
 async function json(request) {
@@ -96,7 +126,14 @@ async function run() {
     cwd: "/workspace", uid: 1000, gid: 1000, timeout: 5000, env: { PATH: "/usr/bin:/bin", HOME: home },
   });
   if (stdout.trim() !== headSha) throw new Error("Wrong Session workspace revision");
-  const pty = openPty({ home, resume, startingRevision: inputRevision, modelEnv: {
+  let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);
+  if (resume !== undefined && resume !== ownedRoot) throw new Error("Session thread was not observed in this Actor");
+  const pty = openPty({ home, resume: ownedRoot, startingRevision: inputRevision,
+    async persistRootThread(rootThreadId) {
+      if (rootThreadId === ownedRoot) return;
+      await storeOwnedRoot({ actorUid, sessionId, headSha, rootThreadId });
+      ownedRoot = rootThreadId;
+    }, modelEnv: {
     CI_AGENT_SUBSTRATE_MODEL_ORIGIN: origin, CI_AGENT_SUBSTRATE_MODEL: model, CI_AGENT_SUBSTRATE_MODEL_EFFORT: effort ?? "",
     CODEX_CA_CERTIFICATE: "/run/ci-agent-trust/roots.pem", CODEX_API_KEY: "substrate-egress-placeholder",
   } });

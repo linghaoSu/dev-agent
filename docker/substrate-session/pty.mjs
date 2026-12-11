@@ -4,9 +4,10 @@ import { createInterface } from "node:readline";
 const limit = 1024 * 1024;
 const replyPrefix = "ci-agent-owned-codex ";
 const unknown = { main: "unknown", descendants: "unknown" };
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const isActivity = status => ["active", "idle", "unknown"].includes(status);
 
-export function openPty({ home, resume, modelEnv, startingRevision }) {
+export function openPty({ home, resume, modelEnv, startingRevision, persistRootThread }) {
   const program = spawn("/usr/bin/python3", [
     "/opt/ci-agent/session/docker-session-pty.py", "--substrate-codex-peer",
     process.execPath, "/opt/ci-agent/session/codex-native-peer.mjs", ...(resume ? [resume] : []),
@@ -44,7 +45,9 @@ export function openPty({ home, resume, modelEnv, startingRevision }) {
       const waiter = waiters.get(receipt.id);
       if (!waiter) return;
       if (waiter.type === "read-activity" && peer && isActivity(receipt.main) && isActivity(receipt.descendants)) {
-        waiter.resolve({ main: receipt.main, descendants: receipt.descendants });
+        const { main, descendants, rootThreadId } = receipt;
+        waiter.resolve({ activity: { main, descendants },
+          rootThreadId: typeof rootThreadId === "string" && uuid.test(rootThreadId) ? rootThreadId : undefined });
       } else if (waiter.type === "input" && !peer && receipt.type === "input-confirmed") waiter.resolve(undefined);
     } catch { /* The PTY may report sanitized startup messages on stderr. */ }
   });
@@ -82,8 +85,9 @@ export function openPty({ home, resume, modelEnv, startingRevision }) {
     },
     async activity() {
       const observedInput = inputRevision;
-      const snapshot = await command("read-activity", {}).catch(() => unknown);
-      return { ...snapshot, sequence, inputRevision: observedInput,
+      const snapshot = await command("read-activity", {}).catch(() => undefined);
+      if (snapshot?.rootThreadId) await persistRootThread(snapshot.rootThreadId);
+      return { ...(snapshot?.activity ?? unknown), sequence, inputRevision: observedInput,
         pendingInput: inputQueued || inputUnknown || observedInput !== inputRevision };
     },
     async stop() {
