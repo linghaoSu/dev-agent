@@ -6,27 +6,35 @@ if [[ "${1:-}" == --schema-only ]]; then
   schema_only=true
   shift
 fi
-if (( $# != 7 )); then
-  printf 'Usage: %s [--schema-only] RECEIPT COMPONENT RELEASE_TAG RELEASE_COMMIT RECIPE_COMMIT IMAGE_VERSION APPROVED_IMAGE\n' "$0" >&2
+if (( $# != 7 && $# != 9 )); then
+  printf 'Usage: %s [--schema-only] RECEIPT COMPONENT RELEASE_TAG RELEASE_COMMIT RECIPE_COMMIT IMAGE_VERSION APPROVED_IMAGE [APPROVED_CODEX_BASE APPROVED_CODEX_BASE_RECIPE]\n' "$0" >&2
   exit 2
 fi
 receipt=$1 component=$2 release_tag=$3 release_commit=$4 recipe_commit=$5 image_version=$6 approved_image=$7
+base_image=${8:-} base_recipe=${9:-}
+if [[ "$component" != codex-session ]]; then (( $# == 7 )); fi
 repo=linghaoSu/dev-agent
 prefix="ghcr.io/linghaosu/dev-agent-substrate-$component@sha256:"
 [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.]+)*$ ]]
 [[ "$release_commit" =~ ^[a-f0-9]{40}$ && "$recipe_commit" =~ ^[a-f0-9]{40}$ ]]
 case "$component" in
   codex) [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
+  codex-session)
+    [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    [[ "$base_image" =~ ^ghcr\.io/linghaosu/dev-agent-substrate-codex@sha256:[a-f0-9]{64}$ && "$base_recipe" =~ ^[a-f0-9]{40}$ ]]
+    ;;
   manager|checkout|review-index) [[ "$image_version" == "$release_tag" ]] ;;
   *) exit 2 ;;
 esac
 [[ "$approved_image" == "$prefix"* && "${approved_image#"$prefix"}" =~ ^[a-f0-9]{64}$ ]]
 jq -se --arg repo "$repo" --arg component "$component" --arg releaseTag "$release_tag" \
   --arg releaseCommit "$release_commit" --arg recipeCommit "$recipe_commit" \
-  --arg imageVersion "$image_version" --arg image "$approved_image" '
+  --arg imageVersion "$image_version" --arg image "$approved_image" \
+  --arg baseImage "$base_image" --arg baseRecipeCommit "$base_recipe" '
   . == [{ version: 1, platform: "linux/amd64", repository: $repo,
     component: $component, releaseTag: $releaseTag, releaseCommit: $releaseCommit,
-    recipeCommit: $recipeCommit, imageVersion: $imageVersion, image: $image }]
+    recipeCommit: $recipeCommit, imageVersion: $imageVersion, image: $image }
+    + if $baseImage == "" then {} else { baseImage: $baseImage, baseRecipeCommit: $baseRecipeCommit } end]
 ' "$receipt" >/dev/null
 if [[ "$schema_only" == false ]]; then
   gh attestation verify "oci://$approved_image" --repo "$repo" \
@@ -42,8 +50,19 @@ if [[ "$schema_only" == false ]]; then
   [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$approved_image")" == "$recipe_commit" ]]
   [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$approved_image")" == "$image_version" ]]
   [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.component" }}' "$approved_image")" == "$component" ]]
-  if [[ "$component" == codex ]]; then
+  if [[ "$component" == codex || "$component" == codex-session ]]; then
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$approved_image")" == "$image_version" ]]
+  fi
+  if [[ "$component" == codex-session ]]; then
+    source "$(dirname "${BASH_SOURCE[0]}")/substrate-codex-base.sh"
+    verify_substrate_codex_base "$base_image" "$base_recipe" "$image_version" --config "$config"
+    [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.codex-base" }}' "$approved_image")" == "$base_image" ]]
+    [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.codex-base-recipe-commit" }}' "$approved_image")" == "$base_recipe" ]]
+    base_layers=$(docker image inspect --format '{{json .RootFS.Layers}}' "$base_image")
+    session_layers=$(docker image inspect --format '{{json .RootFS.Layers}}' "$approved_image")
+    jq -en --argjson base "$base_layers" --argjson session "$session_layers" '
+      ($base | length) > 0 and $session[:($base | length)] == $base
+    ' >/dev/null
   fi
 fi
 printf '%s\n' "$approved_image"
