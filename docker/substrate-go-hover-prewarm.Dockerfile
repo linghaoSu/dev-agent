@@ -13,6 +13,6 @@ FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim
 COPY --from=build /usr/local/go /usr/local/go
 COPY --from=build /out/ci-agent-goindex /usr/local/bin/ci-agent-goindex
 COPY --from=build /src /opt/ci-agent-goindex
-COPY docker/substrate-go-hover/prewarm.ts /opt/go-hover/prewarm.ts
+COPY docker/substrate-go-hover/ /opt/go-hover/
 USER 1000:1000
-ENTRYPOINT ["node", "/opt/go-hover/prewarm.ts"]
+ENTRYPOINT ["node", "/opt/go-hover/main.ts"]
