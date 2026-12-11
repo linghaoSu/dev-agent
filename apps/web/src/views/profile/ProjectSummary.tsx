@@ -3,11 +3,12 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
-import { fetchEffectivePreference, type EffectivePreferenceView } from "../../api.ts";
+import { fetchCredentialBindings, fetchEffectivePreference, type EffectivePreferenceView, type ProjectEffectiveSettings } from "../../api.ts";
 import { ProjectStarButton } from "../../components/ProjectStarButton.tsx";
 import { parentGroupPath, sourceLabel } from "../../components/RunPreferenceSection.tsx";
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
 import { ROLE_LABEL } from "./model.ts";
+import { bindingTarget, credentialValue, settingSource } from "./project-effective-settings.ts";
 
 export function ProjectSummary({ profile, readinessOpen, readinessCount, onOpenReadiness }: {
   profile: ProjectProfileView;
@@ -45,13 +46,30 @@ export function ProjectSummary({ profile, readinessOpen, readinessCount, onOpenR
   );
 }
 
-export function ProjectEffectiveRuntime({ profile, preferenceRevision }: {
+export function ProjectEffectiveRuntime({ profile, preferenceRevision, effective }: {
   profile: ProjectProfileView;
   preferenceRevision: number;
+  effective: ProjectEffectiveSettings | null | undefined;
 }) {
   const { projectId, projectPath, role } = profile;
   const groupPath = parentGroupPath(projectPath);
   const [preferences, setPreferences] = useState<EffectivePreferenceView | null>();
+  const [credentialLabel, setCredentialLabel] = useState<{ id: string; label: string }>();
+  const pathMatches = Boolean(effective?.projectPath && (effective.projectPathSource === "gitlab" || effective.projectPath === projectPath));
+  const credential = pathMatches ? effective?.settings.find(({ key }) => key === "credential.binding") : undefined;
+  const route = credentialValue(credential);
+  const bindingId = route?.status === "resolved" ? route.bindingId : undefined;
+  useEffect(() => {
+    const target = credential && bindingId && bindingTarget(String(projectId), credential.source);
+    setCredentialLabel(undefined);
+    if (!target) return;
+    let current = true;
+    void fetchCredentialBindings(target).then(({ bindings }) => {
+      const selected = bindings.find(({ id }) => id === bindingId);
+      if (current && selected) setCredentialLabel({ id: selected.id, label: selected.label });
+    }, () => {});
+    return () => { current = false; };
+  }, [bindingId, credential, projectId]);
   const canReadPreferences = role !== "reporter";
 
   useEffect(() => {
@@ -76,8 +94,8 @@ export function ProjectEffectiveRuntime({ profile, preferenceRevision }: {
     : preferences === undefined ? "正在读取…" : "暂时无法读取";
 
   return (
-    <section className="pp-card">
-      <div className="pp-card-head"><h2>当前生效的运行设置</h2></div>
+    <section className="pp-card project-overview-runtime">
+      <div className="pp-card-head"><h2>当前生效的 Agent 与凭证</h2></div>
       <dl className="project-summary-details">
         <div>
           <dt>默认 Agent</dt>
@@ -91,6 +109,13 @@ export function ProjectEffectiveRuntime({ profile, preferenceRevision }: {
             <dd className="pp-note">{sourceLabel(model.source)}</dd>
           </div>
         ) : null}
+        <div>
+          <dt>凭证</dt>
+          <dd>{route?.status === "none" ? "没有可用凭证"
+            : route?.status === "resolved" && bindingId && credentialLabel?.id === bindingId ? credentialLabel.label
+              : route?.status === "resolved" ? "已找到绑定，名称暂无法确认" : "暂无法确认"}</dd>
+          {route?.status === "resolved" && credential && <dd className="pp-note">来源 {settingSource(credential.source)}</dd>}
+        </div>
       </dl>
       {canReadPreferences ? (
         <div className="pp-note project-summary-settings">

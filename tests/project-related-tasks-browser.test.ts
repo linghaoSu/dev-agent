@@ -186,8 +186,9 @@ window.fetch = (input, options) => {
     approvals: [plan, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
   }));
   if (url.pathname === "/api/task-groups/locate") {
-    const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
-    return Promise.resolve(Response.json({ groupKey, rowTaskId: visualScenario ? galleryReview.id : recent.id,
+    const issue = url.searchParams.get("task") === issueRun.id;
+    const groupKey = visualScenario ? "mr:203:205" : issue ? "issue:123:10" : "mr:123:10";
+    return Promise.resolve(Response.json({ groupKey, rowTaskId: visualScenario ? galleryReview.id : issue ? issueRun.id : recent.id,
       group: summaries(null).find((group) => group.key === groupKey) }));
   }
   if (url.pathname.startsWith("/api/task-groups/")) {
@@ -240,11 +241,7 @@ window.fetch = (input, options) => {
       : { all: 3, failed: 2, running: 0, blocked: 0, completed: 1 },
   }));
   requests.push([project, kind, url.searchParams.get("limit")]);
-  const groups = project === "123" && (kind === "issue" || kind === "mr") ? [{
-    key: kind + ":123:10", iid: 10,
-    title: kind === "issue" ? "记录评审回写失败时的操作指引" : "fix(table): 修复空数据时的列宽抖动",
-    latestTask: { id: kind + "-latest", status: "COMPLETED" },
-  }] : [];
+  const groups = project === "123" ? summaries(null).filter((group) => group.kind === kind) : [];
   return Promise.resolve(Response.json({ groups }));
 };
 
@@ -275,7 +272,16 @@ function send(value) {
 
 try {
   await waitFor(() => link("记录评审回写失败时的操作指引") && link("fix(table): 修复空数据时的列宽抖动"), "Object panels did not load");
-  const issueLink = new URL(link("记录评审回写失败时的操作指引").href).search;
+  const objectLinks = [...document.querySelectorAll(".project-overview-objects li a")];
+  if (objectLinks.length !== 2 || !objectLinks[0].textContent.includes("!10") || !objectLinks[1].textContent.includes("#10")) {
+    throw new Error("Issue and MR were not ordered by activity with distinct identifiers");
+  }
+  link("记录评审回写失败时的操作指引").click();
+  await waitFor(() => location.pathname === "/tasks" && document.querySelector('[data-task-id="issue-latest"]')?.getAttribute("aria-current") === "true",
+    "The Issue link did not select its run");
+  const issueLink = location.search;
+  history.back();
+  await waitFor(() => link("fix(table): 修复空数据时的列宽抖动"), "Back navigation did not reload the project after opening the Issue");
   link("fix(table): 修复空数据时的列宽抖动").click();
   await waitFor(() => location.pathname === "/tasks", "Object link did not open the task queue");
   const mergeRequest = location.search;
@@ -304,8 +310,8 @@ try {
   document.querySelector('[data-back-to-project]').click();
   await waitFor(() => link("Empty project"), "Project navigation did not return after task filters");
   link("Empty project").click();
-  await waitFor(() => document.body.textContent.includes("这个项目还没有 Issue 任务。") &&
-    document.body.textContent.includes("这个项目还没有合并请求任务。"), "Empty project did not render");
+  await waitFor(() => document.querySelector(".project-overview-related")?.textContent.includes("暂无相关任务。"),
+    "Empty project did not render");
   const empty = !link("记录评审回写失败时的操作指引") && !link("fix(table): 修复空数据时的列宽抖动");
   visualScenario = true;
   document.querySelector('[data-queue-capture]').click();

@@ -126,7 +126,7 @@ try {
   let sourceVisible = false;
   for (const [tab, path, content] of [
     ["项目约定", "/rules", "还没有规则"], ["设置", "/settings", "运行偏好"],
-    ["接入", "/connection", "已配置"], ["概览", "", "评审偏好"], ["用量", "/usage", "37"],
+    ["接入", "/connection", "已配置"], ["概览", "", "相关 Issue / MR"], ["用量", "/usage", "37"],
   ]) {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
@@ -141,7 +141,9 @@ try {
       const conventionPage = (page) => document.querySelector('nav[aria-label="项目约定"] a[href="/profile/123/' + page + '"]');
       conventionPage("conventions").click();
       const conventionOverview = () => document.querySelector('[aria-label="约定概览"]');
-      await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview(), "Convention overview did not load");
+      await waitFor(() => location.pathname === "/profile/123/conventions" && conventionOverview()
+        && document.body.textContent.includes("评审偏好与画像运行记录")
+        && document.body.textContent.includes("输出侧过滤"), "Convention overview did not retain operational controls");
       conventionOverview().querySelector('a[href="/profile/123/queue"]').click();
       await waitFor(() => location.pathname === "/profile/123/queue" && document.querySelector(".pp-queue-tabs"), "Candidate navigation did not load");
       if (conventionPage("queue").getAttribute("aria-current") !== "page") throw new Error("Candidate route not marked current");
@@ -150,9 +152,9 @@ try {
     }
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
     if (path === "") {
-      await waitFor(() => document.body.textContent.includes("输出侧过滤")
+      await waitFor(() => document.body.textContent.includes("本项目待我处理")
         && [...document.querySelectorAll(".pp-card")].some((element) => element.textContent.includes("test-default")), "Project overview controls did not load");
-      const runtime = [...document.querySelectorAll(".pp-card")].find((element) => element.textContent.includes("当前生效的运行设置"));
+      const runtime = document.querySelector(".project-overview-runtime");
       sourceVisible = runtime?.textContent.includes("群组 sample") && !first.textContent.includes("test-default");
       await capture("project-detail");
     }
@@ -173,7 +175,9 @@ try {
   catalogRow.querySelector(".project-star").click();
   await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
   catalogLink().click();
-  await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
+  await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123")
+    && reads.filter(([kind, id]) => kind === "usage" && id === "123").length === 4,
+    "Returning from the catalog did not reload usage for the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
     tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: sourceVisible, repositoryRequests, reads,
   }) });
@@ -240,7 +244,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
       scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
-      reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "123"], ["usage", "456"], ["usage", "123"]],
     });
   } finally {
     clearTimeout(timer);
