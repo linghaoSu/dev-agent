@@ -10,11 +10,31 @@ umask 077
 
 kubectl -n ate-system rollout status deployment/ate-api-server --timeout=240s
 kubectl -n ate-system rollout status deployment/ate-idp-server --timeout=240s
-(cd .substrate-upstream && go run ./cmd/kubectl-ate create atespace "$SMOKE_ATESPACE")
+(cd .substrate-upstream && go build -o "$RUNNER_TEMP/kubectl-ate" ./cmd/kubectl-ate)
 kubectl get clustertrustbundle -l 'podcert.ate.dev/canarying=live' \
   -o jsonpath='{range .items[?(@.spec.signerName=="servicedns.podcert.ate.dev/identity")]}{.spec.trustBundle}{"\n"}{end}' > "$SMOKE_CA"
 grep -q 'BEGIN CERTIFICATE' "$SMOKE_CA"
 kubectl -n ate-system create token ate-client --audience api.ate-system.svc > "$SMOKE_TOKEN"
+"$RUNNER_TEMP/kubectl-ate" --token-file "$SMOKE_TOKEN" create atespace "$SMOKE_ATESPACE"
+kubectl apply -f - <<'EOF'
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: ci-agent-smoke
+  namespace: ate-system
+spec:
+  replicas: 1
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
+  sandboxClasses:
+    - name: gvisor
+EOF
+for (( attempt=1; attempt<=60; attempt++ )); do
+  workers="$("$RUNNER_TEMP/kubectl-ate" --token-file "$SMOKE_TOKEN" get workers)"
+  if grep -qE 'ci-agent-smoke[[:space:]]+WORKER_STATE_ACTIVE' <<< "$workers"; then break; fi
+  sleep 2
+done
+printf '%s\n' "$workers"
+grep -qE 'ci-agent-smoke[[:space:]]+WORKER_STATE_ACTIVE' <<< "$workers"
 
 kubectl create namespace sub-smoke
 kubectl -n sub-smoke create configmap receipt-code --from-file=scripts/substrate-live-smoke/receiver.mjs
