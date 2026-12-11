@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
@@ -24,6 +25,35 @@ const reviewOptions = z.object({
   ]),
 }).strict();
 
+const absoluteFile = z.string().refine(path => isAbsolute(path) && !/[\0\r\n]/.test(path));
+const sessionOptions = z.object({
+  routerOrigin: z.string().refine(origin => {
+    const url = URL.parse(origin);
+    return url?.protocol === "https:" && url.origin === origin;
+  }),
+  routerCaFile: absoluteFile, routerCertFile: absoluteFile, routerKeyFile: absoluteFile,
+  capabilityKeyFile: absoluteFile,
+  images: z.object({
+    session: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
+    checkout: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
+  }).strict().refine(images => images.session.split("@")[1] !== images.checkout.split("@")[1]),
+}).strict();
+
+export type SubstrateSessionOptions = z.infer<typeof sessionOptions>;
+
+export async function readSubstrateSessionRouter(settings: SubstrateSessionOptions) {
+  try {
+    const [ca, cert, key, capabilitySecret] = await Promise.all([
+      readFile(settings.routerCaFile), readFile(settings.routerCertFile), readFile(settings.routerKeyFile),
+      readFile(settings.capabilityKeyFile),
+    ]);
+    if (!ca.length || !cert.length || !key.length || capabilitySecret.length !== 32) throw new Error("Invalid Session runtime files");
+    return { endpoint: { origin: settings.routerOrigin, tls: { ca, cert, key } }, capabilitySecret };
+  } catch {
+    throw new Error("Substrate Session router credentials could not be loaded");
+  }
+}
+
 export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
 
 const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
@@ -35,10 +65,16 @@ export type SubstrateDependencyScanOptions = z.infer<typeof dependencyScanOption
 
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
-  const { review, dependencyScan, ...cleanup } = value as Record<string, unknown>;
+  const { review, session, dependencyScan, ...cleanup } = value as Record<string, unknown>;
+  const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
+  const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
+  if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
+    throw new Error("Substrate Session requires the configured Codex OAuth review project");
+  }
   return {
     cleanup: parseSubstrateCleanupConfig(cleanup),
-    ...(review === undefined ? {} : { review: reviewOptions.parse(review) }),
+    ...(selectedReview ? { review: selectedReview } : {}),
+    ...(selectedSession ? { session: selectedSession } : {}),
     ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),
   };
 }
