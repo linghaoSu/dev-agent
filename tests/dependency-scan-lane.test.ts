@@ -160,7 +160,7 @@ describe("dependency scan lane handler", () => {
     const dispatcher = new SubstrateDependencyScanDispatcher({
       project, gitlabBaseUrl: config.gitlabUrl,
       gitlab: { getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" }), getBranchHeadSha },
-      receipts: { stage, staged, result }, actors: { start }, runs: { get: async () => undefined },
+      receipts: { stage, staged, result, indexResult: async () => undefined }, actors: { start }, runs: { get: async () => undefined },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "go-symbols" },
         templateVersion: "v1", rules: [] }),
     });
