@@ -264,6 +264,57 @@ describe("server runner options", () => {
       BROWSER_TASK_ARTIFACT_DIR: "/artifacts/task-1",
     });
   });
+});
+
+describe("credential scope mounts", () => {
+  const baseConfig: AppConfig = {
+    port: 8787,
+    publicBaseUrl: "http://localhost:8787",
+    gitlabUrl: "https://gitlab.example",
+    gitlabToken: "token",
+    botUsername: "labmate",
+    agentGitUserName: "dev-agent-bot",
+    agentGitUserEmail: "dev-agent@users.noreply.github.com",
+    ignoredUsers: [],
+    mrAutoFixEnabled: true,
+    defaultAgent: "codex",
+    runnerImage: "runner:latest",
+    workspaceRoot: "/tmp/ci-agent",
+    defaultBranch: "main",
+    codexHomeHost: "/opt/fe-agent/secrets/codex-home",
+    claudeConfigHost: "/opt/fe-agent/secrets/claude",
+    opencodeConfigHost: "/opt/fe-agent/secrets/opencode",
+    codexExecutableHost: "/host/bin/codex",
+    codexExecutable: "/usr/local/bin/codex",
+    pnpmStoreHost: "/opt/fe-agent/pnpm-store",
+    pnpmStoreDir: "/pnpm-store",
+  };
+
+  const sharedMounts = [
+    { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
+    { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
+  ];
+
+  it("maps each agent to one RW credential mount", () => {
+    expect(credentialMounts("codex", "/hosts/codex", baseConfig)).toEqual([
+      { source: "/hosts/codex", destination: "/run/secrets/codex-home", readOnly: false },
+    ]);
+    expect(credentialMounts("claude", "/hosts/claude", baseConfig)).toEqual([
+      { source: "/hosts/claude", destination: "/run/secrets/claude", readOnly: false },
+    ]);
+    expect(credentialMounts("opencode", "/hosts/opencode", baseConfig)).toEqual([
+      { source: "/hosts/opencode", destination: "/run/secrets/opencode", readOnly: false },
+    ]);
+    const overridden: AppConfig = {
+      ...baseConfig,
+      codexHome: "/custom/codex",
+      claudeConfigDir: "/custom/claude",
+      opencodeConfigDir: "/custom/opencode",
+    };
+    expect(credentialMounts("codex", "/hosts/codex", overridden)[0]?.destination).toBe("/custom/codex");
+    expect(credentialMounts("claude", "/hosts/claude", overridden)[0]?.destination).toBe("/custom/claude");
+    expect(credentialMounts("opencode", "/hosts/opencode", overridden)[0]?.destination).toBe("/custom/opencode");
+  });
 
   it("returns no credential mount when the host dir is unset or empty", () => {
     expect(credentialMounts("codex", undefined, baseConfig)).toEqual([]);
