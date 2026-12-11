@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,6 +92,13 @@ try {
   await git(["branch", "actually-reviewed"]);
   await writeFile(join(work, "src.ts"), source("futureSymbol"));
   await git(["commit", "-qam", "future default HEAD"]);
+  const futureHeadSha = (await git(["rev-parse", "HEAD"])).stdout.trim();
+  await git(["switch", "-qc", "unsupported-tree", headSha]);
+  await symlink("/outside/source.ts", join(work, "linked.ts"));
+  await git(["add", "linked.ts"]);
+  await git(["commit", "-qm", "tracked external source link"]);
+  const linkHeadSha = (await git(["rev-parse", "HEAD"])).stdout.trim();
+  await git(["switch", "--detach", futureHeadSha]);
   await git(["clone", "--bare", work, join(root, "consumer.git")]);
 
   upstream = createServer({ key: await readFile(key), cert: await readFile(cert) }, (request, response) => {
@@ -106,7 +113,8 @@ try {
   for (const test of [
     { name: "pinned-two-heads", headSha, previousHeadSha },
     { name: "missing-prior", headSha, previousHeadSha: "f".repeat(40) },
-    { name: "future-prior", headSha, previousHeadSha: (await git(["rev-parse", "HEAD"])).stdout.trim() },
+    { name: "future-prior", headSha, previousHeadSha: futureHeadSha },
+    { name: "tracked-symlink", headSha: linkHeadSha, previousHeadSha },
     { name: "foreign-origin", headSha, previousHeadSha, invalidOrigin: true },
     { name: "oversized-input", headSha, previousHeadSha, oversized: true },
   ]) {
