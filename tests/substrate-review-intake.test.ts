@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { generateKeyPairSync } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -43,11 +44,12 @@ describe("authenticated Substrate review intake", () => {
 
   it("dispatches only authenticated bounded input/result requests and redacts the presented token", async () => {
     const app = Fastify();
-    const staged = { runId: "review-run", baseSha: "b".repeat(40), targetBranch: "main", targetSha,
+    const staged = { runId: "review-run", actorUid: identity.uid, baseSha: "b".repeat(40), targetBranch: "main", targetSha,
       prompt: "Review this change", repositoryUrl: "https://git.example.test/group/project.git" };
     const input = vi.fn(async () => staged);
+    const bindManagerKey = vi.fn(async (): Promise<"accepted"> => "accepted");
     const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
-    registerSubstrateReviewIntake(app, { input, recordResult }, substrateActorVerifier(issuer, async () => signing.publicKey));
+    registerSubstrateReviewIntake(app, { input, bindManagerKey, recordResult }, substrateActorVerifier(issuer, async () => signing.publicKey));
     try {
       expect((await app.inject({ method: "GET", url: "/internal/substrate/run/input" })).statusCode).toBe(401);
       expect(input).not.toHaveBeenCalled();
@@ -60,12 +62,20 @@ describe("authenticated Substrate review intake", () => {
       expect(input).toHaveBeenCalledWith(identity, undefined);
       expect((await app.inject({ method: "GET", url: `${runPath}/input`, headers })).statusCode).toBe(200);
       expect(input).toHaveBeenLastCalledWith(identity, "review-run");
-      const result = await app.inject({ method: "PUT", url: `${runPath}/result`, headers,
-        payload: { targetSha, status: "completed", review: { comments: [{ body: `Observed ${jwt}` }] } } });
+      const publicKey = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
+      expect((await app.inject({ method: "PUT", url: `${runPath}/manager-key`, headers, payload: { publicKey } })).statusCode).toBe(204);
+      expect(bindManagerKey).toHaveBeenCalledWith("review-run", identity, publicKey);
+      const payload = { targetSha, status: "completed", review: { comments: [{ body: `Observed ${jwt}` }] } };
+      expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers, payload })).statusCode).toBe(403);
+      expect(recordResult).not.toHaveBeenCalled();
+      const raw = `${JSON.stringify(payload)}\n`;
+      const signedHeaders = { ...headers, "content-type": "application/json", "x-dev-agent-manager-signature": "fixture-signature" };
+      const result = await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders, payload: raw });
       expect(result.statusCode).toBe(204);
       expect(recordResult).toHaveBeenCalledWith("review-run", identity,
-        { targetSha, status: "completed", review: { comments: [{ body: "Observed [REDACTED]" }] } });
-      expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers,
+        { targetSha, status: "completed", review: { comments: [{ body: "Observed [REDACTED]" }] } },
+        { rawBody: Buffer.from(raw), signature: "fixture-signature" });
+      expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders,
         payload: { targetSha, status: "failed", output: jwt } })).statusCode).toBe(400);
       expect(recordResult).toHaveBeenCalledTimes(1);
     } finally { await app.close(); }
