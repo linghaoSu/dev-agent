@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,7 +11,7 @@ export function createAxMtlsFixture(serverName = "ax-router.test") {
     "-keyout", `${name}.key`, "-out", `${name}.crt`);
   const leaf = (name: string, issuer: string, subject: string, purpose: string) => {
     openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", `/CN=${subject}`,
-      "-addext", `extendedKeyUsage=${purpose}`, "-addext", `subjectAltName=${isIP(subject) ? "IP" : "DNS"}:${subject}`,
+      "-addext", `extendedKeyUsage=${purpose}`, "-addext", `subjectAltName=DNS:${subject}`,
       "-keyout", `${name}.key`, "-out", `${name}.csr`);
     openssl("x509", "-req", "-in", `${name}.csr`, "-days", "1", "-copy_extensions", "copy",
       "-CA", `${issuer}.crt`, "-CAkey", `${issuer}.key`, "-CAcreateserial", "-out", `${name}.crt`);
