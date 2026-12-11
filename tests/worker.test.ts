@@ -31,6 +31,8 @@ import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
 import { changeNoticeDir } from "../apps/server/src/modules/project-profile/change-notice.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import type { AgentTaskHandler, TaskPrecheck } from "../apps/server/src/ports/task-handler.ts";
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { createTaskQueue, type TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
@@ -637,8 +639,10 @@ describe("Worker", () => {
       expect(settledRuns.size).toBe(0);
     });
 
-    it("runs the agent in the scratch directory and stores its draft when the merged MR has downstream impact (H5b, !559 review)", async () => {
+    it.each([false, true])("stores a workspace notice draft from a merged MR's downstream impact (native: %s)", async native => {
       const store = new InMemoryStore();
+      const model = "native-profile-fixture-model";
+      if (native) await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { codex: { model } } });
       await store.replaceProjectManifest(123, {
         scan: {
           projectId: 123, pathWithNamespace: "group/project", scopeGroup: "group", visibility: "internal", repositoryAccess: "enabled", forkedFromId: null,
@@ -657,6 +661,7 @@ describe("Worker", () => {
       const task = await store.createTask({
         ...createStatusInput(),
         trigger: "PROFILE_CHANGE_NOTICE",
+        ...(native ? { headSha: "d".repeat(40), command: undefined } : {}),
         payload: { changeNotice: { mergeRequestIid: 7, manual: false } },
       });
       const draft = { summary: "User.email 删除，改用 contacts", items: [{ changeId: "api:p1", wire: "部署后响应里不再有 email", upgrade: "升级后读 contacts", examples: { ts: "user.contacts[0].value" } }] };
@@ -669,13 +674,36 @@ describe("Worker", () => {
           return 0;
         }),
       } as unknown as DockerAgentRunner;
+      const gitlab = {
+        getProject: vi.fn(async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace, default_branch: "main" })),
+        getMergeRequest: vi.fn(async () => ({ state: "merged", title: "feat(user)!: 邮箱改为多联系方式", description: "email 改用 contacts", diff_refs: { head_sha: "h", base_sha: "b" } })),
+      };
+      let staged: SubstrateReviewInput | undefined;
+      const startActor = vi.fn();
+      const substrateReview = native ? new SubstrateReviewDispatcher({
+        project: task.project, gitlabOrigin: "https://gitlab.example", modelProvider: "codex-native-oauth",
+        allowProjectChangeNotice: true, gitlab, actors: { start: startActor }, runs: { get: async () => undefined },
+        receipts: {
+          stageInput: async (_taskId, _owner, _runId, input) => { staged = input; return true; },
+          stagedInput: async () => staged,
+          result: async () => startActor.mock.calls.length ? { targetSha: task.headSha!, status: "profile-draft", draft: JSON.stringify(draft) } : undefined,
+        },
+        plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "profile" }, templateVersion: "v1", rules: [] }),
+      }) : undefined;
       const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
-        gitlabClient: { getMergeRequest: vi.fn(async () => ({ state: "merged", title: "feat(user)!: 邮箱改为多联系方式", description: "email 改用 contacts", diff_refs: { head_sha: "h", base_sha: "b" } })) } as never,
+        gitlabClient: gitlab as never, substrateReview,
       });
 
       await worker.processTask(task.id);
 
-      expect(workspaces).toEqual([changeNoticeDir("/tmp/ci-agent", task.id)]);
+      if (native) {
+        expect(workspaces).toEqual([]);
+        expect(startActor).toHaveBeenCalledTimes(1);
+        expect(staged).toMatchObject({ targetSha: task.headSha, baseSha: task.headSha, targetBranch: "main",
+          workspaceKind: "project-reference", prompt: expect.stringContaining("/run/ci-agent-project-input/change-notice.json") });
+        expect(JSON.parse(staged!.changeNotice!.inputJson)).toMatchObject({ mergeRequest: { iid: 7 },
+          changes: [expect.objectContaining({ changeId: "api:p1" })] });
+      } else expect(workspaces).toEqual([changeNoticeDir("/tmp/ci-agent", task.id)]);
       expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
       const logs = (await store.getLogs(task.id)).map((log) => log.message);
       expect(logs).toContain("变更须知草稿已生成：1 项，待 Maintainer 确认");

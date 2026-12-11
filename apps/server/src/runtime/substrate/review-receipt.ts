@@ -43,6 +43,7 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
       path: text.optional(), line: z.number().int().positive().optional(),
     }).strict()).max(200),
   }).strict() }).strict(),
+  z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), exitCode: z.number().int().min(1).max(255).optional() }).strict(),
 ]);
 
@@ -163,7 +164,7 @@ export class SubstrateReviewReceipts {
       `);
       if (!row) return "missing";
       if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
-      if (row.trigger === "PROFILE_CHANGE_NOTICE" && result.status !== "failed") return "conflict";
+      if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
       if (result.status === "completed" && result.review.resolvedDiscussions?.length
         && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";
       if (row.result !== null) return isDeepStrictEqual(row.result, result) ? "accepted" : "conflict";

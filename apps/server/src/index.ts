@@ -361,6 +361,7 @@ const modulePorts = createModulePorts({
   store,
   config,
   ...(loadedAxBackend ? { scopedAxToolRun: loadedAxBackend.runScopedTool } : {}),
+  substrateChangeNoticeProject: substrateRuntime?.changeNoticeProject,
   userAuth,
   enqueue: (taskId) => queue.enqueue(taskId),
   runnerSupport: launchRunnerSupport,

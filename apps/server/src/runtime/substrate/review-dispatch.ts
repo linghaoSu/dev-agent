@@ -3,6 +3,7 @@ import type { GitLabClient } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
+import { changeNoticeTaskPayload } from "../../modules/project-profile/change-notice.ts";
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "./review-receipt.ts";
@@ -11,6 +12,7 @@ interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   project: { id: number; pathWithNamespace: string };
   allowUpdatedReview?: boolean;
+  allowProjectChangeNotice?: boolean;
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject">;
   actors: Pick<SubstrateActorService, "start">;
@@ -24,8 +26,12 @@ const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "payload" | "containerId" | "runnerExecution">;
 
+export function substrateAssistantLog(body: string, runId: string): string {
+  return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text: body } });
+}
+
 export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string): string {
-  return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text: JSON.stringify(review) } });
+  return substrateAssistantLog(JSON.stringify(review), runId);
 }
 
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
@@ -44,37 +50,52 @@ export class SubstrateReviewDispatcher {
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
+  requiresProjectChangeNotice(task: SubstrateReviewScope): boolean {
+    return this.deps.allowProjectChangeNotice === true && this.modelProvider === "codex-native-oauth"
+      && task.trigger === "PROFILE_CHANGE_NOTICE" && task.agent === "codex" && !task.mergeRequest
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+  }
+
   supportsScope(task: SubstrateReviewScope): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
-      && task.agent === "codex" && Boolean(task.mergeRequest)
-      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task))
+      && task.agent === "codex" && (this.requiresProjectChangeNotice(task) || (Boolean(task.mergeRequest)
+        && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task))))
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
   }
 
   async dispatch(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
-    cancellation: AbortSignal): Promise<SubstrateReviewResult> {
+    cancellation: AbortSignal, projectInputJson?: string): Promise<SubstrateReviewResult> {
     if (!this.supports(task) || !task.headSha) throw new Error("Task is outside the Substrate review trial");
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
     const { receipts, runs, actors } = this.deps;
     const runId = task.id;
+    const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
     await assertClaim();
+    const profileProject = notice ? await this.verifyProject(task, signal) : undefined;
+    const changeNotice = notice ? changeNoticeTaskPayload(task.payload) : undefined;
+    if (notice && (!changeNotice || !projectInputJson || !profileProject?.default_branch || profileProject.default_branch !== task.project.defaultBranch)) {
+      throw new Error("Project notice no longer matches its fixed GitLab project reference");
+    }
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
     if (!staged) {
-      const { baseSha, targetBranch } = await this.verifyMergeRequest(task, signal);
-      const project = await this.deps.gitlab.getProject(task.project.id, signal);
-      if (project.id !== task.project.id || project.path_with_namespace !== this.deps.project.pathWithNamespace) {
-        throw new Error("GitLab project changed before Substrate review");
-      }
+      const { baseSha, targetBranch } = notice ? { baseSha: task.headSha, targetBranch: profileProject!.default_branch! }
+        : await this.verifyMergeRequest(task, signal);
+      const project = profileProject ?? await this.verifyProject(task, signal);
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
       staged = { baseSha, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
-        ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}) };
+        ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}),
+        ...(changeNotice ? { workspaceKind: "project-reference" as const, changeNotice: { projectId: task.project.id,
+          projectPath: task.project.pathWithNamespace, mergeRequestIid: changeNotice.mergeRequestIid, inputJson: projectInputJson! } } : {}) };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
-    await this.verifyMergeRequest(task, signal, staged);
+    if (notice) {
+      if (staged.workspaceKind !== "project-reference" || staged.targetBranch !== profileProject?.default_branch
+        || staged.changeNotice?.inputJson !== projectInputJson) throw new Error("Saved project notice evidence changed");
+    } else await this.verifyMergeRequest(task, signal, staged);
     let plan: ActorRunPlan | undefined;
     for (;;) {
       signal.throwIfAborted();
@@ -83,7 +104,10 @@ export class SubstrateReviewDispatcher {
       const result = await receipts.result(task.id, runId);
       if (result) {
         if (result.targetSha !== staged.targetSha) throw new Error("Substrate review result targets a different GitLab commit");
-        await this.verifyMergeRequest(task, signal, staged);
+        if (notice) {
+          const current = await this.verifyProject(task, signal);
+          if (current.default_branch !== staged.targetBranch) throw new Error("GitLab default branch changed before the project notice was reported");
+        } else await this.verifyMergeRequest(task, signal, staged);
         await assertClaim();
         return result;
       }
@@ -98,6 +122,14 @@ export class SubstrateReviewDispatcher {
       }
       await delay(1000, undefined, { signal });
     }
+  }
+
+  private async verifyProject(task: Task, signal: AbortSignal) {
+    const project = await this.deps.gitlab.getProject(task.project.id, signal);
+    if (project.id !== task.project.id || project.path_with_namespace !== this.deps.project.pathWithNamespace) {
+      throw new Error("GitLab project changed before Substrate review");
+    }
+    return project;
   }
 
   private async verifyMergeRequest(task: Task, signal: AbortSignal, staged?: SubstrateReviewInput) {

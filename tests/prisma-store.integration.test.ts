@@ -263,8 +263,24 @@ describePrisma("Substrate review intake receipts", () => {
     await runs.compareAndSet(task.id, 0, { state: "starting", actorUid: actor.uid });
     expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
     expect(await receipts.input(actor)).toEqual({ ...input, actorUid: actor.uid, runId: task.id });
+    const owner = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, owner.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const transport = (result: unknown) => {
+      const rawBody = Buffer.from(JSON.stringify(result));
+      const prefix = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+      const signature = sign(null, Buffer.concat([prefix, createHash("sha256").update(rawBody).digest()]),
+        owner.privateKey).toString("base64url");
+      return { rawBody, signature };
+    };
+    const draft = { targetSha, status: "profile-draft", draft: '{"summary":"Migration","items":[]}' } as const;
+    const review = { targetSha, status: "completed" as const, review: { comments: [] } };
+    expect(await receipts.recordResult(task.id, actor, review, transport(review))).toBe("conflict");
     await tasks.updateTask(task.id, { payload: { changeNotice: { mergeRequestIid: 18, manual: true } } });
     expect(await receipts.input(actor)).toBeUndefined();
+    expect(await receipts.recordResult(task.id, actor, draft, transport(draft))).toBe("missing");
+    await tasks.updateTask(task.id, { payload: { changeNotice: { mergeRequestIid: 17, manual: true } } });
+    expect(await receipts.recordResult(task.id, actor, draft, transport(draft))).toBe("accepted");
+    expect(await receipts.result(task.id, task.id)).toEqual(draft);
   });
 
   it.each(["SLASH_REVIEW", "MR_UPDATED_REVIEW"] as const)(
