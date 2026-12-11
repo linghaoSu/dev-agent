@@ -53,14 +53,24 @@ export function dependencyScanActorPlan(control: Control, atespace: string, scan
 
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string) {
-  const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(review, gitlabBaseUrl);
-  const baseTemplate = buildReviewActorTemplate({ atespace, ...review, reviewOrigin });
+  const { images, playwright } = review;
+  const plain = { ...review, playwright: undefined };
+  const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
+  const plainTemplate = { atespace, ...plain, reviewOrigin };
+  const baseTemplate = buildReviewActorTemplate(plainTemplate);
+  if (playwright && images.codex.split("@")[1] === playwright.codexImage.split("@")[1]) {
+    throw new Error("Substrate Playwright requires a separately pinned Codex image with the browser client");
+  }
+  const browser = playwright && { atespace, ...review, reviewOrigin, images: { ...images, codex: playwright.codexImage } };
+  const browserRules = browser && reviewEgressSettings(review, gitlabBaseUrl).rules;
+  if (browser) buildReviewActorTemplate(browser);
   if (review.claude) {
     if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate Claude requires a production model gateway configuration");
-    if (review.claude.image.split("@")[1] === review.images.codex.split("@")[1]) {
+    const claudeDigest = review.claude.image.split("@")[1];
+    if ([images.codex, playwright?.codexImage].some(image => image && image.split("@")[1] === claudeDigest)) {
       throw new Error("Substrate Claude requires an independent digest-pinned image");
     }
-    buildReviewActorTemplate({ atespace, ...review, reviewOrigin,
+    buildReviewActorTemplate({ ...plainTemplate,
       modelGateway: { model: "claude", claudeImage: review.claude.image } });
   }
   return {
@@ -76,20 +86,24 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
           : "Substrate review requires a saved Codex OAuth model binding");
       }
       const projectNotice = task?.trigger === "PROFILE_CHANGE_NOTICE" ? review.changeNotice : undefined;
+      const browserForTask = task?.agent === "codex" &&
+        (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW")
+        ? browser : undefined;
+      const templateInput = browserForTask ?? plainTemplate;
       const { template, templateVersion } = gateway && saved?.model
-        ? buildReviewActorTemplate({ atespace, ...review, reviewOrigin,
+        ? buildReviewActorTemplate({ ...templateInput,
           modelGateway: { model: saved.model, effort: saved.modelEffort,
             ...(gateway === "claude-apikey" ? { claudeImage: review.claude!.image } : {}),
           },
           ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
-        : baseTemplate;
+        : browserForTask ? buildReviewActorTemplate(browserForTask) : baseTemplate;
       if (prior && prior.templateVersion !== templateVersion) {
         throw new Error("Substrate review cannot resume startup on a different template version");
       }
       await ensureActorTemplate(control, template, signal);
-      return { atespace, actorTemplate: template.metadata, templateVersion, rules };
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules: browserForTask && browserRules ? browserRules : rules };
     },
   };
 }
