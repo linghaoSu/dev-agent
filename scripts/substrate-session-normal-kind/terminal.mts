@@ -13,6 +13,7 @@ const WebSocket = require("ws") as new (url: string, protocol: string, options: 
   send(value: string): void;
   close(): void;
   on(name: "message", listener: (data: Buffer) => void): void;
+  on(name: "ping", listener: () => void): void;
   on(name: "close", listener: (code: number) => void): void;
   on(name: "error", listener: () => void): void;
 };
@@ -25,12 +26,14 @@ export class NormalSessionProofTerminal {
   private format = Promise.resolve();
   private ready = false;
   private error = false;
+  pings = 0;
   closed?: number;
   warning?: { generation: string; sequence: number; closeAt: number | null };
 
   constructor(taskId: string, endpoint: URL, headers: { origin: string; cookie: string }, ca: Buffer, servername: string) {
     const address = sessionWebSocketUrl(taskId, { host: endpoint.host, protocol: endpoint.protocol });
     this.socket = new WebSocket(address, SESSION_TERMINAL_PROTOCOL, { headers, ca, servername });
+    this.socket.on("ping", () => { this.pings++; });
     this.socket.on("error", () => { this.error = true; });
     this.socket.on("close", code => { this.closed = code; });
     this.socket.on("message", bytes => {
@@ -72,6 +75,19 @@ export class NormalSessionProofTerminal {
     return Array.from({ length: Math.min(buffer.length, 160) }, (_, index) =>
       buffer.getLine(Math.max(buffer.length - 160, 0) + index)?.translateToString(true) ?? "")
       .join(" ").replace(/\s+/gu, " ");
+  }
+
+  /** The fixture uses a short proxy read timeout and an already quiet observed Session. */
+  async waitForWarningThroughProxy(proxyReadTimeoutMs: number, signal: AbortSignal) {
+    const startedAt = performance.now();
+    const pingsBefore = this.pings;
+    for (;;) {
+      assert.equal(this.closed, undefined, "The proxy closed an otherwise idle terminal");
+      assert.equal(this.error, false, "The idle terminal transport failed");
+      const warning = this.warning;
+      if (performance.now() - startedAt > proxyReadTimeoutMs && warning?.closeAt && this.pings > pingsBefore) return warning;
+      await delay(100, undefined, { signal });
+    }
   }
 
   dispose() {
