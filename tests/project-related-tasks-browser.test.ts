@@ -14,7 +14,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-async function captureQueue(profile: string, root: string, scenario: "starred" | "all" | "empty" | "attention"): Promise<void> {
+async function captureQueue(profile: string, root: string, scenario: "starred" | "all" | "empty" | "attention" | "attention-task"): Promise<void> {
   const empty = scenario === "empty";
   const prefix = scenario === "starred" ? "" : `${scenario}-`;
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
@@ -41,6 +41,21 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
   const directory = path.join(root, "queue");
   await mkdir(directory, { recursive: true });
   try {
+    if (scenario === "attention-task") {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+      const state = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+        new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const detail = document.querySelector('.detail-panel .detail-title');
+          const queue = document.querySelector('.queue-panel');
+          const back = document.querySelector('.task-mobile-return');
+          resolve(innerWidth === 390 && detail.textContent.includes('支持按租户限流') && detail.getBoundingClientRect().width > 0 &&
+            getComputedStyle(queue).display === 'none' && back.getBoundingClientRect().width > 0);
+        }))))` });
+      if ((state.result as { value?: boolean }).value !== true) throw new Error("The selected authorization wait detail was not visible at 390px");
+      const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
+      await writeFile(path.join(directory, "attention-task-narrow.png"), Buffer.from(String(screenshot.data), "base64"));
+      return;
+    }
     const frames = [];
     for (const [name, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
       await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
@@ -380,7 +395,12 @@ try {
   if (!globalWait || globalReturn !== globalWait.getAttribute("href")) throw new Error("Global wait target and OAuth return location disagree");
   globalWait.click();
   await waitFor(() => new URL(location.href).searchParams.get("task") === galleryBlocked.id &&
-    !new URL(location.href).searchParams.has("project"), "Opening a global wait selected the wrong scope");
+    !new URL(location.href).searchParams.has("project") &&
+    document.querySelector(".tasks-body.mobile-detail-open .detail-title")?.textContent.includes("支持按租户限流"),
+    "Opening a global wait did not open its selected detail on narrow screens");
+  const attentionTask = await fetch("/queue-capture/attention-task");
+  if (!attentionTask.ok) throw new Error(await attentionTask.text());
+  document.querySelector(".task-mobile-return").click();
   document.querySelector(".queue-attention-close").click();
   parents()[0].click();
   await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
@@ -489,10 +509,10 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
-    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/empty" || request.url === "/queue-capture/all" || request.url === "/queue-capture/attention") {
+    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/empty" || request.url === "/queue-capture/all" || request.url === "/queue-capture/attention" || request.url === "/queue-capture/attention-task") {
       try {
         const scenario = request.url.endsWith("/empty") ? "empty" : request.url.endsWith("/all") ? "all"
-          : request.url.endsWith("/attention") ? "attention" : "starred";
+          : request.url.endsWith("/attention") ? "attention" : request.url.endsWith("/attention-task") ? "attention-task" : "starred";
         if (visualRoot) await captureQueue(profile, visualRoot, scenario);
         response.writeHead(204).end();
       } catch (error) {

@@ -91,6 +91,7 @@ export function TasksView({
             if (!isExpandableGroup(group)) setMobileDetail(true);
           }}
           onLoadMore={() => void queue.loadMore()}
+          onOpenTaskDetail={() => setMobileDetail(true)}
           onRetry={() => void queue.refresh()}
           onSelectTask={(taskId) => { onSelectTask(taskId); setMobileDetail(true); }}
         />

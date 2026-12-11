@@ -45,6 +45,7 @@ export function TaskQueuePanel({
   onFilterChange,
   onGroupClick,
   onLoadMore,
+  onOpenTaskDetail,
   onRetry,
   onSelectTask,
 }: {
@@ -70,6 +71,7 @@ export function TaskQueuePanel({
   onFilterChange: (filter: Filter) => void;
   onGroupClick: (group: TaskGroup) => void;
   onLoadMore: () => void;
+  onOpenTaskDetail: () => void;
   onRetry: () => void;
   onSelectTask: (taskId: string) => void;
 }) {
@@ -125,7 +127,9 @@ export function TaskQueuePanel({
           if (projectId !== undefined) params.set("project", String(projectId));
           const taskLink = `/tasks?${params}`;
           return <li className="queue-attention-auth" key={item.taskId}>
-            <Link to={taskLink}><span className="queue-attention-entry"><strong>{item.title ?? "等待授权的任务"}</strong>
+            <Link to={taskLink} onClick={(event) => {
+              if (event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) onOpenTaskDetail();
+            }}><span className="queue-attention-entry"><strong>{item.title ?? "等待授权的任务"}</strong>
               <small>{item.project.pathWithNamespace}</small></span>
               {item.waitingSince ? <time dateTime={item.waitingSince} title={formatTimestamp(item.waitingSince)}>{relativeTime(item.waitingSince)}</time> : null}
             </Link>
