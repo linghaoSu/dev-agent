@@ -84,4 +84,27 @@ describe("Substrate review runtime composition", () => {
     ]));
     expect(JSON.stringify(template)).not.toContain("synthetic-server-credential-id");
   });
+
+  it("selects the independently pinned Claude image and keeps the model binding server-side", async () => {
+    const getActorTemplate = vi.fn(async () => undefined);
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => template);
+    const settings = { ...review, model: { provider: "codex-native-oauth" as const }, claude: { image: pin("claude", "d") } };
+    const runtime = reviewActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace, settings, "https://gitlab.example.invalid");
+    const signal = new AbortController().signal;
+    const task = { agent: "claude", payload: { providerResolved: { actual: "custom", gateway: "claude-apikey",
+      credentialId: "synthetic-server-credential-id", model: "claude-sonnet-4-6", modelEffort: "medium" } } } as Task;
+    await runtime.plan(task, undefined, signal);
+    const [template] = createActorTemplate.mock.calls[0]!;
+    const coding = template.containers.find(container => container.name === "coding-agent");
+    expect(coding?.image).toBe(settings.claude.image);
+    expect(coding?.env).toEqual(expect.arrayContaining([
+      { name: "CI_AGENT_CLAUDE_GATEWAY_ORIGIN", value: "https://review.example.invalid:8443" },
+      { name: "CI_AGENT_CLAUDE_MODEL", value: "claude-sonnet-4-6" },
+      { name: "CI_AGENT_CLAUDE_EFFORT", value: "medium" },
+    ]));
+    expect(coding?.env?.some(item => item.name === "CODEX_API_KEY")).toBe(false);
+    expect(JSON.stringify(template)).not.toContain("synthetic-server-credential-id");
+    expect(() => reviewActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace,
+      { ...settings, claude: { image: review.images.codex } }, "https://gitlab.example.invalid")).toThrow("independent");
+  });
 });

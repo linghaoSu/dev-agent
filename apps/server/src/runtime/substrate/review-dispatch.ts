@@ -9,6 +9,7 @@ import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResu
 
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
+  claudeEnabled?: boolean;
   project: { id: number; pathWithNamespace: string };
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject">;
@@ -21,8 +22,12 @@ interface ReviewDispatchDependencies {
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string): string {
-  return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text: JSON.stringify(review) } });
+export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string,
+  agent: Task["agent"] = "codex"): string {
+  const text = JSON.stringify(review);
+  return JSON.stringify(agent === "claude"
+    ? { type: "result", subtype: "success", is_error: false, result: text }
+    : { type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text } });
 }
 
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
@@ -31,11 +36,15 @@ export class SubstrateReviewDispatcher {
 
   get modelProvider() { return this.deps.modelProvider; }
 
+  modelProviderFor(task: Task) {
+    return task.agent === "claude" && this.deps.claudeEnabled ? "claude-apikey" : this.modelProvider;
+  }
+
   supports(task: Task): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
-      && task.agent === "codex" && Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
+      && (task.agent === "codex" || (task.agent === "claude" && this.deps.claudeEnabled)) && Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.inheritContext && !reuse?.nativeResume;
   }

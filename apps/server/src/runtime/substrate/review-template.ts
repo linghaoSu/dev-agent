@@ -7,7 +7,7 @@ export interface ReviewActorTemplateInput {
   resources: { cpuMillicores: number; memoryBytes: number };
   reviewOrigin: string;
   images: { codex: string; checkout: string; manager: string };
-  modelGateway?: { model: string; effort?: string };
+  modelGateway?: { model: string; effort?: string; claudeImage?: string };
 }
 
 const imagePattern = /^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/;
@@ -44,14 +44,15 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
 } {
   const { atespace, images, workerSelector, resources } = input;
   const { codex, checkout, manager } = images;
-  const references = [codex, checkout, manager];
+  const codingImage = input.modelGateway?.claudeImage ?? codex;
+  const references = [codingImage, checkout, manager];
   if (references.some(ref => !imagePattern.test(ref)) || new Set(references.map(ref => ref.split("@")[1])).size !== 3) {
     throw new Error("Substrate review requires three distinct digest-pinned images");
   }
   if (Object.keys(workerSelector).length === 0) throw new Error("Substrate review requires a worker pool selector");
   if (input.modelGateway && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(input.modelGateway.model) ||
     (input.modelGateway.effort && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/.test(input.modelGateway.effort)))) {
-    throw new Error("Substrate review requires a supported Codex model and reasoning effort");
+    throw new Error("Substrate review requires a supported model and reasoning effort");
   }
   const env = [
     { name: "NODE_EXTRA_CA_CERTS", value: caFile },
@@ -60,7 +61,11 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
   ];
   const origin = httpsOrigin(input.reviewOrigin);
   const intakeEnv = [...env, { name: "CI_AGENT_REVIEW_ORIGIN", value: origin }];
-  const modelEnv = input.modelGateway ? [
+  const modelEnv = input.modelGateway?.claudeImage ? [
+    { name: "CI_AGENT_CLAUDE_GATEWAY_ORIGIN", value: origin },
+    { name: "CI_AGENT_CLAUDE_MODEL", value: input.modelGateway.model },
+    { name: "CI_AGENT_CLAUDE_EFFORT", value: input.modelGateway.effort ?? "" },
+  ] : input.modelGateway ? [
     { name: "CI_AGENT_CODEX_GATEWAY_ORIGIN", value: origin },
     { name: "CI_AGENT_CODEX_MODEL", value: input.modelGateway.model },
     { name: "CI_AGENT_CODEX_EFFORT", value: input.modelGateway.effort ?? "" },
@@ -78,8 +83,8 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     ],
     containers: [
       {
-        name: "coding-agent", image: codex,
-        env: [...env, { name: "CODEX_CA_CERTIFICATE", value: caFile }, ...modelEnv],
+        name: "coding-agent", image: codingImage,
+        env: [...env, ...(input.modelGateway?.claudeImage ? [] : [{ name: "CODEX_CA_CERTIFICATE", value: caFile }]), ...modelEnv],
         volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust],
         securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
       },

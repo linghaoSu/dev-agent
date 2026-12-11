@@ -17,16 +17,30 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   gitlabBaseUrl: string) {
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(review, gitlabBaseUrl);
   const baseTemplate = buildReviewActorTemplate({ atespace, ...review, reviewOrigin });
+  if (review.claude) {
+    if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate Claude requires a production model gateway configuration");
+    if (review.claude.image.split("@")[1] === review.images.codex.split("@")[1]) {
+      throw new Error("Substrate Claude requires an independent digest-pinned image");
+    }
+    buildReviewActorTemplate({ atespace, ...review, reviewOrigin,
+      modelGateway: { model: "claude", claudeImage: review.claude.image } });
+  }
   return {
     gitlabOrigin,
     plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
-      const nativeOAuth = review.model.provider === "codex-native-oauth";
+      const gateway = task?.agent === "claude"
+        ? review.claude && "claude-apikey"
+        : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
+      if (task?.agent === "claude" && !gateway) throw new Error("Substrate Claude review is disabled");
       const saved = task && providerResolvedFromTask(task);
-      if (nativeOAuth && (saved?.gateway !== "codex-native-oauth" || !saved.model || !saved.credentialId)) {
-        throw new Error("Substrate review requires a saved Codex OAuth model binding");
+      if (gateway && (saved?.gateway !== gateway || !saved.model || !saved.credentialId)) {
+        throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
+          : "Substrate review requires a saved Codex OAuth model binding");
       }
-      const { template, templateVersion } = nativeOAuth && saved?.model
-        ? buildReviewActorTemplate({ atespace, ...review, reviewOrigin, modelGateway: { model: saved.model, effort: saved.modelEffort } })
+      const { template, templateVersion } = gateway && saved?.model
+        ? buildReviewActorTemplate({ atespace, ...review, reviewOrigin, modelGateway: { model: saved.model, effort: saved.modelEffort,
+          ...(gateway === "claude-apikey" ? { claudeImage: review.claude!.image } : {}),
+        } })
         : baseTemplate;
       if (prior && prior.templateVersion !== templateVersion) {
         throw new Error("Substrate review cannot resume startup on a different template version");
@@ -67,10 +81,12 @@ export async function loadSubstrateRuntime(input: {
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
       modelProvider: review.model.provider,
+      claudeEnabled: Boolean(review.claude),
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;
     return {
       dispatcher,
+      claudeGatewayProject: review?.claude ? review.project : undefined,
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
       reap: reaper.reap,
       close: async () => { try { await reaper.close(); } finally { control.close(); } },
