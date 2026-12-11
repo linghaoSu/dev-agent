@@ -33,6 +33,7 @@ export class CodexSessionObserver {
   private connected = true;
   private opening?: { id: Id; threadId?: string };
   private census?: CodexSessionCensus;
+  private rootThreadId?: string;
   private readonly reads = new Map<string, ReadRequest>();
 
   private readonly workspace: string;
@@ -54,7 +55,15 @@ export class CodexSessionObserver {
     if (!this.connected || !isId(id)) return true;
     const params = record(request.params);
     if (request.method === "thread/unsubscribe") {
-      this.clearCensus();
+      if (!isUuid(params?.threadId) || params.threadId === this.rootThreadId) {
+        this.opening = undefined;
+        this.clearCensus();
+      } else this.census?.invalidateRoster();
+      return true;
+    }
+    if (request.method === "thread/resume" && isUuid(params?.threadId) && !params.path && !params.history
+      && this.census?.isKnownDescendant(params.threadId)) {
+      this.census.invalidateRoster();
       return true;
     }
     if (request.method === "thread/start" || request.method === "thread/resume" || request.method === "thread/fork") {
@@ -113,6 +122,7 @@ export class CodexSessionObserver {
   private clearCensus(): void {
     this.census?.disconnect();
     this.census = undefined;
+    this.rootThreadId = undefined;
     for (const request of this.reads.values()) request.reject(new Error("Codex census session changed"));
     this.reads.clear();
   }
@@ -135,5 +145,6 @@ export class CodexSessionObserver {
       }
     };
     this.census = new CodexSessionCensus(root, request);
+    this.rootThreadId = root.threadId;
   }
 }
