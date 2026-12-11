@@ -116,7 +116,10 @@ try {
   const git = args => exec("git", ["-C", work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args]);
   const source = symbol => `export function ${symbol}() { return 1; }\nexport function caller() { return ${symbol}(); }\n`;
   await writeFile(join(work, "src.ts"), source("priorSymbol"));
-  await git(["add", "src.ts"]);
+  await writeFile(join(work, "tsconfig.json"), JSON.stringify({
+    compilerOptions: { strict: true, target: "ES2020" }, include: ["src.ts"],
+  }));
+  await git(["add", "src.ts", "tsconfig.json"]);
   await git(["commit", "-qm", "previous review"]);
   const previousHeadSha = (await git(["rev-parse", "HEAD"])).stdout.trim();
   await writeFile(join(work, "src.ts"), source("currentSymbol"));
@@ -131,6 +134,16 @@ try {
   await git(["add", "linked.ts"]);
   await git(["commit", "-qm", "tracked external source link"]);
   const linkHeadSha = (await git(["rev-parse", "HEAD"])).stdout.trim();
+  await git(["switch", "-qc", "no-typescript-config", headSha]);
+  await git(["rm", "tsconfig.json"]);
+  await git(["commit", "-qm", "remove TypeScript configuration"]);
+  const noConfigHeadSha = (await git(["rev-parse", "HEAD"])).stdout.trim();
+  await git(["switch", "-qc", "workspace-vue-required", headSha]);
+  await writeFile(join(work, "Widget.vue"), `<script setup lang="ts">const state = 1;</script>
+<template>{{ state }}</template>`);
+  await git(["add", "Widget.vue"]);
+  await git(["commit", "-qm", "add Vue workspace source"]);
+  const vueHeadSha = (await git(["rev-parse", "HEAD"])).stdout.trim();
   await git(["switch", "--detach", futureHeadSha]);
   await git(["clone", "--bare", work, join(root, "consumer.git")]);
 
@@ -148,6 +161,8 @@ try {
     { name: "missing-prior", headSha, previousHeadSha: "f".repeat(40) },
     { name: "future-prior", headSha, previousHeadSha: futureHeadSha },
     { name: "tracked-symlink", headSha: linkHeadSha, previousHeadSha },
+    { name: "missing-typescript-config", headSha: noConfigHeadSha, previousHeadSha },
+    { name: "vue-toolchain-required", headSha: vueHeadSha, previousHeadSha },
     { name: "foreign-origin", headSha, previousHeadSha, invalidOrigin: true },
     { name: "oversized-input", headSha, previousHeadSha, oversized: true },
   ]) {
