@@ -307,6 +307,7 @@ services:
       AX_SUBSTRATE_TOKEN_FILE:
       AX_SUBSTRATE_AUTHORITY:
       AX_BACKEND_STOP_ENABLED:
+      AX_WORKER_OPERATOR_CONFIG_FILE:
       # 2.8 N1: the server's model-upstream SOCKS5 egress proxy, passed through only when set. Put the auth
       # file under the host's /opt/fe-agent/secrets/ax and point SERVER_EGRESS_PROXY_AUTH_FILE at /run/secrets/ax/<file>.
       SERVER_EGRESS_PROXY:
