@@ -381,7 +381,7 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
       const { projectId, scope } = params(request);
       await authorize(request, projectId, "reporter");
       const body = parsePreviewBody(request.body);
-      const [rules, settings, taskPath, hasRetainedReportedReview, connected] = await Promise.all([
+      const [rules, settings, projectPath] = await Promise.all([
         store.listProfileRules(scope),
         store.getProfileSettings(scope),
         store.getKnownProjectPath(Number(projectId)),
