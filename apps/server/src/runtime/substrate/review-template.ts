@@ -9,6 +9,7 @@ export interface ReviewActorTemplateInput {
   images: { codex: string; checkout: string; manager: string };
   playwright?: { image: string; previewOrigin: string };
   modelGateway?: { model: string; effort?: string };
+  projectReferenceOrigin?: string;
 }
 
 const imagePattern = /^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/;
@@ -55,6 +56,9 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
   template: SubstrateActorTemplateSpec; templateVersion: string;
 } {
   const { atespace, images, workerSelector, resources } = input;
+  const referenceOrigin = input.projectReferenceOrigin && httpsOrigin(input.projectReferenceOrigin);
+  const projectReference = { name: "project-reference", mountPath: "/run/ci-agent-project-reference" };
+  const projectInput = { name: "project-input", mountPath: "/run/ci-agent-project-input" };
   const { codex, checkout, manager } = images;
   const references = [codex, checkout, manager, ...(input.playwright ? [input.playwright.image] : [])];
   if (references.some(ref => !imagePattern.test(ref)) || new Set(references.map(ref => ref.split("@")[1])).size !== references.length) {
@@ -87,6 +91,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     // Volumes-only snapshots, automatic golden snapshots disabled.
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
+      ...(referenceOrigin ? [{ name: projectReference.name, durableDir: {} }, { name: projectInput.name, durableDir: {} }] : []),
       ...["workspace", "checkout", "control", "output", mounts.manager.name,
         ...(preview ? [mounts.browserCommands.name, mounts.browserArtifacts.name] : [])].map(name => ({ name, durableDir: {} })),
       { name: "trust", systemInfo: { dataSources: [{ trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" } }] } },
@@ -94,18 +99,21 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     containers: [
       {
         name: "coding-agent", image: codex,
-        env: [...env, { name: "CODEX_CA_CERTIFICATE", value: caFile }, ...modelEnv, ...(preview ? [{ name: "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE", value: `${mounts.browserCommands.mountPath}/ready.json` }] : [])],
-        volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust, ...(preview ? [mounts.browserCommands] : [])],
+        env: [...env, { name: "CODEX_CA_CERTIFICATE", value: caFile }, ...modelEnv,
+          ...(referenceOrigin ? [{ name: "CI_AGENT_CODEX_PROJECT_REFERENCE", value: "1" }] : []), ...(preview ? [{ name: "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE", value: `${mounts.browserCommands.mountPath}/ready.json` }] : [])],
+        volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust,
+          ...(referenceOrigin ? [projectReference, projectInput] : []), ...(preview ? [mounts.browserCommands] : [])],
         securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
       },
       {
-        name: "gitlab-checkout", image: checkout, env: intakeEnv,
-        volumeMounts: [mounts.workspace, mounts.checkout, mounts.trust],
-        securityContext: capabilities("CHOWN"),
+        name: "gitlab-checkout", image: checkout,
+        env: [...intakeEnv, ...(referenceOrigin ? [{ name: "CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN", value: referenceOrigin }] : [])],
+        volumeMounts: [referenceOrigin ? projectReference : mounts.workspace, mounts.checkout, mounts.trust],
+        securityContext: capabilities(...(referenceOrigin ? [] : ["CHOWN"])),
       },
       {
         name: "management", image: manager, env: intakeEnv,
-        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager, ...(preview ? [mounts.browserArtifacts] : [])],
+        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager, ...(referenceOrigin ? [projectInput] : []), ...(preview ? [mounts.browserArtifacts] : [])],
         securityContext: capabilities(),
       },
       ...(input.playwright && preview ? [{

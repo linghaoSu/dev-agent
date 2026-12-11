@@ -57,14 +57,17 @@ describe("the module task port's runner environment check (phase 2 2.0 E2b-2)", 
       getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" })),
       getBranchHeadSha: vi.fn(async () => headSha),
     };
-    const port = taskEnqueuePort({ store, projectSnapshot: { config: { runnerBackend: "docker" },
+    const legacyCheck = vi.fn(refusing);
+    const port = taskEnqueuePort({ store, runnerSupport: legacyCheck, projectSnapshot: { config: { runnerBackend: "docker" },
       gitlab, substrateChangeNoticeProject: project } });
     const notice = { ...request, trigger: "PROFILE_CHANGE_NOTICE" as const };
     const result = await port.create(notice);
     expect(result).toMatchObject({ created: true, task: { project: { ...project, defaultBranch: "main" }, headSha } });
     expect(gitlab.getBranchHeadSha).toHaveBeenCalledTimes(1);
+    expect(legacyCheck).not.toHaveBeenCalled();
     expect(await port.create({ ...notice, project: { ...project, pathWithNamespace: "group/other" }, dedupeKey: "other" }))
-      .toMatchObject({ created: true, task: { headSha: undefined } });
+      .toEqual({ created: false, refused: REASON });
+    expect(legacyCheck).toHaveBeenCalledTimes(1);
     expect(gitlab.getBranchHeadSha).toHaveBeenCalledTimes(1);
     expect(await port.create({ ...notice, headSha: "b".repeat(40), dedupeKey: "stale" }))
       .toMatchObject({ created: false, refused: expect.stringContaining("Substrate") });
