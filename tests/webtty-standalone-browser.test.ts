@@ -35,6 +35,22 @@ const FIXTURE_SCRIPT = String.raw`
   socket.addEventListener("message", onInitialOutput);
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const report = result => fetch("/result", { method: "POST", body: JSON.stringify(result) });
+  async function verifyIdleWarning() {
+    const warning = document.getElementById("idle-warning");
+    const countdown = document.getElementById("idle-countdown");
+    async function deliver(path) {
+      const received = new Promise(resolve => socket.addEventListener("message", resolve, { once: true }));
+      await fetch(path, { method: "POST" });
+      await received;
+      await paint();
+    }
+    const initiallyHidden = warning.hidden;
+    await deliver("/idle-warning");
+    const visible = !warning.hidden && warning.getAttribute("role") === "status" &&
+      getComputedStyle(warning).display !== "none" && /后关闭/.test(countdown.textContent);
+    await deliver("/idle-reset");
+    return initiallyHidden && visible && warning.hidden && countdown.textContent === "";
+  }
   async function remoteWrite(path) {
     const parsed = new Promise(resolve => {
       socket.addEventListener("message", () => {
@@ -128,7 +144,8 @@ const FIXTURE_SCRIPT = String.raw`
     await report({ scale: devicePixelRatio, width: innerWidth, height: initialHeight, rawAnswerInitiallyVisible, rawAnswerAfterResize,
       cols: terminal.cols, rows: terminal.rows, queued, initialCursor, initialPosition, resizedCursor, scrolledHorizontally, preservedHistory, preservedHistoryAfterQuery,
       preservedAfterRepaint, preservedAfterHorizontalQuery, restoredAfterKeyboard,
-      restoredCursor: buffer.viewportY === buffer.baseY && cursorVisible() });
+      restoredCursor: buffer.viewportY === buffer.baseY && cursorVisible(),
+      idleWarningVisibleAndCleared: !idleWarningFixture || await verifyIdleWarning() });
   }
 `;
 
@@ -137,11 +154,12 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
     const [js, css] = await Promise.all([readFile(XTERM_JS_PATH), readFile(XTERM_CSS_PATH)]);
     const rawAx = kind === "raw-ax";
     const exactViewport = rawAx;
+    const verifyIdle = kind === "fixed" && width === 1300 && height === 720 && scale === 1 && cols === 120 && rows === 40;
     const manager = new SessionManager(new InMemoryStore(), { runnerBackend: "ax" } as AppConfig, {} as DockerAgentRunner);
     const geometry = rawAx ? await manager.webTerminalGeometry({ id: "browser-fixture" } as Task, 1)
       : cols === 120 && rows === 40 ? undefined : { cols, rows };
     const html = renderTerminalPage("browser-fixture", "", geometry).replace("</body>",
-      `<script>const rawAxFixture = ${rawAx};${FIXTURE_SCRIPT}</script></body>`);
+      `<script>const rawAxFixture = ${rawAx};const idleWarningFixture = ${verifyIdle};${FIXTURE_SCRIPT}</script></body>`);
     let connected = false;
     let reported = false;
     let inputCount = 0;
@@ -160,6 +178,13 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
       } else if (req.url === "/cursor-query" || req.url === "/repaint") {
         const message = req.url === "/cursor-query" ? "\u001b[6n" : "\u001b[0m";
         for (const socket of sockets.clients) socket.send(JSON.stringify({ type: "data", data: message }));
+        res.writeHead(204).end();
+      } else if (verifyIdle && (req.url === "/idle-warning" || req.url === "/idle-reset")) {
+        const resetting = req.url === "/idle-reset";
+        const now = Date.now();
+        for (const socket of sockets.clients) socket.send(JSON.stringify({ type: "data", data: "fixture warning",
+          idleWarning: { generation: "fixture-native-boot", sequence: resetting ? 2 : 1,
+            now, closeAt: resetting ? null : now + 300_000 } }));
         res.writeHead(204).end();
       } else if (req.url === "/viewport-fixture") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(
@@ -213,7 +238,7 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
       expect(observed).toMatchObject({ scale, cols, rows, queued: true, initialCursor: true,
         resizedCursor: true, scrolledHorizontally: true, preservedHistory: true, preservedHistoryAfterQuery: true,
         preservedAfterRepaint: true, preservedAfterHorizontalQuery: true, restoredAfterKeyboard: true, restoredCursor: true,
-        rawAnswerInitiallyVisible: true, rawAnswerAfterResize: true });
+        rawAnswerInitiallyVisible: true, rawAnswerAfterResize: true, idleWarningVisibleAndCleared: true });
       if (exactViewport) {
         expect(observed.width).toBe(width);
         expect(observed.height).toBe(height);
