@@ -22,7 +22,8 @@ const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WR
 import type { TaskQueueAdapter } from "./task-queue.ts";
 import { cancelActiveMergeRequestTasks, cancelTaskIfActive, type CancelTaskOptions } from "./http/task-enqueue.ts";
 import type { TaskApiOptions } from "./http/operator-api.ts";
-import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
+import { GitLabUserAuth, hasWriteScope, oauthUserFromRequest } from "./http/gitlab-user-auth.ts";
+import { actorIdentityFromOAuth } from "./actor-identity.ts";
 import type { ProjectConnectGitLab } from "./http/gitlab-project-connect.ts";
 import { GitLabClient } from "@ci-agent/gitlab";
 import type { TaskLaunchGate } from "./task-launch-request.ts";
@@ -80,6 +81,7 @@ import { registerProjectPromptRoutes } from "./http/project-prompt.ts";
 import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
 import { registerSystemVersionRoutes } from "./http/system-version.ts";
 import { registerAxWorkerPoolRoutes, type AxWorkerPoolOperator } from "./http/ax-worker-pools.ts";
+import { registerAxWorkerPoolScaleRoute } from "./http/ax-worker-pool-scale.ts";
 import { createSystemVersionReader } from "./system-version.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
 import type { ReviewViewProfileFiltered } from "@ci-agent/shared";
@@ -447,6 +449,12 @@ export async function createServerApp({
     read: createSystemVersionReader({ config, store, runner, ...(gitlabClient ? { gitlab: gitlabClient } : {}), log: (message) => fastify.log.warn(message) }),
   });
   registerAxWorkerPoolRoutes(fastify, { isSystemManager, hasProjectAccess }, axWorkerPoolOperator);
+  registerAxWorkerPoolScaleRoute(fastify, { isSystemManager }, async (request, scope, result) => {
+    const actor = oauthUserFromRequest(request);
+    if (!actor) throw new Error("AX WorkerPool scale requires a system manager");
+    await store.createAuditEvent({ actor: actorIdentityFromOAuth(actor, config.gitlabUrl), action: "ax_worker_pool_scale",
+      source: "console", projectId: 0, result, detail: JSON.stringify(scope) });
+  }, axWorkerPoolOperator?.scale);
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
     config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
