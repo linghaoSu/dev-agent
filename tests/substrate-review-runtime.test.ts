@@ -109,7 +109,9 @@ describe("Substrate review runtime composition", () => {
 
   it("selects the independently pinned Claude image and keeps the model binding server-side", async () => {
     const getActorTemplate = vi.fn(async () => undefined);
-    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => template);
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+      ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+    }));
     const settings = { ...review, model: { provider: "codex-native-oauth" as const }, claude: { image: pin("claude", "d") } };
     const runtime = reviewActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace, settings, "https://gitlab.example.invalid");
     const signal = new AbortController().signal;
