@@ -127,7 +127,7 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
 }
 
 const browserScript = String.raw`
-const scenario = new URLSearchParams(location.search).get("visual");
+const scenario = document.currentScript.dataset.scenario;
 const find = (selector) => document.querySelector(selector);
 const byText = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
 async function waitFor(check, description) {
@@ -229,8 +229,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
     server: { middlewareMode: true, hmr: false, watch: null },
     appType: "custom",
   });
-  const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
-    .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
+  const html = await readFile(path.join(webRoot, "index.html"), "utf8");
   let receive: ((value: unknown) => void) | undefined;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -242,7 +241,13 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
     } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
-      receive?.(JSON.parse(body));
+      const receipt = JSON.parse(body) as { scenario?: string };
+      if (!receive || receipt?.scenario !== activeScenario) {
+        response.writeHead(409).end();
+        return;
+      }
+      receive(receipt);
+      receive = undefined;
       response.writeHead(204).end();
     } else if (url.pathname === "/move-fixture-project" && request.method === "POST") {
       projectMoved = true;
@@ -250,7 +255,11 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
     } else if (url.pathname.startsWith("/profile/") || url.pathname === "/projects") {
-      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, html));
+      const scenario = scenarios.find(item => item.route === url.pathname && item.name === url.searchParams.get("visual"));
+      const page = scenario
+        ? html.replace("</body>", `<script defer src="/visual-fixture.js" data-scenario="${scenario.name}"></script></body>`)
+        : html;
+      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, page));
     } else {
       vite.middlewares(request, response);
     }
@@ -289,6 +298,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
         });
       } finally {
         clearTimeout(timer);
+        receive = undefined;
         child.kill();
         await closed.catch(() => undefined);
         await rm(profile, { force: true, recursive: true, maxRetries: 5 });
