@@ -10,7 +10,8 @@ const signal = AbortSignal.timeout(10 * 60_000);
 const git = args => exec("git", args, {
   cwd: workspace, signal, maxBuffer: 256 * 1024,
   env: { PATH: process.env.PATH, HOME: "/root", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false" },
+    GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false",
+    ...(process.env.GIT_SSL_CAINFO ? { GIT_SSL_CAINFO: process.env.GIT_SSL_CAINFO } : {}) },
 });
 
 async function checkout(input) {
