@@ -22,6 +22,7 @@ import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
+import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
 import type { DiffSnapshot, Task } from "../packages/shared/src/index.ts";
@@ -44,7 +45,7 @@ const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describePrisma = testDatabaseUrl ? describe : describe.skip;
 const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js";
 
-type PrismaClientForTest = PrismaTaskStoreClient & {
+type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0] & {
   $disconnect(): Promise<void>;
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -76,6 +77,48 @@ async function freshPrismaClient(options: { truncate: boolean } = { truncate: tr
 
 afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
+});
+
+describePrisma("Substrate Actor run reservations", () => {
+  const intent = {
+    runId: "review-actor-run-1", taskId: "review-task-1",
+    actor: { atespace: "ci", name: "review-actor-1" },
+    actorTemplate: { atespace: "ci", name: "review-codex-v1" },
+    planHash: "plan-hash", templateVersion: "v1", targetSha: "head-sha",
+  };
+
+  it("shares an identical reservation and protects the immutable launch inputs", async () => {
+    const store = new PrismaActorRunStore(await freshPrismaClient());
+    const reopened = new PrismaActorRunStore(await freshPrismaClient({ truncate: false }));
+    const planned = { ...intent, revision: 0, progress: { state: "planned" } };
+    await expect(Promise.all([store.reserve(intent), reopened.reserve(intent)])).resolves.toEqual([planned, planned]);
+    await expect(reopened.reserve({ ...intent, targetSha: "changed-head" })).rejects.toThrow("conflicts");
+    await expect(reopened.reserve({ ...intent, runId: "review-actor-run-2" })).rejects.toThrow("conflicts");
+    expect(await reopened.get(intent.runId)).toEqual(planned);
+  });
+
+  it("preserves the assigned Actor across competing progress and cleanup writes", async () => {
+    const store = new PrismaActorRunStore(await freshPrismaClient());
+    const actorUid = randomUUID();
+    const policyUid = randomUUID();
+    await store.reserve(intent);
+    const creating = await store.compareAndSet(intent.runId, 0, { state: "creating" });
+    const candidates = await Promise.all([
+      store.compareAndSet(intent.runId, creating!.revision, { state: "policy", actorUid }),
+      store.compareAndSet(intent.runId, creating!.revision, { state: "policy", actorUid }),
+    ]);
+    const updated = candidates.filter(Boolean);
+    expect(updated).toHaveLength(1);
+    expect(updated[0]).toMatchObject({ revision: 2, progress: { state: "policy", actorUid } });
+    const starting = await store.compareAndSet(intent.runId, 2, { state: "starting", policyUid });
+    expect(await store.compareAndSet(intent.runId, starting!.revision, { state: "cleanup", actorUid: randomUUID() })).toBeUndefined();
+    expect(await store.compareAndSet(intent.runId, starting!.revision, { state: "starting", policyUid: randomUUID() })).toBeUndefined();
+    const cleanup = await store.compareAndSet(intent.runId, starting!.revision, { state: "cleanup" });
+    expect(cleanup!.progress).toEqual({ state: "cleanup", actorUid, policyUid });
+    const released = await store.compareAndSet(intent.runId, cleanup!.revision, { state: "released" });
+    expect(await store.compareAndSet(intent.runId, released!.revision, { state: "creating" })).toBeUndefined();
+    expect(await store.get(intent.runId)).toEqual(released);
+  });
 });
 
 describePrisma("connected project directory", () => {
