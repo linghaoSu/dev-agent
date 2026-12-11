@@ -5,7 +5,7 @@ import { supportsGoHover, supportsNativeVueWorkspace } from "../../modules/revie
 import type { NativeHoverTarget, NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 
 type Lane = "go" | "vue" | "ts";
-type Lanes = Readonly<Record<Lane, Pick<NativeViewHoverPort, "supports" | "run">>>;
+type Lanes = Readonly<Record<Lane, Pick<NativeViewHoverPort, "supports" | "run" | "runPrewarm">>>;
 type Partition = { lane: Lane; targets: readonly NativeHoverTarget[] };
 
 function partitionTargets(targets: readonly NativeHoverTarget[]): Partition[] | undefined {
@@ -31,6 +31,19 @@ export class SubstrateMixedViewHover implements NativeViewHoverPort {
 
   supportsTargets(targets: readonly NativeHoverTarget[]): boolean {
     return Boolean(partitionTargets(targets));
+  }
+
+  async runPrewarm(...[context, input]: Parameters<NonNullable<NativeViewHoverPort["runPrewarm"]>>) {
+    const go = this.lanes.go.runPrewarm?.bind(this.lanes.go);
+    const vue = this.lanes.vue.runPrewarm?.bind(this.lanes.vue);
+    if (!go || !vue || !this.supports(context.task)) throw new Error("Mixed hover requires both native dependency preparers");
+    const outcomes = await Promise.allSettled([go(context, input), vue(context, input)]);
+    context.signal.throwIfAborted();
+    const results = outcomes.flatMap(outcome => outcome.status === "fulfilled" ? [outcome.value] : []);
+    const status = results.every(result => result.status === "prewarmed") && results.length === outcomes.length ? "prewarmed"
+      : results.some(result => result.status !== "failed") ? "partial" : "failed";
+    return { status, preparedRoots: results.reduce((total, result) => total + result.preparedRoots, 0),
+      ...(results.some(result => result.cachePublished) && { cachePublished: true as const }) } as const;
   }
 
   async run(...[context, input]: Parameters<NativeViewHoverPort["run"]>): ReturnType<NativeViewHoverPort["run"]> {

@@ -65,7 +65,8 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     }
     const pathname = project.pathWithNamespace.split("/").map(encodeURIComponent).join("/");
     const repositoryUrl = `${this.deps.gitlabBaseUrl.replace(/\/$/, "")}/${pathname}.git`;
-    const staged = await prewarmReceipts.stage(claim, { ...input, language, repositoryUrl, headSha: task.headSha });
+    const staged = await prewarmReceipts.stage(claim, { ...input, language, repositoryUrl, headSha: task.headSha },
+      this.deps.partition ? language : undefined);
     if (!staged) throw new Error("Prewarm claim or source review changed");
     const { runId } = staged;
     let plan: ActorRunPlan | undefined;

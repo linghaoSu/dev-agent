@@ -3652,9 +3652,17 @@ describePrisma("Substrate early view dependency prewarm", () => {
     const input = { language: "go" as const, headSha, baseSha, startSha, budgetMs: 30_000, repositoryUrl: `${origin}/sample/prewarm.git` };
     await expect(receipts.stage({ ...claim, runOwner: "stale" }, input)).resolves.toBeUndefined();
     await expect(receipts.stage(claim, { ...input, startSha: baseSha })).resolves.toBeUndefined();
-    const saved = (await receipts.stage(claim, input))!;
+    const saved = (await receipts.stage(claim, input, "go"))!;
+    const vueWarm = (await receipts.stage(claim, { ...input, language: "vue" }, "vue"))!;
+    expect(vueWarm.runId).not.toBe(saved.runId);
+    await expect(receipts.stage(claim, { ...input, language: "vue" }, "go")).resolves.toBeUndefined();
     expect(saved).toMatchObject({ ...input, mode: "prewarm" });
-    await expect(receipts.stage(claim, { ...input, language: "vue" })).resolves.toBeUndefined();
+    await expect(receipts.stage(claim, { ...input, language: "vue" }, "go")).resolves.toBeUndefined();
+    const vueActor = { atespace: "ci", name: "warm-vue", uid: randomUUID() };
+    await runs.reserve({ actor: vueActor, runId: vueWarm.runId, taskId: task.id, targetSha: headSha, planHash: "test",
+      templateVersion: "test", actorTemplate: { atespace: "ci", name: "warm-vue-template" } });
+    await runs.compareAndSet(vueWarm.runId, 0, { state: "running", actorUid: vueActor.uid });
+    await expect(receipts.input(vueActor)).resolves.toEqual(vueWarm);
     const actor = { atespace: "ci", name: "warm", uid: randomUUID() };
     await runs.reserve({ actor, runId: saved.runId, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "warm-template" } });
@@ -3666,7 +3674,10 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await tasks.updateTask(task.id, { runOwner: "reclaimed", runClaimUntil: "2100-01-01T00:00:00Z" });
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("missing");
     const reclaimed = { ...claim, runOwner: "reclaimed" };
-    await expect(receipts.stage(reclaimed, { ...input, budgetMs: 20_000 })).resolves.toEqual(saved);
+    await expect(receipts.stage(reclaimed, { ...input, budgetMs: 20_000 }, "go")).resolves.toEqual(saved);
+    await expect(receipts.stage(reclaimed, { ...input, language: "vue" }, "vue")).resolves.toEqual(vueWarm);
+    await expect(receipts.record(vueActor, saved.runId, outcome)).resolves.toBe("missing");
+    await expect(receipts.record(vueActor, vueWarm.runId, { ...outcome, dependencyDigest: "0".repeat(64) })).resolves.toBe("accepted");
     await expect(receipts.record(actor, saved.runId, { ...outcome, startSha: baseSha })).resolves.toBe("invalid");
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");

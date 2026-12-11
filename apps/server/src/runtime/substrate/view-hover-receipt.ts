@@ -5,11 +5,14 @@ import type { DiffSnapshot } from "@ci-agent/shared";
 import {
   VIEW_HOVER_INPUT_MAX_BYTES, type NativeHoverOutcome, type NativeHoverProtocol, type SubstrateViewHoverInput,
 } from "../../ports/review-view-hover.ts";
+import { prewarmLedgerRows } from "./view-prewarm-receipt.ts";
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 interface Claim { taskId: string; runOwner: string; }
 export type HoverReceiptPartition = "go" | "ts" | "vue";
 type Db = Pick<PrismaClient, "$transaction" | "$queryRaw">;
+
+const producerLedger = prewarmLedgerRows(Prisma.sql`producer."payloadJson"`);
 
 const diffDigest = Prisma.sql`encode(sha256(convert_to(view."diffJson"::text, 'UTF8')), 'hex')`;
 const scope = Prisma.sql`
@@ -76,21 +79,22 @@ export class SubstrateViewHoverReceipts {
   async preparedDependencyDigest(claim: Claim, runId: string, language: "go" | "vue",
     refs: { baseSha: string; startSha: string; headSha: string }) {
     const rows = await this.db.$queryRaw<{ digest: string }[]>(Prisma.sql`
-      SELECT DISTINCT producer."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' AS digest
+      SELECT DISTINCT prewarm.value#>>'{result,dependencyDigest}' AS digest
       ${saved}
       JOIN "Task" AS producer ON producer."projectId" = view."projectId" AND producer."mergeRequestIid" = view."mergeRequestIid"
         AND producer.generation IS NOT DISTINCT FROM task.generation AND producer."headSha" = view."headSha"
         AND producer."payloadJson"#>>'{reviewViewHover,reviewTaskId}' = view."reviewTaskId"
-      JOIN "SubstrateHoverCache" AS cache ON cache."sourceRunId" = producer."payloadJson"#>>'{substrateViewPrewarm,input,runId}'
+      CROSS JOIN LATERAL ${producerLedger}
+      JOIN "SubstrateHoverCache" AS cache ON cache."sourceRunId" = prewarm.value#>>'{input,runId}'
       WHERE ${live} AND task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND receipt."runId" = ${runId}
         AND view."headSha" = ${refs.headSha} AND view."baseSha" = ${refs.baseSha} AND view."startSha" = ${refs.startSha}
         AND producer.status = 'COMPLETED' AND producer.trigger = 'MR_REVIEW_VIEW_HOVER'
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,language}' = ${language}
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,baseSha}' = view."baseSha"
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,startSha}' = view."startSha"
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,result,status}' = 'prewarmed'
+        AND prewarm.value#>>'{input,language}' = ${language}
+        AND prewarm.value#>>'{input,baseSha}' = view."baseSha"
+        AND prewarm.value#>>'{input,startSha}' = view."startSha"
+        AND prewarm.value#>>'{result,status}' = 'prewarmed'
         AND cache.state = 'ready'
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' ~ '^[a-f0-9]{64}$'
+        AND prewarm.value#>>'{result,dependencyDigest}' ~ '^[a-f0-9]{64}$'
       LIMIT 2
     `);
     return rows.length === 1 ? rows[0]?.digest : undefined;
@@ -105,14 +109,14 @@ export class SubstrateViewHoverReceipts {
         AND producer."projectId" = task."projectId" AND producer."mergeRequestIid" = task."mergeRequestIid"
         AND producer.generation IS NOT DISTINCT FROM task.generation AND producer."headSha" = run."targetSha"
         AND producer."payloadJson"#>>'{reviewViewHover,reviewTaskId}' = view."reviewTaskId"
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,runId}' = source."runId"
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,baseSha}' = view."baseSha"
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,startSha}' = view."startSha"
+      LEFT JOIN LATERAL ${producerLedger} ON prewarm.value#>>'{input,runId}' = source."runId"
+        AND prewarm.value#>>'{input,baseSha}' = view."baseSha"
+        AND prewarm.value#>>'{input,startSha}' = view."startSha"
     `;
     const [row] = await this.db.$queryRaw<{ input: unknown; cacheKey: string | null; startSha: string; language: string | null; dependencyDigest: string | null }[]>(Prisma.sql`
       SELECT receipt.input, run."sourceCacheKey" AS "cacheKey", view."startSha" AS "startSha",
-        producer."payloadJson"#>>'{substrateViewPrewarm,input,language}' AS language,
-        producer."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' AS "dependencyDigest"
+        prewarm.value#>>'{input,language}' AS language,
+        prewarm.value#>>'{result,dependencyDigest}' AS "dependencyDigest"
       ${actorScope(actor, cacheEvidence)} AND receipt.result IS NULL
     `);
     const input = this.protocol.parseInput(row?.input, this.gitlabOrigin);

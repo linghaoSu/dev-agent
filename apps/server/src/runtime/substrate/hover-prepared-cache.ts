@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { SubstrateMetadata, SubstrateTag } from "@ci-agent/runner/src/substrate/control.ts";
+import { prewarmLedgerRows } from "./view-prewarm-receipt.ts";
 
 export interface HoverCacheScope {
   projectId: number;
@@ -88,16 +89,17 @@ export class SubstrateHoverPreparedCache {
         JOIN "MergeRequestLifecycle" AS lifecycle ON lifecycle."projectId" = task."projectId"
           AND lifecycle."mergeRequestIid" = task."mergeRequestIid"
           AND lifecycle.generation = COALESCE(task.generation, 1) AND lifecycle."headSha" = task."headSha"
+        CROSS JOIN LATERAL ${prewarmLedgerRows(Prisma.sql`task."payloadJson"`)}
         WHERE task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND task.status = 'RUNNING'
           AND task.trigger = 'MR_REVIEW_VIEW_HOVER' AND task."projectId" = ${claim.scope.projectId} AND lifecycle.status = 'OPEN'
           AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND task."headSha" = ${claim.scope.headSha}
-          AND task."payloadJson"#>>'{substrateViewPrewarm,runOwner}' = task."runOwner"
-          AND task."payloadJson"#>>'{substrateViewPrewarm,input,runId}' = run."runId"
-          AND task."payloadJson"#>>'{substrateViewPrewarm,input,baseSha}' = ${claim.scope.baseSha}
-          AND task."payloadJson"#>>'{substrateViewPrewarm,input,startSha}' = ${claim.scope.startSha}
-          AND task."payloadJson"#>>'{substrateViewPrewarm,input,language}' = ${claim.scope.language}
-          AND task."payloadJson"#>>'{substrateViewPrewarm,result,status}' = 'prewarmed'
-          AND task."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' = ${claim.scope.dependencyDigest}
+          AND prewarm.value#>>'{runOwner}' = task."runOwner"
+          AND prewarm.value#>>'{input,runId}' = run."runId"
+          AND prewarm.value#>>'{input,baseSha}' = ${claim.scope.baseSha}
+          AND prewarm.value#>>'{input,startSha}' = ${claim.scope.startSha}
+          AND prewarm.value#>>'{input,language}' = ${claim.scope.language}
+          AND prewarm.value#>>'{result,status}' = 'prewarmed'
+          AND prewarm.value#>>'{result,dependencyDigest}' = ${claim.scope.dependencyDigest}
           AND run.state = 'running' AND run."actorUid" = ${sourceActorUid}
         FOR UPDATE OF task, run, lifecycle
       `);
