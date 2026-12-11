@@ -70,6 +70,14 @@ export class SubstrateSessionIdleStore {
     });
   }
 
+  async inputRevision(opening: SessionOpening): Promise<number | undefined> {
+    return this.db.$transaction(async tx => {
+      if (!await lockOpening(tx, opening)) return;
+      const current = await tx.substrateSessionIdle.findUnique({ where: { sessionId: opening.sessionId } });
+      return current?.openedAt.toISOString() === opening.openedAt ? checkpoint.parse(current.checkpointJson).inputRevision : 0;
+    });
+  }
+
   acceptInput(owner: SubstrateIdleOwner): Promise<number | undefined> {
     return this.update(owner, async (tx, state) => {
       const next = recordSessionInput(state);
@@ -82,18 +90,18 @@ export class SubstrateSessionIdleStore {
     return this.update(owner, (tx, state) => this.save(tx, owner, invalidateSessionIdle(state)));
   }
 
-  observe(owner: SubstrateIdleOwner, activity: SessionIdleObservation, validUntil: number) {
+  observe(owner: SubstrateIdleOwner, activity: SessionIdleObservation, observationLeaseMs: number) {
     return this.update(owner, async (tx, state, now) => {
-      const confirmed = observeSessionIdle(state, activity, now, validUntil);
+      const confirmed = observeSessionIdle(state, activity, now, now + observationLeaseMs);
       const next = confirmed === state ? state : warnSessionIdle(confirmed, now);
       if (next !== state) await this.save(tx, owner, next);
       return sessionIdleView(next, now);
     });
   }
 
-  closeWhenIdle(owner: SubstrateIdleOwner, activity: SessionIdleObservation, validUntil: number): Promise<boolean | undefined> {
+  closeWhenIdle(owner: SubstrateIdleOwner, activity: SessionIdleObservation, observationLeaseMs: number): Promise<boolean | undefined> {
     return this.update(owner, async (tx, state, now) => {
-      const checked = confirmSessionIdleClose(state, activity, now, validUntil);
+      const checked = confirmSessionIdleClose(state, activity, now, now + observationLeaseMs);
       if (checked.state !== state) await this.save(tx, owner, checked.state);
       if (!checked.guard || !sessionIdleGuardMatches(checked.state, checked.guard, now)) return false;
       const closed = await tx.agentSession.updateMany({
