@@ -247,13 +247,19 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 | `resources.cpuMillicores`, `resources.memoryBytes` | Positive integer budget for the whole Actor |
 | `images.codex`, `images.checkout`, `images.manager` | Three distinct, verified OCI references pinned by SHA-256 digest |
 | `reviewOrigin` | HTTPS origin reachable through the Actor egress gateway for intake and result callbacks |
+| `playwright.image`, `playwright.codexImage` | Optional digest-pinned Playwright sidecar and Codex image built with the browser client target |
+| `playwright.previewOrigin` | Exact HTTPS origin on a separate preview hostname, or Actor-local `http://127.0.0.1` with the preview port |
 | `gitlabCredentialUri` | `ate-secret://` reference to the base64-encoded `username:token` for Git HTTPS Basic authentication. Use a token with `read_repository` scoped to the selected project |
 | `model.provider` | `codex-native-oauth` resolves the task's existing scoped Codex OAuth credential and effective model. `openai-api-key-fixture` is available for isolated tests |
 | `model.credentialUri` | `ate-secret://` reference to an isolated test key, required only for `openai-api-key-fixture` |
 
 The native OAuth mode requires a scoped Codex OAuth credential from the task admission gate and a resolved effective model. It allows HTTPS to the CI Agent intake and GitLab origins. CI Agent streams Responses requests at `/internal/substrate/model/v1/responses` after validating the Actor identity, live task claim, registered manager key, and frozen model binding. CI Agent holds and refreshes the OAuth credential. The Actor sees a placeholder header and the configured model and effort. The fixture mode adds a direct `api.openai.com` rule and refuses tasks with an existing model credential binding.
 
+Configure `reviewOrigin` as the trusted HTTPS origin in front of the web service. Its Nginx configuration forwards only the Substrate discovery, run input, manager-key, result, and fixed Responses paths to the server. If a separate ingress terminates TLS, leave response buffering disabled for Responses and forward the Actor's Authorization header intact.
+
 Pilot enablement requires a verified manager image with manager-key result authorization and a verified Codex image configured for Substrate gVisor and the Responses gateway. CI Agent retains GitLab publication. The trial accepts assigned and slash-triggered Codex reviews for direct same-project MRs when the task needs no retained agent context or unsupported integrations.
+
+Set `review.playwright` only for a trial project that needs browser checks. The review template then includes the Playwright sidecar and uses the pinned browser-enabled Codex image. The sidecar confines navigation and requests to the configured origin. For a remote HTTPS preview, Substrate permits TLS passthrough only to the configured preview hostname and port. The preview server needs a certificate trusted by Chromium.
 
 The active template identity includes image digests and runtime configuration. Let already started Actors return their results before changing the trial. A pending start whose configured template version changed fails explicitly and can be rerun on a new task. Malformed review settings or a missing issuer fail startup. A task with an existing Substrate route requires its trial runtime to recover.
 

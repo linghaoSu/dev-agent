@@ -23,8 +23,11 @@ describe("Substrate review ActorTemplate", () => {
     ])).toEqual([
       ["coding-agent", input.images.codex, ["workspace", "control", "output", "trust"]],
       ["gitlab-checkout", input.images.checkout, ["workspace", "checkout", "trust"]],
-      ["management", input.images.manager, ["checkout", "control", "output", "trust"]],
+      ["management", input.images.manager, ["checkout", "control", "output", "trust", "manager-key"]],
     ]);
+    expect(wire.actorTemplate.volumes?.find(volume => volume.name === "manager-key")?.durableDir).toEqual({});
+    expect(wire.actorTemplate.containers[2]?.volumeMounts?.find(mount => mount.name === "manager-key")?.mountPath)
+      .toEqual("/run/ci-agent-manager");
     expect(wire.actorTemplate.volumes?.find(volume => volume.name === "trust")?.systemInfo?.dataSources[0]?.trustBundle)
       .toEqual({ names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" });
   });
@@ -39,10 +42,34 @@ describe("Substrate review ActorTemplate", () => {
     expect(matchesReviewActorTemplate(sameNameDifferentSpec, current.template)).toBe(false);
   });
 
+  it("adds Playwright only for the selected template and isolates browser commands, artifacts and secrets", () => {
+    const browser = { image: pinned("browser", "d"), previewOrigin: "http://127.0.0.1:8080" };
+    const { template, templateVersion } = buildReviewActorTemplate({ ...input, playwright: browser });
+    expect(templateVersion).not.toBe(buildReviewActorTemplate(input).templateVersion);
+    expect(templateVersion).not.toBe(buildReviewActorTemplate({ ...input, playwright: { ...browser, image: pinned("browser", "e") } }).templateVersion);
+    expect(templateVersion).not.toBe(buildReviewActorTemplate({ ...input, playwright: { ...browser, previewOrigin: "https://preview.example.invalid" } }).templateVersion);
+    const create = loadSubstrateControlServiceDefinition().CreateActorTemplate!;
+    const wire = create.requestDeserialize(create.requestSerialize({ actorTemplate: template })) as { actorTemplate: SubstrateActorTemplateSpec };
+    expect(matchesReviewActorTemplate(wire.actorTemplate, template)).toBe(true);
+    expect(template.containers.map(container => [container.name, container.volumeMounts?.map(mount => mount.name)])).toEqual([
+      ["coding-agent", ["workspace", "control", "output", "trust", "browser-commands"]],
+      ["gitlab-checkout", ["workspace", "checkout", "trust"]],
+      ["management", ["checkout", "control", "output", "trust", "manager-key", "browser-artifacts"]],
+      ["playwright", ["browser-commands", "browser-artifacts"]],
+    ]);
+    expect(template.containers[3]).toMatchObject({
+      image: browser.image, env: [{ name: "CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN", value: browser.previewOrigin }],
+    });
+  });
+
   it("rejects ambiguous pool selection, mutable images and non-origin bootstrap input", () => {
     expect(() => buildReviewActorTemplate({ ...input, workerSelector: {} })).toThrow("worker pool selector");
     expect(() => buildReviewActorTemplate({ ...input, reviewOrigin: "https://reviews.example.invalid/other" })).toThrow("HTTPS origin");
     expect(() => buildReviewActorTemplate({ ...input, images: { ...input.images, codex: "ghcr.io/example/codex:latest" } }))
       .toThrow("digest-pinned");
+    expect(() => buildReviewActorTemplate({ ...input, playwright: { image: input.images.codex, previewOrigin: "http://127.0.0.1:8080" } }))
+      .toThrow("distinct digest-pinned");
+    expect(() => buildReviewActorTemplate({ ...input, playwright: { image: pinned("browser", "d"), previewOrigin: "http://preview.example.invalid" } }))
+      .toThrow("exact HTTPS preview");
   });
 });

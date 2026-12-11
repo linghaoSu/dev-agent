@@ -1,5 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { chmod, lstat, mkdir, open, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseReviewPayload } from "./review-payload.ts";
 import { actorOrigin, checkoutReceipt, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
@@ -10,22 +10,39 @@ const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_0
 const runnerUrl = "http://127.0.0.1:8091";
 const tokenPath = "/run/ci-agent-control/token";
 const output = "/run/ci-agent-output";
-const keyPath = "/root/.ci-agent-review-manager.pem";
+const browserPending = 425;
+const browserStartupMs = 45_000;
+const keyDirectory = "/run/ci-agent-manager";
+const keyPath = `${keyDirectory}/manager.pem`;
+
+async function readManagerKey() {
+  const info = await lstat(keyPath);
+  if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o400) throw new Error("Invalid manager key file");
+  return createPrivateKey(await readSmall(keyPath, 4096));
+}
 
 async function managerPrivateKey() {
+  const directoryInfo = await lstat(keyDirectory);
+  if (!directoryInfo.isDirectory() || directoryInfo.uid !== 0) throw new Error("Invalid manager key directory");
+  await chmod(keyDirectory, 0o700);
+  try { return await readManagerKey(); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+
+  // Publish a full key atomically without replacing a key bound by an earlier boot.
+  const temporaryPath = `${keyPath}.${randomBytes(16).toString("hex")}`;
+  const file = await open(temporaryPath, "wx", 0o400);
   try {
-    const file = await open(keyPath, "wx", 0o400);
     try {
       const { privateKey } = generateKeyPairSync("ed25519");
       await file.writeFile(privateKey.export({ type: "pkcs8", format: "pem" }));
       await file.sync();
     } finally { await file.close(); }
-    const directory = await open(dirname(keyPath), "r");
+    try { await link(temporaryPath, keyPath); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    const directory = await open(keyDirectory, "r");
     try { await directory.sync(); } finally { await directory.close(); }
-  } catch (error) { if (error.code !== "EEXIST") throw error; }
-  const info = await lstat(keyPath);
-  if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o400) throw new Error("Invalid manager key file");
-  return createPrivateKey(await readSmall(keyPath, 4096));
+    return await readManagerKey();
+  } finally { await unlink(temporaryPath); }
 }
 
 function resultSignature(key, input, body) {
@@ -76,7 +93,18 @@ async function runReview(input, token) {
   const digest = createHash("sha256").update(prompt).digest("hex");
   const body = { targetSha, prompt };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
-  await poll(() => request(runUrl, { method: "PUT", body, signal, token, codeOnly: true }), signal);
+  const start = { method: "PUT", body, token, codeOnly: true };
+  const status = await poll(() => request(runUrl, { ...start, signal, allowedStatus: browserPending }), signal);
+  if (status === browserPending) {
+    const deadline = AbortSignal.timeout(browserStartupMs);
+    const startupSignal = AbortSignal.any([signal, deadline]);
+    try {
+      await poll(() => request(runUrl, { ...start, signal: startupSignal, pending: [browserPending] }), startupSignal);
+    } catch (error) {
+      if (deadline.aborted && !signal.aborted) console.error("Playwright was not ready before the Runner startup deadline");
+      throw error;
+    }
+  }
   const terminal = await poll(async () => {
     const status = await request(runUrl, { signal, token });
     if (!status) return undefined;
