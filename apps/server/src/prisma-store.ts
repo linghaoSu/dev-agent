@@ -130,6 +130,7 @@ import {
   verifiedGitLabReviewNoteId,
   MERGE_REQUEST_SESSION_SOURCE_TRIGGERS,
   isAxBusinessTaskSessionAllowed,
+  isSubstrateSessionSource,
   newProfileBackfill,
   PROFILE_REVIEW_TRIGGERS,
   type ClaimProcessTaskInput,
@@ -2059,6 +2060,21 @@ export class PrismaTaskStore implements TaskStore {
     return row ? taskFromRow(row) : undefined;
   }
 
+  async findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
+    const generationFilter = generation === 1
+      ? Prisma.sql`(task.generation = 1 OR task.generation IS NULL)`
+      : Prisma.sql`task.generation = ${generation}`;
+    const rows = await this.prisma.$queryRaw<PrismaTaskRow[]>(Prisma.sql`
+      SELECT task.* FROM "Task" task
+      WHERE task."projectId" = ${projectId} AND task."mergeRequestIid" = ${mergeRequestIid}
+        AND task."headSha" = ${headSha} AND task.status = 'COMPLETED' AND task.agent = 'codex'
+        AND task."startedAt" IS NOT NULL AND ${generationFilter}
+        AND EXISTS (${selectedCompletedReviewReceipt(Prisma.sql`task.id`, Prisma.sql`task."substrateReviewRunId"`, headSha)})
+      ORDER BY task."startedAt" DESC, task.id DESC
+    `);
+    return rows.map(taskFromRow).find(isSubstrateSessionSource);
+  }
+
   async findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
     const rows = await this.prisma.task.findMany({
       where: {
@@ -2203,6 +2219,15 @@ export class PrismaTaskStore implements TaskStore {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`);
       const task = await tx.task.findUnique({ where: { id: taskId } });
       assertTaskSessionCreationAllowed(task ? taskFromRow(task) : undefined, context);
+      if (context.substrateSource) {
+        const receipt = task?.substrateReviewRunId && await tx.$queryRaw<Array<{ runId: string }>>(
+          selectedCompletedReviewReceipt(Prisma.sql`${taskId}`, Prisma.sql`${task.substrateReviewRunId}`, context.substrateSource.headSha),
+        );
+        if (!receipt || !receipt.length) {
+          throw new SessionActionError("task_not_resumable", 409, "A confirmed Substrate review result is required");
+        }
+      }
+      const freshIdentity = context.freshAxIdentity || Boolean(context.substrateSource);
       // Close/expiry writers also lock the Session row. Read OPEN/CLOSED
       // after that lock so a concurrent close cannot turn a reuse into an
       // unversioned reopen.
@@ -2225,10 +2250,10 @@ export class PrismaTaskStore implements TaskStore {
           ...(context.owner ?? {}),
         },
         update: {
-          ...(context.freshAxIdentity ? { id: randomUUID() } : {}),
+          ...(freshIdentity ? { id: randomUUID() } : {}),
           // The Task lock serializes all openings. Keep Docker's row UUID and
           // advance its opening even for two writes in the same millisecond.
-          ...(existing?.status === "CLOSED" || context.freshAxIdentity ? {
+          ...(existing?.status === "CLOSED" || freshIdentity ? {
             createdAt: new Date(Math.max(Date.now(), (existing?.createdAt.getTime() ?? 0) + 1)),
           } : {}),
           agent,
@@ -6219,6 +6244,14 @@ function promptBlockFromRow(row: PrismaPromptBlockSnapshotRow): PromptBlockSnaps
     content: row.content,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+function selectedCompletedReviewReceipt(taskId: Prisma.Sql, runId: Prisma.Sql, headSha: string): Prisma.Sql {
+  return Prisma.sql`
+    SELECT receipt."runId" FROM "SubstrateReviewReceipt" receipt
+    WHERE receipt."taskId" = ${taskId} AND receipt."runId" = ${runId} AND receipt."targetSha" = ${headSha}
+      AND receipt."managerKey" IS NOT NULL AND receipt.result->>'status' = 'completed'
+  `;
 }
 
 export function taskFromRow(row: PrismaTaskRow): Task {
