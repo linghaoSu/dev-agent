@@ -31,16 +31,17 @@ const worker = (number, assignments = []) => ({
 });
 const workers = [
   worker(1), worker(2, [{
-    actorId: "actor/demo/review/8f32", executionId: "exec-demo-205-b7f1",
+    actorId: "actor/demo/review/8f32",
     createdAt: "2026-12-11T05:07:12.000Z",
-    task: { id: "task-demo-205-0007", projectId: 42, projectPath: "sample/frontend", mergeRequestIid: 205, triggeredBy: "@alice" },
+    task: { id: "task-demo-205-0007", projectId: 42, projectPath: "sample/frontend", mergeRequestIid: 205, triggeredBy: "@alice", executionId: "exec-demo-205-b7f1" },
   }]),
   worker(3, [{ actorId: "actor/demo/internal", createdAt: "2026-12-11T05:50:00.000Z", task: null }]),
   { ...worker(4), available: false, assignmentCount: 1 },
   ...[5, 6, 7, 8, 9].map((number) => worker(number)),
 ];
 const pool = {
-  id: "main", name: "ax-main", desiredReplicas: 12, registeredWorkers: 9, readyReplicas: 9, schedulableWorkers: 8, freeWorkers: 6,
+  id: "main", name: "ax-main", namespace: "sample", desiredReplicas: 12, registeredWorkers: 9,
+  readyReplicas: 9, schedulableWorkers: 8, freeWorkers: 6, occupiedWorkers: 3,
   workers, capabilities: { scale: false, stop: false },
 };
 const mock = {

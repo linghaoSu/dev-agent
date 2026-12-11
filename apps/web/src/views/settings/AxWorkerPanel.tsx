@@ -2,7 +2,7 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, fetchAxWorkerPools, type AxPoolWorker, type AxWorkerAssignment, type AxWorkerPool } from "../../api.ts";
+import { ApiError, fetchAxWorkerPools, type AxPoolWorker, type AxWorkerAssignment, type AxWorkerPool, type AxWorkerPoolsOverview } from "../../api.ts";
 import { formatTimestamp } from "../../components/shared.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
 
@@ -17,7 +17,7 @@ function durationSince(start: string, observed: string) {
 }
 
 function WorkerAssignment({ assignment, observedAt }: { assignment: AxWorkerAssignment; observedAt: string }) {
-  const { task, actorId, executionId, createdAt } = assignment;
+  const { task, actorId, createdAt } = assignment;
   const path = task?.projectPath || (task && `项目 #${task.projectId}`);
   const label = task?.mergeRequestIid ? `${path} !${task.mergeRequestIid}` : path;
   const duration = createdAt && durationSince(createdAt, observedAt);
@@ -32,7 +32,7 @@ function WorkerAssignment({ assignment, observedAt }: { assignment: AxWorkerAssi
         <summary>完整标识</summary>
         <dl>
           <div><dt>Actor</dt><dd><code>{actorId}</code></dd></div>
-          {executionId && <div><dt>执行</dt><dd><code>{executionId}</code></dd></div>}
+          {task?.executionId && <div><dt>执行</dt><dd><code>{task.executionId}</code></dd></div>}
           {task && <div><dt>任务</dt><dd><code>{task.id}</code></dd></div>}
           {task?.triggeredBy && <div><dt>触发者</dt><dd>{task.triggeredBy}</dd></div>}
         </dl>
@@ -65,12 +65,9 @@ function WorkerRow({ worker, observedAt }: { worker: AxPoolWorker; observedAt: s
 }
 
 function WorkerPool({ pool, observedAt }: { pool: AxWorkerPool; observedAt: string }) {
-  const occupiedCount = pool.occupiedWorkers === undefined && pool.workers.length === pool.registeredWorkers
-    ? pool.workers.filter((worker) => worker.assignmentCount > 0).length
-    : pool.occupiedWorkers;
   const metrics = [
     ["期望副本", pool.desiredReplicas], ["已注册", pool.registeredWorkers], ["就绪副本", pool.readyReplicas],
-    ["可用 Worker", pool.freeWorkers], ["占用 Worker", occupiedCount],
+    ["可用 Worker", pool.freeWorkers], ["占用 Worker", pool.occupiedWorkers],
   ] as const;
   const missing = pool.desiredReplicas !== null && pool.readyReplicas !== null
     ? Math.max(0, pool.desiredReplicas - pool.readyReplicas) : null;
@@ -78,7 +75,7 @@ function WorkerPool({ pool, observedAt }: { pool: AxWorkerPool; observedAt: stri
   return (
     <section className="ax-worker-pool" aria-label={pool.name}>
       <div className="ax-worker-pool-head">
-        <h4>{pool.name}</h4>
+        <div><h4>{pool.name}</h4><p className="pp-note">{pool.namespace}</p></div>
         <div>
           <dl className="ax-worker-metrics">
             {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? blank}</dd></div>)}
@@ -101,7 +98,7 @@ function WorkerPool({ pool, observedAt }: { pool: AxWorkerPool; observedAt: stri
 
 export function AxWorkerPanel() {
   const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<{ pools: AxWorkerPool[]; observedAt: string }>();
+  const [result, setResult] = useState<AxWorkerPoolsOverview>();
   const [error, setError] = useState<"denied" | "unavailable">();
   const [loading, setLoading] = useState(true);
 
@@ -112,7 +109,7 @@ export function AxWorkerPanel() {
     void fetchAxWorkerPools(abort.signal).then(
       (overview) => {
         if (abort.signal.aborted) return;
-        setResult({ pools: overview.pools, observedAt: overview.observedAt ?? new Date().toISOString() });
+        setResult(overview);
       },
       (caught: unknown) => {
         if (abort.signal.aborted) return;

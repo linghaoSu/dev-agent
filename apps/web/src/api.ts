@@ -1425,7 +1425,6 @@ export async function fetchSystemVersionInfo(): Promise<SystemVersionInfo> {
 export interface AxWorkerAssignment {
   actorId: string;
   createdAt: string | null;
-  executionId?: string | null;
   taskAccess?: "hidden";
   task: {
     id: string;
@@ -1433,6 +1432,7 @@ export interface AxWorkerAssignment {
     projectPath?: string | null;
     mergeRequestIid: number | null;
     triggeredBy?: string | null;
+    executionId?: string | null;
   } | null;
 }
 
@@ -1449,17 +1449,18 @@ export interface AxPoolWorker {
 export interface AxWorkerPool {
   id: string;
   name: string;
+  namespace: string;
   desiredReplicas: number | null;
   registeredWorkers: number | null;
   readyReplicas: number | null;
   schedulableWorkers: number | null;
   freeWorkers: number | null;
-  occupiedWorkers?: number | null;
+  occupiedWorkers: number;
   workers: AxPoolWorker[];
 }
 
 export interface AxWorkerPoolsOverview {
-  observedAt?: string;
+  observedAt: string;
   pools: AxWorkerPool[];
 }
 
