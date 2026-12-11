@@ -82,7 +82,7 @@ window.fetch = (input, options) => {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
     return Promise.resolve(Response.json({ projects: [{ id: 123, status: "configured", missing: [], botAccessLevel: 30 }] }));
   }
-  if (url.pathname === "/api/profile/integrated") return Promise.resolve(Response.json({
+  if (url.pathname === "/api/projects/connected") return Promise.resolve(Response.json({
     projects: [
       { projectId: 123, path: "sample/frontend/project-123" },
       { projectId: 456, path: "sample/backend/project-456" },

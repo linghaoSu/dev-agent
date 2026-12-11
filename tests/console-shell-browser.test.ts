@@ -34,7 +34,7 @@ const responses = {
   "/api/approvals": { approvals: [] },
   "/api/project-stars": { projectIds: [] },
   "/api/task-groups": { groups: [] },
-  "/api/profile/integrated": { projects: [
+  "/api/projects/connected": { projects: [
     { projectId: 7, path: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" },
     { projectId: 9, path: "infra/platform/gateway" },
   ], all: manager, upstream: [], scope: { integrated: 2, upstream: 0, mirrors: 0, lastScannedAt: null } },

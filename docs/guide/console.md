@@ -131,7 +131,7 @@ Slots with no skill bound use the built-in generic methodology.
 
 ## Project profile
 
-Open **项目** (Projects) to browse repositories with task history by GitLab group. Filter by group or project path and open a repository’s project home. **依赖画像** (Dependencies) opens the existing dependency view. The project picker also opens repositories you can work on before they have task history.
+Open **项目** (Projects) to browse connected repositories by GitLab group. The directory includes newly connected projects with no task history. Use the latest run state, subgroup, project path or ID to filter the list. Select a repository to open its project home or use the star to include it in your default task queue. **依赖画像** (Dependencies) includes the picker for opening other repositories you can work on.
 
 The project header stays above the profile tabs. It shows the project path and your GitLab role. Developer and Maintainer users can also see the configured default Agent and model, with the scope supplying each value.
 

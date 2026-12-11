@@ -14,6 +14,8 @@ const visual = process.env.CONSOLE_VISUAL_ARTIFACTS;
 const webRoot = path.resolve("apps/web");
 
 const scenarios = [
+  { area: "project-directory", name: "project-list-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "project-directory", name: "project-list-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-default-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-search-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-confirm-desktop", route: "/projects", width: 1440, height: 900 },
@@ -41,9 +43,24 @@ const repositories = [
   { id: 43, name: "fe-sdk", pathWithNamespace: "sample/frontend/fe-sdk" },
   { id: 44, name: "fe-icons", pathWithNamespace: "sample/ui/fe-icons" },
 ].map((repo) => ({ ...repo, webUrl: `https://gitlab.example/${repo.pathWithNamespace}` }));
+const catalog = [
+  [42, "ndx/frontend-engineering/vue-cli-plugins/fe-agent", "COMPLETED", 32],
+  [43, "ndx/frontend-engineering/vue-cli-plugins/cli-tools", "COMPLETED", 120],
+  [44, "ndx/frontend-engineering/apps/internal/ops-dashboard", "COMPLETED", 60],
+  [45, "ndx/frontend-engineering/apps/admin-console", "COMPLETED", 180],
+  [46, "ndx/frontend-engineering/design-system", null, 0],
+  [47, "infra/platform/observability-alert-router", "BLOCKED_AUTH", 2880],
+  [48, "infra/platform/gateway", "BLOCKED_AUTH", 10],
+].map(([projectId, path, status, minutes]) => ({
+  projectId, path,
+  ...(status ? { lastTask: { status, createdAt: new Date(Date.now() - Number(minutes) * 60_000).toISOString() } } : {}),
+}));
+
 function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return { value: actor };
+    case "/api/projects/connected": return { value: { projects: catalog } };
+    case "/api/project-stars/48": return { value: {} };
     case "/api/profile/integrated": return { value: {
       all: false, scope: { integrated: 3, upstream: 0, mirrors: 0, lastScannedAt: null }, upstream: [],
       projects: repositories.map((repo) => ({ projectId: repo.id, path: repo.pathWithNamespace })),
@@ -122,6 +139,17 @@ const rowsFit = `(async () => {
     && geometry.rows.every((row) => row.highlight === "fe" && Math.abs(row.width - geometry.dialog.width) <= 4);
 })()`;
 
+const directoryFits = `(() => {
+  const page = document.documentElement;
+  const wrap = document.querySelector(".project-table-wrap");
+  const table = document.querySelector(".project-tree");
+  const heading = document.querySelector(".project-directory-head h2");
+  const group = document.querySelector(".project-table-group button");
+  return page.scrollWidth <= page.clientWidth + 1 && wrap.scrollWidth <= wrap.clientWidth + 1
+    && table.querySelectorAll("tbody th[scope=row]").length === 7 && heading.textContent === "已接入项目"
+    && group.getAttribute("aria-expanded") === "true";
+})()`;
+
 const browserScript = String.raw`
 const scenario = new URLSearchParams(location.search).get("visual");
 const find = (selector) => document.querySelector(selector);
@@ -136,9 +164,32 @@ async function waitFor(check, description) {
 (async () => {
   try {
     await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
-    byText("button", "接入项目").click();
-    await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
-    if (!scenario.includes("default")) {
+    if (scenario.startsWith("project-list")) {
+      const row = (id) => find('.project-tree a[href="/profile/' + id + '"]');
+      await waitFor(() => row(46) && row(48), "Catalog missed zero-task or blocked project");
+      if (!row(46).closest("tr").textContent.includes("暂无运行记录")) throw new Error("Empty project showed a fabricated status");
+      const filter = (label) => byText('.project-directory-actions button', label);
+      filter("需要关注").click();
+      await waitFor(() => row(46) && row(48) && !row(42), "Needs attention filter lost recorded facts");
+      filter("子群组").click();
+      await waitFor(() => row(42) && !row(48), "Subgroup filter did not use the group path");
+      filter("全部").click();
+      const group = () => byText(".project-table-group button", "ndx / frontend-engineering");
+      await waitFor(group, "Merged group header missing");
+      group().click();
+      await waitFor(() => group().getAttribute("aria-expanded") === "false" && !row(42), "Group did not collapse");
+      group().click();
+      await waitFor(() => row(42) && row(48), "Group did not unfold");
+      const gatewayStar = () => row(48).closest("tr").querySelector(".project-star");
+      await waitFor(() => gatewayStar() && !gatewayStar().disabled, "Star control did not load");
+      gatewayStar().click();
+      await waitFor(() => gatewayStar().getAttribute("aria-pressed") === "true", "Star did not persist");
+      document.activeElement?.blur();
+    } else {
+      byText("button", "接入项目").click();
+      await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
+    }
+    if (scenario.startsWith("connect-") && !scenario.includes("default")) {
       const input = find("#repo-pattern");
       const value = scenario.includes("empty") ? "empty" : scenario.includes("forbidden") ? "private" : scenario.includes("limit") ? "rate"
         : scenario.includes("loading") ? "loading" : scenario.includes("retry") ? "retry" : "fe";
@@ -184,7 +235,7 @@ async function waitFor(check, description) {
 })();
 `;
 
-it.skipIf(!chrome || !visual)("captures the project onboarding dialog in CI with synthetic responses", async () => {
+it.skipIf(!chrome || !visual)("captures the connected project directory and onboarding dialog in CI with synthetic responses", async () => {
   // Use the app's actual Vite entry, router, components and processed CSS.
   const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
   const vite = await createViteServer({
@@ -246,7 +297,8 @@ it.skipIf(!chrome || !visual)("captures the project onboarding dialog in CI with
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, ...(width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
+          width, height, ...(name.startsWith("project-list") ? { check: directoryFits }
+            : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
         if (name.includes("search")) {
