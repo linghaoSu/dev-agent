@@ -114,13 +114,14 @@ export class CodexSessionObserver {
     const request: CodexCensusRequest = async (method, params, signal) => {
       signal.throwIfAborted();
       const id = this.namespace + ++this.nextRead;
-      const response = Promise.withResolvers<unknown>();
-      const abort = () => response.reject(new Error("Codex census RPC timed out"));
+      let pending!: ReadRequest;
+      const response = new Promise<unknown>((resolve, reject) => { pending = { resolve, reject }; });
+      const abort = () => pending.reject(new Error("Codex census RPC timed out"));
       signal.addEventListener("abort", abort, { once: true });
-      this.reads.set(id, response);
+      this.reads.set(id, pending);
       try {
-        void this.sendNative(JSON.stringify({ id, method, params })).catch(response.reject);
-        return await response.promise;
+        void this.sendNative(JSON.stringify({ id, method, params })).catch(pending.reject);
+        return await response;
       } finally {
         signal.removeEventListener("abort", abort);
         this.reads.delete(id);
