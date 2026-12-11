@@ -1,9 +1,12 @@
-import { savedRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 import { SessionManager } from "../session.ts";
 import { noteIdFromPayload } from "./task-enqueue.ts";
 import { issueFromPayload, mergeRequestFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import type { ServerAppDependencies } from "../app.ts";
 import type { SessionAttachDetails } from "../session.ts";
+import { SessionActionError } from "../store.ts";
+import { hasWriteScope, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { DEVELOPER_ACCESS } from "./route-access.ts";
 import type { ContextClearScope, MergeRequestLifecycle, TaskStore } from "../store.ts";
 import type { AgentName, GitLabWebhookPayload, ReviewScope, SlashCommand, SlashHelpTopic, TriggerType } from "@ci-agent/shared";
 
@@ -346,6 +349,8 @@ export async function handleSessionCloseCommand(input: {
   store: TaskStore;
   gitlabClient: ServerAppDependencies["gitlabClient"];
   sessions: SessionManager;
+  webhookAuthenticated: boolean;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId" | "hasProjectAccess">;
 }): Promise<Record<string, unknown>> {
   const project = projectFromPayload(input.payload);
   const mergeRequest = helpMergeRequestFromPayload(input.payload);
@@ -366,7 +371,22 @@ export async function handleSessionCloseCommand(input: {
     });
     return { status: "session_close_skipped", reason: "no_active_session" };
   }
-  if (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined) {
+  const native = isPinnedSubstrateReview(openSession.task);
+  if (native) {
+    const ownerId = openSession.session.gitlabUserId;
+    const user = input.webhookAuthenticated && input.userAuth.enabled && ownerId !== undefined && ownerId === input.payload.user?.id
+      ? await input.userAuth.authenticateUserId(ownerId) : undefined;
+    if (!user || user.id !== ownerId || !hasWriteScope(user) ||
+        !(await input.userAuth.hasProjectAccess(user, project.id, DEVELOPER_ACCESS))) {
+      return { status: "session_close_skipped", reason: "oauth_session_owner_required" };
+    }
+    try {
+      await input.sessions.closeForUser(openSession.task.id, openSession.session.id, user, "gitlab");
+    } catch (error) {
+      if (!(error instanceof SessionActionError)) throw error;
+      return { status: "session_close_skipped", reason: error.reason };
+    }
+  } else if (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined) {
     await input.gitlabClient?.createMergeRequestNote?.({
       projectId: project.id,
       mergeRequestIid: mergeRequest.iid,
@@ -374,7 +394,7 @@ export async function handleSessionCloseCommand(input: {
     });
     return { status: "session_close_skipped", reason: "oauth_session_owner_required" };
   }
-  await input.sessions.close(openSession.task.id);
+  if (!native) await input.sessions.close(openSession.task.id);
   await input.gitlabClient?.createMergeRequestNote?.({
     projectId: project.id,
     mergeRequestIid: mergeRequest.iid,
@@ -395,7 +415,8 @@ export async function resolveLiveMergeRequestSession(input: {
     input.mergeRequestIid,
     now.toISOString(),
   );
-  if (!openSession || (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined)) {
+  if (!openSession || isPinnedSubstrateReview(openSession.task) ||
+      (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined)) {
     return undefined;
   }
   if (!hasLiveSessionProcess(input.sessions, openSession.task.id)) {

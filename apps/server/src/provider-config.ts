@@ -1240,6 +1240,8 @@ export interface ProviderResolvedRecord {
    * claim a model it never used.
    */
   model?: string;
+  /** Effective effort pinned by a Substrate review before launching the remote Actor. */
+  modelEffort?: string;
   /** AgentCredential.id of the credential this launch used. */
   credentialId?: string;
   /**
@@ -1262,6 +1264,7 @@ export interface ProviderResolvedRecord {
 export interface MergeProviderResolvedOptions {
   nativeMethod?: "apiKey" | "oauth" | "unknown";
   model?: string;
+  modelEffort?: string;
   credential?: CredentialAttribution;
   preference?: TaskRunPreference;
 }
@@ -1347,7 +1350,7 @@ export function mergeProviderResolvedPayload(
   resolved: ResolvedLaunchProvider,
   options: MergeProviderResolvedOptions = {},
 ): Record<string, unknown> {
-  const { nativeMethod, model, credential, preference } = options;
+  const { nativeMethod, model, modelEffort, credential, preference } = options;
   const base = payload && typeof payload === "object" && !Array.isArray(payload)
     ? (payload as Record<string, unknown>)
     : { webhook: payload };
@@ -1360,6 +1363,7 @@ export function mergeProviderResolvedPayload(
       ...(resolved.degradedReason ? { degradedReason: resolved.degradedReason } : {}),
       ...(resolved.provider === "default" && nativeMethod ? { nativeMethod } : {}),
       ...(model ? { model } : {}),
+      ...(modelEffort ? { modelEffort } : {}),
       // Attribution is recorded on copilot routes too: the credential model
       // covers both upstreams (design decision 12).
       ...(credential
@@ -1448,7 +1452,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return undefined;
   }
-  const { actual, gateway, requested, degradedReason, nativeMethod, model, credentialId, ownerUsername, label, source, preference } =
+  const { actual, gateway, requested, degradedReason, nativeMethod, model, modelEffort, credentialId, ownerUsername, label, source, preference } =
     raw as Record<string, unknown>;
   if (actual !== "copilot" && actual !== "default" && actual !== "custom") {
     return undefined;
@@ -1466,6 +1470,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
       ? { nativeMethod }
       : {}),
     ...(typeof model === "string" && model ? { model } : {}),
+    ...(typeof modelEffort === "string" && modelEffort ? { modelEffort } : {}),
     // The attribution fields are validated independently of each other: a
     // record hand-edited into an unknown `source` should still surface the
     // owner it names. Only `actual` can void the whole record.

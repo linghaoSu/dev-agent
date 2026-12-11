@@ -1,10 +1,7 @@
-import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 import { TERMINAL_TASK_STATUSES } from "../../prisma-store.ts";
-import { PrismaActorRunStore } from "./actor-run-store.ts";
-import { SubstrateActorService } from "./actor-service.ts";
+import type { SubstrateActorService } from "./actor-service.ts";
 
 interface CleanupConfig {
   address: string;
@@ -105,21 +102,7 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
   };
 }
 
-export async function loadSubstrateActorCleanup(configFile: string, db: PrismaClient, onCleanupError: (runId: string) => void) {
-  let settings: CleanupConfig;
-  try {
-    settings = parseSubstrateCleanupConfig(JSON.parse(await readFile(configFile, "utf8")));
-  } catch {
-    throw new Error("Could not load Substrate Actor cleanup configuration");
-  }
-  const { atespace, ...connection } = settings;
-  let client: SubstrateControlClient;
-  try {
-    client = new SubstrateControlClient(connection);
-  } catch {
-    throw new Error("Could not initialize Substrate Actor cleanup control client");
-  }
-  const service = new SubstrateActorService(new PrismaActorRunStore(db), client);
+export function createSubstrateActorReaper(db: PrismaClient, service: Cleanup, atespace: string, onCleanupError: (runId: string) => void) {
   const sweep = createSubstrateActorSweep(db, service, atespace, onCleanupError);
   const shutdown = new AbortController();
   let pending: Promise<void> | undefined;
@@ -132,7 +115,7 @@ export async function loadSubstrateActorCleanup(configFile: string, db: PrismaCl
     },
     close: async (): Promise<void> => {
       shutdown.abort();
-      try { await pending; } finally { client.close(); }
+      await pending;
     },
   };
 }
