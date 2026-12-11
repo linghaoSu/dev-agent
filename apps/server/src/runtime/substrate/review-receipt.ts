@@ -32,6 +32,7 @@ export type SubstrateReviewInput = z.infer<typeof reviewInput>;
 export type SubstrateReviewDiscovery = SubstrateReviewInput & { runId: string; actorUid: string };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; }
+export interface SubstrateReviewModelBinding { runId: string; model: string; credentialId: string; }
 type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
 
 function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
@@ -48,6 +49,26 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
 
 export class SubstrateReviewReceipts {
   constructor(private readonly db: ReceiptDb) {}
+
+  async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string }): Promise<SubstrateReviewModelBinding | undefined> {
+    const [row] = await this.db.$queryRaw<SubstrateReviewModelBinding[]>(Prisma.sql`
+      SELECT receipt."runId", task."payloadJson"#>>'{providerResolved,model}' AS model,
+        task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId"
+      ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."managerKey" IS NOT NULL
+        AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}
+        AND task.agent = 'codex' AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
+        AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
+        AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
+        AND task."payloadJson"#>>'{providerResolved,model}' <> ''
+        AND EXISTS (
+          SELECT 1 FROM "AgentCredential" AS credential
+          WHERE credential.id = task."payloadJson"#>>'{providerResolved,credentialId}'
+            AND credential.agent = 'codex' AND credential.method = 'oauth' AND credential."disabledReason" IS NULL
+        )
+    `);
+    return row;
+  }
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
     const input = reviewInput.parse(value);
