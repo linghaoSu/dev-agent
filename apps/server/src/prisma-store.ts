@@ -314,6 +314,7 @@ import {
 import {
   profileContentChanged,
   profileRuleFingerprint,
+  PROFILE_HARVEST_TOKENS_SETTLED_KEY,
   type FindingOutcomeInput,
   type ProfileBackfillCreateInput,
   type ProfileBackfillGuard,
@@ -822,6 +823,7 @@ export interface PrismaTaskStoreTransactionClient {
   reviewViewHoverFile: Pick<PrismaReviewViewHoverFileDelegate, "deleteMany" | "createMany">;
   profileRule: Pick<PrismaProfileRuleDelegate, "findUnique" | "update" | "updateMany">;
   profileRuleEvidence: PrismaProfileRuleEvidenceDelegate;
+  profileHarvestState: Pick<PrismaProfileHarvestStateDelegate, "findUnique" | "upsert">;
   dependencyScanProject: Pick<PrismaDependencyScanProjectDelegate, "findUnique" | "upsert" | "updateMany" | "deleteMany">;
   projectPackage: Pick<PrismaProjectPackageDelegate, "deleteMany" | "createMany">;
   projectDependency: Pick<PrismaProjectDependencyDelegate, "deleteMany" | "createMany">;
@@ -3375,21 +3377,27 @@ export class PrismaTaskStore implements TaskStore {
     return count;
   }
 
-  async incrementProfileHarvestTokens(projectId: number, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord> {
-    // The common case is one atomic UPDATE … SET "monthTokens" = "monthTokens" + n.
-    const { count } = await this.prisma.profileHarvestState.updateMany({
-      where: { projectId, monthKey },
-      data: { monthTokens: { increment: tokens }, updatedAt: new Date() },
-    });
-    if (count === 0) {
-      // No row yet, or a row still on another month: this month starts at `tokens`.
-      await this.prisma.profileHarvestState.upsert({
+  async settleProfileHarvestTokens(projectId: number, taskId: string, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord> {
+    return this.withSerializableRetry(() => this.prisma.$transaction(async tx => {
+      const task = await tx.task.findUnique({ where: { id: taskId } });
+      const previous = await tx.profileHarvestState.findUnique({ where: { projectId } });
+      const value = task?.payloadJson;
+      const payload = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      if (task?.trigger !== "PROFILE_HARVEST" || task.projectId !== projectId ||
+          typeof payload[PROFILE_HARVEST_TOKENS_SETTLED_KEY] === "number" ||
+          (previous?.monthKey && previous.monthKey > monthKey)) {
+        return previous ? profileHarvestStateFromRow(previous) : defaultProfileHarvestState(projectId);
+      }
+      await tx.task.update({ where: { id: taskId }, data: {
+        payloadJson: toJson({ ...payload, [PROFILE_HARVEST_TOKENS_SETTLED_KEY]: tokens }),
+      } });
+      const state = await tx.profileHarvestState.upsert({
         where: { projectId },
         create: { projectId, monthKey, monthTokens: tokens },
-        update: { monthKey, monthTokens: tokens, updatedAt: new Date() },
+        update: { monthKey, monthTokens: previous?.monthKey === monthKey ? { increment: tokens } : tokens },
       });
-    }
-    return this.getProfileHarvestState(projectId);
+      return profileHarvestStateFromRow(state);
+    }, { isolationLevel: "Serializable" }));
   }
 
   async getProfileBackfill(projectId: number): Promise<ProfileBackfillRecord | undefined> {

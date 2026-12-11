@@ -109,6 +109,50 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
 }
 
 describe("Substrate task console and GitLab Session alias", () => {
+  it("keeps only owned native terminal sockets alive without writing input or delaying the warning", async () => {
+    const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
+    const signedIn = user();
+    const terminal = Object.assign(new Socket(), { ping: vi.fn() });
+    const second = Object.assign(new Socket(), { ping: vi.fn() });
+    const foreign = Object.assign(new Socket(), { ping: vi.fn() });
+    const warning = { generation: "014256cb-05a5-4d25-bde3-1a175818113c", sequence: 0, closeAt: null as number | null };
+    Object.assign(f.process, { getIdleWarning: () => warning });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      f.setUser(signedIn);
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, user(2, "bob"), foreign);
+      await f.sessions.attach(f.task.id, signedIn, terminal, { terminalProtocol: "ci-agent-terminal.v2" });
+      await f.sessions.attach(f.task.id, signedIn, second, { terminalProtocol: "ci-agent-terminal.v2" });
+      vi.advanceTimersByTime(30_000);
+      expect(terminal.ping).toHaveBeenCalledTimes(1);
+      expect(second.ping).toHaveBeenCalledTimes(1);
+      expect(foreign.ping).not.toHaveBeenCalled();
+
+      terminal.emit("close");
+      vi.advanceTimersByTime(14.5 * 60_000);
+      expect(terminal.ping).toHaveBeenCalledTimes(1);
+      expect(second.ping).toHaveBeenCalledTimes(30);
+      expect(f.process.write).not.toHaveBeenCalled();
+      warning.sequence = 1;
+      warning.closeAt = Date.now() + 5 * 60_000;
+      f.process.emit("idleWarning");
+      const frame = second.send.mock.calls.at(-1)?.[0];
+      expect(typeof frame === "string" ? JSON.parse(frame) : undefined).toMatchObject({ type: "data", idleWarning: { ...warning } });
+
+      const time = vi.spyOn(Date, "now").mockReturnValue(Date.parse(signedIn.accessTokenExpiresAt));
+      try {
+        vi.advanceTimersByTime(30_000);
+        expect(second.close).toHaveBeenCalledWith(4403, "Session authorization expired");
+        expect(second.ping).toHaveBeenCalledTimes(30);
+      } finally { time.mockRestore(); }
+    } finally {
+      vi.useRealTimers();
+      await f.sessions.close(f.task.id);
+      await f.app.close();
+    }
+  });
+
   it("denies native terminal input and output as soon as the OAuth grant expires", async () => {
     const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
     const signedIn = user(), terminal = new Socket();
@@ -144,9 +188,14 @@ describe("Substrate task console and GitLab Session alias", () => {
       await f.sessions.attach(f.task.id, user(2, "bob"), unauthorized);
       expect(unauthorized.close).toHaveBeenCalledWith(4403, "Session belongs to another GitLab user");
       expect(f.start).not.toHaveBeenCalled();
-      await f.sessions.attach(f.task.id, user(), new Socket());
+      const terminal = new Socket();
+      await f.sessions.attach(f.task.id, user(), terminal);
       expect(f.start).toHaveBeenCalledTimes(1);
       expect(f.runner.startInteractive).not.toHaveBeenCalled();
+
+      f.process.emit("close");
+      expect(terminal.close).toHaveBeenCalledWith(1000, "Session closed");
+      await vi.waitFor(async () => expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED"));
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
   });
   it("keeps native close, status and URL private after rollout is disabled", async () => {

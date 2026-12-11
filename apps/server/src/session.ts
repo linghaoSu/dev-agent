@@ -64,6 +64,8 @@ export type InteractiveSessionRunner = Pick<AgentRunner, "startInteractive"> &
 
 export type SessionTerminalProtocol = "ci-agent-terminal.v1" | "ci-agent-terminal.v2";
 
+const NATIVE_TERMINAL_PING_MS = 30_000;
+
 interface SessionExpiryLogger {
   warn(details: { taskId?: string; stage: string }, message: string): void;
 }
@@ -75,6 +77,7 @@ export interface SessionWorkspaceProvider {
 interface SocketLike {
   readonly readyState?: number;
   send(data: string): void;
+  ping?(): void;
   close(code?: number, reason?: string): void;
   on(event: "message", listener: (message: { toString(): string }, isBinary?: boolean) => void): void;
   on(event: "close", listener: () => void): void;
@@ -197,9 +200,16 @@ class SessionProxyTokenIssueError extends SessionCredentialDeniedError {
   }
 }
 
+export interface SubstrateSessionLaunchModel {
+  credentialId: string;
+  model: string;
+  effort?: string;
+}
+
 export interface SubstrateInteractiveSessions {
   acceptsProject(projectId: number): boolean;
-  start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal): Promise<{
+  start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal,
+    resolveModel: () => Promise<SubstrateSessionLaunchModel>): Promise<{
     process: InteractiveProcessHandle;
     redactor: SecretRedactor;
   }>;
@@ -277,6 +287,7 @@ export class SessionManager {
   private axDraining = false;
   private axShutdown?: Promise<void>;
   private readonly axOperations = new Set<Promise<void>>();
+  private readonly substrateHandles = new WeakSet<InteractiveProcessHandle>();
   private readonly axHandles = new Set<InteractiveProcessHandle>();
   private readonly axDetachers = new WeakMap<InteractiveProcessHandle, () => Promise<void>>();
   /**
@@ -365,7 +376,7 @@ export class SessionManager {
     private readonly credentialDeliveries?: CredentialDeliveryRegistry,
     private readonly codexGatewayHistory?: Pick<CodexGatewayHistory, "prepare"> & Partial<Pick<CodexGatewayHistory, "homeForTask">>,
     private readonly ownDockerSessionCredential?: ReturnType<typeof createDockerSessionCredentialOwner>,
-    private readonly substrateSessions?: SubstrateInteractiveSessions,
+    private substrateSessions?: SubstrateInteractiveSessions,
   ) {}
 
   /**
@@ -377,6 +388,11 @@ export class SessionManager {
   }
 
   /** Console Sessions (http/task-session.ts) are available: the same process-wide condition. */
+  installSubstrateSessions(runtime: SubstrateInteractiveSessions): void {
+    if (this.substrateSessions) throw new Error("Substrate Session runtime already configured");
+    this.substrateSessions = runtime;
+  }
+
   substrateSessionsAvailable(projectId: number): boolean {
     return this.substrateSessions?.acceptsProject(projectId) === true;
   }
@@ -1074,7 +1090,9 @@ export class SessionManager {
   private async performRevalidateAuthorizations(): Promise<void> {
     if (!this.authorizationValidator) return;
     await Promise.all([...this.authorizations.entries()].map(async ([taskId, authorization]) => {
-      const opening = this.axSessionTask(taskId) ? this.localSessionOpenings.get(taskId) : undefined;
+      const process = this.processes.get(taskId);
+      const durable = this.axSessionTask(taskId) || (process && this.substrateHandles.has(process));
+      const opening = durable ? this.localSessionOpenings.get(taskId) : undefined;
       let allowed = false;
       try {
         allowed = Boolean(await this.authorizationValidator!(
@@ -1466,6 +1484,12 @@ export class SessionManager {
   }
 
   private async performClose(taskId: string, opening?: SessionOpening): Promise<void> {
+    const active = this.processes.get(taskId);
+    const nativeOpening = active && this.substrateHandles.has(active) && this.processSessionOpenings.get(active);
+    if (nativeOpening && (!opening || sameSessionOpening(nativeOpening, opening))) {
+      await this.substrateSessions?.prepareClose?.(taskId, nativeOpening).catch(() => undefined);
+      opening ??= nativeOpening;
+    }
     // Internal AX expiry callbacks must not close a replacement opened by a
     // different server worker while the old process's close event is in flight.
     let closedSession = opening ? await this.store.closeSession(taskId, opening.id, undefined, opening.createdAt) : undefined;
@@ -1733,7 +1757,7 @@ export class SessionManager {
       return;
     }
     if (this.unconfirmedAxProcesses.has(process)) {
-      socket.close(1011, "AX Session transport is unconfirmed; reconnect");
+      socket.close(1011, ax ? "AX Session transport is unconfirmed; reconnect" : "Session transport is unconfirmed; reconnect");
       return;
     }
     let fixedV2 = ax && options?.terminalProtocol === "ci-agent-terminal.v2" && !options.terminalResize;
@@ -1863,6 +1887,8 @@ export class SessionManager {
       const cutoff = this.ownedSessionOAuthExpiries.get(process);
       return cutoff === undefined || Math.min(cutoff, Date.parse(attachedSession.expiresAt)) > Date.now();
     };
+    let keepalive: ReturnType<typeof setInterval> | undefined;
+    const stopKeepalive = () => clearInterval(keepalive);
     const onData = (chunk: string) => {
       if (fixedSockets && !fixedSockets.has(socket)) return;
       if (ax && (this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process))) return;
@@ -2005,6 +2031,7 @@ export class SessionManager {
       }
     });
     socket.on("close", () => {
+      stopKeepalive();
       if (this.terminalGeometryOwners.get(process) === socket) this.terminalGeometryOwners.delete(process);
       fixedSockets?.delete(socket);
       process.off("data", onData);
@@ -2022,6 +2049,20 @@ export class SessionManager {
     if (scrollback && liveOAuth()) sendOutput(scrollback);
     const warning = process.getIdleWarning?.();
     if (warning && warning.closeAt !== null) sendIdleWarning();
+    if (task && isPinnedSubstrateReview(task) && socket.ping && !socketDisconnected()) {
+      // Keep the proxy connection open for the warning without sending PTY input.
+      keepalive = setInterval(() => {
+        if (socketDisconnected()) { stopKeepalive(); return; }
+        if (!liveOAuth()) {
+          stopKeepalive();
+          socket.close(4403, "Session authorization expired");
+          return;
+        }
+        try { socket.ping?.(); }
+        catch { stopKeepalive(); socket.close(1011, "Session connection failed"); }
+      }, NATIVE_TERMINAL_PING_MS);
+      keepalive.unref?.();
+    }
   }
 
   async createCliToken(taskId: string, user: AuthenticatedGitLabUser): Promise<SessionAttachDetails | undefined> {
@@ -2083,7 +2124,14 @@ export class SessionManager {
     const task = this.pendingTasks.get(taskId) ?? await this.store.getTask(taskId);
     if (task && this.acceptsSubstrateSession(task)) {
       await this.assertAxSessionLifecycle(task);
-      const started = await this.substrateSessions!.start(task, opening, user, signal);
+      const started = await this.substrateSessions!.start(task, opening, user, signal, async () => {
+        const launchTask = { ...task, approvalActor: undefined, triggerActor: actorIdentityFromOAuth(user, this.config.gitlabUrl) };
+        const credential = await this.resolveSessionCredential(launchTask, true);
+        const model = providerResolvedFromTask(task);
+        if (credential.outcome.kind !== "allowed" || credential.oauthGateway !== "codex-native-oauth" ||
+          model?.gateway !== "codex-native-oauth" || !model.model) throw new SessionProxyTokenIssueError("custom");
+        return { credentialId: credential.outcome.resolution.credentialId, model: model.model, effort: model.modelEffort };
+      });
       const session = await this.store.getSession(taskId);
       if (signal.aborted || !session || session.status !== "OPEN" || session.gitlabUserId !== user.id || !sameSessionOpening(session, opening)) {
         await started.process.terminate();
@@ -2095,6 +2143,7 @@ export class SessionManager {
         throw new SessionActionError("session_expired", 403, "Session authorization expired");
       }
       this.ownedSessionOAuthExpiries.set(started.process, oauthExpiry);
+      this.substrateHandles.add(started.process);
       this.registerProcess(taskId, started.process, started.redactor, false, session);
       this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt);
       return started.process;
@@ -2499,6 +2548,7 @@ export class SessionManager {
     process.on("close", () => {
       this.axHandles.delete(process);
       if (this.processes.get(taskId) !== process || (opening && !sameSessionOpening(this.localSessionOpenings.get(taskId), opening))) return;
+      if (this.substrateHandles.has(process)) this.closeTrackedSockets(taskId, 1000, "Session closed");
       this.cleanupRuntime(taskId);
       if (ax) {
         void this.trackAxOperation(async () => {
@@ -2519,9 +2569,9 @@ export class SessionManager {
       // Keep its active ownership; only actual cleanup failure quarantines it.
       // The durable adapter reclaims the same saved process after its observer
       // lease expires; never reuse this handle's potentially failed input queue.
-      if (ax) {
+      if (ax || this.substrateHandles.has(process)) {
         this.unconfirmedAxProcesses.add(process);
-        this.closeTrackedSockets(taskId, 1011, "AX Session transport is unconfirmed; reconnect");
+        this.closeTrackedSockets(taskId, 1011, ax ? "AX Session transport is unconfirmed; reconnect" : "Session transport is unconfirmed; reconnect");
       }
       this.recordLog(taskId, "system", "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process");
     });
