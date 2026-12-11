@@ -33,7 +33,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     : reply.code(503).send({ error: "Session operation is unavailable", reason: "session_unavailable" });
 
   fastify.post("/api/tasks/:taskId/session/open", async (request, reply) => {
-    if (!userAuth.enabled || !sessions.axSessionsAvailable()) return reply.code(503).send({ error: "AX OAuth Sessions are required", reason: "oauth_ax_required" });
+    if (!userAuth.enabled) return reply.code(503).send({ error: "AX OAuth Sessions are required", reason: "oauth_ax_required" });
     const user = oauthUserFromRequest(request);
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
     if (request.body !== undefined && (!request.body || typeof request.body !== "object" || Array.isArray(request.body) || Object.keys(request.body).length)) {
@@ -42,6 +42,9 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, DEVELOPER_ACCESS);
     if (!task) return reply;
+    if (!sessions.axSessionsAvailable() && !sessions.acceptsSubstrateSession(task)) {
+      return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "oauth_ax_required" });
+    }
     try {
       const { current } = await openAxTaskSession({ store, sessions, gitlabUserClientFactory }, task, user);
       return { session: sessionSummary(current) };
@@ -51,7 +54,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
   });
 
   fastify.post("/api/tasks/:taskId/session/close", async (request, reply) => {
-    if (!userAuth.enabled || !sessions.axSessionsAvailable()) return reply.code(503).send({ error: "AX OAuth Sessions are required", reason: "oauth_ax_required" });
+    if (!userAuth.enabled) return reply.code(503).send({ error: "AX OAuth Sessions are required", reason: "oauth_ax_required" });
     const user = oauthUserFromRequest(request);
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
     const body = request.body as { sessionId?: unknown } | undefined;
@@ -60,7 +63,11 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       return reply.code(400).send({ error: "An observed sessionId is required", reason: "invalid_request" });
     }
     const taskId = (request.params as { taskId: string }).taskId;
-    if (!(await taskForUser(request, reply, taskId, DEVELOPER_ACCESS))) return reply;
+    const task = await taskForUser(request, reply, taskId, DEVELOPER_ACCESS);
+    if (!task) return reply;
+    if (!sessions.axSessionsAvailable() && !sessions.substrateSessionsAvailable(task.project.id)) {
+      return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "oauth_ax_required" });
+    }
     try {
       await sessions.closeForUser(taskId, body.sessionId, user);
       const current = await store.getSession(taskId);

@@ -22,7 +22,8 @@ export interface TaskDetailRouteDeps {
   readSubagentThreads(task: Task, logs: AgentLog[], debug: (fields: Record<string, unknown>, message: string) => void): Promise<AgentSubagentThread[]>;
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
-  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize">;
+  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize"> &
+    Partial<Pick<NonNullable<ServerAppDependencies["sessions"]>, "acceptsSubstrateSession">>;
   taskForUser: RouteAccess["taskForUser"];
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
@@ -88,6 +89,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       auditEvents: (await store.listAuditEvents({ taskId })).map(auditForOperatorApi),
       session,
       ...(sessionCleanupPending ? { sessionCleanupPending: true } : {}),
+      ...(gitlabUserId !== undefined && sessions.acceptsSubstrateSession?.(task) ? { sessionTerminalOpen: true } : {}),
       ...(sessionTerminalResize ? { sessionTerminalResize: true } : {}),
       // Frontmatter is parsed from the FULL content, not the preview: the
       // 240-character cut usually lands inside the block, before its closing

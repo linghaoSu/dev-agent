@@ -2,6 +2,8 @@ import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
 import type { Task } from "@ci-agent/shared";
 import { SubstrateControlClient, SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
+import type { TaskStore } from "../../store.ts";
+import { createNativeSessionComposition } from "./session-composition.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore } from "./actor-run-store.ts";
@@ -52,10 +54,12 @@ export async function loadSubstrateRuntime(input: {
   gitlabBaseUrl: string;
   issuer?: string;
   db: PrismaClient;
+  store?: TaskStore;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   onCleanupError(runId: string): void;
 }) {
-  const { cleanup: { atespace, ...connection }, review } = await readSubstrateDeploymentConfig(input.configFile);
+  const { cleanup: { atespace, ...connection }, review, session } = await readSubstrateDeploymentConfig(input.configFile);
+  if (session && !input.store) throw new Error("Substrate Session requires the owned Task Store");
   if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
   let control: SubstrateControlClient;
   try { control = new SubstrateControlClient(connection); }
@@ -69,11 +73,18 @@ export async function loadSubstrateRuntime(input: {
       modelProvider: review.model.provider,
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
     }) : undefined;
+    const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
+      db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
+      review, settings: session, control, runs, actors,
+    }) : undefined;
     return {
-      dispatcher,
+      dispatcher, interactive,
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
       reap: reaper.reap,
-      close: async () => { try { await reaper.close(); } finally { control.close(); } },
+      close: async () => {
+        try { await Promise.all([reaper.close(), interactive?.sessions.detachAll()]); }
+        finally { control.close(); }
+      },
     };
   } catch (error) {
     control.close();

@@ -45,5 +45,8 @@ async function checkout(input) {
   }
 }
 
-try { await checkout(await discoverReview(actorOrigin(), signal)); }
+try {
+  const nativeSession = Boolean(process.env.CI_AGENT_SESSION_ORIGIN);
+  await checkout(await discoverReview(actorOrigin(nativeSession), signal, nativeSession));
+}
 catch { console.error("Review checkout failed"); process.exitCode = 1; }
