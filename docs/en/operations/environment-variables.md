@@ -209,6 +209,7 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `STORE_RETENTION_WORKSPACE_DAYS` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETES_PER_SWEEP` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS` | kernel.workspace |
+| `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` | kernel.runner |
 | `TASK_CONTROL_CODEX_MODEL` | kernel.task |
 | `TASK_CONTROL_ENABLED` | kernel.task |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |

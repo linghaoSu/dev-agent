@@ -96,7 +96,8 @@ describe("server startup orchestration", () => {
 });
 
 describe("startup reconcile steps (startup-steps.ts)", () => {
-  function harness(ax: { axPrimary: boolean; hasAxBackend: boolean } = { axPrimary: false, hasAxBackend: false }) {
+  function harness(options: { axPrimary: boolean; hasAxBackend: boolean; reapSubstrateActorRuns?: () => Promise<void> }
+    = { axPrimary: false, hasAxBackend: false }) {
     const storeCalls: string[] = [];
     // closeOpenSessions is the one store method a step calls itself; applyRetention
     // (the TaskStore retention entry) is here only to be proven untouched.
@@ -113,7 +114,7 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       workspaceProvider: { configureLocalGitIdentity: vi.fn() },
       queue: { enqueue: vi.fn() },
       app: { log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
-      ...ax,
+      ...options,
       worker: { reconcileAxTerminalCredentials: vi.fn(async () => undefined) },
       interruptProfileBackfills: vi.fn(async () => undefined),
     };
@@ -125,6 +126,22 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
   async function runAll(steps: Array<[string, () => Promise<unknown>]>): Promise<void> {
     for (const [, run] of steps) await run();
   }
+
+  it("reconciles Substrate Actor runs at boot when the runtime supplies cleanup", async () => {
+    vi.clearAllMocks();
+    const unavailable = new Error("Substrate API unavailable");
+    const reapSubstrateActorRuns = vi.fn(async () => { throw unavailable; });
+    const { deps, steps } = harness({ axPrimary: false, hasAxBackend: false, reapSubstrateActorRuns });
+
+    await runAll(steps);
+
+    expect(reapSubstrateActorRuns).toHaveBeenCalledTimes(1);
+    expect(deps.app.log.warn).toHaveBeenCalledWith(unavailable, "Substrate Actor cleanup failed during startup");
+    expect(reconciliation.reconcileProcessTasks).toHaveBeenCalledTimes(1);
+    expect(reapSubstrateActorRuns.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(reconciliation.reconcileProcessTasks).mock.invocationCallOrder[0]!,
+    );
+  });
 
   it("runs every reconciliation routine in order, each against the shared store and queue", async () => {
     vi.clearAllMocks();

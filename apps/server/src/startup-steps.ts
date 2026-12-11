@@ -40,6 +40,7 @@ export interface ReconcileStepDeps<S extends ReconcileStepStore = ReconcileStepS
   axPrimary: boolean;
   containersPendingDockerRecovery?: () => Promise<ReadonlySet<string>>;
   reapDockerCredentialReservations?: () => Promise<void>;
+  reapSubstrateActorRuns?: () => Promise<void>;
   /** AX is loaded (main backend, or the 2.9 rollout projects under docker): settle terminal Tasks' AX credential reservations. */
   hasAxBackend: boolean;
   worker: { reconcileAxTerminalCredentials(): Promise<unknown> };
@@ -76,6 +77,13 @@ export function buildReconcileSteps<S extends ReconcileStepStore>(deps: Reconcil
     ...(!axPrimary && !hasAxBackend ? [["warnOrphanedAxTasks", () => warnOrphanedAxTasks(store, app.log)] as [string, () => Promise<unknown>]] : []),
     ...(deps.reapDockerCredentialReservations ? [["reconcileDockerCredentialReservations", async () => {
       await deps.reapDockerCredentialReservations?.().catch(error => app.log.warn(error, "Docker credential reservation cleanup failed"));
+    }] as [string, () => Promise<unknown>]] : []),
+    ...(deps.reapSubstrateActorRuns ? [["reconcileSubstrateActorRuns", async () => {
+      try {
+        await deps.reapSubstrateActorRuns?.();
+      } catch (error) {
+        app.log.warn(error, "Substrate Actor cleanup failed during startup");
+      }
     }] as [string, () => Promise<unknown>]] : []),
     ["reconcileProcessTasks", () => reconcileProcessTasks({ store, queue })],
     // AX only: settle terminal Tasks' credential reservations left by the previous process.

@@ -209,6 +209,7 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `STORE_RETENTION_WORKSPACE_DAYS` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETES_PER_SWEEP` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS` | kernel.workspace |
+| `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` | kernel.runner |
 | `TASK_CONTROL_CODEX_MODEL` | kernel.task |
 | `TASK_CONTROL_ENABLED` | kernel.task |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |
@@ -223,6 +224,12 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `WORKSPACE_ROOT` | kernel.workspace |
 
 ## Configuration
+
+### Substrate Actor cleanup
+
+`SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` optionally points to a private JSON file for recovery of Actor runs already persisted by this server. The file contains `address` (`host:port`), `atespace`, and absolute paths to a bearer `tokenFile` or a matching `certFile` and `keyFile`. Set `caFile` to use a private root CA. The Control API connection uses TLS. Use the same control plane and atespace that created the recorded runs. The identity needs permission to get and delete Actors in that atespace.
+
+When omitted, the server leaves the Substrate recovery client closed. This option enables startup and periodic recovery of terminal or orphaned Actors. Task routing is configured separately.
 
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
