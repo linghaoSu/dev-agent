@@ -2377,7 +2377,7 @@ describe("Worker", () => {
       command: previousPlan ? { kind: "plan", action: "revise", feedback: "Keep empty groups visible" }
         : { kind: "fix", instruction: "Handle an empty task list" },
       payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
-        ...(previousPlan ? { runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", previous: previousPlan } } : {}) },
+        runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", ...(previousPlan ? { previous: previousPlan } : {}) } },
     });
     await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
       generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });

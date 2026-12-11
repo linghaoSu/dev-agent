@@ -11,6 +11,7 @@ import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResu
 
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
+  claudeEnabled?: boolean;
   project: { id: number; pathWithNamespace: string };
   allowMrFixPlan?: boolean;
   allowIssuePlan?: boolean;
@@ -35,9 +36,12 @@ export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewI
   if (task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED") return "mr-fix-plan";
 }
 
-function supportsTextPlanRevision(task: SubstrateReviewScope, reuse: ReturnType<typeof runnerContextReuseFromPayload>): boolean {
+function supportsTaskContext(task: SubstrateReviewScope, reuse: ReturnType<typeof runnerContextReuseFromPayload>): boolean {
   const issue = task.trigger === "ISSUE_PLAN_REVISED";
-  if (task.trigger !== "MR_FIX_PLAN_REVISED" && !issue) return !reuse?.inheritContext;
+  if (task.trigger !== "MR_FIX_PLAN_REVISED" && !issue) {
+    // The first /fix sets inheritance by default without a previous context.
+    return !reuse?.inheritContext || (task.trigger === "MR_FIX_PLAN" && reuse.target === "mr_fix_plan" && !reuse.previous);
+  }
   if (task.command?.kind !== "plan" || task.command.action !== "revise"
     || reuse?.target !== (issue ? "issue_plan" : "mr_fix_plan")) return false;
   const previous = reuse.previous;
@@ -55,8 +59,11 @@ export function substrateAssistantLog(text: string, runId: string): string {
   return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text } });
 }
 
-export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string): string {
-  return substrateAssistantLog(JSON.stringify(review), runId);
+export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string,
+  agent: Task["agent"] = "codex"): string {
+  const text = JSON.stringify(review);
+  return agent === "claude" ? JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text })
+    : substrateAssistantLog(text, runId);
 }
 
 export class SubstratePlanPrerequisiteError extends Error {
@@ -76,6 +83,10 @@ export class SubstrateReviewDispatcher {
 
   get modelProvider() { return this.deps.modelProvider; }
   get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
+
+  modelProviderFor(task: Task) {
+    return task.agent === "claude" && this.deps.claudeEnabled ? "claude-apikey" : this.modelProvider;
+  }
 
   supports(task: Task): boolean {
     return (substratePlanKind(task) === "issue-plan" || Boolean(task.headSha && sha.test(task.headSha))) && this.supportsScope(task);
@@ -120,9 +131,13 @@ export class SubstrateReviewDispatcher {
     const mergeRequest = Boolean(task.mergeRequest)
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task)
         || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
+    const supportedAgentTask = task.agent === "codex"
+      ? issuePlan || mergeRequest || this.requiresProjectChangeNotice(task)
+      : task.agent === "claude" && this.deps.claudeEnabled === true && Boolean(task.mergeRequest)
+        && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
-      && task.agent === "codex" && (issuePlan || mergeRequest || this.requiresProjectChangeNotice(task))
-      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume && supportsTextPlanRevision(task, reuse);
+      && supportedAgentTask
+      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume && supportsTaskContext(task, reuse);
   }
 
   async resolveIssueHead(task: Task, signal: AbortSignal): Promise<{ targetBranch: string; targetSha: string }> {

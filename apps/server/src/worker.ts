@@ -310,7 +310,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice" | "requiresPlan" | "assertPlanPrerequisites">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice" | "requiresPlan" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -1380,8 +1380,10 @@ export class Worker {
     const isNativePlan = substrateReview?.requiresPlan?.(task);
     const hasIntegrationEnvironment = Object.keys(this.config.integrationParams ?? {}).length > 0;
     substrateReview?.assertPlanPrerequisites?.(task, hasIntegrationEnvironment);
-    if (substrateReview?.modelProvider === "codex-native-oauth") {
-      task = await this.pinSubstrateReviewModel(task, runOwner, selected);
+    const gateway = substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
+    const needsCredential = gateway === "codex-native-oauth" || gateway === "claude-apikey";
+    if (needsCredential) {
+      task = await this.pinSubstrateReviewModel(task, runOwner, gateway, selected);
       prepared.executionTask = task;
     } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
@@ -1412,9 +1414,7 @@ export class Worker {
       return prompt;
     }, async () => {
       const current = await this.ensureTaskRunnableForRunner(task, runOwner);
-      if (substrateReview?.modelProvider === "codex-native-oauth") {
-        await this.assertCredentialResolutionStillUsable(task, selected);
-      }
+      if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
       return current;
     }, signal, prepared.projectReferenceInput);
     if (result.status === "failed") return result.exitCode ?? 1;
@@ -1434,30 +1434,37 @@ export class Worker {
     }
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
     const message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id)
-      : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id);
+      : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id, task.agent);
     if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
       await this.store.addLog(task.id, "stdout", message);
     }
     return 0;
   }
 
-  private async pinSubstrateReviewModel(task: Task, runOwner: string, selected?: CredentialAttributionWithMethod): Promise<Task> {
+  private async pinSubstrateReviewModel(task: Task, runOwner: string, gateway: "codex-native-oauth" | "claude-apikey",
+    selected?: CredentialAttributionWithMethod): Promise<Task> {
+    const agent = gateway === "claude-apikey" ? "claude" : "codex";
+    if (task.agent !== agent) throw new Error("Substrate review model provider is not configured for this agent");
     const prior = providerResolvedFromTask(task);
     if (prior) {
-      if (prior.actual !== "custom" || prior.gateway !== "codex-native-oauth" || !prior.model || !prior.credentialId) {
+      if (prior.actual !== "custom" || prior.gateway !== gateway || !prior.model || !prior.credentialId) {
         throw new Error("Substrate review cannot change the task's saved model provider");
       }
       return task;
     }
-    if (selected?.method !== "oauth") throw new Error("Substrate review requires a scoped Codex OAuth credential");
+    const method = agent === "claude" ? "apikey" : "oauth";
+    if (selected?.method !== method) throw new Error("Substrate review requires a scoped model credential");
     await this.assertCredentialResolutionStillUsable(task, selected);
     const launch = await providerLaunchForResolved(providerConfigInput(this.config, undefined, undefined, { store: this.store }),
-      { agent: "codex", credentialId: selected.credentialId, method: selected.method }, launchPreferenceFromTask(this.store, task));
-    if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's Codex model");
+      { agent, credentialId: selected.credentialId, method }, launchPreferenceFromTask(this.store, task));
+    if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's model");
     const effortPrefix = "model_reasoning_effort=";
-    const modelEffort = launch.injection.codexConfigOverrides.find(value => value.startsWith(effortPrefix))?.slice(effortPrefix.length);
+    const extraArgs = launch.injection.extraArgs;
+    const modelEffort = agent === "codex"
+      ? launch.injection.codexConfigOverrides.find(value => value.startsWith(effortPrefix))?.slice(effortPrefix.length)
+      : extraArgs.includes("--effort") ? extraArgs[extraArgs.indexOf("--effort") + 1] : undefined;
     const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
-      payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway: "codex-native-oauth" }, {
+      payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway }, {
         model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
       }),
     });

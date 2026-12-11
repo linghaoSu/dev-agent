@@ -22,6 +22,7 @@ import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-sto
 import type { NativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
+import { observeReviewModelUsage, type ReviewModelUsage } from "../runtime/substrate/review-usage.ts";
 import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "../store.ts";
 import { headerValue, tokensEqual } from "./operator-auth.ts";
@@ -511,12 +512,14 @@ interface SubstrateCodexLease {
   model: string;
   authorization: NativeCodexModelAuthorization;
   isActive(): Promise<boolean>;
+  recordUsage?(usage: ReviewModelUsage): Promise<void>;
 }
 
 export const SUBSTRATE_CODEX_GATEWAY_BASE_PATH = "/internal/substrate/model/v1";
 
 /** Register separately from public credentials. The caller binds the signed Actor to a live, frozen review model. */
 export async function registerSubstrateCodexGateway(fastify: FastifyInstance, deps: {
+  lane?: "session";
   authorize(token: string): Promise<SubstrateCodexLease | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }): Promise<void> {
@@ -528,7 +531,9 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
       return reply.code(status).send({ error: "Substrate model request failed" });
     });
-    scope.post(`${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`, {
+    const route = deps.lane === "session" ? "/internal/substrate/session/model/v1/responses"
+      : `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`;
+    scope.post(route, {
       onRequest: async (request, reply) => {
         const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
         const lease = token && await deps.authorize(token);
@@ -544,23 +549,95 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       if (!body || typeof body !== "object" || Array.isArray(body) || (body as { model?: unknown }).model !== entry.lease.model) {
         return reply.code(403).send({ error: "Model is outside the review binding" });
       }
-      if (!await entry.lease.isActive()) return reply.code(403).send({ error: "Review model lease ended" });
-      const stream = new AbortController();
-      const stop = () => stream.abort();
-      reply.raw.once("close", stop);
-      reply.raw.once("finish", stop);
-      void (async () => {
-        while (!stream.signal.aborted) {
-          await delay(2000, undefined, { signal: stream.signal, ref: false });
-          if (!await entry.lease.isActive()) stop();
-        }
-      })().catch(stop);
-      const { authorization } = entry.lease;
-      return forwardCodexResponses(request, reply, fetcher, {
+      if (!await entry.lease.isActive()) return reply.code(403).send({ error: deps.lane ? "Session model lease ended" : "Review model lease ended" });
+      const signal = reviewLeaseSignal(reply, entry.lease);
+      const { authorization, recordUsage } = entry.lease;
+      const observeUpstream: GatewayFetcher = async (url, init) => {
+        const response = await fetcher(url, init);
+        const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
+        if (!response.ok || !response.body || !recordUsage ||
+          (contentType !== "text/event-stream" && contentType !== "application/json")) return response;
+        const observed = response.body.pipeThrough(observeReviewModelUsage(contentType === "text/event-stream", async usage => {
+          try { await recordUsage(usage); }
+          catch { request.log.error("Could not record native review model token usage"); }
+        }));
+        return new Response(observed, { status: response.status, statusText: response.statusText, headers: response.headers });
+      };
+      return forwardCodexResponses(request, reply, observeUpstream, {
         bearer: authorization.bearer, presented: entry.presented, nativeOAuth: authorization,
-      }, new Uint8Array(Buffer.from(JSON.stringify({ ...body, store: false }))), stream.signal);
+      }, new Uint8Array(Buffer.from(JSON.stringify({ ...body, store: false }))), signal);
     });
   });
+}
+
+interface SubstrateClaudeLease {
+  model: string;
+  apiKey: string;
+  isActive(): Promise<boolean>;
+}
+
+export const SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH = "/internal/substrate/claude/v1";
+
+export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, deps: {
+  authorize(token: string): Promise<SubstrateClaudeLease | undefined>;
+  modelUpstream: Pick<ModelUpstream, "fetch">;
+}): Promise<void> {
+  const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateClaudeLease }>();
+  const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
+  await fastify.register(async scope => {
+    registerRawBodyParser(scope);
+    scope.setErrorHandler((error, _request, reply) => {
+      const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
+      return reply.code(status).send({ error: "Substrate model request failed" });
+    });
+    for (const path of ["/messages", "/messages/count_tokens"]) {
+      scope.post(SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH + path, {
+        onRequest: async (request, reply) => {
+          const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
+          const lease = token && await deps.authorize(token);
+          if (!token || !lease) return reply.code(401).send({ error: "Invalid gateway credential" });
+          authenticated.set(request, { presented: token, lease });
+        },
+      }, async (request, reply) => {
+        const entry = authenticated.get(request);
+        if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
+        const bytes = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
+        let body: unknown;
+        try { body = JSON.parse(bytes.toString("utf8")); }
+        catch { return reply.code(400).send({ error: "Invalid Anthropic request" }); }
+        if (!body || typeof body !== "object" || Array.isArray(body) || (body as { model?: unknown }).model !== entry.lease.model) {
+          return reply.code(403).send({ error: "Model is outside the review binding" });
+        }
+        if (!await entry.lease.isActive()) return reply.code(403).send({ error: "Review model lease ended" });
+        const { apiKey } = entry.lease;
+        const headers: Record<string, string> = { "x-api-key": apiKey, "content-type": "application/json",
+          "anthropic-version": "2023-06-01" };
+        for (const name of ANTHROPIC_PASSTHROUGH_REQUEST_HEADERS) {
+          const value = headerValue(request.headers[name]);
+          if (value) headers[name] = value;
+        }
+        const beta = (request.query as Record<string, unknown> | undefined)?.beta;
+        const suffix = beta === "true" ? "?beta=true" : "";
+        return forwardPassthrough(reply, fetcher, "https://api.anthropic.com/v1" + path + suffix, headers,
+          new Uint8Array(Buffer.from(JSON.stringify(body))), upstreamErrorRedactor(apiKey, entry.presented), "anthropic",
+          reviewLeaseSignal(reply, entry.lease));
+      });
+    }
+  });
+}
+
+function reviewLeaseSignal(reply: FastifyReply, lease: { isActive(): Promise<boolean> }): AbortSignal {
+  const stream = new AbortController();
+  const stop = () => stream.abort();
+  reply.raw.once("close", stop);
+  reply.raw.once("finish", stop);
+  void (async () => {
+    while (!stream.signal.aborted) {
+      await delay(2000, undefined, { signal: stream.signal, ref: false });
+      if (!await lease.isActive()) stop();
+    }
+  })().catch(stop);
+  return stream.signal;
 }
 
 /**
