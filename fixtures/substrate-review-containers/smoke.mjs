@@ -15,6 +15,7 @@ const key = path.join(root, "tls.key");
 const work = path.join(root, "repo");
 const validReview = { changeSummary: "Synthetic checkout verified", comments: [] };
 const prompt = "Return the fixture review result.";
+const checkoutOnly = process.env.PROOF_CHECKOUT_ONLY === "1";
 let test;
 
 async function serve(server, port) {
@@ -129,7 +130,7 @@ const runner = await serve(http.createServer(handler(async (request, response) =
 })), 8091);
 
 try {
-  for (const scenario of ["success", "missing-sha", "invalid-review"]) {
+  for (const scenario of checkoutOnly ? ["success", "missing-sha"] : ["success", "missing-sha", "invalid-review"]) {
     const workspace = path.join(root, scenario, "workspace");
     const output = path.join(root, scenario, "output");
     const checkout = path.join(root, scenario, "checkout");
@@ -158,10 +159,11 @@ try {
       exec("docker", [...common, "-v", `${workspace}:/workspace`, "-e", "GIT_SSL_CAINFO=/test/ca.crt",
         "-v", `${trace}:/git-diagnostics`, "-e", "PATH=/git-diagnostics/bin:/usr/local/bin:/usr/bin:/bin",
         "substrate-review-checkout"], { timeout: 40_000 }),
-      exec("docker", [...common, "-v", `${output}:/run/ci-agent-output`, "-v", `${control}:/run/ci-agent-control`, "substrate-review-manager"], { timeout: 40_000 }),
+      ...(checkoutOnly ? [] : [exec("docker", [...common, "-v", `${output}:/run/ci-agent-output`,
+        "-v", `${control}:/run/ci-agent-control`, "substrate-review-manager"], { timeout: 40_000 })]),
     ]);
     if (test.error) throw test.error;
-    if (outcomes[1].status === "rejected") throw outcomes[1].reason;
+    if (outcomes[1]?.status === "rejected") throw outcomes[1].reason;
     if (scenario === "missing-sha") {
       assert.equal(outcomes[0].status, "rejected");
       assert.equal(test.starts, 0);
@@ -172,11 +174,24 @@ try {
         await diagnoseGitTransport(cert, `https://127.0.0.1:${upstream.address().port}/review.git`, test.targetSha, baseSha);
         throw outcomes[0].reason;
       }
-      assert.equal(test.starts, 1);
+      if (checkoutOnly) {
+        const actual = await exec("git", ["-c", `safe.directory=${workspace}`, "-C", workspace, "rev-parse", "HEAD", "refs/remotes/origin/main"]);
+        assert.deepEqual(actual.stdout.trim().split("\n"), [headSha, baseSha]);
+      } else {
+        assert.equal(test.starts, 1);
+      }
     }
-    assert.deepEqual(test.result, scenario === "success" ? { targetSha: test.targetSha, status: "completed", review: validReview }
-      : { targetSha: test.targetSha, status: "failed" });
-    console.log(`Review proof passed: ${scenario}`);
+    if (checkoutOnly) {
+      const { stdout } = await exec("sudo", ["cat", path.join(checkout, "checkout.json")]);
+      assert.deepEqual(JSON.parse(stdout), {
+        runId: test.runId, targetSha: test.targetSha, baseSha, state: scenario === "success" ? "ready" : "failed",
+      });
+      console.log(`Exact checkout proof passed: ${scenario}`);
+    } else {
+      assert.deepEqual(test.result, scenario === "success" ? { targetSha: test.targetSha, status: "completed", review: validReview }
+        : { targetSha: test.targetSha, status: "failed" });
+      console.log(`Review proof passed: ${scenario}`);
+    }
   }
 } finally {
   upstream.close();

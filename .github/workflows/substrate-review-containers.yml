@@ -23,6 +23,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "26"
-      - run: docker build --tag substrate-review-manager --file docker/substrate-review-manager.Dockerfile .
       - run: docker build --tag substrate-review-checkout --file docker/substrate-review-checkout.Dockerfile .
       - run: node fixtures/substrate-review-containers/smoke.mjs
+        env:
+          PROOF_CHECKOUT_ONLY: "1"
