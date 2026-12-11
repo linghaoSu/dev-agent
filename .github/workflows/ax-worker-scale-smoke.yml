@@ -1,0 +1,29 @@
+name: AX WorkerPool scale in Kind
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ax-worker-scale-smoke.yml'
+      - 'apps/server/src/http/ax-worker-pool-scale.ts'
+      - 'apps/server/src/runtime/ax/worker-pool-*.ts'
+      - 'docker/server.Dockerfile'
+      - 'fixtures/ax-worker-scale/**'
+
+permissions:
+  contents: read
+
+jobs:
+  ax-worker-kubernetes-scale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Kind
+        run: |
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.32.0/kind-linux-amd64 -o "$RUNNER_TEMP/kind"
+          echo "50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54  $RUNNER_TEMP/kind" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/kind"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: docker build --tag dev-agent-worker-scale-smoke --file docker/server.Dockerfile .
+      - run: bash fixtures/ax-worker-scale/smoke.sh dev-agent-worker-scale-smoke

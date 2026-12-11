@@ -85,7 +85,7 @@ For the Console, mount this operator configuration file using the server's exist
 
 Use the same pool scope in both files. The console serves the snapshot only for system managers on deployments with AX enabled. Incomplete reads display unavailable.
 
-To allow increasing replicas, add `kubernetesScaleTokenFile` to the Console configuration and set `maxReplicas` on each pool that operators may increase. Bind that token to `get` and `update` on `workerpools/scale` with the selected resource names in their namespace. The scoped Kubernetes reader and the Substrate relay retain their read-only credentials. An acknowledged update changes the desired count. Look for registered and Ready counts to change as the controller reconciles. This capability rejects decreases until the deployment can remove a specific drained Worker.
+To allow increasing replicas, add `kubernetesScaleTokenFile` to the Console configuration and set `maxReplicas` on each pool that operators may increase. Bind that token to `get` and `update` on `workerpools/scale` with the selected resource names in their namespace. The scoped Kubernetes reader and the Substrate relay retain their read-only credentials. An acknowledged update changes the desired count. Look for registered and Ready counts to change as the controller reconciles. The response's operation ID also identifies the durable audit intent, even if recording the result fails. This capability rejects decreases until the deployment can remove a specific drained Worker.
 
 ## Project reference preparation
 

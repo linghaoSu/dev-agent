@@ -28,12 +28,23 @@ it("writes only the configured pool's Scale with a resource-version precondition
   try {
     const response = await f.send(4);
     expect(response.statusCode).toBe(202);
-    expect(response.json()).toEqual({ state: "accepted", desiredReplicas: 4, scaleResourceVersion: "102" });
+    expect(response.json()).toEqual({ state: "accepted", desiredReplicas: 4, scaleResourceVersion: "102", operationId: expect.any(String) });
     expect(f.ordered).toEqual(["GET", "requested", "PUT", "accepted"]);
     expect(f.transport.mock.calls[1]?.[0]).toMatchObject({ path: "/apis/ate.dev/v1alpha1/namespaces/scoped/workerpools/pool/scale",
       body: { apiVersion: "autoscaling/v1", metadata: { uid: poolUid, resourceVersion: "101" }, spec: { replicas: 4 } } });
     expect(f.audit.mock.calls[0]?.[1]).toMatchObject({ currentReplicas: 3, targetReplicas: 4 });
     expect(f.audit.mock.calls[0]?.[1].operationId).toBe(f.audit.mock.calls[1]?.[1].operationId);
+    expect(response.json().operationId).toBe(f.audit.mock.calls[0]?.[1].operationId);
+  } finally { await f.app.close(); }
+});
+
+it("returns an operation reference when Kubernetes accepted but the audit result write failed", async () => {
+  const f = fixture();
+  try {
+    f.audit.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("synthetic unavailable audit result"));
+    const response = await f.send(4);
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({ state: "accepted", operationId: f.audit.mock.calls[0]?.[1].operationId });
   } finally { await f.app.close(); }
 });
 
