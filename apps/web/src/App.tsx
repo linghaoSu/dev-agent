@@ -158,6 +158,7 @@ export function App() {
   const authRef = useRef<AuthSession | null | undefined>(undefined);
   const [rerunningTaskId, setRerunningTaskId] = useState<string | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [tokenUsageDashboard, setTokenUsageDashboard] = useState<TokenUsageDashboard | null>(null);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
@@ -260,6 +261,7 @@ export function App() {
     resetQueueRef.current();
     setApprovals([]);
     setDetail(null);
+    setDetailError(null);
     setTasksError(null);
     setApprovalsError(null);
     setTokenUsageDashboard(null);
@@ -434,6 +436,8 @@ export function App() {
     }
     const next = await fetchTaskDetail(selectedId);
     if (projectId !== undefined && next.task.project.id !== projectId) throw new ApiError(404, "Task not found");
+    // A recovered response can match the previous snapshot and skip onData.
+    if (selectedIdRef.current === selectedId) setDetailError(null);
     return next;
   }, [projectId, selectedId]);
 
@@ -464,8 +468,8 @@ export function App() {
 
   const handleDetailError = useCallback(
     (loadError: unknown) => {
-      if (handleUnauthorized(loadError) || handleMissingTask(loadError, selectedId)) return;
-      setTasksError(loadError instanceof Error ? loadError.message : String(loadError));
+      if (selectedIdRef.current !== selectedId || handleUnauthorized(loadError) || handleMissingTask(loadError, selectedId)) return;
+      setDetailError(loadError instanceof Error ? loadError.message : String(loadError));
     },
     [handleMissingTask, handleUnauthorized, selectedId],
   );
@@ -477,7 +481,7 @@ export function App() {
       if (selectedIdRef.current === taskId) setDetail(next);
     } catch (loadError) {
       if (handleUnauthorized(loadError) || handleMissingTask(loadError, taskId) || selectedIdRef.current !== taskId) return;
-      setTasksError(loadError instanceof Error ? loadError.message : String(loadError));
+      setDetailError(loadError instanceof Error ? loadError.message : String(loadError));
       if (requireFreshState) throw loadError;
     }
   }, [handleMissingTask, handleUnauthorized, loadDetail, selectedId]);
@@ -499,6 +503,7 @@ export function App() {
 
   useEffect(() => {
     setDetail(null);
+    setDetailError(null);
   }, [selectedId]);
 
   usePolling({
@@ -559,7 +564,7 @@ export function App() {
       : activeView === "sources" || activeView === "skills" || activeView === "profile"
         ? null
       // With nothing loaded the queue shows its own error and retry in the list.
-      : tasksError ?? (queue.groups.length ? queue.error : null);
+      : tasksError ?? (activeView === "tasks" ? detailError : null) ?? (queue.groups.length ? queue.error : null);
   const approvalCount = approvals.length;
 
   if (auth === undefined) {

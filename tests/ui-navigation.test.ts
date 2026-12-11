@@ -207,7 +207,7 @@ describe("task detail transcript navigation", () => {
     // identity changes; the AX console also keys it on the logged-in user.
     expect(appSource).toContain("JSON.stringify([selectedTask.id, session?.id, session?.status, currentUsername])");
     expect(appSource).toContain("}, [identity]);");
-    expect(appSource).toMatch(/useEffect\(\(\) => \{\s*setDetail\(null\);\s*\}, \[selectedId\]\)/);
+    expect(appSource).toMatch(/useEffect\(\(\) => \{\s*setDetail\(null\);\s*setDetailError\(null\);\s*\}, \[selectedId\]\)/);
   });
 
   it("resolves bare /settings to a sub-page instead of an empty outlet", () => {
