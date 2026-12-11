@@ -823,6 +823,10 @@ model SubstrateActorRun {
   templateVersion String
   targetSha       String
   planHash        String
+  sourceCacheKey  String?
+  sourceTagUid    String?
+  sourceTagName   String?
+  sourceCache     SubstrateHoverCache? @relation(fields: [sourceCacheKey], references: [key], onDelete: Restrict)
   policyUid       String?
   state           SubstrateActorRunState @default(planned)
   revision        Int                    @default(0)
@@ -832,6 +836,32 @@ model SubstrateActorRun {
   @@unique([actorUid, historyKey])
   @@unique([atespace, actorName, historyKey])
   @@index([taskId])
+  @@index([sourceCacheKey])
+}
+
+enum SubstrateHoverCacheState {
+  preparing
+  ready
+  retiring
+  retired
+}
+
+model SubstrateHoverCache {
+  key            String                   @id
+  atespace       String
+  tagName        String
+  sourceRunId    String
+  sourceActorUid String
+  sourceActorName String
+  templateUid    String
+  tagUid         String?
+  tagVersion     String?
+  state          SubstrateHoverCacheState @default(preparing)
+  expiresAt      DateTime
+  borrowers      SubstrateActorRun[]
+
+  @@unique([atespace, tagName])
+  @@index([state, expiresAt])
 }
 
 /// The session owner's scoped model selection. Raw OAuth credentials are never stored here.

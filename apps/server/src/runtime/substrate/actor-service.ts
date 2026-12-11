@@ -3,11 +3,11 @@ import {
   SubstrateControlError, type SubstrateActor, type SubstrateControlClient,
   type SubstrateEgressPolicy, type SubstrateEgressRule, type SubstrateRef,
 } from "@ci-agent/runner/src/substrate/control.ts";
-import type { ActorRun, ActorRunProgress, ActorRunStore } from "./actor-run-store.ts";
+import type { ActorRun, ActorRunCacheSource, ActorRunProgress, ActorRunStore } from "./actor-run-store.ts";
 
 type Control = Pick<SubstrateControlClient,
   "getActor" | "createActor" | "getActorEgressPolicy" | "createActorEgressPolicy" | "resumeActor" | "deleteActor">
-  & Partial<Pick<SubstrateControlClient, "revertStatelessReview" | "replaceSuspendedActorEgressPolicy">>;
+  & Partial<Pick<SubstrateControlClient, "revertStatelessReview" | "replaceSuspendedActorEgressPolicy" | "getTag">>;
 
 export interface ActorRunPlan {
   runId: string;
@@ -18,6 +18,7 @@ export interface ActorRunPlan {
   actorTemplate: SubstrateRef;
   templateVersion: string;
   targetSha: string;
+  sourceCache?: ActorRunCacheSource;
   rules: readonly SubstrateEgressRule[];
 }
 
@@ -73,6 +74,7 @@ function workerAssignmentKey(actor: SubstrateActor): string | undefined {
 function assertActor(run: ActorRun, actor: SubstrateActor): void {
   if (!actor.metadata.uid || !sameRef(run.actor, actor.metadata) ||
     !sameRef(run.actorTemplate, actor.actorTemplate) ||
+    (run.sourceCache && (!actor.sourceTag || !sameRef(run.sourceCache, actor.sourceTag))) ||
     (run.progress.actorUid && run.progress.actorUid !== actor.metadata.uid)) {
     throw new Error("Substrate Actor identity conflicts with the saved run");
   }
@@ -204,8 +206,18 @@ export class SubstrateActorService {
   }
 
   private async createActor(run: ActorRun, signal?: AbortSignal): Promise<SubstrateActor> {
+    const source = run.sourceCache;
+    if (source) {
+      const tag = await this.control.getTag?.(source, signal);
+      const snapshot = tag?.status?.snapshot;
+      if (!tag || !sameRef(source, tag.metadata) || tag.metadata.uid !== source.uid || tag.scope !== 1
+        || snapshot?.fidelity !== 1 || snapshot.owner !== 2 || snapshot.durableSnapshot?.state !== 2) {
+        throw new Error("Native dependency cache Tag changed before Actor creation");
+      }
+    }
     try {
-      return await this.control.createActor({ metadata: run.actor, actorTemplate: run.actorTemplate }, signal);
+      return await this.control.createActor({ metadata: run.actor, actorTemplate: run.actorTemplate,
+        ...(source ? { sourceTag: source } : {}) }, signal);
     } catch (error) {
       if (!grpcCode(error, ALREADY_EXISTS)) throw error;
       return this.requireActor(run, signal);
