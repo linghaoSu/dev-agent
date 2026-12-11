@@ -33,9 +33,37 @@ export function parseSubstrateCleanupConfig(input: unknown): CleanupConfig {
   return { address, atespace, ...files } as CleanupConfig;
 }
 
-type ReaperDb = Pick<PrismaClient, "$queryRaw">;
+type ReaperDb = Pick<PrismaClient, "$queryRaw" | "$transaction">;
 type Cleanup = Pick<SubstrateActorService, "cleanup">;
-interface CleanupCandidate { runId: string; taskId: string; state: string; revision: number; }
+interface CleanupCandidate { runId: string; taskId: string; sessionId: string | null; state: string; revision: number; }
+
+function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string | undefined> {
+  return db.$transaction(async tx => {
+    const { runId, taskId, sessionId, revision, state } = candidate;
+    // Session opening and input use this same lock order before a runtime row is changed.
+    const [task] = await tx.$queryRaw<{ status: string }[]>(Prisma.sql`
+      SELECT status::text AS status FROM "Task" WHERE id = ${taskId} FOR UPDATE
+    `);
+    if (sessionId) {
+      const [opening] = await tx.$queryRaw<{ active: boolean }[]>(Prisma.sql`
+        SELECT status = 'OPEN' AND "expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') AS active
+        FROM "AgentSession" WHERE id = ${sessionId} AND "taskId" = ${taskId} FOR UPDATE
+      `);
+      if (opening?.active) return;
+    } else if (state !== "cleanup" && task && !TERMINAL_TASK_STATUSES.some(status => status === task.status)) {
+      return;
+    }
+    const [claimed] = await tx.$queryRaw<{ state: string }[]>(Prisma.sql`
+      UPDATE "SubstrateActorRun"
+      SET state = (CASE WHEN state = 'planned' THEN 'released' ELSE 'cleanup' END)::"SubstrateActorRunState",
+        revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP
+      WHERE "runId" = ${runId} AND revision = ${revision} AND state <> 'released'
+        AND "sessionId" IS NOT DISTINCT FROM ${sessionId}::text
+      RETURNING state::text AS state
+    `);
+    return claimed?.state;
+  });
+}
 
 /** Expired active claims are re-enqueued by the worker, never swept as terminal. */
 export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespace: string,
@@ -45,31 +73,23 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
     signal.throwIfAborted();
     const terminal = Prisma.join(TERMINAL_TASK_STATUSES);
     const rows = await db.$queryRaw<CleanupCandidate[]>(Prisma.sql`
-      SELECT run."runId", run."taskId", run.state::text AS state, run.revision FROM "SubstrateActorRun" AS run
+      SELECT run."runId", run."taskId", run."sessionId", run.state::text AS state, run.revision FROM "SubstrateActorRun" AS run
       LEFT JOIN "Task" AS task ON task.id = run."taskId"
+      LEFT JOIN "AgentSession" AS opening ON opening.id = run."sessionId" AND opening."taskId" = run."taskId"
       WHERE run.atespace = ${atespace} AND run.state <> 'released' AND run."runId" > ${after}
-        AND (run.state = 'cleanup' OR task.id IS NULL
-          OR task.status::text IN (${terminal}))
+        AND ((run."sessionId" IS NULL AND (run.state = 'cleanup' OR task.id IS NULL OR task.status::text IN (${terminal})))
+          OR (run."sessionId" IS NOT NULL AND (opening.id IS NULL OR opening.status <> 'OPEN'
+            OR opening."expiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC'))))
       ORDER BY run."runId" LIMIT ${BATCH_SIZE}
     `);
-    for (const { runId, taskId, revision, state } of rows) {
+    for (const candidate of rows) {
       if (signal.aborted) return;
+      const { runId } = candidate;
       after = runId;
       try {
-        if (state !== "cleanup") {
-          // Check task eligibility again under its row lock, then fence the run's
-          // start path before making a network call. A planned run never sent CreateActor.
-          const [claimed] = await db.$queryRaw<{ state: string }[]>(Prisma.sql`
-            WITH locked_task AS (SELECT status FROM "Task" WHERE id = ${taskId} FOR UPDATE)
-            UPDATE "SubstrateActorRun"
-            SET state = (CASE WHEN state = 'planned' THEN 'released' ELSE 'cleanup' END)::"SubstrateActorRunState",
-              revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP
-            WHERE "runId" = ${runId} AND revision = ${revision} AND state NOT IN ('released', 'cleanup')
-              AND NOT EXISTS (SELECT 1 FROM locked_task WHERE status::text NOT IN (${terminal}))
-            RETURNING state::text AS state
-          `);
-          if (claimed?.state !== "cleanup" || signal.aborted) continue;
-        }
+        // Recheck the particular opening after taking the Task and Session locks.
+        const claimed = await claimCleanup(db, candidate);
+        if (claimed !== "cleanup" || signal.aborted) continue;
         await service.cleanup(runId, signal);
       } catch {
         if (!signal.aborted) onCleanupError(runId);
