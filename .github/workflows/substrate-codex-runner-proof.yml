@@ -8,6 +8,7 @@ on:
       - 'docker/substrate-codex-runner.Dockerfile'
       - 'docker/substrate-codex-runner/**'
       - 'scripts/codex-runner-proof/**'
+      - 'scripts/verify-substrate-codex-image.sh'
 
 permissions:
   contents: read
@@ -22,6 +23,15 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/codex-runner-proof/process.sh
+  receipt-schema:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-codex-runner-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/codex-runner-proof/receipt.sh
   gvisor-workspace-sandbox:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-codex-runner-proof'
     runs-on: ubuntu-24.04
