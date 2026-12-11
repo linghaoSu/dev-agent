@@ -136,6 +136,8 @@ message Tag {
 message TagStatus {
   Snapshot snapshot = 1;
   string actor_template_uid = 2;
+  // Optional provenance from the approved DATA snapshot extension. Stock v1.0.1 omits it.
+  string source_actor_uid = 4;
 }
 message CreateTagRequest { Tag tag = 1; }
 message GetTagRequest { ObjectRef tag = 1; }

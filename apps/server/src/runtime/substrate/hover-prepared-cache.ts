@@ -33,7 +33,7 @@ export function hoverPreparedCacheKey(scope: HoverCacheScope): string {
   ])).digest("hex");
 }
 
-interface PublishIntent {
+export interface HoverCachePublishIntent {
   key: string;
   atespace: string;
   sourceRunId: string;
@@ -44,11 +44,18 @@ interface PublishIntent {
 }
 
 type Db = Pick<PrismaClient, "$transaction" | "substrateHoverCache">;
+type CacheDb = Pick<PrismaClient, "substrateHoverCache">;
+interface CachePublicationClaim {
+  taskId: string;
+  runOwner: string;
+  runId: string;
+  scope: HoverCacheScope;
+}
 
 export class SubstrateHoverPreparedCache {
   constructor(private readonly db: Db) {}
 
-  async reserve(intent: PublishIntent) {
+  async reserve(intent: HoverCachePublishIntent) {
     const { key, atespace, sourceRunId, sourceActorUid, sourceActorName, templateUid, expiresAt } = intent;
     if (!digest.test(key) || !name.test(atespace) || !uuid.test(sourceActorUid) || !uuid.test(templateUid)
       || !sourceRunId || !name.test(sourceActorName) || !Number.isFinite(expiresAt.valueOf())) {
@@ -64,13 +71,41 @@ export class SubstrateHoverPreparedCache {
     return row;
   }
 
-  async recordReady(key: string, sourceActorUid: string, tag: SubstrateTag): Promise<boolean> {
+  async recordReadyForClaim(claim: CachePublicationClaim, sourceActorUid: string, tag: SubstrateTag): Promise<boolean> {
+    const key = hoverPreparedCacheKey(claim.scope);
+    return this.db.$transaction(async tx => {
+      const [current] = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT task.id FROM "Task" AS task
+        JOIN "SubstrateActorRun" AS run ON run."taskId" = task.id AND run."runId" = ${claim.runId}
+          AND run."targetSha" = task."headSha"
+        JOIN "MergeRequestLifecycle" AS lifecycle ON lifecycle."projectId" = task."projectId"
+          AND lifecycle."mergeRequestIid" = task."mergeRequestIid"
+          AND lifecycle.generation = COALESCE(task.generation, 1) AND lifecycle."headSha" = task."headSha"
+        WHERE task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND task.status = 'RUNNING'
+          AND task.trigger = 'MR_REVIEW_VIEW_HOVER' AND task."projectId" = ${claim.scope.projectId} AND lifecycle.status = 'OPEN'
+          AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND task."headSha" = ${claim.scope.headSha}
+          AND task."payloadJson"#>>'{substrateViewPrewarm,runOwner}' = task."runOwner"
+          AND task."payloadJson"#>>'{substrateViewPrewarm,input,runId}' = run."runId"
+          AND task."payloadJson"#>>'{substrateViewPrewarm,input,baseSha}' = ${claim.scope.baseSha}
+          AND task."payloadJson"#>>'{substrateViewPrewarm,input,startSha}' = ${claim.scope.startSha}
+          AND task."payloadJson"#>>'{substrateViewPrewarm,input,language}' = ${claim.scope.language}
+          AND task."payloadJson"#>>'{substrateViewPrewarm,result,status}' = 'prewarmed'
+          AND task."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' = ${claim.scope.dependencyDigest}
+          AND run.state = 'running' AND run."actorUid" = ${sourceActorUid}
+        FOR UPDATE OF task, run, lifecycle
+      `);
+      return current ? this.recordReady(key, sourceActorUid, tag, tx) : false;
+    });
+  }
+
+  async recordReady(key: string, sourceActorUid: string, tag: SubstrateTag, db: CacheDb = this.db): Promise<boolean> {
     const { metadata, status, scope, sourceActor } = tag;
     const snapshot = status?.snapshot;
     if (!uuid.test(metadata.uid) || !/^[1-9][0-9]*$/.test(metadata.version) || scope !== 1
       || snapshot?.fidelity !== 1 || snapshot?.owner !== 2 || snapshot.durableSnapshot?.state !== 2
-      || !status?.actorTemplateUid || snapshot.actorTemplateUid !== status.actorTemplateUid || sourceActor.atespace !== metadata.atespace) return false;
-    const saved = await this.db.substrateHoverCache.updateMany({
+      || !status?.actorTemplateUid || snapshot.actorTemplateUid !== status.actorTemplateUid || sourceActor.atespace !== metadata.atespace
+      || (status.sourceActorUid && status.sourceActorUid !== sourceActorUid)) return false;
+    const saved = await db.substrateHoverCache.updateMany({
       where: { key, atespace: metadata.atespace, tagName: metadata.name, sourceActorUid, sourceActorName: sourceActor.name, templateUid: status.actorTemplateUid,
         OR: [{ state: "preparing", tagUid: null }, { state: "ready", tagUid: metadata.uid, tagVersion: metadata.version }] },
       data: { state: "ready", tagUid: metadata.uid, tagVersion: metadata.version },

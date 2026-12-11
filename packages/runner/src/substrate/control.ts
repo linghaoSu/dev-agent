@@ -28,7 +28,7 @@ export interface SubstrateTag {
   metadata: SubstrateMetadata;
   sourceActor: SubstrateRef;
   scope: number;
-  status?: { actorTemplateUid: string; snapshot?: SubstrateSnapshot };
+  status?: { actorTemplateUid: string; sourceActorUid?: string; snapshot?: SubstrateSnapshot };
 }
 
 export interface SubstrateActor extends ActorSpec {
@@ -321,7 +321,8 @@ export class SubstrateControlClient {
     // Stock v1.0.1 stores the template UID on TagStatus, and omits it from the copied Snapshot.
     if (tag?.metadata?.atespace !== metadata.atespace || tag.metadata.name !== metadata.name || !uuid.test(tag.metadata.uid)
       || tag.scope !== privateTagScope || tag.sourceActor?.name !== sourceActor.name || tag.sourceActor.atespace !== sourceActor.atespace
-      || tag.status?.actorTemplateUid !== templateUid || saved?.owner !== tagSnapshotOwner || saved.fidelity !== volumeOnly
+      || tag.status?.actorTemplateUid !== templateUid || (tag.status.sourceActorUid && tag.status.sourceActorUid !== identity.uid)
+      || saved?.owner !== tagSnapshotOwner || saved.fidelity !== volumeOnly
       || (saved.actorTemplateUid && saved.actorTemplateUid !== templateUid) || saved.durableSnapshot?.state !== durableCompleted) {
       throw new Error("Private Substrate Tag copy was not confirmed");
     }
