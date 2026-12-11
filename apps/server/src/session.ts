@@ -2496,7 +2496,7 @@ export class SessionManager {
         }
         await this.performClose(taskId, session);
       }).catch(() => {
-        if (naturalExpiry > oauthExpiry && (this.axSessionTask(taskId) || this.substrateHandles.has(process)) && stillCurrent()) {
+        if (naturalExpiry > oauthExpiry && (this.axSessionTask(taskId) || this.ownedSessionOAuthExpiries.has(process)) && stillCurrent()) {
           return process.terminate().catch(() => undefined);
         }
       });
