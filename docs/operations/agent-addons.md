@@ -183,3 +183,11 @@ A future review template can select the image by digest when the CI Agent
 application serves the dedicated `/internal/substrate/claude/v1/messages`
 route. Only the scoped gateway address and model configuration belong in the
 Actor template. Keep the provider credential on the CI Agent side.
+
+To opt in the configured Substrate review project, add
+`review.claude.image` with the independent Claude review image digest.
+Keep the existing `review.model.provider` set to `codex-native-oauth` for
+Codex tasks. A Claude review uses the task's selected Anthropic API key
+credential and resolved model. The exact Messages and token-count paths
+use the same TLS origin and Actor JWT as review intake. The provider API
+key remains on the CI Agent server.

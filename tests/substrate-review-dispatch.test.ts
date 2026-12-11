@@ -17,7 +17,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { allowIssuePlan?: boolean; allowMrFixPlan?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -56,6 +56,24 @@ describe("opt-in native Substrate review dispatcher", () => {
     await expect(review()).resolves.toEqual(approval);
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it("admits configured Claude reviews while retaining Codex-only updated reviews and plans", () => {
+    const { dispatcher } = fixture({ claudeEnabled: true, allowUpdatedReview: true, allowMrFixPlan: true,
+      allowIssuePlan: true, modelProvider: "codex-native-oauth" });
+    const claude = { ...task, agent: "claude" } as const;
+    expect(dispatcher.supports(claude)).toBe(true);
+    expect(dispatcher.supports({ ...claude, trigger: "SLASH_REVIEW" })).toBe(true);
+    expect(dispatcher.modelProviderFor(claude)).toBe("claude-apikey");
+    expect(dispatcher.modelProviderFor(task)).toBe("codex-native-oauth");
+    for (const trigger of ["MR_UPDATED_REVIEW", "MR_FIX_PLAN"] as const) {
+      expect(dispatcher.supports({ ...task, trigger })).toBe(true);
+      expect(dispatcher.supports({ ...claude, trigger })).toBe(false);
+    }
+    const issue = { ...task, trigger: "ISSUE_ASSIGNED_PLAN", headSha: undefined, mergeRequest: undefined,
+      issue: { iid: 9, title: "Add export" } } as Task;
+    expect(dispatcher.supports(issue)).toBe(true);
+    expect(dispatcher.supports({ ...issue, agent: "claude" })).toBe(false);
   });
 
   it("refuses a newer GitLab head immediately before returning a receipt for writeback", async () => {
