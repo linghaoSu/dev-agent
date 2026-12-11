@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,8 +19,10 @@ export function seedGitFixture() {
   const scratch = mkdtempSync(join(tmpdir(), "substrate-browser-git-"));
   const repo = join(scratch, "repo");
   const targetSha = execFileSync("/bin/sh", ["-c", seed, "seed", repo], { encoding: "utf8" }).trim();
-  execFileSync("git", ["clone", "--quiet", "--bare", repo, join(scratch, "proof.git")]);
-  writeFileSync(join(scratch, "proof.git", "git-daemon-export-ok"), "");
+  mkdirSync(join(scratch, "synthetic"));
+  const published = join(scratch, "synthetic", "project.git");
+  execFileSync("git", ["clone", "--quiet", "--bare", repo, published]);
+  writeFileSync(join(published, "git-daemon-export-ok"), "");
   return { scratch, targetSha };
 }
 
@@ -28,12 +30,12 @@ export function serveGitFixture(app, verify) {
   const { scratch, targetSha } = seedGitFixture();
   app.addContentTypeParser("application/x-git-upload-pack-request", { parseAs: "buffer" }, (_request, value, done) => done(null, value));
   app.route({
-    method: ["GET", "POST"], url: "/proof.git/*", bodyLimit: 64 * 1024,
+    method: ["GET", "POST"], url: "/synthetic/project.git/*", bodyLimit: 64 * 1024,
     async handler(request, reply) {
       if (!await verify(request.headers.authorization)) return reply.code(401).send();
       const url = new URL(request.url, "http://localhost");
-      if (!(request.method === "GET" && url.pathname === "/proof.git/info/refs" && url.search === "?service=git-upload-pack") &&
-        !(request.method === "POST" && url.pathname === "/proof.git/git-upload-pack" && !url.search)) {
+      if (!(request.method === "GET" && url.pathname === "/synthetic/project.git/info/refs" && url.search === "?service=git-upload-pack") &&
+        !(request.method === "POST" && url.pathname === "/synthetic/project.git/git-upload-pack" && !url.search)) {
         return reply.code(404).send();
       }
       const backend = spawnSync("git", ["http-backend"], {

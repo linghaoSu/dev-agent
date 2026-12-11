@@ -3,9 +3,13 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
-import { SubstrateControlClient } from "../../packages/runner/src/substrate/control.ts";
+import { SubstrateControlClient, type SubstrateRef } from "../../packages/runner/src/substrate/control.ts";
 import type { Task } from "@ci-agent/shared";
 import { reviewActorPlan } from "../../apps/server/src/runtime/substrate/review-runtime.ts";
+import { SubstrateActorService } from "../../apps/server/src/runtime/substrate/actor-service.ts";
+import type { ActorRun, ActorRunStore } from "../../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { SubstrateReviewDispatcher } from "../../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateReviewInput, SubstrateReviewResult } from "../../apps/server/src/runtime/substrate/review-receipt.ts";
 import type { SubstrateReviewOptions } from "../../apps/server/src/runtime/substrate/review-config.ts";
 
 const host = "receipt.sub-smoke.svc";
@@ -46,13 +50,13 @@ interface Evidence {
   keyBound?: boolean;
   modelCalls?: number;
   browserToolAccepted?: boolean;
-  accepted?: unknown;
+  accepted?: SubstrateReviewResult;
   targetSha: string;
 }
 
-const task = { payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
-  model: "gpt-5.4", modelEffort: "medium", credentialId: "synthetic" } },
-} as Pick<Task, "payload"> as Task;
+const taskPayload = { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+  model: "gpt-5.4", modelEffort: "medium", credentialId: "synthetic" }
+};
 const images = { codex: process.env.SMOKE_RUNNER!, manager: process.env.SMOKE_MANAGER!, checkout: process.env.SMOKE_CHECKOUT! };
 const settings: SubstrateReviewOptions = {
   project: { id: 1, pathWithNamespace: "synthetic/project" },
@@ -63,8 +67,8 @@ const settings: SubstrateReviewOptions = {
 
 async function prove(useBrowser: boolean) {
   const variant = useBrowser ? "browser" : "plain";
-  const name = "review-proof-" + variant;
-  const ref = { atespace, name };
+  const runId = "review-proof-" + variant;
+  let ref: SubstrateRef | undefined;
   let uid: string | undefined;
   const signal = AbortSignal.timeout(300_000);
   try {
@@ -74,37 +78,73 @@ async function prove(useBrowser: boolean) {
     const config = useBrowser ? { ...settings, playwright: { image: process.env.SMOKE_BROWSER!,
       codexImage: process.env.SMOKE_BROWSER_CODEX!, previewOrigin: "http://127.0.0.1:8080" } } : settings;
     const { plan } = reviewActorPlan(api, atespace, config, "https://git.sub-smoke.svc");
-    const { actorTemplate, rules } = await plan(task, undefined, signal);
-    const template = await api.getActorTemplate(actorTemplate, signal);
+    const task = { id: runId, agent: "codex", trigger: "MR_ASSIGNED_REVIEW", project: settings.project,
+      mergeRequest: { iid: useBrowser ? 2 : 1, targetBranch: "main" }, headSha: targetSha, payload: taskPayload } as Task;
+    let staged: SubstrateReviewInput | undefined;
+    let currentRun: ActorRun | undefined;
+    const runs: ActorRunStore = {
+      async reserve(intent) {
+        assert.equal(intent.runId, runId);
+        ref = intent.actor;
+        return currentRun ??= { ...intent, revision: 0, progress: { state: "planned" } };
+      },
+      async get(id) { return id === runId ? currentRun : undefined; },
+      async compareAndSet(id, revision, progress) {
+        if (!currentRun || id !== runId || currentRun.revision !== revision) return;
+        if (!uid && progress.actorUid) {
+          assert.ok(staged);
+          uid = progress.actorUid;
+          assert.equal((await fixture("PUT", { ...staged, actorName: currentRun.actor.name, actorUid: uid,
+            atespace, variant, runId })).status, 204);
+        }
+        currentRun = { ...currentRun, revision: revision + 1, progress: { ...currentRun.progress, ...progress } };
+        return currentRun;
+      },
+    };
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: config.project, gitlabOrigin: origin, modelProvider: "codex-native-oauth",
+      gitlab: {
+        getProject: async () => ({ id: settings.project.id, path_with_namespace: settings.project.pathWithNamespace }),
+        getMergeRequest: async () => ({
+          iid: task.mergeRequest!.iid, state: "opened", project_id: settings.project.id,
+          source_project_id: settings.project.id, target_branch: "main", sha: targetSha,
+          diff_refs: { base_sha: targetSha, head_sha: targetSha },
+        }),
+      },
+      actors: new SubstrateActorService(runs, api), runs,
+      receipts: {
+        async stageInput(_taskId, _owner, _runId, input) { staged = input; return true; },
+        async stagedInput() { return staged; },
+        async result() {
+          const evidence = (await fixture("GET")).evidence as Evidence;
+          return uid && evidence.actorUid === uid ? evidence.accepted : undefined;
+        },
+      },
+      async plan(currentTask, prior, now) {
+        const resolved = await plan(currentTask, prior, now);
+        const intake = resolved.rules.find(rule => rule.https?.hostnames.includes(host))?.https;
+        assert.ok(intake);
+        // Synthetic Git is served by the same authenticated in-cluster host as intake.
+        return { ...resolved, rules: [{ https: { ...intake, hostnames: [...intake.hostnames, host + ".cluster.local"] } }] };
+      },
+    });
+    const accepted = await dispatcher.dispatch(task, "synthetic-review-worker",
+      async () => "Synthetic OAuth review round", async () => signal.throwIfAborted(), signal);
+    const evidence = (await fixture("GET")).evidence as Evidence;
+    assert.deepEqual(accepted, evidence.accepted);
+    const run = await runs.get(runId);
+    assert.ok(run && uid);
+    const actor = await api.getActor(run.actor, signal);
+    assert.equal(actor?.metadata.uid, uid);
+    assert.equal(actor?.status.state, 2);
+    const template = await api.getActorTemplate(run.actorTemplate, signal);
     assert.ok(template);
     const coding = template.containers.find(container => container.name === "coding-agent");
     assert.ok(coding);
     assert.equal(coding.image, useBrowser ? process.env.SMOKE_BROWSER_CODEX : images.codex);
     const browser = template.containers.find(container => container.name === "playwright");
     assert.equal(browser?.image, useBrowser ? process.env.SMOKE_BROWSER : undefined);
-    assert.equal(Boolean(coding?.env?.some(item => item.name === "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE")), useBrowser);
-    const actor = await api.createActor({ metadata: ref, actorTemplate }, signal);
-    uid = actor.metadata.uid;
-    assert.equal((await fixture("PUT", {
-      actorName: name, actorUid: uid, atespace, variant, runId: name, targetSha, baseSha: targetSha,
-      targetBranch: "main", repositoryUrl: origin + "/proof.git", prompt: "Synthetic OAuth review round",
-    })).status, 204);
-    const intake = rules.find(rule => rule.https?.hostnames.includes(host))?.https;
-    assert.ok(intake);
-    // The hosted Git stand-in shares this authenticated origin.
-    const started = await api.startActor(actor.metadata, [{ https: { ...intake,
-      hostnames: [...intake.hostnames, host + ".cluster.local"],
-    } }], signal);
-    assert.equal(started.actor.metadata.uid, uid);
-    assert.equal(started.actor.status.state, 2);
-    let evidence: Evidence | undefined;
-    const deadline = Date.now() + 180_000;
-    while (Date.now() < deadline && !evidence?.accepted) {
-      const result = await fixture("GET");
-      assert.equal(result.status, 200);
-      evidence = result.evidence as Evidence;
-      if (!evidence?.accepted) await delay(1000, undefined, { signal });
-    }
+    assert.equal(Boolean(coding.env?.some(item => item.name === "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE")), useBrowser);
     assert.deepEqual(evidence, { targetSha, actorUid: uid, keyBound: true,
       modelCalls: useBrowser ? 2 : 1, browserToolAccepted: useBrowser,
       accepted: { targetSha, status: "completed", review: {
@@ -113,19 +153,19 @@ async function prove(useBrowser: boolean) {
     });
     return { ...evidence, variant, runnerImage: coding.image, managerImage: images.manager, browserImage: browser?.image };
   } catch (error) {
-    if (uid && process.env.SMOKE_ATE) {
+    if (uid && ref && process.env.SMOKE_ATE) {
       for (const container of ["management", "gitlab-checkout", "coding-agent", ...(useBrowser ? ["playwright"] : [])]) {
         try {
           execFileSync(process.env.SMOKE_ATE, [
-            "--token-file", process.env.SMOKE_TOKEN!, "logs", "actor", name, "--atespace", atespace, "--container", container,
+            "--token-file", process.env.SMOKE_TOKEN!, "logs", "actor", ref.name, "--atespace", atespace, "--container", container,
           ], { timeout: 10_000, stdio: "inherit" });
         } catch { console.error("Synthetic Actor logs unavailable", container); }
       }
     }
     throw error;
   } finally {
-    const current = uid && await api.getActor(ref, AbortSignal.timeout(8000));
-    if (current) {
+    const current = uid && ref && await api.getActor(ref, AbortSignal.timeout(8000));
+    if (current && ref) {
       assert.equal(current.metadata.uid, uid);
       await api.deleteActor(current.metadata, AbortSignal.timeout(15000));
       for (let attempt = 0; attempt < 30; attempt++) {
