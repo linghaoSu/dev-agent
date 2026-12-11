@@ -155,4 +155,10 @@ export SMOKE_ROUTER_CLIENT="$RUNNER_TEMP/substrate-router-client.pem"
 kubectl -n ate-e2e-router-client exec proof-client -- cat /identity/client.pem >"$SMOKE_ROUTER_CLIENT"
 grep -q 'BEGIN CERTIFICATE' "$SMOKE_ROUTER_CLIENT"
 echo "127.0.0.1 atenet-router.ate-system.svc" | sudo tee -a /etc/hosts >/dev/null
+# Verify the allowlisted client reaches the router before starting an Actor.
+# No targeting header makes the router itself reject this request.
+curl --noproxy '*' --resolve atenet-router.ate-system.svc:19443:127.0.0.1 --cacert "$SMOKE_CA" \
+  --cert "$SMOKE_ROUTER_CLIENT" --key "$SMOKE_ROUTER_CLIENT" --connect-timeout 3 --max-time 8 \
+  --retry 12 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null \
+  --write-out 'Router discovery response %{http_code}\n' https://atenet-router.ate-system.svc:19443/
 pnpm exec tsx scripts/substrate-session-kind/driver.mts

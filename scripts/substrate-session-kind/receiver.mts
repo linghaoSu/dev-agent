@@ -24,7 +24,7 @@ app.put<{ Body: NonNullable<typeof binding> }>(fixture, async (request, reply) =
   binding = request.body;
   return reply.code(204).send();
 });
-app.get(fixture, () => ({ actorUid: binding?.actorUid, modelCalls }));
+app.get(fixture, () => ({ actorUid: binding?.actorUid, modelCalls, bindingServed: bound }));
 app.get("/internal/substrate/session/fixture-binding", async (request, reply) => {
   if (!await matches(request.headers.authorization) || !binding) return reply.code(401).send();
   if (bound) return reply.code(409).send();

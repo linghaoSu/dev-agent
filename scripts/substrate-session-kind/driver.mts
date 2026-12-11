@@ -19,7 +19,7 @@ const atespace = "ci-agent-smoke";
 const ref = { atespace, name: "session-proof" };
 const signal = AbortSignal.timeout(240_000);
 
-function fixture(method: "GET" | "PUT", body?: object): Promise<{ status?: number; evidence?: { modelCalls: number; actorUid: string } }> {
+function fixture(method: "GET" | "PUT", body?: object): Promise<{ status?: number; evidence?: { modelCalls: number; actorUid: string; bindingServed: boolean } }> {
   return new Promise((resolve, reject) => {
     const req = request({ hostname: "127.0.0.1", servername: host, port: 17070, ca, path, method,
       signal, headers: body ? { "content-type": "application/json" } : undefined }, res => {
@@ -83,10 +83,21 @@ try {
   } }], signal);
   const endpoint = { origin: "https://atenet-router.ate-system.svc:19443", tls: { ca, cert, key: cert } };
   channel = new SessionActorChannel({ endpoint, binding, assertAccess: async () => {} });
-  await until(async () => {
-    const state = await channel!.activity(signal).catch(() => undefined);
-    if (state?.main === "idle" && state.descendants === "idle") return state;
-  });
+  let observation: string | undefined;
+  try {
+    await until(async () => {
+      const state = await channel!.activity(signal).catch(() => undefined);
+      observation = state ? state.main + "/" + state.descendants : "no activity receipt";
+      if (state?.main === "idle" && state.descendants === "idle") return state;
+    }, 90_000);
+  } catch (error) {
+    const actor = await api.getActor(ref, AbortSignal.timeout(8000));
+    const receipt = await fixture("GET");
+    console.error("Session readiness evidence", {
+      actorState: actor?.status.state, bindingServed: receipt.evidence?.bindingServed, observation,
+    });
+    throw error;
+  }
 
   const visitor = new SessionActorChannel({ endpoint, binding: { ...binding, capability: randomBytes(32).toString("base64url") },
     assertAccess: async () => {} });
