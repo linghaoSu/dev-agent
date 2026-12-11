@@ -1,6 +1,6 @@
 #!/usr/local/bin/node
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, readFile, readlink, readdir, symlink, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdtemp, readFile, readlink, readdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,13 @@ try {
   assert.equal(process.cwd(), "/workspace");
   const projectInput = "/run/ci-agent-project-input/change-notice.json";
   const reference = "/run/ci-agent-project-reference";
+  phase = "verify-sealed-modes";
+  for (const [path, mode] of [[reference, 0o555], [join(projectInput, ".."), 0o555], [projectInput, 0o444]]) {
+    const metadata = await lstat(path);
+    assert.equal(metadata.uid, 0);
+    assert.equal(metadata.mode & 0o777, mode);
+    assert.equal(metadata.isSymbolicLink(), false);
+  }
   phase = "read-input";
   const input = JSON.parse(await readFile(projectInput, "utf8"));
   assert.equal(input.projectReference.path, reference);
