@@ -169,6 +169,11 @@ Substrate WorkerPool, which uses the atelet Actor image cache.
 
 ### Native Substrate Claude review image
 
+The manual **Publish Substrate add-on image** workflow selects this image
+with the `claude-review` component. Its version comes from the frozen npm
+lock. Deployment verifies the signed image receipt and passes the exact
+digest to the project template configuration.
+
 The independent native image uses `docker/substrate-claude-runner.Dockerfile`
 and the frozen Claude Code npm package. Its Runner uses the common checkout,
 cancellation, and exit-receipt protocol. The review process is limited to

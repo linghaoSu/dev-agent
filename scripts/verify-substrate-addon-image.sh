@@ -16,7 +16,7 @@ prefix="ghcr.io/linghaosu/dev-agent-substrate-$component@sha256:"
 [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.]+)*$ ]]
 [[ "$release_commit" =~ ^[a-f0-9]{40}$ && "$recipe_commit" =~ ^[a-f0-9]{40}$ ]]
 case "$component" in
-  codex|codex-playwright) [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
+  codex|codex-playwright|claude-review) [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
   manager|checkout|playwright) [[ "$image_version" == "$release_tag" ]] ;;
   *) exit 2 ;;
 esac
@@ -44,6 +44,8 @@ if [[ "$schema_only" == false ]]; then
   [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.component" }}' "$approved_image")" == "$component" ]]
   if [[ "$component" == codex || "$component" == codex-playwright ]]; then
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$approved_image")" == "$image_version" ]]
+  elif [[ "$component" == claude-review ]]; then
+    [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.claude-cli.version" }}' "$approved_image")" == "$image_version" ]]
   fi
 fi
 printf '%s\n' "$approved_image"

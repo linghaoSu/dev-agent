@@ -27,6 +27,13 @@ case "$COMPONENT" in
     image_version=$RELEASE_TAG
     build_args=(--target substrate-playwright)
     ;;
+  claude-review)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/substrate-claude-runner.Dockerfile
+    image_version="$(jq -er '.dependencies["@anthropic-ai/claude-code"]' docker/agent-addons/package.json)"
+    [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    build_args=()
+    ;;
   *) exit 2 ;;
 esac
 work=$(mktemp -d "$RUNNER_TEMP/substrate-addon.XXXXXXXX")
