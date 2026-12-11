@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { createServerApp, type ServerAppDependencies } from "../../apps/server/src/app.ts";
+import { loadSubstrateRuntime } from "../../apps/server/src/runtime/substrate/review-runtime.ts";
+import type { SessionOpening } from "../../apps/server/src/store.ts";
+
+type Config = Omit<Parameters<typeof loadSubstrateRuntime>[0], "store">;
+type Dependencies = ServerAppDependencies & { sessions: NonNullable<ServerAppDependencies["sessions"]> };
+type App = Awaited<ReturnType<typeof createServerApp>>;
+
+/** A hosted fixture supplies synthetic GitLab and model clients through the ordinary app ports. */
+export async function startNormalSessionProof(deps: Dependencies, config: Config) {
+  const runtime = await loadSubstrateRuntime({ ...config, store: deps.store });
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= runtime.close();
+  try {
+    const session = runtime.interactive;
+    assert.ok(session, "The fixture must opt into the normal native Session installer");
+    assert.ok(deps.userAuth?.enabled, "The proof must exercise the OAuth Session owner gate");
+    deps.sessions.installSubstrateSessions(session.sessions);
+    const app = await createServerApp({ ...deps, substrateSessionIssuer: session.issuer });
+    app.addHook("onClose", close);
+    try {
+      session.register(app);
+      await app.ready();
+      return app;
+    } catch (error) { await app.close(); throw error; }
+  } catch (error) { await close(); throw error; }
+}
+
+interface SessionEntryEvidence {
+  app: App;
+  store: Pick<Dependencies["store"], "getSession">;
+  taskId: string;
+  ownerId: number;
+  origin: string;
+  ownerCookie: string;
+  otherCookie: string;
+  webhookHeader: { "x-gitlab-token": string };
+  openNote: object;
+}
+
+/** Exercise the console and signed webhook routes before the external WebSocket drives the genuine terminal. */
+export async function verifyNormalSessionOpening(fixture: SessionEntryEvidence): Promise<SessionOpening> {
+  const { app, taskId, ownerId, store } = fixture;
+  const path = `/api/tasks/${taskId}`;
+  const ownerHeaders = { origin: fixture.origin, cookie: fixture.ownerCookie };
+  const otherHeaders = { origin: fixture.origin, cookie: fixture.otherCookie };
+  const opened = await app.inject({ method: "POST", url: `${path}/session/open`, headers: ownerHeaders, payload: {} });
+  assert.equal(opened.statusCode, 200);
+  const first = await store.getSession(taskId);
+  assert.equal(first?.status, "OPEN");
+  assert.equal(first?.gitlabUserId, ownerId);
+  assert.ok(first);
+
+  const alias = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: fixture.webhookHeader, payload: fixture.openNote });
+  assert.equal(alias.statusCode, 200);
+  const aliasBody = alias.json<{ status?: string; taskId?: string }>();
+  assert.equal(aliasBody.status, "session_opened");
+  assert.equal(aliasBody.taskId, taskId);
+  assert.equal((await store.getSession(taskId))?.id, first.id);
+
+  const detail = await app.inject({ url: path, headers: otherHeaders });
+  assert.equal(detail.statusCode, 200);
+  assert.equal(detail.json<{ session?: unknown }>().session, undefined);
+  assert.equal(detail.body.includes(first.id), false);
+  const terminal = await app.inject({ url: `/web/tasks/${taskId}/terminal`, headers: otherHeaders });
+  assert.equal(terminal.statusCode, 404);
+  const close = await app.inject({ method: "POST", url: `${path}/session/close`, headers: otherHeaders, payload: { sessionId: first.id } });
+  assert.equal(close.statusCode, 403);
+  assert.equal((await store.getSession(taskId))?.status, "OPEN");
+  return first;
+}
