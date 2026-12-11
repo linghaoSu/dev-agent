@@ -1,0 +1,36 @@
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { prepareVueWorkspace } from "../docker/substrate-vue-hover/prepare.ts";
+
+describe("native Vue workspace preparation", () => {
+  it("uses one fixed package manager to install the nearest pinned workspace, with hooks disabled", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "native-vue-prep-")));
+    try {
+      await mkdir(join(root, "packages", "app"), { recursive: true });
+      await writeFile(join(root, "packages", "app", "App.vue"), "<template />");
+      await writeFile(join(root, "packages", "app", "Button.vue"), "<template />");
+      await writeFile(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+      await writeFile(join(root, "package.json"), '{"name":"workspace"}');
+      const prepare = vi.fn(async (cwd: string, args: string[], env: NodeJS.ProcessEnv, budget: number) => {
+        expect(cwd).toBe(root);
+        expect(args).toEqual(expect.arrayContaining([
+          "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile", "--config.manage-package-manager-versions=false",
+          "--registry", "https://packages.example.test/npm/",
+        ]));
+        expect(env).toMatchObject({ CI: "1", NODE_EXTRA_CA_CERTS: "/run/ci-agent-trust/roots.pem" });
+        expect(budget).toBeGreaterThan(1000);
+      });
+      const options = { root, registry: "https://packages.example.test/npm/", cache: join(root, "cache"),
+        files: ["packages/app/App.vue", "packages/app/Button.vue"], deadline: performance.now() + 30_000,
+        caFile: "/run/ci-agent-trust/roots.pem" };
+      await expect(prepareVueWorkspace(options, prepare)).resolves.toEqual({ roots: [root] });
+      expect(prepare).toHaveBeenCalledTimes(1);
+      await writeFile(join(root, "pnpm-workspace.yaml"), "configDependencies:\n  example: 1.0.0\n");
+      await expect(prepareVueWorkspace(options, prepare)).rejects.toThrow("does not load package-manager config dependencies");
+      await expect(prepareVueWorkspace({ ...options, files: ["../exit.vue"] }, prepare)).rejects.toThrow("Invalid native Vue workspace target");
+      expect(prepare).toHaveBeenCalledTimes(1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
