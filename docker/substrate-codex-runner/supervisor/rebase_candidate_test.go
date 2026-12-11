@@ -111,4 +111,24 @@ func TestRebaseExportsOnlyTheCandidateRefAndHandlesAnUnchangedSource(t *testing.
 	if data, err := os.ReadFile(bundle); err != nil || len(data) != 0 {
 		t.Fatalf("unchanged source must use the no-object handoff: %v", err)
 	}
+
+	if err := os.WriteFile(filepath.Join(workdir, "implementation.txt"), []byte("implementation"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.exportImplementationCandidate(source); err == nil {
+		t.Fatal("implementation cannot export a different base")
+	}
+	applied, err := runner.exportImplementationCandidate(rebased)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if git("rev-parse", "HEAD") != rebased || git("rev-parse", applied.SHA+"^") != rebased {
+		t.Fatal("implementation export must leave HEAD at the approved commit and report a candidate growing from it")
+	}
+	if git("show", applied.SHA+":implementation.txt") != "implementation" {
+		t.Fatal("implementation candidate lost the working-tree edits")
+	}
+	if got := git("bundle", "list-heads", bundle); got != applied.SHA+" "+rebaseCandidateRef {
+		t.Fatalf("unexpected implementation archive refs: %q", got)
+	}
 }

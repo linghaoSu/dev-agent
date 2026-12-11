@@ -30,21 +30,23 @@ const (
 )
 
 type StartRequest struct {
-	Prompt    string         `json:"prompt"`
-	TargetSHA string         `json:"targetSha"`
-	Rebase    *RebaseRequest `json:"rebase,omitempty"`
+	Prompt         string         `json:"prompt"`
+	TargetSHA      string         `json:"targetSha"`
+	Rebase         *RebaseRequest `json:"rebase,omitempty"`
+	Implementation bool           `json:"implementation,omitempty"`
 }
 
 type Receipt struct {
-	RunID        string           `json:"runId"`
-	TargetSHA    string           `json:"targetSha"`
-	PromptDigest string           `json:"promptDigest"`
-	State        string           `json:"state"`
-	ExitCode     *int             `json:"exitCode,omitempty"`
-	Signal       string           `json:"signal,omitempty"`
-	Error        string           `json:"error,omitempty"`
-	Rebase       *RebaseRequest   `json:"rebase,omitempty"`
-	Candidate    *RebaseCandidate `json:"candidate,omitempty"`
+	RunID          string           `json:"runId"`
+	TargetSHA      string           `json:"targetSha"`
+	PromptDigest   string           `json:"promptDigest"`
+	State          string           `json:"state"`
+	ExitCode       *int             `json:"exitCode,omitempty"`
+	Signal         string           `json:"signal,omitempty"`
+	Error          string           `json:"error,omitempty"`
+	Rebase         *RebaseRequest   `json:"rebase,omitempty"`
+	Implementation bool             `json:"implementation,omitempty"`
+	Candidate      *RebaseCandidate `json:"candidate,omitempty"`
 }
 
 type Runner struct {
@@ -127,7 +129,8 @@ func childAttributes() *syscall.SysProcAttr {
 func (r *Runner) start(id string, input StartRequest) StartStatus {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))
 	if r.current != nil {
-		if r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && sameRebaseRequest(r.current.Rebase, input.Rebase) {
+		if r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && sameRebaseRequest(r.current.Rebase, input.Rebase) &&
+			r.current.Implementation == input.Implementation {
 			return AlreadyStarted
 		}
 		return Conflict
@@ -138,6 +141,9 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	git.Dir, git.SysProcAttr = r.workdir, childAttributes()
 	head, err := git.Output()
 	if err != nil || strings.TrimSpace(string(head)) != input.TargetSHA {
+		return InvalidHead
+	}
+	if input.Implementation && (input.Rebase != nil || !rebaseSHA.MatchString(input.TargetSHA)) {
 		return InvalidHead
 	}
 	if input.Rebase != nil && !r.validateRebaseStart(ctx, input) {
@@ -152,7 +158,7 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		stdout.Close()
 		return StartFailed
 	}
-	r.current = &Receipt{RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Rebase: input.Rebase}
+	r.current = &Receipt{RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Rebase: input.Rebase, Implementation: input.Implementation}
 	if err := r.persist(); err != nil {
 		stdout.Close()
 		stderr.Close()
@@ -216,8 +222,14 @@ func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File) {
 	if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
 		r.current.State, r.current.Error = "failed", "output_unavailable"
 	}
-	if r.current.Rebase != nil && r.current.State == "exited" && r.current.ExitCode != nil && *r.current.ExitCode == 0 {
-		candidate, err := r.exportRebaseCandidate(r.current.TargetSHA, r.current.Rebase)
+	if (r.current.Rebase != nil || r.current.Implementation) && r.current.State == "exited" && r.current.ExitCode != nil && *r.current.ExitCode == 0 {
+		var candidate *RebaseCandidate
+		var err error
+		if r.current.Implementation {
+			candidate, err = r.exportImplementationCandidate(r.current.TargetSHA)
+		} else {
+			candidate, err = r.exportRebaseCandidate(r.current.TargetSHA, r.current.Rebase)
+		}
 		if err != nil {
 			r.current.State, r.current.Error = "failed", "candidate_unavailable"
 		} else {
