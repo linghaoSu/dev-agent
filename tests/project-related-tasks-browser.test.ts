@@ -68,12 +68,15 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
           const run = panel.querySelector('[data-task-id="gallery-review"]');
           const view = panel.querySelector('[data-task-id="gallery-view"]');
           const activeRun = run?.getBoundingClientRect();
+          const table = panel.querySelector('.task-table');
+          const tableScrollbar = table.offsetWidth - table.clientWidth;
           const flow = ${empty} ? { empty: Boolean(panel.querySelector('.queue-empty')), bottomGap: Math.round(innerHeight - bounds.bottom) }
             : { topbarGap: Math.round(topbar.top - nav.bottom),
             runIconX: Math.round(run.querySelector('.queue-object-status').getBoundingClientRect().x),
             viewIconX: Math.round(view.querySelector('.queue-object-status').getBoundingClientRect().x),
             nestedGap: Math.round(view.nextElementSibling.getBoundingClientRect().top - view.getBoundingClientRect().bottom),
-            selectedRun: [Math.round(activeRun.x - bounds.x), Math.round(bounds.right - activeRun.right)],
+            selectedRun: [Math.round(activeRun.x - bounds.x), Math.round(bounds.right - tableScrollbar - activeRun.right)],
+            tableScrollbar,
             selected: run.getAttribute('aria-current') };
           const drawer = panel.querySelector('.queue-attention');
           const caption = panel.querySelector('.queue-caption');
@@ -88,7 +91,7 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
               groups: [...drawer.querySelectorAll('h3')].map(h => h.textContent) } });
         }))))` });
       const observation = (dom.result as { value?: {
-        flow: { topbarGap: number; runIconX: number; viewIconX: number; nestedGap: number; selectedRun: [number, number]; selected: string | null;
+        flow: { topbarGap: number; runIconX: number; viewIconX: number; nestedGap: number; selectedRun: [number, number]; tableScrollbar?: number; selected: string | null;
           empty?: boolean; bottomGap?: number };
         drawer?: { belowCaption: boolean; scroll: boolean; insideViewport: boolean; groups: string[] };
       } }).value;
