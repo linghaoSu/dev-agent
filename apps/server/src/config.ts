@@ -863,9 +863,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const runnerBackend = parseRunnerBackend(env.RUNNER_BACKEND);
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
   const axWorkerOperatorConfigFile = env.AX_WORKER_OPERATOR_CONFIG_FILE?.trim();
-  if (axWorkerOperatorConfigFile && (!path.isAbsolute(axWorkerOperatorConfigFile) || /[\x00-\x1f\x7f]/.test(axWorkerOperatorConfigFile))) {
-    throw new Error("AX_WORKER_OPERATOR_CONFIG_FILE must be an absolute file path");
-  }
   // 2.9 R1: a rollout list keeps docker as the main backend and needs the AX configuration all the same.
   const axProjects = parseList(env.RUNNER_AX_PROJECTS).map((entry) => entry.trim()).filter(Boolean);
   if (axProjects.length > 0 && runnerBackend !== "docker") {

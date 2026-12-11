@@ -27,7 +27,7 @@ const configuration = z.object({
 
 export function createAxWorkerPoolOperator(filename: string, scope: Pick<AxWorkerPoolOperator, "atespace" | "client" | "db">,
   taskReaderTokenFile?: string): { operator: AxWorkerPoolOperator; close(): void } {
-  const settings = configuration.parse(JSON.parse(readFileSync(filename, "utf8")));
+  const settings = configuration.parse(JSON.parse(readFileSync(file.parse(filename), "utf8")));
   if (settings.substrate.tokenFile === taskReaderTokenFile || settings.kubernetes.tokenFile === settings.substrate.tokenFile) {
     throw new Error("AX operator credentials must be separate");
   }
@@ -40,6 +40,15 @@ export function createAxWorkerPoolOperator(filename: string, scope: Pick<AxWorke
       (url, requestSignal) => readResource(new URL(url, origin), ca, kubernetes.tokenFile, requestSignal), ref, signal) },
     close: () => substrate.close(),
   };
+}
+
+export function loadAxWorkerPoolOperator(filename: string, scope: Pick<AxWorkerPoolOperator, "atespace" | "client" | "db">,
+  taskReaderTokenFile: string | undefined, warn: (message: string) => void): ReturnType<typeof createAxWorkerPoolOperator> | undefined {
+  try {
+    return createAxWorkerPoolOperator(filename, scope, taskReaderTokenFile);
+  } catch {
+    warn("AX WorkerPool operator configuration could not be loaded");
+  }
 }
 
 function readResource(url: URL, ca: Buffer, tokenFile: string, signal: AbortSignal): Promise<unknown> {

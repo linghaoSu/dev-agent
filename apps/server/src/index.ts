@@ -127,9 +127,9 @@ const credentialDeliveries = createCredentialDeliveryRegistry([
 const loadedAxBackend = await loadAxBackend(config, store, { credentialDelivery, userAuth });
 const { ax: axDeployment, axWorkerOperatorConfigFile } = config;
 const axWorkerOperator = axWorkerOperatorConfigFile && loadedAxBackend && axDeployment
-  ? await import("./runtime/ax/worker-pool-operator.ts").then(({ createAxWorkerPoolOperator }) => createAxWorkerPoolOperator(
+  ? await import("./runtime/ax/worker-pool-operator.ts").then(({ loadAxWorkerPoolOperator }) => loadAxWorkerPoolOperator(
     axWorkerOperatorConfigFile, { atespace: axDeployment.atespace, db: loadedAxBackend.worker.db, client: loadedAxBackend.worker.client },
-    axDeployment.substrateTokenFile,
+    axDeployment.substrateTokenFile, console.warn,
   )).catch(() => { console.warn("AX WorkerPool operator configuration could not be loaded"); return undefined; })
   : undefined;
 const axBackend = config.runnerBackend === "ax" ? loadedAxBackend : undefined;
