@@ -12569,7 +12569,7 @@ a.pp-rid:hover { color: var(--accent-strong); }
 .project-tree thead { color: var(--text-muted); background: var(--surface-2); }
 .project-tree thead th { font-size: 12px; font-weight: 500; }
 .project-tree thead th:nth-child(2) { width: 142px; }
-.project-tree thead th:nth-child(3) { width: 146px; }
+.project-tree thead .project-table-activity { width: 146px; }
 .project-tree thead th:last-child { width: 48px; }
 .project-tree tbody tr:last-child :is(th, td) { border-bottom: 0; }
 .project-tree tbody th { padding-inline-start: calc(26px + 14px * var(--project-depth)); }
