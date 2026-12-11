@@ -1,20 +1,17 @@
-name: Substrate review manager durable-key proof
+name: Substrate cross-node review recovery proof
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths:
-      - '.github/workflows/substrate-review-manager-kind-proof.yml'
-      - 'scripts/substrate-review-manager-kind/**'
+  push:
+    branches: [codex/substrate-review-manager-cross-node-proof]
 
 permissions:
   contents: read
 
 jobs:
   signed-manager-result:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-review-manager-resume-proof'
+    if: github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/codex/substrate-review-manager-cross-node-proof'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,11 +36,20 @@ jobs:
         run: |
           echo "KUBECONFIG=$RUNNER_TEMP/substrate-manager-proof.kubeconfig" >> "$GITHUB_ENV"
           export KUBECONFIG="$RUNNER_TEMP/substrate-manager-proof.kubeconfig"
+          # Keep the pinned upstream feature gates, CNI and local registry boot.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          path = Path("hack/create-kind-cluster.sh")
+          source = path.read_text()
+          marker = "# cmd/podcertcontroller depends"
+          assert source.count(marker) == 1, "Unexpected pinned Kind bootstrap"
+          path.write_text(source.replace(marker, "- role: worker\n- role: worker\n" + marker))
+          PYTHON
           KIND_CLUSTER_NAME=ci-agent-smoke hack/create-kind-cluster.sh
           go run ./cmd/ate-setup deploy ate-system --kind --kind-cluster-name ci-agent-smoke \
             --sandbox-classes=gvisor --image-repo ghcr.io/agent-substrate/substrate --image-tag v1.0.1 \
             --credential-provider='{"enabled":false}' --rollout-timeout=4m
-      - name: Prove the native Actor reuses its key after volumes-only restore
+      - name: Prove same-UID Actor and signing key on a second native Worker node
         run: bash scripts/substrate-review-manager-kind/run.sh
       - name: Collect isolated cluster diagnostics
         if: failure()

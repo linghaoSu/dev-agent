@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
-import { SubstrateControlClient } from "../../packages/runner/src/substrate/control.ts";
+import { SubstrateControlClient, type SubstrateActor } from "../../packages/runner/src/substrate/control.ts";
 import { buildReviewActorTemplate } from "../../apps/server/src/runtime/substrate/review-template.ts";
 
 const host = "receipt.sub-smoke.svc";
@@ -19,6 +19,23 @@ const api = new SubstrateControlClient({
   address: "127.0.0.1:18443", authority: "api.ate-system.svc", caFile,
   tokenFile: process.env.SMOKE_TOKEN, rpcTimeoutMs: 180_000,
 });
+
+function kubectl(args: string[], timeout = 12_000) {
+  return execFileSync("kubectl", ["--context", "kind-ci-agent-smoke", "-n", "ate-system", ...args], {
+    timeout, encoding: "utf8",
+  }).trim();
+}
+
+function placement(actor: SubstrateActor, expectedPool: string, expectedNode: string) {
+  const assignment = actor.status.workerAssignment;
+  assert.ok(assignment?.workerPodUid);
+  assert.equal(assignment.workerPool, expectedPool);
+  assert.equal(assignment.workerNamespace, "ate-system");
+  const pod = JSON.parse(kubectl(["get", "pod", assignment.workerPod, "-o", "json"]));
+  assert.equal(pod.metadata.uid, assignment.workerPodUid);
+  assert.equal(pod.spec.nodeName, expectedNode);
+  return { pod: assignment.workerPod, workerUid: assignment.workerPodUid, node: pod.spec.nodeName };
+}
 
 async function fixture(method: string, body?: object): Promise<{ status?: number; evidence?: unknown }> {
   return new Promise((resolve, reject) => {
@@ -102,6 +119,7 @@ try {
   }]);
   assert.equal(started.actor.metadata.uid, uid);
   assert.equal(started.actor.status.state, 2);
+  const original = placement(started.actor, "ci-agent-proof-a", "ci-agent-smoke-worker");
   let parked: { readyToSuspend?: boolean; accepted?: unknown } | undefined;
   const parkingDeadline = Date.now() + 120_000;
   while (Date.now() < parkingDeadline && !parked?.readyToSuspend) {
@@ -118,10 +136,19 @@ try {
   const suspended = await api.getActor(ref);
   assert.equal(suspended?.metadata.uid, uid);
   assert.equal(suspended?.status.state, 4, "Actor suspended after durable checkpoint");
+  assert.ok(!suspended?.status.workerAssignment?.workerPodUid);
+  kubectl(["patch", "workerpool", "ci-agent-proof-b", "--type=merge", "-p", '{"spec":{"replicas":1}}']);
+  execFileSync("bash", [process.env.SMOKE_WAIT_WORKER!, "ci-agent-proof-b"], {
+    timeout: 195_000, stdio: "inherit",
+  });
+  kubectl(["patch", "workerpool", "ci-agent-proof-a", "--type=merge", "-p", '{"spec":{"replicas":0}}']);
+  kubectl(["wait", "--for=delete", "pod/" + original.pod, "--timeout=150s"], 160_000);
   assert.equal((await fixture("POST")).status, 204);
   const resumed = await api.resumeActor(ref);
   assert.equal(resumed.actor.metadata.uid, uid);
   assert.equal(resumed.actor.status.state, 2);
+  const recovered = placement(resumed.actor, "ci-agent-proof-b", "ci-agent-smoke-worker2");
+  assert.notEqual(recovered.workerUid, original.workerUid);
   let evidence: { accepted?: unknown } | undefined;
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline && !evidence?.accepted) {
@@ -137,7 +164,10 @@ try {
       },
     },
   });
-  console.log(JSON.stringify({ event: "gvisor-manager-reused-key-after-volume-restore", managerImage: process.env.SMOKE_MANAGER, ...evidence }));
+  console.log(JSON.stringify({
+    event: "gvisor-manager-reused-key-across-kubernetes-worker-nodes",
+    managerImage: process.env.SMOKE_MANAGER, original, recovered, ...evidence,
+  }));
 } catch (error) {
   if (uid && process.env.SMOKE_ATE) {
     for (const container of ["management", "gitlab-checkout", "coding-agent"]) {
@@ -155,6 +185,7 @@ try {
     if (current) {
       assert.equal(current.metadata.uid, uid);
       await api.deleteActor(current.metadata);
+      assert.equal(await api.getActor(ref), undefined);
     }
   } finally {
     api.close();

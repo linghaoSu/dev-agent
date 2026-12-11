@@ -19,25 +19,36 @@ kubectl -n ate-system create token ate-client --audience api.ate-system.svc > "$
 export SMOKE_ATE="$RUNNER_TEMP/kubectl-ate"
 ate="$SMOKE_ATE"
 "$ate" --token-file "$SMOKE_TOKEN" create atespace ci-agent-smoke
-kubectl apply -f - <<'YAML'
+kubectl wait --for=condition=Ready node/ci-agent-smoke-worker node/ci-agent-smoke-worker2 --timeout=150s
+for slot in a b; do
+  node=ci-agent-smoke-worker
+  replicas=1
+  if [[ "$slot" == b ]]; then
+    node=ci-agent-smoke-worker2
+    replicas=0
+  fi
+  kubectl apply -f - <<YAML
 apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
-  name: ci-agent-smoke
+  name: ci-agent-proof-$slot
   namespace: ate-system
   labels: {proof.ci-agent.dev/role: review-manager}
 spec:
-  replicas: 1
+  replicas: $replicas
   workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
   sandboxClasses:
     - name: gvisor
+  template:
+    nodeSelector:
+      kubernetes.io/hostname: $node
+    resources:
+      requests: {cpu: 1100m, memory: 1152Mi}
+      limits: {cpu: 1300m, memory: 1536Mi}
 YAML
-for (( attempt=1; attempt<=60; attempt++ )); do
-  workers="$("$ate" --token-file "$SMOKE_TOKEN" get workers)"
-  if grep -qE 'ci-agent-smoke[[:space:]]+WORKER_STATE_ACTIVE' <<< "$workers"; then break; fi
-  sleep 2
 done
-grep -qE 'ci-agent-smoke[[:space:]]+WORKER_STATE_ACTIVE' <<< "$workers"
+export SMOKE_WAIT_WORKER="$(cd "$(dirname "$0")" && pwd)/wait-worker.sh"
+bash "$SMOKE_WAIT_WORKER" ci-agent-proof-a
 
 manager=localhost:5001/ci-agent-review-manager:smoke
 runner=localhost:5001/ci-agent-review-runner-probe:smoke
