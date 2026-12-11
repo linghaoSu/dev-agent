@@ -22,7 +22,13 @@ patch("codex-session-observer.ts", [
   ['this.sendNative(JSON.stringify({ id, method, params })).catch(pending.reject)',
     '(traceCensus("rpc " + method), this.sendNative(JSON.stringify({ id, method, params }))).catch(pending.reject)'],
   ['if (!this.connected || !census || signal.aborted) return unknown;',
-    'if (!this.connected || !census || signal.aborted) { traceCensus("observer-root-unavailable"); return unknown; }'],
+    'if (!this.connected || !census || signal.aborted) { traceCensus(!this.connected ? "observer-disconnected" : !census ? "observer-root-unavailable" : "observer-signal-aborted"); return unknown; }'],
+  ['const params = record(request.params);', `const params = record(request.params);
+    if (request.method === "thread/unsubscribe") traceCensus(params?.threadId === this.rootThreadId ? "unsubscribe-root" : "unsubscribe-other");
+    if (request.method === "thread/resume") traceCensus(params?.threadId === this.rootThreadId ? "resume-root" : "resume-other");
+    if (request.method === "thread/start") traceCensus("start-root-request");
+    if (request.method === "thread/fork") traceCensus("fork-root-request");`],
+  ['this.rootThreadId = root.threadId;', 'this.rootThreadId = root.threadId;\n    traceCensus("observer-root-bound");'],
 ], traceImport);
 patch("codex-session-census.ts", [
   ['if (!this.connected || this.incompleteActivity) return unknown;',
@@ -50,6 +56,14 @@ patch("codex-session-census.ts", [
   ['this.children.set(child, state);', 'traceCensus("collab-child-event=" + state);\n        this.children.set(child, state);'],
   ['} catch {\n      // Protocol and transport',
     '} catch {\n      traceCensus("census-rpc-or-identity-error");\n      // Protocol and transport'],
+], traceImport);
+patch("codex-native-peer.mjs", [
+  ['if (binary || data.length > 1024 * 1024) {',
+    'if (binary || data.length > 1024 * 1024) {\n    traceCensus("relay " + direction + (binary ? " binary" : " oversized"));'],
+  ['} catch {\n    observer.disconnect();\n    return false;',
+    '} catch {\n    traceCensus("relay " + direction + " rejected-frame");\n    observer.disconnect();\n    return false;'],
+  ['.on("close", () => observer.disconnect());',
+    '.on("close", () => { traceCensus("relay tui closed"); observer.disconnect(); });'],
 ], traceImport);
 patch("pty.mjs", [
   ['const waiter = waiters.get(receipt.id);',
