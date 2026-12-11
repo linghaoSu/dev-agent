@@ -24,11 +24,17 @@ patch("codex-session-observer.ts", [
   ['if (!this.connected || !census || signal.aborted) return unknown;',
     'if (!this.connected || !census || signal.aborted) { traceCensus(!this.connected ? "observer-disconnected" : !census ? "observer-root-unavailable" : "observer-signal-aborted"); return unknown; }'],
   ['const params = record(request.params);', `const params = record(request.params);
-    if (request.method === "thread/unsubscribe") traceCensus(params?.threadId === this.rootThreadId ? "unsubscribe-root" : "unsubscribe-other");
+    if (request.method === "thread/unsubscribe") traceCensus(params?.threadId === this.rootThreadId ? "unsubscribe-root"
+      : isUuid(params?.threadId) ? "unsubscribe-other-valid" : "unsubscribe-other-invalid");
     if (request.method === "thread/resume") traceCensus(params?.threadId === this.rootThreadId ? "resume-root" : "resume-other");
     if (request.method === "thread/start") traceCensus("start-root-request");
     if (request.method === "thread/fork") traceCensus("fork-root-request");`],
   ['this.rootThreadId = root.threadId;', 'this.rootThreadId = root.threadId;\n    traceCensus("observer-root-bound");'],
+  ['const activity = await census.snapshot(signal);', `traceCensus("observer-snapshot-start");
+    const activity = await census.snapshot(signal);
+    traceCensus("observer-snapshot result=" + activity.main + "/" + activity.descendants);
+    if (census !== this.census || signal.aborted) traceCensus(census !== this.census ? "observer-snapshot-replaced" : "observer-snapshot-expired");`],
+  ['private clearCensus(): void {', 'private clearCensus(): void {\n    if (this.rootThreadId) traceCensus("bound-root-cleared");'],
 ], traceImport);
 patch("codex-session-census.ts", [
   ['if (!this.connected || this.incompleteActivity) return unknown;',
@@ -64,6 +70,11 @@ patch("codex-native-peer.mjs", [
     '} catch {\n    traceCensus("relay " + direction + " rejected-frame");\n    observer.disconnect();\n    return false;'],
   ['.on("close", () => observer.disconnect());',
     '.on("close", () => { traceCensus("relay tui closed"); observer.disconnect(); });'],
+  ['const id = Number(line);', `const id = Number(line);
+    if (pending) traceCensus("probe-busy");`],
+  ['const activity = await observer.snapshot(signal);', `traceCensus("probe-start");
+      const activity = await observer.snapshot(signal);
+      traceCensus("probe-finish " + activity.main + "/" + activity.descendants);`],
 ], traceImport);
 patch("pty.mjs", [
   ['const waiter = waiters.get(receipt.id);',
@@ -72,4 +83,11 @@ patch("pty.mjs", [
         return;
       }
       const waiter = waiters.get(receipt.id);`],
-]);
+  ['const snapshot = await command("read-activity", {}).catch(() => undefined);',
+    `const snapshot = await command("read-activity", {}).catch(() => undefined);
+      const kind = snapshot ? "pty-activity-receipt" : "pty-activity-missing";
+      if (!fixtureActivityKinds.has(kind)) {
+        fixtureActivityKinds.add(kind);
+        console.error("Synthetic Session census " + kind);
+      }`],
+], 'const fixtureActivityKinds = new Set();\n');
