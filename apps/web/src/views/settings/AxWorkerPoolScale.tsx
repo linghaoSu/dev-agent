@@ -5,12 +5,14 @@ import { AxWorkerScaleError, increaseAxWorkerPool, type AxWorkerPool } from "../
 type Draft = { base: number; limit: number; version: string; value: string };
 type Receipt = { title: string; operationId?: string; accepted?: boolean };
 
-export function AxWorkerPoolScale({ pool, readPending, refresh, deny }: {
+export function AxWorkerPoolScale({ pool, readPending, readFailed, refresh, deny }: {
   pool: AxWorkerPool;
   readPending: boolean;
+  readFailed: boolean;
   refresh: () => void;
   deny: () => void;
 }) {
+  const readUnavailable = readPending || readFailed;
   const [draft, setDraft] = useState<Draft>();
   const [receipt, setReceipt] = useState<Receipt>();
   const [sending, setSending] = useState(false);
@@ -30,7 +32,7 @@ export function AxWorkerPoolScale({ pool, readPending, refresh, deny }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || !valid || !canEdit || readPending || request.current) return;
+    if (!draft || !valid || !canEdit || readUnavailable || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setSending(true);
@@ -72,7 +74,7 @@ export function AxWorkerPoolScale({ pool, readPending, refresh, deny }: {
     <>
       {canEdit && desiredReplicas !== null && maxReplicas !== undefined && (
         <div className="ax-worker-scale-action">
-          {!draft && <button className="text-button" disabled={readPending || desiredReplicas >= maxReplicas}
+          {!draft && <button className="text-button" disabled={readUnavailable || desiredReplicas >= maxReplicas}
             onClick={open} type="button">扩容</button>}
           <p className="pp-note">{desiredReplicas >= maxReplicas ? `已达上限 ${maxReplicas} 个副本。` : "暂不支持安全缩容，无法保证只移除空闲 Worker。"}</p>
         </div>
@@ -81,7 +83,7 @@ export function AxWorkerPoolScale({ pool, readPending, refresh, deny }: {
         <form className="ax-worker-scale-editor" onSubmit={(event) => void submit(event)}>
           <label htmlFor={field}>目标副本</label>
           <div className="ax-worker-scale-field">
-            <input aria-describedby={`${field}-help`} disabled={sending || readPending} id={field} inputMode="numeric"
+            <input aria-describedby={`${field}-help`} disabled={sending || readUnavailable} id={field} inputMode="numeric"
               onChange={({ currentTarget }) => setDraft({ ...draft, value: currentTarget.value })} type="number" value={draft.value} />
             <span id={`${field}-help`}>当前期望 {draft.base}，可增加至 {draft.limit} 个副本。</span>
           </div>
@@ -90,7 +92,7 @@ export function AxWorkerPoolScale({ pool, readPending, refresh, deny }: {
           )}
           <div className="ax-worker-scale-actions">
             <button className="text-button" disabled={sending} onClick={() => setDraft(undefined)} type="button">取消</button>
-            <button className="text-button primary-button" disabled={!valid || sending || readPending} type="submit">
+            <button className="text-button primary-button" disabled={!valid || sending || readUnavailable} type="submit">
               {sending ? "提交中…" : "提交扩容"}
             </button>
           </div>
@@ -98,8 +100,10 @@ export function AxWorkerPoolScale({ pool, readPending, refresh, deny }: {
       )}
       {receipt && <div className="ax-worker-scale-receipt" role="status">
         <strong>{receipt.title}</strong>
-        {receipt.accepted && <p className="pp-note">{pool.readyReplicas === null ? "暂未观测到就绪副本数。"
-          : `当前观测到 ${pool.readyReplicas} 个就绪副本。`}</p>}
+        {receipt.accepted && <p className="pp-note">{readPending ? "正在刷新副本状态…"
+          : readFailed ? "本次无法核对最新就绪副本数。"
+            : pool.readyReplicas === null ? "暂未观测到就绪副本数。"
+              : `当前观测到 ${pool.readyReplicas} 个就绪副本。`}</p>}
         {receipt.operationId && <p className="pp-note">操作编号 <code>{receipt.operationId}</code></p>}
       </div>}
     </>

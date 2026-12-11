@@ -84,7 +84,9 @@ window.fetch = (input, options) => {
   if (pathname === "/api/system/ax/worker-pools") {
     workerRequests += 1;
     if (mode === "denied" && workerRequests > 1) return Promise.resolve(new Response(null, { status: 403 }));
-    if (mode === "unavailable" && workerRequests === 1) return Promise.resolve(new Response(null, { status: 503 }));
+    if ((mode === "unavailable" && workerRequests === 1) || (mode === "scale-refresh-failed" && workerRequests === 2)) {
+      return Promise.resolve(new Response(null, { status: 503 }));
+    }
     const snapshot = scaling ? {
       ...pool, desiredReplicas, maxReplicas: 16, scaleResourceVersion: workerRequests === 1 ? "301" : "302",
       capabilities: { scale: true, stop: false },
@@ -185,13 +187,23 @@ try {
         check(!panel().querySelector(".ax-worker-table") && !button("扩容") && workerRequests === 1,
           "Denied write did not immediately clear topology");
       } else {
+        if (mode === "scale-refresh-failed") {
+          const receipt = () => panel().querySelector(".ax-worker-scale-receipt").textContent;
+          check(has("刷新失败，正在显示上次读取的状态") && receipt().includes("本次无法核对最新就绪副本数")
+            && !receipt().includes("当前观测到") && button("扩容").disabled,
+            "Failed read treated old readiness as the current observation");
+          await frame("scale-refresh-failed-390");
+          refresh().click();
+          await waitFor(() => workerRequests === 3 && !refresh().disabled && receipt().includes("当前观测到 9 个就绪副本"),
+            "A later successful read did not repair the accepted receipt");
+        }
         const latest = [...panel().querySelectorAll(".ax-worker-metrics dd")].map((element) => element.textContent.trim());
         check(latest.join(" ") === (mode === "scale-conflict" ? "12 9 9 6 3" : "14 9 9 6 3"),
           "Readiness was conflated with the requested replica count");
-        check(workerRequests === (mode === "scale-conflict" ? 3 : 2), "Result was not refreshed exactly once");
+        check(workerRequests === (["scale-conflict", "scale-refresh-failed"].includes(mode) ? 3 : 2), "Result was not refreshed exactly once");
         check(has("AX-SCALE-0042") === (mode !== "scale-conflict"), "Operation receipt was lost or fabricated");
       }
-      await frame(mode + "-390");
+      await frame((mode === "scale-refresh-failed" ? "scale-refresh-recovered" : mode) + "-390");
     } else if (mode === "denied") {
       refresh().click();
       await waitFor(() => has("当前账号无权查看"), "Access removal did not show the denial");
@@ -223,7 +235,7 @@ const layout = `(() => {
 })()`;
 
 it.skipIf(!chrome).each(["manager", "member", "denied", "unavailable", "multiple",
-  "scale-accepted", "scale-conflict", "scale-unconfirmed", "scale-denied"])(
+  "scale-accepted", "scale-conflict", "scale-unconfirmed", "scale-denied", "scale-refresh-failed"])(
   "limits AX Worker status to authorized system readers and renders real capacity facts (%s)",
   async (mode) => {
     const bundle = await esbuild.build({

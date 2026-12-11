@@ -92,10 +92,11 @@ function WorkerRows({ worker, observedAt }: { worker: AxPoolWorker; observedAt: 
   );
 }
 
-function WorkerPool({ pool, observedAt, readPending, refresh, deny }: {
+function WorkerPool({ pool, observedAt, readPending, readFailed, refresh, deny }: {
   pool: AxWorkerPool;
   observedAt: string;
   readPending: boolean;
+  readFailed: boolean;
   refresh: () => void;
   deny: () => void;
 }) {
@@ -120,7 +121,7 @@ function WorkerPool({ pool, observedAt, readPending, refresh, deny }: {
           </p>
         </div>
       </div>
-      <AxWorkerPoolScale pool={pool} readPending={readPending} refresh={refresh} deny={deny} />
+      <AxWorkerPoolScale pool={pool} readPending={readPending} readFailed={readFailed} refresh={refresh} deny={deny} />
       {workers.length ? (
         <table aria-label={`${pool.name} Worker 列表`} className="ax-worker-table" role="table">
           <thead role="rowgroup"><tr role="row"><th scope="col">Worker</th><th scope="col">状态</th><th scope="col">当前占用</th><th scope="col">占用开始</th></tr></thead>
@@ -186,7 +187,7 @@ export function AxWorkerPanel() {
       {loading && !result && <p className="pp-note" role="status">正在读取 AX Worker 池…</p>}
       {error !== "denied" && result && (result.pools.length ? result.pools.map((pool) => (
         <WorkerPool key={pool.id} observedAt={result.observedAt} pool={pool}
-          readPending={loading || error === "unavailable"} refresh={refresh} deny={deny} />
+          readPending={loading} readFailed={error === "unavailable"} refresh={refresh} deny={deny} />
       )) : <p className="pp-note">暂无 AX Worker 池。</p>)}
     </section>
   );
