@@ -30,9 +30,18 @@ const gitlabUserId = 7;
 const syntheticCredential = { id: "synthetic-session-credential", agent: "codex", method: "oauth" } as AgentCredentialRecord;
 let binding: { actorUid: string; actorName: string; atespace: string; template: string; taskId: string; sessionId: string; openedAt: string } | undefined;
 let modelCalls = 0;
+let checkoutStatus: number | undefined;
+let gitAdvertisementStatus: number | undefined;
+let gitPackStatus: number | undefined;
 let childSeen = false;
 let childReleased = false;
 const childGate = Promise.withResolvers<void>();
+app.addHook("onResponse", async (request, reply) => {
+  const path = request.url.split("?", 1)[0];
+  if (path === "/internal/substrate/session/checkout") checkoutStatus = reply.statusCode;
+  if (path === "/proof.git/info/refs") gitAdvertisementStatus = reply.statusCode;
+  if (path === "/proof.git/git-upload-pack") gitPackStatus = reply.statusCode;
+});
 const targetSha = serveGitFixture(app, async (authorization: string | undefined) => {
   const actor = authorization?.startsWith("Bearer ") ? await verify(authorization.slice(7)) : undefined;
   return !!actor && !!binding && actor.uid === binding.actorUid && actor.name === binding.actorName && actor.atespace === binding.atespace;
@@ -111,7 +120,7 @@ app.post(fixture + "/release-child", (_request, reply) => {
 });
 app.get(fixture, async () => {
   const current = binding && await boot.current(binding.taskId, binding.sessionId, binding.actorUid);
-  return { targetSha, modelCalls, childSeen, childReleased, actorUid: binding?.actorUid, sessionId: binding?.sessionId,
+  return { targetSha, modelCalls, childSeen, childReleased, checkoutStatus, gitAdvertisementStatus, gitPackStatus, actorUid: binding?.actorUid, sessionId: binding?.sessionId,
     ...(current ? { generation: current.bootId, gitlabUserId: current.gitlabUserId } : {}) };
 });
 await app.listen({ host: "0.0.0.0", port: 7070 });

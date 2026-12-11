@@ -25,7 +25,8 @@ const ref = { atespace, name: "session-proof" };
 const signal = AbortSignal.timeout(360_000);
 
 type ProofState = { targetSha: string; modelCalls: number; childSeen?: boolean; actorUid?: string; sessionId?: string;
-  generation?: string; gitlabUserId?: number };
+  generation?: string; gitlabUserId?: number; checkoutStatus?: number;
+  gitAdvertisementStatus?: number; gitPackStatus?: number };
 
 function fixture(method: "GET" | "PUT" | "POST", body?: object): Promise<{ status?: number; evidence?: ProofState }> {
   return new Promise((resolve, reject) => {
@@ -66,6 +67,30 @@ function channelBinding(state: ProofState) {
   const identity = { actorUid: state.actorUid, sessionId: state.sessionId, headSha: state.targetSha, gitlabUserId: state.gitlabUserId };
   return { ...ref, actorName: ref.name, actorUid: state.actorUid, sessionId: state.sessionId, generation: state.generation,
     capability: deriveSessionIngressCapability(secret, identity, state.generation) };
+}
+
+async function inspectRouter(operation: "output" | "activity", binding: ReturnType<typeof channelBinding>, signal: AbortSignal) {
+  const { actorUid, sessionId, generation, capability } = binding;
+  const body = JSON.stringify({ actorUid, sessionId, generation, ...(operation === "output" ? { after: 0 } : {}) });
+  return new Promise(resolve => {
+    const req = request(endpoint.origin + "/ci-agent/session/" + operation, {
+      method: "POST", ...endpoint.tls, signal,
+      headers: { "ate-target-actor": atespace + "/" + ref.name, authorization: "Bearer " + capability,
+        "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+    }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => { if (chunks.length < 8) chunks.push(chunk); });
+      res.on("end", () => {
+        let result;
+        try { result = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* Router body is never quoted. */ }
+        resolve({ status: res.statusCode, validIdentity: result?.actorUid === actorUid && result?.generation === generation,
+          ...(operation === "activity" ? { sequence: result?.sequence } : { exited: result?.exited }) });
+      });
+      res.on("error", () => resolve("response unavailable"));
+    });
+    req.on("error", (error: NodeJS.ErrnoException) => resolve({ transportCode: error.code }));
+    req.end(body);
+  });
 }
 
 async function boot(prior?: string) {
@@ -163,23 +188,33 @@ try {
   }, null, 2));
 } catch (error) {
   const probeSignal = AbortSignal.timeout(6000);
-  const [state, output, fixtureState] = await Promise.all([
+  const [state, output, fixtureState, actor] = await Promise.all([
     channel?.activity(probeSignal).catch(() => undefined),
     channel?.output(0, probeSignal).catch(() => undefined),
     fixture("GET").catch(() => undefined),
+    api.getActor(ref, probeSignal).catch(() => undefined),
   ]);
+  const evidence = fixtureState?.evidence;
+  const diagnostics = evidence?.generation ? await Promise.all([
+    inspectRouter("activity", channelBinding(evidence), AbortSignal.timeout(6000)),
+    inspectRouter("output", channelBinding(evidence), AbortSignal.timeout(6000)),
+  ]) : undefined;
   const terminal = stripVTControlCharacters(Buffer.concat(output?.chunks ?? []).toString("utf8"));
   const terminalFailure = terminal.match(/Could not run the private Codex terminal peer (binding|app-server|terminal-relay|terminal)|Private Codex terminal exited (?:[0-9]{1,3})/u)?.[0];
   console.error("Sealed Session proof stage", { stage, terminalFailure, exited: output?.exited,
-    main: state?.main, descendants: state?.descendants, modelCalls: fixtureState?.evidence?.modelCalls });
+    main: state?.main, descendants: state?.descendants, modelCalls: evidence?.modelCalls,
+    actorState: actor?.status.state, checkoutStatus: evidence?.checkoutStatus,
+    gitAdvertisementStatus: evidence?.gitAdvertisementStatus, gitPackStatus: evidence?.gitPackStatus, router: diagnostics });
   if (actorUid && process.env.SMOKE_ATE) {
-    try {
-      const logs = execFileSync(process.env.SMOKE_ATE, ["--token-file", process.env.SMOKE_TOKEN!,
-        "logs", "actor", ref.name, "--atespace", atespace, "--container", "session"],
-      { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
-      const markers = logs.match(/Substrate Session (?:runner could not start (?:binding|home|workspace|terminal|listener)|PTY allocation failed (?:EACCES|ENOENT|EAGAIN|EPERM|unknown)|PTY exited [0-9]{1,3})/gu);
-      if (markers?.length) console.error("Session runner diagnostics", [...new Set(markers)]);
-    } catch { console.error("Session runner diagnostic receipt unavailable"); }
+    for (const container of ["coding-agent", "gitlab-checkout"]) {
+      try {
+        const logs = execFileSync(process.env.SMOKE_ATE, ["--token-file", process.env.SMOKE_TOKEN!,
+          "logs", "actor", ref.name, "--atespace", atespace, "--source", "containers", "--container", container],
+        { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
+        const markers = logs.match(/Substrate Session (?:runner could not start (?:binding|home|workspace|terminal|listener)|PTY allocation failed (?:EACCES|ENOENT|EAGAIN|EPERM|unknown)|PTY exited [0-9]{1,3})|Review checkout failed/gu);
+        console.error("Session container diagnostics", { container, markers: [...new Set(markers ?? [])] });
+      } catch { console.error("Session container diagnostic receipt unavailable", container); }
+    }
   }
   throw error;
 } finally {
