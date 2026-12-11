@@ -227,3 +227,5 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 ## Configuration
 
 See the Compose deployment guide and the example environment files.
+
+The private Substrate `review.allowUpdatedReview` setting enables new Codex MR update reviews for the configured project. It requires `codex-native-oauth` and a manager image that signs updated-review discussion verdicts.

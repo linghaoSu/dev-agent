@@ -12,6 +12,7 @@ interface ReviewDispatchDependencies {
   project: { id: number; pathWithNamespace: string };
   allowMrFixPlan?: boolean;
   allowIssuePlan?: boolean;
+  allowUpdatedReview?: boolean;
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject"> & Partial<Pick<GitLabClient, "getIssue" | "getBranchHeadSha">>;
   actors: Pick<SubstrateActorService, "start">;
@@ -22,6 +23,8 @@ interface ReviewDispatchDependencies {
 
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "issue" | "payload" | "containerId" | "runnerExecution">;
 
 export function substrateAssistantLog(text: string, runId: string): string {
   return JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `substrate-${runId}`, text } });
@@ -38,13 +41,23 @@ export class SubstrateReviewDispatcher {
   get modelProvider() { return this.deps.modelProvider; }
 
   supports(task: Task): boolean {
+    return (task.trigger === "ISSUE_ASSIGNED_PLAN" || Boolean(task.headSha && sha.test(task.headSha))) && this.supportsScope(task);
+  }
+
+  requiresUpdatedReview(task: SubstrateReviewScope): boolean {
+    return this.deps.allowUpdatedReview === true && this.modelProvider === "codex-native-oauth"
+      && task.trigger === "MR_UPDATED_REVIEW" && task.agent === "codex"
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+  }
+
+  supportsScope(task: SubstrateReviewScope): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
     const issuePlan = task.trigger === "ISSUE_ASSIGNED_PLAN" && Boolean(task.issue && !task.mergeRequest
       && this.deps.allowIssuePlan && this.modelProvider === "codex-native-oauth"
       && this.deps.gitlab.getIssue && this.deps.gitlab.getBranchHeadSha);
-    const mergeRequest = Boolean(task.mergeRequest && task.headSha && sha.test(task.headSha))
-      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW"
+    const mergeRequest = Boolean(task.mergeRequest)
+      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task)
         || (task.trigger === "MR_FIX_PLAN" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && task.agent === "codex" && (issuePlan || mergeRequest)
@@ -76,7 +89,8 @@ export class SubstrateReviewDispatcher {
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
       staged = { baseSha, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
-        ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}) };
+        ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}),
+        ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}) };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
@@ -141,6 +155,7 @@ export class SubstrateReviewDispatcher {
     const targetBranch = details.target_branch;
     if (details.state !== "opened" || details.iid !== task.mergeRequest!.iid || details.project_id !== task.project.id
       || details.source_project_id !== task.project.id || details.diff_refs?.head_sha !== task.headSha
+      || (task.trigger === "MR_UPDATED_REVIEW" && details.source_branch !== task.mergeRequest!.sourceBranch)
       || (details.sha && details.sha !== task.headSha) || !targetBranch || targetBranch !== task.mergeRequest!.targetBranch
       || !baseSha || !sha.test(baseSha) || (staged && (staged.baseSha !== baseSha || staged.targetBranch !== targetBranch))) {
       throw new Error("GitLab merge request no longer matches the pinned Substrate review");
