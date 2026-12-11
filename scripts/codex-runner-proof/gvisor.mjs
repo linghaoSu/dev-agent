@@ -49,6 +49,7 @@ try {
     containers: [{
       name: "smoke", image, command: ["/usr/local/bin/node", "--input-type=module", "-e"],
       args: [probe, `http://${host}:7070/result/${nonce}`],
+      securityContext: { capabilities: { drop: ["ALL"], add: ["CHOWN", "FSETID", "KILL", "SETGID", "SETUID"] } },
     }],
   });
   actor = await api.createActor({ metadata: actorRef, actorTemplate: templateRef });
@@ -93,7 +94,13 @@ try {
       if (worker) assert.equal(await workerHasActor(worker, actor.metadata.uid), false, "Worker no longer lists deleted Actor UID");
       console.log(JSON.stringify({ event: "guarded-deletion-confirmed", actorUid: actor.metadata.uid, worker: worker?.name }));
     }
-    if (template) await api.deleteActorTemplate(template.metadata);
+    if (template) {
+      const current = await api.getActorTemplate(templateRef);
+      if (current) {
+        assert.equal(current.metadata.uid, template.metadata.uid);
+        await api.deleteActorTemplate(current.metadata);
+      }
+    }
   } finally {
     api.close();
     assignmentClient.close();

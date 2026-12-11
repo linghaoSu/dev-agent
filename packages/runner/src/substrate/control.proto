@@ -26,7 +26,10 @@ message Container {
   repeated string command = 3;
   repeated string args = 4;
   repeated EnvVar env = 5;
+  SecurityContext security_context = 8;
 }
+message SecurityContext { Capabilities capabilities = 1; }
+message Capabilities { repeated string add = 1; repeated string drop = 2; }
 message ActorTemplate {
   ResourceMetadata metadata = 1;
   Selector worker_selector = 2;
