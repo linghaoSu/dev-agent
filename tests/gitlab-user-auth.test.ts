@@ -857,12 +857,12 @@ describe("GitLab OAuth user boundary", () => {
       expect(ranged.statusCode).toBe(200);
       expect(ranged.json().period.total.totalTokens).toBe(40);
       expect(ranged.json().period.breakdowns.project).toMatchObject([
-        { key: "group/project-789", totalTokens: 30 },
-        { key: "group/project-123", totalTokens: 10 },
+        { key: "group/project-789", projectId: 789, totalTokens: 30 },
+        { key: "group/project-123", projectId: 123, totalTokens: 10 },
       ]);
       const rangedProject = await app.inject({ method: "GET", url: `/api/token-usage?projectId=789&${range}`, headers: { cookie: sessionCookie } });
       expect(rangedProject.statusCode).toBe(200);
-      expect(rangedProject.json().period.total.totalTokens).toBe(ranged.json().period.breakdowns.project[0].totalTokens);
+      expect(rangedProject.json().period.total.totalTokens).toBe(ranged.json().period.breakdowns.project.find((row: { projectId?: number }) => row.projectId === 789).totalTokens);
       expect(rangedProject.json().period).toMatchObject({ unpricedTokens: 30 });
       expect(rangedProject.json().period).not.toHaveProperty("estimatedCostUsd");
       expect(ranged.body).not.toContain("group/project-456");
