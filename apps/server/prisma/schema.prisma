@@ -766,6 +766,38 @@ model AxCredentialReservation {
 
   @@index([taskId])
 }
+
+enum SubstrateActorRunState {
+  planned
+  creating
+  policy
+  starting
+  running
+  cleanup
+  released
+}
+
+/// The Actor can outlive its Task. Keep the reservation and original UID for reconciliation.
+model SubstrateActorRun {
+  runId           String                 @id
+  taskId          String
+  atespace        String
+  actorName       String
+  actorUid        String?                @unique
+  templateSpace   String
+  templateName    String
+  templateVersion String
+  targetSha       String
+  planHash        String
+  policyUid       String?
+  state           SubstrateActorRunState @default(planned)
+  revision        Int                    @default(0)
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  @@unique([atespace, actorName])
+  @@index([taskId])
+}
 /// A registered skill package (prompt-skill-separation-plan §2.3d). The package
 /// name is globally unique across global and personal packages, because a
 /// skill's full identity is `<name>:<skill>` and bindings store that string.
