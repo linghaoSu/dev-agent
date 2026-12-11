@@ -466,22 +466,58 @@ export class WorkspaceProvider {
   /** Prepare only the server-pinned Git refs in a fresh bare candidate repository. */
   async prepareVerifiedRebaseReferences(workspacePath: string, input: FrozenRebaseRefs): Promise<void> {
     if (!isSameProject(input.sourceProject, input.targetProject)) throw new Error("Native rebase requires a direct merge request");
-    const origin = repoUrl(this.config.gitlabUrl, input.targetProject.pathWithNamespace);
-    if (URL.parse(origin)?.protocol !== "https:") throw new Error("Native rebase requires a trusted HTTPS origin");
-    const refs = [input.sourceBranch, input.targetBranch].map(branch => `refs/heads/${branch}`);
+    await this.prepareCandidateReferences(workspacePath, input.targetProject, [
+      { branch: input.sourceBranch, local: "original-source", sha: input.sourceSha },
+      { branch: input.targetBranch, local: "original-target", sha: input.targetSha },
+    ]);
+  }
+
+  async prepareVerifiedImplementationReference(workspacePath: string, scope: { project: ProjectRef; sourceBranch: string; baseSha: string }): Promise<void> {
+    await this.prepareCandidateReferences(workspacePath, scope.project, [
+      { branch: scope.sourceBranch, local: "original-source", sha: scope.baseSha },
+    ]);
+  }
+
+  private async prepareCandidateReferences(workspacePath: string, project: ProjectRef,
+    refs: Array<{ branch: string; local: string; sha: string }>): Promise<void> {
+    const origin = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
+    if (URL.parse(origin)?.protocol !== "https:") throw new Error("Native candidate requires a trusted HTTPS origin");
     const auth = { ...this.preparationGitAuth(), isolateConfig: true };
     const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
-    for (const ref of refs) await runGit(["check-ref-format", ref], workspacePath, auth);
+    const refspecs = [];
+    for (const { branch, local } of refs) {
+      const ref = `refs/heads/${branch}`;
+      await runGit(["check-ref-format", ref], workspacePath, auth);
+      refspecs.push(`${ref}:refs/ci-agent/${local}`);
+    }
     await runGit(["remote", "add", "origin", origin], workspacePath, auth);
     await runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
       "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
-      "fetch", "--no-tags", "--recurse-submodules=no", "origin",
-      `${refs[0]}:refs/ci-agent/original-source`, `${refs[1]}:refs/ci-agent/original-target`], workspacePath, networkAuth);
-    const frozen = await Promise.all(["original-source", "original-target"].map(name =>
-      runGit(["rev-parse", "--verify", `refs/ci-agent/${name}^{commit}`], workspacePath, auth)));
-    if (frozen[0]?.trim() !== input.sourceSha || frozen[1]?.trim() !== input.targetSha) {
-      throw new Error("Native rebase GitLab refs changed before verification");
+      "fetch", "--no-tags", "--recurse-submodules=no", "origin", ...refspecs], workspacePath, networkAuth);
+    for (const { local, sha } of refs) {
+      if ((await runGit(["rev-parse", "--verify", `refs/ci-agent/${local}^{commit}`], workspacePath, auth)).trim() !== sha) {
+        throw new Error("Native candidate GitLab refs changed before verification");
+      }
     }
+  }
+
+  async publishVerifiedImplementationCommit(input: {
+    workspacePath: string; project: ProjectRef; sourceBranch: string; baseSha: string;
+    headSha: string; auth: PublishVerifiedRebaseInput["auth"];
+  }): Promise<{ headSha: string }> {
+    const { workspacePath, project, sourceBranch, baseSha, headSha } = input;
+    if (![baseSha, headSha].every(sha => /^[a-f0-9]{40}$/.test(sha)) || !input.auth.token) {
+      throw new Error("Native implementation requires its attributed commit and task authorization");
+    }
+    const auth = { ...input.auth, isolateConfig: true, hardenPreparation: true };
+    const ref = `refs/heads/${sourceBranch}`;
+    await runGit(["check-ref-format", ref], workspacePath, auth);
+    await assertRemoteTargets(workspacePath, auth, "origin", repoUrl(this.config.gitlabUrl, project.pathWithNamespace));
+    const treeParent = (await runGit(["show", "--no-patch", "--format=%P", headSha], workspacePath, auth)).trim();
+    if (treeParent !== baseSha) throw new Error("Native implementation commit is outside its approved base");
+    await runGit(["push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${ref}:${baseSha}`,
+      "origin", `${headSha}:${ref}`], workspacePath, auth);
+    return { headSha };
   }
 
   /** Publish only a recorded rebase candidate to the frozen source ref. */
