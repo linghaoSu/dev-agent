@@ -278,7 +278,7 @@ export class SessionManager {
     sockets: Set<SocketLike>;
   }>();
   private authorizationValidator?: SessionAuthorizationValidator;
-  private readonly axSessionOAuthExpiries = new WeakMap<InteractiveProcessHandle, number>();
+  private readonly ownedSessionOAuthExpiries = new WeakMap<InteractiveProcessHandle, number>();
   private authorizationSweep?: Promise<void>;
   private expirySweep: ReturnType<typeof setInterval> | undefined;
   private axDraining = false;
@@ -1881,7 +1881,7 @@ export class SessionManager {
     const sendOutput = (data: string) => socket.send(options?.terminalProtocol
       ? JSON.stringify({ type: "data", data }) : data);
     const liveOAuth = () => {
-      const cutoff = this.axSessionOAuthExpiries.get(process);
+      const cutoff = this.ownedSessionOAuthExpiries.get(process);
       return cutoff === undefined || Math.min(cutoff, Date.parse(attachedSession.expiresAt)) > Date.now();
     };
     const onData = (chunk: string) => {
@@ -2117,6 +2117,12 @@ export class SessionManager {
         await started.process.terminate();
         throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
       }
+      const oauthExpiry = Date.parse(user.accessTokenExpiresAt);
+      if (!(oauthExpiry > Date.now())) {
+        await started.process.terminate();
+        throw new SessionActionError("session_expired", 403, "Session authorization expired");
+      }
+      this.ownedSessionOAuthExpiries.set(started.process, oauthExpiry);
       this.substrateHandles.add(started.process);
       this.registerProcess(taskId, started.process, started.redactor, false, session);
       this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt);
@@ -2447,7 +2453,7 @@ export class SessionManager {
     }
     if (!this.axDraining) {
       const renewable = started.renewableOAuth ? { gitlabUserId: user.id, projectId: task.project.id } : undefined;
-      if (renewable) this.axSessionOAuthExpiries.set(started.process, Date.parse(user.accessTokenExpiresAt));
+      if (renewable) this.ownedSessionOAuthExpiries.set(started.process, Date.parse(user.accessTokenExpiresAt));
       this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt, renewable);
     }
     return started.process;
@@ -2483,14 +2489,14 @@ export class SessionManager {
           if (!stillCurrent()) return;
           const next = typeof refreshed === "string" ? Date.parse(refreshed) : NaN;
           if (typeof refreshed === "string" && next > Math.max(Date.now(), oauthExpiry)) {
-            this.axSessionOAuthExpiries.set(process, next);
+            this.ownedSessionOAuthExpiries.set(process, next);
             this.scheduleProcessExpiry(session, process, refreshed, renewable);
             return;
           }
         }
         await this.performClose(taskId, session);
       }).catch(() => {
-        if (naturalExpiry > oauthExpiry && this.axSessionTask(taskId) && stillCurrent()) {
+        if (naturalExpiry > oauthExpiry && (this.axSessionTask(taskId) || this.substrateHandles.has(process)) && stillCurrent()) {
           return process.terminate().catch(() => undefined);
         }
       });
