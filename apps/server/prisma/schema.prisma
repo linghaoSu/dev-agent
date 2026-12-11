@@ -783,6 +783,8 @@ enum SubstrateActorRunState {
 model SubstrateActorRun {
   runId           String                 @id
   taskId          String
+  /// Scalar opening identity. TTL may remove the opening while Actor cleanup is pending.
+  sessionId       String?                @unique
   atespace        String
   actorName       String
   actorUid        String?                @unique

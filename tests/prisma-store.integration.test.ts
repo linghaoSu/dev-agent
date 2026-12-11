@@ -22,6 +22,7 @@ import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
+import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
@@ -156,6 +157,71 @@ describePrisma("Substrate Actor run reservations", () => {
     expect((await runs.get("other-space"))?.progress.state).toBe("creating");
     expect((await runs.get("planned"))?.progress.state).toBe("released");
     expect(onError).not.toHaveBeenCalled();
+  });
+  it("keeps a live Session over its terminal review and retires only closed, expired, or replaced openings", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const createOpening = async (projectId: number, expiresAt = "2100-01-01T00:00:00.000Z") => {
+      const task = await tasks.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
+        project: { id: projectId, pathWithNamespace: `sample/project-${projectId}` }, payload: {} });
+      await tasks.updateTask(task.id, { status: "COMPLETED" });
+      return tasks.createSession(task.id, "codex", undefined, expiresAt);
+    };
+    const open = await createOpening(1);
+    const expired = await createOpening(2, "2020-01-01T00:00:00.000Z");
+    const closed = await createOpening(3);
+    const replaced = await createOpening(4);
+    async function reserve(runId: string, taskId: string, sessionId?: string) {
+      const actor = { ...intent.actor, name: runId };
+      const row = await runs.reserve({ ...intent, runId, taskId, actor, sessionId });
+      return runs.compareAndSet(runId, row.revision, { state: "running", actorUid: randomUUID() });
+    }
+    const saved = await reserve("session-open", open.taskId, open.id);
+    await reserve("session-expired", expired.taskId, expired.id);
+    await reserve("session-closed", closed.taskId, closed.id);
+    await reserve("session-orphan", replaced.taskId, replaced.id);
+    await reserve("review-finished", open.taskId);
+    await expect(runs.reserve({ ...intent, runId: "session-open", taskId: open.taskId,
+      actor: { ...intent.actor, name: "session-open" }, sessionId: expired.id })).rejects.toThrow("conflicts");
+    await tasks.closeSession(closed.taskId, closed.id);
+    await tasks.closeSession(closed.taskId, closed.id);
+    await tasks.closeSession(replaced.taskId, replaced.id);
+    const next = await tasks.createSession(replaced.taskId, "codex", undefined, replaced.expiresAt, { freshAxIdentity: true });
+    await reserve("session-new-owner", next.taskId, next.id);
+    const cleanup = vi.fn(async (runId: string) => {
+      const run = (await runs.get(runId))!;
+      return runs.compareAndSet(runId, run.revision, { ...run.progress, state: "released" });
+    });
+    const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn());
+    const signal = new AbortController().signal;
+    await sweep(signal);
+    await sweep(signal);
+    expect(cleanup.mock.calls.map(([runId]) => runId)).toEqual(["review-finished", "session-closed", "session-expired", "session-orphan"]);
+    expect((await runs.get("session-open"))?.progress).toEqual(saved?.progress);
+    expect((await runs.get("session-new-owner"))?.progress.state).toBe("running");
+  });
+
+  it("retains the cleanup intent when a closed opening's native Actor name reports another UID", async () => {
+    const db = await freshPrismaClient();
+    const runs = new PrismaActorRunStore(db);
+    const actorUid = randomUUID();
+    const orphan = { ...intent, sessionId: randomUUID() };
+    await runs.reserve(orphan);
+    await runs.compareAndSet(orphan.runId, 0, { state: "running", actorUid });
+    const deleteActor = vi.fn();
+    const service = new SubstrateActorService(runs, {
+      getActor: vi.fn(async () => ({
+        metadata: { ...intent.actor, uid: randomUUID(), version: "1" },
+        actorTemplate: intent.actorTemplate,
+      })),
+      createActor: vi.fn(), getActorEgressPolicy: vi.fn(), createActorEgressPolicy: vi.fn(), resumeActor: vi.fn(), deleteActor,
+    } as ConstructorParameters<typeof SubstrateActorService>[1]);
+    const onError = vi.fn();
+    await createSubstrateActorSweep(db, service, "ci", onError)(new AbortController().signal);
+    expect(deleteActor).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(orphan.runId);
+    expect((await runs.get(orphan.runId))?.progress).toEqual({ state: "cleanup", actorUid });
   });
 });
 
