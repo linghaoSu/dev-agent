@@ -33,6 +33,7 @@ export class CodexSessionObserver {
   private connected = true;
   private opening?: { id: Id; threadId?: string };
   private census?: CodexSessionCensus;
+  private rootThreadId?: string;
   private readonly reads = new Map<string, ReadRequest>();
 
   constructor(private readonly workspace: string,
@@ -97,6 +98,8 @@ export class CodexSessionObserver {
     return this.connected && census === this.census && !signal.aborted ? activity : unknown;
   }
 
+  ownedRootThreadId(): string | undefined { return this.rootThreadId; }
+
   disconnect(): void {
     this.connected = false;
     this.opening = undefined;
@@ -106,6 +109,7 @@ export class CodexSessionObserver {
   private clearCensus(): void {
     this.census?.disconnect();
     this.census = undefined;
+    this.rootThreadId = undefined;
     for (const request of this.reads.values()) request.reject(new Error("Codex census session changed"));
     this.reads.clear();
   }
@@ -127,5 +131,6 @@ export class CodexSessionObserver {
       }
     };
     this.census = new CodexSessionCensus(root, request);
+    this.rootThreadId = root.threadId;
   }
 }

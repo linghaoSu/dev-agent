@@ -104,7 +104,7 @@ function ownActivity(observer) {
     try {
       const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(3000)]);
       const activity = await observer.snapshot(signal);
-      writeSync(outwardFd, JSON.stringify({ id, ...activity }) + "\n");
+      writeSync(outwardFd, JSON.stringify({ id, ...activity, rootThreadId: observer.ownedRootThreadId() }) + "\n");
     } catch {
       abort();
     } finally {
