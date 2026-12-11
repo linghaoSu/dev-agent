@@ -152,12 +152,19 @@ async function finish() {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "fe");
     input.dispatchEvent(new Event("input", { bubbles: true }));
     const choice = (path) => find('input[aria-label="选择 ' + path + '"]');
-    await waitFor(() => choice("sample/frontend/fe-sdk") && choice("sample/ui/fe-icons"), "Search did not show the projects");
-    choice("sample/frontend/fe-sdk").click();
-    choice("sample/ui/fe-icons").click();
-    byText("button", "接入所选项目").click();
-    await waitFor(() => byText("dialog button", "确认接入 2 个"), "Exact confirmation did not render");
-    byText("dialog button", "确认接入 2 个").click();
+    const enabled = (control) => control && !control.disabled;
+    for (const path of ["sample/frontend/fe-sdk", "sample/ui/fe-icons"]) {
+      await waitFor(() => enabled(choice(path)), "Search did not enable selection for " + path);
+      choice(path).click();
+      await waitFor(() => choice(path)?.checked, "Project selection did not apply for " + path);
+    }
+    const connectSelected = () => byText("dialog[open] .repo-foot button", "接入所选项目");
+    await waitFor(() => byText("dialog[open] .repo-selection .repo-selected", "已选 2 个项目")
+      && enabled(connectSelected()), "Connect action did not become ready for exactly two selected projects");
+    connectSelected().click();
+    const confirmSelected = () => byText("dialog[open] button", "确认接入 2 个");
+    await waitFor(() => enabled(confirmSelected()), "Exact confirmation did not render");
+    confirmSelected().click();
     await waitFor(() => byText(".repo-other-results a", "检查缺失项"), "Partial result did not show a project link");
     if (scenario.includes("ready") || scenario.includes("credentials")) {
       byText(".repo-other-results a", "检查首评审").click();
