@@ -74,6 +74,17 @@ export class SubstrateReviewReceipts {
     return row && { ...row.input, runId: row.runId };
   }
 
+  async stagedInput(taskId: string, runOwner: string, runId: string): Promise<SubstrateReviewInput | undefined> {
+    const [row] = await this.db.$queryRaw<{ input: SubstrateReviewInput }[]>(Prisma.sql`
+      SELECT receipt.input FROM "SubstrateReviewReceipt" AS receipt
+      JOIN "Task" AS task ON task.id = receipt."taskId" AND task."substrateReviewRunId" = receipt."runId"
+      WHERE receipt."taskId" = ${taskId} AND receipt."runId" = ${runId} AND task."runOwner" = ${runOwner}
+        AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
+        AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+    `);
+    return row?.input;
+  }
+
   recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult): Promise<"accepted" | "conflict" | "missing"> {
     return this.db.$transaction(async tx => {
       const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null }[]>(Prisma.sql`

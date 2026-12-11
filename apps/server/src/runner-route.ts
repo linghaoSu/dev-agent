@@ -67,6 +67,14 @@ function payloadRecord(payload: unknown): Record<string, unknown> | undefined {
   return payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : undefined;
 }
 
+export function isPinnedSubstrateReview(task: Pick<Task, "payload">): boolean {
+  return payloadRecord(task.payload)?.runnerSubstrateReview === true;
+}
+
+export function payloadWithSubstrateReview(payload: unknown): Record<string, unknown> {
+  return { ...(payloadRecord(payload) ?? {}), runnerSubstrateReview: true };
+}
+
 /** 已有的 AX 记录：worker.ts admitTask 的 savedAxRoute，加上受控沙箱（worker.ts prepareAxTask 同样把 runnerControlledBackend 当作 AX 记录）。 */
 export function hasAxRecord(task: Pick<Task, "payload"> & Partial<Pick<Task, "runnerExecution">>): boolean {
   const payload = payloadRecord(task.payload);
