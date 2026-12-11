@@ -70,7 +70,13 @@ describe("authenticated Substrate review intake", () => {
       const publicKey = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
       expect((await app.inject({ method: "PUT", url: `${runPath}/manager-key`, headers, payload: { publicKey } })).statusCode).toBe(204);
       expect(bindManagerKey).toHaveBeenCalledWith("review-run", identity, publicKey);
-      const payload = { targetSha, status: "completed", review: { comments: [{ body: `Observed ${jwt}` }] } };
+      const payload = { targetSha, status: "completed", review: {
+        comments: [{ body: `Observed ${jwt}` }],
+        resolvedDiscussions: [
+          { discussionId: "fixed-thread", evidence: `Verified ${jwt}` },
+          { discussionId: `sk-${"a".repeat(24)}`, evidence: "Discard a sensitive identifier" },
+        ],
+      } };
       expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers, payload })).statusCode).toBe(403);
       expect(recordResult).not.toHaveBeenCalled();
       const raw = `${JSON.stringify(payload)}\n`;
@@ -78,7 +84,9 @@ describe("authenticated Substrate review intake", () => {
       const result = await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders, payload: raw });
       expect(result.statusCode).toBe(204);
       expect(recordResult).toHaveBeenCalledWith("review-run", identity,
-        { targetSha, status: "completed", review: { comments: [{ body: "Observed [REDACTED]" }] } },
+        { targetSha, status: "completed", review: { comments: [{ body: "Observed [REDACTED]" }],
+          resolvedDiscussions: [{ discussionId: "fixed-thread", evidence: "Verified [REDACTED]" }],
+        } },
         { rawBody: Buffer.from(raw), signature: "fixture-signature" });
       expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders,
         payload: { targetSha, status: "failed", output: jwt } })).statusCode).toBe(400);
