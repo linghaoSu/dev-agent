@@ -23,13 +23,14 @@ import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { isNativeDirectMr } from "./direct-implementation.ts";
 import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
-import type { NativeHoverProtocol } from "../../ports/review-view-hover.ts";
+import type { NativeHoverProtocol, NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
-import { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
+import { SubstrateViewHoverReceipts, type HoverReceiptPartition } from "./view-hover-receipt.ts";
 import { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
 import { createSubstrateHoverCacheSweep } from "./hover-cache-reaper.ts";
 import { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
+import { SubstrateMixedViewHover } from "./view-hover-mixed.ts";
 import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
@@ -295,24 +296,36 @@ export async function loadSubstrateRuntime(input: {
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
       review, settings: session, control, runs, actors,
     }) : undefined;
-    const hoverPlan = viewHover && viewHoverActorPlan(control, atespace, viewHover, input.gitlabBaseUrl, input.goHoverNetwork);
-    const viewHoverReceipts = hoverPlan && input.hoverProtocol && new SubstrateViewHoverReceipts(input.db, hoverPlan.repositoryOrigin, input.hoverProtocol);
-    const viewPrewarmReceipts = viewHover && hoverPlan && (viewHover.language === "go" || viewHover.language === "vue")
-      ? new SubstrateViewPrewarmReceipts(input.db, hoverPlan.repositoryOrigin) : undefined;
-    const cacheOptions = viewHover?.durableGoCache ?? viewHover?.durableVueCache;
-    const go = input.goHoverNetwork;
-    const registry = viewHover?.durableVueCache ? URL.parse(viewHover.vueRegistry ?? "")?.href : undefined;
-    const cacheNetwork = viewHover?.durableGoCache && go ? [go.goProxy, go.goSumDb] : registry ? [registry] : undefined;
-    const nativeViewHover = viewHover && hoverPlan && viewHoverReceipts && new SubstrateViewHoverDispatcher({
-      project: viewHover.project, language: viewHover.language, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
-      receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan: hoverPlan.plan,
-      ...(cacheNetwork && cacheOptions && { preparedCache: {
-        publisher: new SubstrateHoverCachePublisher(cacheStore, control), store: cacheStore,
-        templateUid: hoverPlan.identity, imageDigest: viewHover.image.split("@sha256:")[1]!,
-        preparerDigest: cacheOptions.preparerDigest,
-        networkDigest: createHash("sha256").update(JSON.stringify(cacheNetwork)).digest("hex"),
-      } }),
-    });
+    const viewHoverReceipts = viewHover && input.hoverProtocol
+      ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
+    const viewPrewarmReceipts = viewHover && (viewHover.language === "go" || viewHover.language === "vue" || viewHover.mixed)
+      ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
+    let nativeViewHover: NativeViewHoverPort | undefined;
+    if (viewHover && viewHoverReceipts) {
+      const dispatch = (options: SubstrateViewHoverOptions, partition?: HoverReceiptPartition) => {
+        const { plan, identity } = viewHoverActorPlan(control, atespace, options, input.gitlabBaseUrl, input.goHoverNetwork);
+        const cacheOptions = options.durableGoCache ?? options.durableVueCache;
+        const go = input.goHoverNetwork;
+        const registry = options.durableVueCache ? URL.parse(options.vueRegistry ?? "")?.href : undefined;
+        const cacheNetwork = options.durableGoCache && go ? [go.goProxy, go.goSumDb] : registry ? [registry] : undefined;
+        return new SubstrateViewHoverDispatcher({
+          project: options.project, language: options.language, partition, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
+          receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan,
+          ...(cacheNetwork && cacheOptions && { preparedCache: {
+            publisher: new SubstrateHoverCachePublisher(cacheStore, control), store: cacheStore, templateUid: identity,
+            imageDigest: options.image.split("@sha256:")[1]!, preparerDigest: cacheOptions.preparerDigest,
+            networkDigest: createHash("sha256").update(JSON.stringify(cacheNetwork)).digest("hex"),
+          } }),
+        });
+      };
+      const mixed = viewHover.mixed;
+      nativeViewHover = mixed ? new SubstrateMixedViewHover({
+        ts: dispatch({ ...viewHover, language: "ts" }, "ts"),
+        go: dispatch({ ...viewHover, language: "go", image: mixed.goImage, durableGoCache: mixed.durableGoCache }, "go"),
+        vue: dispatch({ ...viewHover, language: "vue", image: mixed.vueImage,
+          vueRegistry: mixed.vueRegistry, durableVueCache: mixed.durableVueCache }, "vue"),
+      }) : dispatch(viewHover);
+    }
     return {
       dispatcher,
       workers: connection.tokenFile && input.store

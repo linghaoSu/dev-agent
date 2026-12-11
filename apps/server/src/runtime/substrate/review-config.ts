@@ -97,11 +97,19 @@ const viewDiffOptions = dependencyScanOptions.pick({
   project: true, workerSelector: true, resources: true, image: true, gitlabReadCredentialUri: true,
 }).extend({ viewDiffOrigin: z.string() });
 export type SubstrateViewDiffOptions = z.infer<typeof viewDiffOptions>;
+const preparedCacheOptions = z.object({ preparerDigest: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 const viewHoverOptions = viewDiffOptions.omit({ viewDiffOrigin: true }).extend({
   viewHoverOrigin: z.string(), language: z.enum(["ts", "go", "vue"]).optional(), vueRegistry: z.string().optional(),
-  durableGoCache: z.object({ preparerDigest: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(),
-  durableVueCache: z.object({ preparerDigest: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(),
-}).refine(value => (!value.durableGoCache || value.language === "go") && (!value.durableVueCache || value.language === "vue"));
+  durableGoCache: preparedCacheOptions.optional(),
+  durableVueCache: preparedCacheOptions.optional(),
+  mixed: z.object({
+    goImage: z.string(), vueImage: z.string(), vueRegistry: z.string(),
+    durableGoCache: preparedCacheOptions.optional(), durableVueCache: preparedCacheOptions.optional(),
+  }).strict().optional(),
+}).refine(value => value.mixed
+  ? value.language === undefined && !value.vueRegistry && !value.durableGoCache && !value.durableVueCache
+    && new Set([value.image, value.mixed.goImage, value.mixed.vueImage].map(image => image.split("@")[1])).size === 3
+  : (!value.durableGoCache || value.language === "go") && (!value.durableVueCache || value.language === "vue"));
 export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
 
 export function parseSubstrateDeploymentConfig(value: unknown) {

@@ -170,3 +170,28 @@ it("keeps published mixed Go and Vue hover under one claim and persists both nat
     .resolves.toMatchObject({ status: "ready", result: { go: goResult.go,
       head: { unindexed: [{ path: "b.vue" }, { path: "c.ts" }] } } });
 });
+
+it("warm-prepares both languages under the same mixed task without requesting a local workspace", async () => {
+  const store = new InMemoryStore();
+  const project = { id: 29, pathWithNamespace: "sample/mixed" };
+  const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+  const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+  const task = await store.createTask({ project, mergeRequest, generation: 1, headSha, agent: "codex", trigger: "MR_REVIEW_VIEW_HOVER",
+    payload: { reviewViewHover: { reviewTaskId: "before-view", prewarm: { baseSha, startSha } } } });
+  const go = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 2, cachePublished: true });
+  const vue = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 1, cachePublished: true });
+  const lane = { run: vi.fn(), supports: () => true };
+  const nativeViewHover = new SubstrateMixedViewHover({
+    go: { ...lane, runPrewarm: go }, vue: { ...lane, runPrewarm: vue }, ts: lane,
+  });
+  const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+  const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover });
+  const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
+  const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "Go / Vue 依赖缓存已保存（3 处）" });
+  for (const prepare of [go, vue]) {
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
+  }
+  expect(lane.run).not.toHaveBeenCalled();
+  expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
+});

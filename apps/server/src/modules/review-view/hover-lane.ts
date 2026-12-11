@@ -289,7 +289,8 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
       const supportsTargets = native?.language === "go" ? supportsGoHover
         : native?.language === "vue" ? supportsNativeVueWorkspace : supportsBundledTypescriptHover;
       if (native && inNativeScope) {
-        if (!(native.supportsTargets ?? supportsTargets)(planHoverTargets(diff).targets)) {
+        const targets = planHoverTargets(diff).targets;
+        if (!(native.supportsTargets ? native.supportsTargets(targets) : supportsTargets(targets))) {
           return { status: "FAILED", reason: "当前原生类型模板不支持这些文件" };
         }
         const hover = reviewViewHoverConfig(config)!;
