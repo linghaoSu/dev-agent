@@ -46,7 +46,8 @@ const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describePrisma = testDatabaseUrl ? describe : describe.skip;
 const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js";
 
-type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0] & {
+type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0]
+  & Parameters<typeof createSubstrateActorSweep>[0] & {
   $disconnect(): Promise<void>;
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
