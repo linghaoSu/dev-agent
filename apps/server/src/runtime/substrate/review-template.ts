@@ -1,0 +1,114 @@
+import { createHash } from "node:crypto";
+import type { SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
+
+export interface ReviewActorTemplateInput {
+  atespace: string;
+  workerSelector: Record<string, string>;
+  resources: { cpuMillicores: number; memoryBytes: number };
+  reviewOrigin: string;
+  images: { codex: string; checkout: string; manager: string };
+}
+
+const imagePattern = /^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/;
+const caFile = "/run/ci-agent-trust/roots.pem";
+
+const mounts = {
+  workspace: { name: "workspace", mountPath: "/workspace" },
+  checkout: { name: "checkout", mountPath: "/run/ci-agent-checkout" },
+  control: { name: "control", mountPath: "/run/ci-agent-control" },
+  output: { name: "output", mountPath: "/run/ci-agent-output" },
+  trust: { name: "trust", mountPath: "/run/ci-agent-trust" },
+};
+
+function capabilities(...add: string[]) {
+  return { capabilities: { drop: ["ALL"], add } };
+}
+
+function httpsOrigin(input: string): string {
+  const url = new URL(input);
+  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Substrate review intake must use a plain HTTPS origin");
+  }
+  return url.origin;
+}
+
+function limit(value: number): string {
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error("Invalid Substrate review resource limit");
+  return String(value);
+}
+
+export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
+  template: SubstrateActorTemplateSpec; templateVersion: string;
+} {
+  const { atespace, images, workerSelector, resources } = input;
+  const { codex, checkout, manager } = images;
+  const references = [codex, checkout, manager];
+  if (references.some(ref => !imagePattern.test(ref)) || new Set(references.map(ref => ref.split("@")[1])).size !== 3) {
+    throw new Error("Substrate review requires three distinct digest-pinned images");
+  }
+  if (Object.keys(workerSelector).length === 0) throw new Error("Substrate review requires a worker pool selector");
+  const env = [
+    { name: "NODE_EXTRA_CA_CERTS", value: caFile },
+    { name: "SSL_CERT_FILE", value: caFile },
+    { name: "GIT_SSL_CAINFO", value: caFile },
+  ];
+  const intakeEnv = [...env, { name: "CI_AGENT_REVIEW_ORIGIN", value: httpsOrigin(input.reviewOrigin) }];
+  const template: SubstrateActorTemplateSpec = {
+    metadata: { atespace, name: "" },
+    workerSelector: { matchLabels: workerSelector },
+    resources: { limits: { cpuMillicores: limit(resources.cpuMillicores), memoryBytes: limit(resources.memoryBytes) } },
+    // Volumes-only snapshots, automatic golden snapshots disabled.
+    snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
+    volumes: [
+      ...["workspace", "checkout", "control", "output"].map(name => ({ name, durableDir: {} })),
+      { name: "trust", systemInfo: { dataSources: [{ trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" } }] } },
+    ],
+    containers: [
+      {
+        name: "coding-agent", image: codex, env,
+        volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust],
+        securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
+      },
+      {
+        name: "gitlab-checkout", image: checkout, env: intakeEnv,
+        volumeMounts: [mounts.workspace, mounts.checkout, mounts.trust],
+        securityContext: capabilities("CHOWN"),
+      },
+      {
+        name: "management", image: manager, env: intakeEnv,
+        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust],
+        securityContext: capabilities(),
+      },
+    ],
+  };
+  const version = createHash("sha256").update(immutableSpec(template)).digest("hex").slice(0, 40);
+  return { template: { ...template, metadata: { atespace, name: `ci-review-${version}` } }, templateVersion: version };
+}
+
+/** Compare known immutable fields after native response defaults are populated. */
+export function matchesReviewActorTemplate(actual: SubstrateActorTemplateSpec, expected: SubstrateActorTemplateSpec): boolean {
+  return actual.metadata.atespace === expected.metadata.atespace && actual.metadata.name === expected.metadata.name
+    && immutableSpec(actual) === immutableSpec(expected);
+}
+
+function immutableSpec(spec: SubstrateActorTemplateSpec): string {
+  const containers = spec.containers.map(container => [
+    container.name, container.image, container.command ?? [], container.args ?? [],
+    container.env?.map(item => [item.name, item.value]) ?? [],
+    container.volumeMounts?.map(mount => [mount.name, mount.mountPath]) ?? [],
+    [...(container.securityContext?.capabilities?.add ?? [])].sort(),
+    [...(container.securityContext?.capabilities?.drop ?? [])].sort(),
+  ]);
+  const volumes = spec.volumes?.map(volume => [
+    volume.name, Boolean(volume.durableDir),
+    volume.systemInfo?.dataSources.map(source => source.trustBundle
+      ? [[...source.trustBundle.names].sort(), source.trustBundle.path] : null) ?? [],
+  ]) ?? [];
+  const resources = spec.resources?.limits;
+  const snapshot = spec.snapshotConfig;
+  return JSON.stringify([
+    spec.metadata.atespace, Object.entries(spec.workerSelector?.matchLabels ?? {}).sort(),
+    resources?.cpuMillicores, resources?.memoryBytes, snapshot?.preferredFidelity, snapshot?.goldenSnapshotConfig?.mode,
+    volumes, containers,
+  ]);
+}
