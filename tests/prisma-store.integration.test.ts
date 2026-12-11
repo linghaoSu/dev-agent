@@ -93,12 +93,12 @@ describePrisma("connected project directory", () => {
       result: "partial member=failed hook=removed member_error=synthetic",
     });
     const visible = await store.createTask({
-      trigger: "SLASH_REVIEW", project: { id: 11, pathWithNamespace: "sample/first-task" }, payload: {},
+      trigger: "SLASH_REVIEW", agent: "codex", project: { id: 11, pathWithNamespace: "sample/first-task" }, payload: {},
     });
-    await store.createTask({ trigger: "SLASH_REVIEW", project: { id: 13, pathWithNamespace: "sample/disconnected" }, payload: {} });
-    await store.createTask({ trigger: "PROFILE_DEPENDENCY_SCAN", project: { id: 14, pathWithNamespace: "sample/dependency-only" }, payload: {} });
+    await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 13, pathWithNamespace: "sample/disconnected" }, payload: {} });
+    await store.createTask({ trigger: "PROFILE_DEPENDENCY_SCAN", agent: "codex", project: { id: 14, pathWithNamespace: "sample/dependency-only" }, payload: {} });
     const privateTask = await store.createTask({
-      trigger: "SESSION_ASK", project: { id: 15, pathWithNamespace: "sample/private-question" }, payload: {},
+      trigger: "SESSION_ASK", agent: "codex", project: { id: 15, pathWithNamespace: "sample/private-question" }, payload: {},
     });
     await db.$executeRawUnsafe('UPDATE "Task" SET "privateReviewQuestion" = TRUE WHERE id = $1', privateTask.id);
     expect(await store.listConnectedProjects()).toEqual([
