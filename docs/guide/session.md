@@ -17,6 +17,11 @@ project with Substrate sessions enabled, opening Terminal from a completed
 review and commenting `/session open` on that MR open the same session. Both
 actions require GitLab Developer access, and only the session owner may attach.
 
+On first attach, Codex may ask whether you trust the checked-out repository.
+Select **Trust and continue** only if you trust that repository. The server
+starts counting idle time after Codex finishes setup and it can confirm that the
+main turn and all subagents are idle.
+
 When a Substrate session has no active agent turn or subagents and no accepted
 input for 15 minutes, the terminal toolbar shows a five-minute countdown. Input
 accepted before the deadline clears the warning. A reconnect uses the same

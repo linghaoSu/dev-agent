@@ -225,6 +225,20 @@ function sessionsFor(
 }
 
 describe("Codex OAuth WebTTY gateway", () => {
+  it.each([true, false])("authorizes a native model request only for a pinned review (%s)", async pinned => {
+    const store = new InMemoryStore();
+    const seed = sessionTaskInput();
+    const owner = oauthUser(7, "alice");
+    const task = await store.createTask({ ...seed, agent: "codex", payload: { runnerSubstrateReview: pinned } });
+    await store.upsertMergeRequestLifecycle({ projectId: seed.project.id, mergeRequestIid: seed.mergeRequest.iid,
+      generation: 1, status: "OPEN", headSha: seed.headSha, containerId: "", workspacePath: seed.workspacePath });
+    const opening = await store.createSession(task.id, "codex", undefined, owner.accessTokenExpiresAt);
+    await store.bindSessionUser(task.id, owner.id, owner.username);
+    const authorize = authorizeChatGptSessionModel(store,
+      { authenticateUserId: async () => owner, hasProjectAccess: async () => true }, "substrate");
+    expect(await authorize({ taskId: task.id, sessionId: opening.id, gitlabUserId: owner.id })).toBe(pinned);
+  });
+
   it.each([["docker", false], ["docker", true], ["ax", false]] as const)
     ("binds ordinary %s OAuth WebTTY to the current Session (owns credential: %s)", async (backend, ownsCredential) => {
     const store = new InMemoryStore();
