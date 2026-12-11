@@ -2652,6 +2652,7 @@ export interface TaskQueueStore {
    * review task, and when the earliest retained review task was created.
    */
   getProjectTaskSummary(projectId: number): Promise<ProjectTaskSummary>;
+  hasRetainedReportedReview(projectId: number): Promise<boolean>;
   /** A project's tasks of one trigger, newest first. */
   listProjectTasksByTrigger(projectId: number, trigger: TriggerType, limit: number): Promise<Task[]>;
   /**
@@ -4560,6 +4561,15 @@ export class InMemoryStore implements TaskStore {
       ...(firstReview ? { reviewTasksRetainedFrom: firstReview } : {}),
       reviewedMergeRequestIids: [...reviewed].sort((a, b) => a - b),
     };
+  }
+
+  async hasRetainedReportedReview(projectId: number): Promise<boolean> {
+    for (const task of this.tasks.values()) {
+      if (task.project.id === projectId && task.mergeRequest && !task.privateReviewQuestion &&
+          PROFILE_REVIEW_TRIGGERS.includes(task.trigger) && task.reportStatus === "REPORTED" &&
+          (task.status === "COMPLETED" || task.status === "COMPLETED_WITH_POLICY_VIOLATION")) return true;
+    }
+    return false;
   }
 
   async listProjectTasksByTrigger(projectId: number, trigger: TriggerType, limit: number): Promise<Task[]> {

@@ -76,6 +76,7 @@ export interface ProjectProfileRoutesDeps {
   store: Pick<
     TaskQueueStore,
     | "getKnownProjectPath"
+    | "hasRetainedReportedReview"
     | "listProjectTasksByTrigger"
   > & Pick<
     ProjectProfileStore,
@@ -173,15 +174,17 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
 
   const view = async (projectId: number, caller: ProfileCaller): Promise<ProjectProfileView> => {
     const scope = projectProfileScope(projectId);
-    const [rules, settings, projectPath] = await Promise.all([
+    const [rules, settings, projectPath, hasRetainedReportedReview] = await Promise.all([
       store.listProfileRules(scope),
       store.getProfileSettings(scope),
       store.getKnownProjectPath(projectId),
+      store.hasRetainedReportedReview(projectId).catch(() => undefined),
     ]);
     return {
       ...scope,
       projectId,
       ...(projectPath ? { projectPath } : {}),
+      ...(hasRetainedReportedReview === undefined ? {} : { hasRetainedReportedReview }),
       settings,
       rules,
       role: caller.role,
@@ -374,7 +377,7 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
       const { projectId, scope } = params(request);
       await authorize(request, projectId, "reporter");
       const body = parsePreviewBody(request.body);
-      const [rules, settings, projectPath] = await Promise.all([
+      const [rules, settings, projectPath, hasRetainedReportedReview] = await Promise.all([
         store.listProfileRules(scope),
         store.getProfileSettings(scope),
         store.getKnownProjectPath(Number(projectId)),

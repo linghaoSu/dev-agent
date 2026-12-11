@@ -134,6 +134,37 @@ const create = (fastify: FastifyInstance, payload: unknown = RULE) =>
   fastify.inject({ method: "POST", url: "/api/projects/7/profile/rules", payload: payload as object });
 
 describe("project profile API", () => {
+  it("only exposes retained successful review writeback to project readers", async () => {
+    const allowed = await app({ access: REPORTER });
+    const { fastify, store } = allowed;
+    const denied = await app({ access: GUEST, store });
+    const profile = "/api/projects/7/profile";
+    const seed = (projectId: number, iid: number) => store.createTask({
+      trigger: "MR_ASSIGNED_REVIEW",
+      project: { id: projectId, pathWithNamespace: `sample/project-${projectId}` },
+      mergeRequest: { iid, title: "Review", sourceBranch: "feature", targetBranch: "main" },
+      agent: "codex", payload: {},
+    });
+    try {
+      const successfulElsewhere = await seed(8, 41);
+      const failedHere = await seed(7, 42);
+      const readyHere = await seed(7, 43);
+      await store.updateTask(successfulElsewhere.id, { status: "COMPLETED", reportStatus: "REPORTED" });
+      await store.updateTask(failedHere.id, { status: "FAILED", reportStatus: "REPORTED" });
+      await store.updateTask(readyHere.id, { status: "COMPLETED", reportStatus: "PENDING" });
+      expect((await fastify.inject(profile)).json()).toMatchObject({ hasRetainedReportedReview: false });
+
+      await store.updateTask(readyHere.id, { status: "COMPLETED", reportStatus: "REPORTED" });
+      const published = await fastify.inject(profile);
+      expect(published.statusCode).toBe(200);
+      expect(published.json()).toMatchObject({ hasRetainedReportedReview: true });
+      expect(published.body).not.toContain(readyHere.id);
+      expect((await denied.fastify.inject(profile)).statusCode).toBe(403);
+    } finally {
+      await Promise.all([fastify.close(), denied.fastify.close()]);
+    }
+  });
+
   it("lets a Maintainer create an active rule, reads it back with the caller's role, and audits it", async () => {
     const { fastify, store } = await app();
     const created = await create(fastify);
