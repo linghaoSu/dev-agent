@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import { buildReviewActorTemplate, matchesReviewActorTemplate } from "../apps/server/src/runtime/substrate/review-template.ts";
+import { loadSubstrateControlServiceDefinition, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
+
+const pinned = (name: string, hash: string) => `ghcr.io/example/${name}@sha256:${hash.repeat(64)}`;
+const input = {
+  atespace: "ci-agent",
+  workerSelector: { workload: "review", runtime: "gvisor" },
+  resources: { cpuMillicores: 1000, memoryBytes: 1073741824 },
+  reviewOrigin: "https://reviews.example.invalid",
+  images: { codex: pinned("codex", "a"), checkout: pinned("checkout", "b"), manager: pinned("manager", "c") },
+};
+
+describe("Substrate review ActorTemplate", () => {
+  it("round-trips the three pinned containers and separated volume contracts over the native wire projection", () => {
+    const { template } = buildReviewActorTemplate(input);
+    const create = loadSubstrateControlServiceDefinition().CreateActorTemplate!;
+    const wire = create.requestDeserialize(create.requestSerialize({ actorTemplate: template })) as { actorTemplate: SubstrateActorTemplateSpec };
+    expect(matchesReviewActorTemplate(wire.actorTemplate, template)).toBe(true);
+    expect(wire.actorTemplate.snapshotConfig).toEqual({ preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } });
+    expect(wire.actorTemplate.containers.map(container => [
+      container.name, container.image, container.volumeMounts?.map(mount => mount.name),
+    ])).toEqual([
+      ["coding-agent", input.images.codex, ["workspace", "control", "output", "trust"]],
+      ["gitlab-checkout", input.images.checkout, ["workspace", "checkout", "trust"]],
+      ["management", input.images.manager, ["checkout", "control", "output", "trust"]],
+    ]);
+    expect(wire.actorTemplate.volumes?.find(volume => volume.name === "trust")?.systemInfo?.dataSources[0]?.trustBundle)
+      .toEqual({ names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" });
+  });
+
+  it("changes the immutable template version for a changed image and tolerates selector key order", () => {
+    const current = buildReviewActorTemplate(input);
+    const reordered = buildReviewActorTemplate({ ...input, workerSelector: { runtime: "gvisor", workload: "review" } });
+    const changed = buildReviewActorTemplate({ ...input, images: { ...input.images, codex: pinned("codex", "d") } });
+    expect(reordered.templateVersion).toEqual(current.templateVersion);
+    expect(changed.template.metadata.name).not.toEqual(current.template.metadata.name);
+    const sameNameDifferentSpec = { ...changed.template, metadata: current.template.metadata };
+    expect(matchesReviewActorTemplate(sameNameDifferentSpec, current.template)).toBe(false);
+  });
+
+  it("rejects ambiguous pool selection, mutable images and non-origin bootstrap input", () => {
+    expect(() => buildReviewActorTemplate({ ...input, workerSelector: {} })).toThrow("worker pool selector");
+    expect(() => buildReviewActorTemplate({ ...input, reviewOrigin: "https://reviews.example.invalid/other" })).toThrow("HTTPS origin");
+    expect(() => buildReviewActorTemplate({ ...input, images: { ...input.images, codex: "ghcr.io/example/codex:latest" } }))
+      .toThrow("digest-pinned");
+  });
+});
