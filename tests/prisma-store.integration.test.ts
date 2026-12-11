@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import Fastify from "fastify";
 
 import { postgresAxBrowserSessions, reapClosedAxBrowserSessions } from "../apps/server/src/runtime/ax/browser-session-binding.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
@@ -26,7 +27,11 @@ import { SubstrateActorService } from "../apps/server/src/runtime/substrate/acto
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
+import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
+import { substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import { applyReviewAutoResolve, resolvedDiscussionsOfLogs } from "../apps/server/src/review-auto-resolve.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
 import type { DiffSnapshot, Task } from "../packages/shared/src/index.ts";
@@ -379,6 +384,124 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.recordResult(runId, actor, plan, proof(plan))).toBe("accepted");
     expect(await receipts.result(task.id, runId)).toEqual(plan);
     expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
+  });
+
+  it("feeds a signed HTTP updated verdict through PostgreSQL and the normal discussion publisher", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const runs = new PrismaActorRunStore(db);
+    const targetSha = "b".repeat(40);
+    const task = await tasks.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha: targetSha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      project: { id: 1, pathWithNamespace: "sample/project" }, payload: {} });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
+    const runId = task.id;
+    await expect(receipts.stageInput(task.id, "owner", runId, { targetSha, baseSha: "a".repeat(40), targetBranch: "main",
+      prompt: "Review the change", repositoryUrl: "https://git.example.test/group/project.git", reviewMode: "updated" })).resolves.toBe(true);
+    await runs.reserve({ actor, runId, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(runId, 0, { state: "starting", actorUid: actor.uid });
+    const issuer = "https://identity.example.test";
+    const actorKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+    const jwtPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const payload = { iss: issuer, aud: SUBSTRATE_REVIEW_AUDIENCE, sub: "actor/ci/review-actor",
+      iat: issuedAt, nbf: issuedAt, exp: issuedAt + 60,
+      "actor.ate.dev": { atespace: actor.atespace, actorName: actor.name, actorUID: actor.uid } };
+    const unsigned = `${jwtPart({ alg: "ES256", typ: "JWT" })}.${jwtPart(payload)}`;
+    const jwt = `${unsigned}.${Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
+      actorKey.privateKey, Buffer.from(unsigned))).toString("base64url")}`;
+    const headers = { authorization: `Bearer ${jwt}`, "content-type": "application/json" };
+    const manager = generateKeyPairSync("ed25519");
+    const route = `/internal/substrate/runs/${runId}`;
+    const app = Fastify();
+    registerSubstrateReviewIntake(app, receipts, substrateActorVerifier(issuer, async () => actorKey.publicKey));
+    try {
+      expect((await app.inject({ method: "PUT", url: `${route}/manager-key`, headers, payload: {
+        publicKey: manager.publicKey.export({ format: "jwk" }).x!,
+      } })).statusCode).toBe(204);
+      const verdicts = [
+        { discussionId: "fixed-thread", evidence: `Verified the fix ${jwt}` },
+        { discussionId: "replied-thread", evidence: "An old verdict" },
+        { discussionId: "foreign-thread", evidence: "Not presented to this review" },
+      ];
+      const rawBody = Buffer.from(JSON.stringify({ targetSha, status: "completed", review: { comments: [], resolvedDiscussions: verdicts } }));
+      const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${runId}\n${actor.uid}\n`);
+      const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
+        manager.privateKey).toString("base64url");
+      const signedHeaders = { ...headers, "x-dev-agent-manager-signature": signature };
+      expect((await app.inject({ method: "PUT", url: `${route}/result`, headers: signedHeaders,
+        payload: Buffer.concat([rawBody, Buffer.from(" ")]) })).statusCode).toBe(403);
+      expect((await app.inject({ method: "PUT", url: `${route}/result`, headers: signedHeaders, payload: rawBody })).statusCode).toBe(204);
+      const result = await receipts.result(task.id, runId);
+      expect(result?.status).toBe("completed");
+      if (result?.status !== "completed") throw new Error("Expected a persisted review");
+      expect(result.review.resolvedDiscussions).toEqual([{ discussionId: "fixed-thread", evidence: "Verified the fix [REDACTED]" },
+        ...verdicts.slice(1)]);
+      const log = { id: "result-log", taskId: task.id, stream: "stdout" as const,
+        message: substrateReviewLog(result.review, runId), timestamp: new Date().toISOString() };
+      const client = {
+        listAllMergeRequestDiscussions: async () => [
+          { id: "fixed-thread", notes: [{ id: 1 }] },
+          { id: "replied-thread", notes: [{ id: 2 }, { id: 3 }] },
+          { id: "foreign-thread", notes: [{ id: 4 }] },
+        ],
+        createMergeRequestDiscussionNote: vi.fn(async () => undefined),
+        resolveMergeRequestDiscussion: vi.fn(async () => undefined),
+      };
+      const verdictsFromLogs = resolvedDiscussionsOfLogs([log]);
+      const outcome = await applyReviewAutoResolve({ client, task,
+        marker: { headSha: targetSha, candidates: [{ discussionId: "fixed-thread", noteIds: ["1"] },
+          { discussionId: "replied-thread", noteIds: ["2"] }] },
+        verdicts: verdictsFromLogs, taskUrl: "https://agent.example.test/task" });
+      expect(outcome.resolved).toEqual(["fixed-thread"]);
+      expect(outcome.skipped.map(({ discussionId }) => discussionId).sort()).toEqual(["foreign-thread", "replied-thread"]);
+      expect(client.createMergeRequestDiscussionNote).toHaveBeenCalledTimes(1);
+      expect(client.createMergeRequestDiscussionNote).toHaveBeenCalledWith(expect.objectContaining({
+        discussionId: "fixed-thread", body: expect.stringContaining("Verified the fix [REDACTED]"),
+      }));
+      expect(client.resolveMergeRequestDiscussion).toHaveBeenCalledTimes(1);
+      expect(client.resolveMergeRequestDiscussion).toHaveBeenCalledWith(task.project.id, 17, "fixed-thread", true);
+    } finally { await app.close(); }
+  });
+});
+
+describePrisma("Substrate review index receipts", () => {
+  it("accepts the exact index Actor and current task claim across a reclaim", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const actors = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewIndexReceipts(db, "https://git.example.test");
+    const headSha = "d".repeat(40), previousHeadSha = "c".repeat(40);
+    const task = await store.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha,
+      mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" },
+      project: { id: 1, pathWithNamespace: "group/project" }, payload: { runnerSubstrateReview: true } });
+    const claim = { taskId: task.id, runOwner: "first" };
+    await store.updateTask(task.id, { status: "RUNNING", runOwner: claim.runOwner, runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const value = { headSha, previousHeadSha, commits: [headSha], repositoryUrl: "https://git.example.test/group/project.git" };
+    await expect(receipts.stage({ ...claim, runOwner: "stale" }, value)).resolves.toBeUndefined();
+    await expect(receipts.stage(claim, { ...value, headSha: previousHeadSha })).resolves.toBeUndefined();
+    const input = (await receipts.stage(claim, value))!;
+    expect(input).toMatchObject(value);
+    expect(input.runId).not.toBe(task.id);
+    const actor = { atespace: "ci", name: "index-fixture", uid: randomUUID() };
+    await actors.reserve({ actor, runId: input.runId, taskId: task.id, targetSha: headSha, planHash: "fixture", templateVersion: "fixture",
+      actorTemplate: { atespace: "ci", name: "index-template" } });
+    await actors.compareAndSet(input.runId, 0, { state: "starting", actorUid: actor.uid });
+    expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
+    expect(await receipts.input(actor)).toEqual(input);
+    const result = { headSha, status: "completed", indexes: [{ sha: headSha, gzip: "Zml4dHVyZQ==" }] };
+    await expect(receipts.recordResult(actor, input.runId, { ...result, headSha: previousHeadSha })).resolves.toBe("invalid");
+    await store.updateTask(task.id, { runOwner: "second" });
+    await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("missing");
+    const reclaimed = { ...claim, runOwner: "second" };
+    await expect(receipts.stage(reclaimed, value)).resolves.toEqual(input);
+    await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("accepted");
+    await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("accepted");
+    await expect(receipts.result(claim, input)).resolves.toBeUndefined();
+    await expect(receipts.result(reclaimed, input)).resolves.toEqual(result);
   });
 });
 

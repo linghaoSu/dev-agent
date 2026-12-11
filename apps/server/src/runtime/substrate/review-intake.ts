@@ -43,9 +43,13 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
   const redactor = createTaskRedactor({ secrets: [token] });
   if (result.status === "planned") return { ...result, markdown: redactor.redact(result.markdown) };
   const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
-  const { changeSummary, comments } = result.review;
+  const { changeSummary, comments, resolvedDiscussions } = result.review;
   return { ...result, review: {
     ...(changeSummary === undefined ? {} : { changeSummary: redact(changeSummary) }),
+    ...(resolvedDiscussions === undefined ? {} : {
+      resolvedDiscussions: resolvedDiscussions.flatMap(({ discussionId, evidence }) =>
+        redactor.redact(discussionId) === discussionId ? [{ discussionId, evidence: redactor.redact(evidence) }] : []),
+    }),
     comments: comments.map(({ line, ...text }) => ({
       ...Object.fromEntries(Object.entries(text).map(([key, value]) => [key, redact(value)])),
       body: redactor.redact(text.body), ...(line === undefined ? {} : { line }),
