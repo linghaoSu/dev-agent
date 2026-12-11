@@ -135,12 +135,28 @@ try {
     const control = path.join(root, scenario, "control");
     await Promise.all([workspace, output, checkout, control].map(dir => mkdir(dir, { recursive: true })));
     await exec("sudo", ["chown", "0:0", control]);
+    const trace = path.join(root, scenario, "git-diagnostics");
+    await mkdir(path.join(trace, "bin"), { recursive: true });
+    await writeFile(path.join(trace, "bin", "git"), [
+      "#!/bin/sh",
+      'err=$(mktemp)',
+      '/usr/bin/git "$@" 2>"$err"',
+      'status=$?',
+      'printf "exit=%s argument=%s\n" "$status" "$1" >> /git-diagnostics/commands',
+      'cat "$err" >> /git-diagnostics/commands',
+      'cat "$err" >&2',
+      'rm "$err"',
+      'exit "$status"',
+      "",
+    ].join("\n"), { mode: 0o755 });
     test = { runId: `fixture-${scenario}`, targetSha: scenario === "missing-sha" ? "f".repeat(40) : headSha,
       workspace, output, starts: 0, badAnswer: scenario === "invalid-review" };
     const common = ["run", "--rm", "--network", "host", "-e", `CI_AGENT_REVIEW_ORIGIN=https://127.0.0.1:${upstream.address().port}`,
       "-e", "NODE_EXTRA_CA_CERTS=/test/ca.crt", "-v", `${cert}:/test/ca.crt:ro`, "-v", `${checkout}:/run/ci-agent-checkout`];
     const outcomes = await Promise.allSettled([
-      exec("docker", [...common, "-v", `${workspace}:/workspace`, "-e", "GIT_SSL_CAINFO=/test/ca.crt", "substrate-review-checkout"], { timeout: 40_000 }),
+      exec("docker", [...common, "-v", `${workspace}:/workspace`, "-e", "GIT_SSL_CAINFO=/test/ca.crt",
+        "-v", `${trace}:/git-diagnostics`, "-e", "PATH=/git-diagnostics/bin:/usr/local/bin:/usr/bin:/bin",
+        "substrate-review-checkout"], { timeout: 40_000 }),
       exec("docker", [...common, "-v", `${output}:/run/ci-agent-output`, "-v", `${control}:/run/ci-agent-control`, "substrate-review-manager"], { timeout: 40_000 }),
     ]);
     if (test.error) throw test.error;
@@ -150,6 +166,8 @@ try {
       assert.equal(test.starts, 0);
     } else {
       if (outcomes[0].status === "rejected") {
+        const traceOutput = await readFile(path.join(trace, "commands"), "utf8").catch(() => "<no Git command reached>");
+        console.log("Synthetic Git subprocess diagnostics\n" + traceOutput);
         await diagnoseGitTransport(cert, `https://127.0.0.1:${upstream.address().port}/review.git`, test.targetSha, baseSha);
         throw outcomes[0].reason;
       }
