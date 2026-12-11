@@ -2,15 +2,18 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
 
+import type { ReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
+
 const model = "fixture-model";
 const actorToken = "synthetic.actor.jwt";
 const bearer = "synthetic-oauth-bearer";
 const accountId = "synthetic-account";
 
-async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typeof fetch } = {}) {
+async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typeof fetch; recordUsage?: (usage: ReviewModelUsage) => Promise<void> } = {}) {
   const app = Fastify();
   const authorize = vi.fn(async (token: string) => token === actorToken ? {
     model, authorization: { bearer, accountId }, isActive: options.isActive ?? (async () => true),
+    recordUsage: options.recordUsage,
   } : undefined);
   const upstream = vi.fn<typeof fetch>(options.fetch ?? (async () => new Response("data: completed\n\n", {
     headers: { "content-type": "text/event-stream" },
@@ -44,6 +47,40 @@ describe("Substrate native OAuth Responses route", () => {
     } finally { await app.close(); }
   });
 
+  it("records terminal upstream SSE usage across streamed chunks without changing the response", async () => {
+    const recordUsage = vi.fn<(usage: ReviewModelUsage) => Promise<void>>(async () => undefined);
+    const response = {
+      id: "resp_completed", model: "resolved-model-001",
+      usage: { input_tokens: 12, output_tokens: 9, total_tokens: 21, input_tokens_details: { cached_tokens: 2 } },
+    };
+    const sse = [
+      `data: ${JSON.stringify({ type: "response.in_progress", response })}\r\n\r\n`,
+      `data: ${JSON.stringify({ type: "response.completed", response })}\r\n\r\n`,
+      `data: ${JSON.stringify({ type: "response.failed", response: { ...response, id: "resp_failed", model: undefined } })}\r\n\r\n`,
+      `data: ${JSON.stringify({ type: "response.incomplete", response: { ...response, id: "resp_incomplete" } })}\r\n\r\n`,
+    ].join("");
+    const bytes = new TextEncoder().encode(sse);
+    const { app, post } = await gateway({
+      recordUsage,
+      fetch: async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < bytes.length; offset += 19) controller.enqueue(bytes.slice(offset, offset + 19));
+          controller.close();
+        },
+      }), { headers: { "content-type": "text/event-stream; charset=utf-8" } }),
+    });
+    try {
+      const result = await post({ model, stream: true, usage: { input_tokens: 999 } });
+      expect(result.statusCode).toBe(200);
+      expect(result.body).toBe(sse);
+      expect(recordUsage.mock.calls).toEqual([
+        [{ responseId: "resp_completed", model: response.model, inputTokens: 12, outputTokens: 9, cachedInputTokens: 2, totalTokens: 21 }],
+        [{ responseId: "resp_failed", model: undefined, inputTokens: 12, outputTokens: 9, cachedInputTokens: 2, totalTokens: 21 }],
+        [{ responseId: "resp_incomplete", model: response.model, inputTokens: 12, outputTokens: 9, cachedInputTokens: 2, totalTokens: 21 }],
+      ]);
+    } finally { await app.close(); }
+  });
+
   it("rejects an invalid Actor, model substitution and revoked lease before forwarding", async () => {
     const { app, post, upstream } = await gateway({ isActive: async () => false });
     try {
@@ -57,8 +94,9 @@ describe("Substrate native OAuth Responses route", () => {
   it("aborts an in-flight upstream call after the Actor loses its lease", async () => {
     const isActive = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValue(false);
     let observedAbort = false;
+    const recordUsage = vi.fn(async () => undefined);
     const { app, post, upstream } = await gateway({
-      isActive,
+      isActive, recordUsage,
       fetch: async (_url, init) => new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => {
           observedAbort = true;
@@ -70,6 +108,7 @@ describe("Substrate native OAuth Responses route", () => {
       const result = await post({ model, stream: true });
       expect(upstream).toHaveBeenCalledOnce();
       expect(observedAbort).toBe(true);
+      expect(recordUsage).not.toHaveBeenCalled();
       expect(result.statusCode).toBe(403);
     } finally { await app.close(); }
   });
