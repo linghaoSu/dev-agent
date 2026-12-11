@@ -8,5 +8,5 @@ CREATE TABLE "SubstrateSessionModel" (
     "effort" TEXT,
     "authorizedUntil" TIMESTAMP(3) NOT NULL,
     CONSTRAINT "SubstrateSessionModel_pkey" PRIMARY KEY ("sessionId"),
-    CONSTRAINT "SubstrateSessionModel_taskId_fkey" FOREIGN KEY ("taskId") REFERENCES "Task"("id") ON DELETE CASCADE
+    CONSTRAINT "SubstrateSessionModel_taskId_fkey" FOREIGN KEY ("taskId") REFERENCES "Task"("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
