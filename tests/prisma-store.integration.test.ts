@@ -288,6 +288,57 @@ describePrisma("Substrate review intake receipts", () => {
   });
 });
 
+describePrisma("Substrate rebase candidate receipts", () => {
+  it("stores only the exact, signed candidate for the live frozen rebase claim", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const targetSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const task = await tasks.createTask({ trigger: "CI_REBASE", agent: "codex", project, headSha: targetSha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      payload: { ciRebase: { targetProjectId: project.id, targetHeadSha: baseSha } } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const input = { targetSha, baseSha, targetBranch: "main", prompt: "Produce a local rebase candidate",
+      repositoryUrl: "https://git.example.test/sample/project.git", outputKind: "rebase" as const };
+    const runId = task.id;
+    expect(await receipts.stageInput(task.id, "owner", runId, { ...input, baseSha: "c".repeat(40) })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", runId, input)).toBe(true);
+    const actor = { atespace: "ci", name: "rebase-producer", uid: randomUUID() };
+    await runs.reserve({ actor, runId, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(runId, 0, { state: "running", actorUid: actor.uid });
+    const bytes = Buffer.from("fixture bundle bytes");
+    const candidate = { baseSha, targetSha, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+      bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
+    const manager = generateKeyPairSync("ed25519");
+    const proof = (value: unknown, type = "git-candidate") => {
+      const rawBody = Buffer.from(JSON.stringify(value));
+      const context = Buffer.from(`ci-agent.substrate.review.${type}.v1\n${runId}\n${actor.uid}\n`);
+      return { rawBody, signature: sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
+        manager.privateKey).toString("base64url") };
+    };
+    expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("unverified");
+    expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate, "result"))).toBe("unverified");
+    expect(await receipts.recordGitCandidate(runId, { ...actor, uid: randomUUID() }, candidate, proof(candidate))).toBe("missing");
+    const corrupt = { ...candidate, bundle: Buffer.from("other bytes").toString("base64url") };
+    expect(await receipts.recordGitCandidate(runId, actor, corrupt, proof(corrupt))).toBe("invalid");
+    expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("accepted");
+    expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("accepted");
+    const replacement = { ...candidate, candidateTree: "e".repeat(40) };
+    expect(await receipts.recordGitCandidate(runId, actor, replacement, proof(replacement))).toBe("conflict");
+    expect(await receipts.gitCandidate(task.id, "elsewhere", runId)).toBeUndefined();
+    const confirmed = await receipts.gitCandidate(task.id, "owner", runId);
+    expect(confirmed).toMatchObject({ targetSha, baseSha, candidateSha: candidate.candidateSha });
+    expect(Buffer.from(confirmed!.bytes)).toEqual(bytes);
+    await tasks.updateTask(task.id, { status: "CANCELLED" });
+    expect(await receipts.gitCandidate(task.id, "owner", runId)).toBeUndefined();
+    expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("missing");
+  });
+});
+
 describePrisma("connected project directory", () => {
   it("includes zero-task receipts and public history, excluding removed projects and private activity", async () => {
     const db = await freshPrismaClient();

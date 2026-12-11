@@ -808,6 +808,8 @@ model SubstrateReviewReceipt {
   input     Json
   result    Json?
   managerKey String?
+  gitCandidate Json?
+  gitCandidateBundle Bytes?
   task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([taskId])
