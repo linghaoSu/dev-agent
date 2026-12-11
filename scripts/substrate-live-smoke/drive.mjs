@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { SubstrateControlClient, SubstrateControlError } from "../../packages/runner/src/substrate/control.ts";
-import { unaryRpc } from "../../packages/runner/src/grpc.ts";
+import { unaryRpc } from "../../packages/runner/src/transport/grpc.ts";
 
 const image = "docker.io/library/alpine@sha256:4b7ce07002c69e8f3d704a9c5d6fd3053be500b7f1c69fc0d80990c2ad8dd412";
 const { SMOKE_ACTOR: name, SMOKE_ATESPACE: atespace, SMOKE_NONCE: nonce, SMOKE_CA: caFile, SMOKE_TOKEN: tokenFile } = process.env;
