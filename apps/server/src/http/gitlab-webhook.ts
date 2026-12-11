@@ -549,12 +549,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
             forTrigger: () => undefined,
           }).route;
         const nativeEnabled = sessions.substrateSessionsAvailable(project.id);
-        const nativeSessionRequested = nativeEnabled && (command.action === "open" ||
-          Boolean(openSession && isPinnedSubstrateReview(openSession.task)));
+        const nativeSessionRequested = command.action === "open" ? nativeEnabled :
+          Boolean(openSession && isPinnedSubstrateReview(openSession.task));
         const ownerWithProtectedSession = command.action === "url" && route === "docker" && webhookAuthenticated &&
           (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>
             session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id && session.expiresAt > now &&
-            (savedRunnerRoute(task) === "ax" || (nativeEnabled && isPinnedSubstrateReview(task))));
+            (savedRunnerRoute(task) === "ax" || isPinnedSubstrateReview(task)));
         if (route === "ax" || nativeSessionRequested || ownerWithProtectedSession) {
           const unsignedOpen = !webhookAuthenticated && command.action === "open";
           const release = unsignedOpen ? tryAdmitUnsignedAxMrSession() : undefined;
@@ -586,6 +586,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           store,
           gitlabClient,
           sessions,
+          webhookAuthenticated,
+          userAuth,
         });
         await store.createAuditEvent({
           actor: await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient),
