@@ -62,7 +62,6 @@ symlinkSync("evidence.txt", join(repo, "evidence-link.txt"));
 git("add", "evidence.txt", "evidence-link.txt");
 git("commit", "--quiet", "-m", "Pinned");
 const targetSha = git("rev-parse", "HEAD");
-git("branch", "saved-revision");
 writeFileSync(join(repo, "evidence.txt"), "newer default revision\n");
 git("commit", "--quiet", "-a", "-m", "New default");
 app.addContentTypeParser("application/x-git-upload-pack-request", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
