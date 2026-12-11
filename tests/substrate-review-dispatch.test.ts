@@ -1,4 +1,4 @@
-import { parseAgentTranscript, type Task } from "@ci-agent/shared";
+import { parseAgentTranscript, type Task } from "../packages/shared/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 
 import { reviewTranscriptOutcome } from "../apps/server/src/reporter.ts";
