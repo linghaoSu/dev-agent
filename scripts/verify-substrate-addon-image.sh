@@ -61,7 +61,7 @@ if [[ "$schema_only" == false ]]; then
     base_layers=$(docker image inspect --format '{{json .RootFS.Layers}}' "$base_image")
     session_layers=$(docker image inspect --format '{{json .RootFS.Layers}}' "$approved_image")
     jq -en --argjson base "$base_layers" --argjson session "$session_layers" '
-      ($base | length) > 0 and $session[:($base | length)] == $base
+      ($base | length) > 0 and ($session | length) > ($base | length) and $session[:($base | length)] == $base
     ' >/dev/null
   fi
 fi
