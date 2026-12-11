@@ -42,6 +42,7 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
   if (result.status === "failed") return result;
   const redactor = createTaskRedactor({ secrets: [token] });
   if (result.status === "planned" || result.status === "answered") return { ...result, markdown: redactor.redact(result.markdown) };
+  if (result.status === "explained") return { ...result, explanation: redactor.redact(result.explanation) };
   if (result.status === "profile-draft") return { ...result, draft: redactor.redact(result.draft) };
   const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
   const { changeSummary, comments, resolvedDiscussions } = result.review;
