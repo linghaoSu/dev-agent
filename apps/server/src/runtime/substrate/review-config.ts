@@ -5,6 +5,7 @@ import type { SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control
 import { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
 import { SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
 
+const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/);
 const reviewOptions = z.object({
   project: z.object({
     id: z.number().int().positive(),
@@ -22,6 +23,8 @@ const reviewOptions = z.object({
   allowIssuePlan: z.boolean().optional(),
   allowUpdatedReview: z.boolean().optional(),
   indexImage: z.string().optional(),
+  changeNotice: z.object({ checkoutImage: pinnedImage, managerImage: pinnedImage }).strict().optional(),
+  claude: z.object({ image: z.string() }).strict().optional(),
   model: z.discriminatedUnion("provider", [
     z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
     z.object({ provider: z.literal("codex-native-oauth") }).strict(),

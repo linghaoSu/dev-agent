@@ -111,6 +111,13 @@ async function runReview(input, token) {
     ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
+  if (input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
+    const plan = { targetSha, status: "planned", markdown: answer };
+    if (!answer || answer.length > 256 * 1024 || Buffer.byteLength(JSON.stringify(plan)) > 512 * 1024) {
+      throw new Error("Invalid plan result");
+    }
+    return plan;
+  }
   const json = answer.replace(/^```(?:json)?\s*\n([\s\S]+)\n```$/i, "$1");
   if (input.workspaceKind === "project-reference") {
     const draft = JSON.parse(json);
@@ -145,7 +152,12 @@ try {
   const origin = actorOrigin();
   const token = await provisionToken();
   const input = await discoverReview(origin, signal);
-  if (input.reviewMode !== undefined && input.reviewMode !== "updated") throw new Error("Invalid review input");
+  if ((input.reviewMode !== undefined && input.reviewMode !== "updated")
+    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && input.outputKind !== "issue-plan")
+    || (input.outputKind !== undefined && input.reviewMode !== undefined)
+    || (input.outputKind === "issue-plan"
+      ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha
+      : input.issueIid !== undefined)) throw new Error("Invalid manager input");
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
