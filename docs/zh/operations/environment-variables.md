@@ -7,12 +7,6 @@
 | 变量 | 所属模块 |
 | --- | --- |
 | `AGENT_AUTH_MANAGER_USERS` | kernel.credential |
-| `ARTIFACT_ALLOW_HTTP` | artifacts |
-| `ARTIFACT_CONNECT_TIMEOUT_MS` | artifacts |
-| `ARTIFACT_MANAGER_USERS` | artifacts |
-| `ARTIFACT_ROOT` | artifacts |
-| `ARTIFACT_SWEEP_INTERVAL_MS` | artifacts |
-| `ARTIFACT_SYNC_TIMEOUT_MS` | artifacts |
 | `AUTO_ASSIGN_BOT_REVIEWER` | review |
 | `AUTO_ASSIGN_BOT_REVIEWER_PROJECTS` | review |
 | `AX_ADDRESS` | kernel.runner |
@@ -44,6 +38,7 @@
 | `AX_SUBSTRATE_INSECURE` | kernel.runner |
 | `AX_SUBSTRATE_TOKEN_FILE` | kernel.runner |
 | `AX_TASK_WORKER_OPT_IN` | kernel.runner |
+| `AX_WORKER_OPERATOR_CONFIG_FILE` | kernel.runner |
 | `AX_TIMEOUT_MS` | kernel.runner |
 | `BROWSER_ARTIFACT_RETENTION_DAYS` | kernel.runner |
 | `BROWSER_ARTIFACT_ROOT` | kernel.runner |

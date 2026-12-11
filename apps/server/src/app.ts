@@ -39,8 +39,6 @@ import { registerGitCredentialRoute } from "./http/git-credential.ts";
 import type { ActorTokenFeed } from "./git-credential-grant.ts";
 import { createProviderAssembly } from "./http/provider-assembly.ts";
 import type { ModelUpstream } from "./outbound-http.ts";
-import type { ArtifactService } from "./artifacts/service.ts";
-import { registerArtifactRoutes } from "./http/artifacts-api.ts";
 import { registerCredentialBindingRoutes } from "./http/credential-bindings.ts";
 import { createModuleOutputFilter, moduleEffectiveSettings, moduleLifecycleHooks, moduleRequestHooks, moduleTaskConsoleHooks, registerCapabilityModules } from "./modules/index.ts";
 import type { CapabilityModuleAssemblyDeps } from "./modules/index.ts";
@@ -81,6 +79,7 @@ import { registerPreferenceRoutes } from "./http/preferences.ts";
 import { registerProjectPromptRoutes } from "./http/project-prompt.ts";
 import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
 import { registerSystemVersionRoutes } from "./http/system-version.ts";
+import { registerAxWorkerPoolRoutes, type AxWorkerPoolOperator } from "./http/ax-worker-pools.ts";
 import { createSystemVersionReader } from "./system-version.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
 import type { ReviewViewProfileFiltered } from "@ci-agent/shared";
@@ -101,6 +100,7 @@ export interface ServerAppDependencies {
   axCredentialDb?: PrismaClient;
   /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
   axBrowserSessions?: { previewStatus(task: Task): Promise<"pending" | "ready" | undefined> };
+  axWorkerPoolOperator?: AxWorkerPoolOperator;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
   /** An independent AX browser publisher. The Agent's Guest is not a publisher. */
@@ -116,7 +116,6 @@ export interface ServerAppDependencies {
   axConfirmLoginStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
   axNativeCredentialAgents?: readonly ("codex" | "claude" | "opencode")[];
   axConfirmProbeStopped?: (resourceName: string) => Promise<void>;
-  artifacts?: ArtifactService;
   /** Skill package registry; absent only when SKILL_REGISTRY_ENABLED=0. */
   skillRegistry?: SkillRegistry;
   /** Published skill versions; binding saves read pinned manifests from it, and the binding preview checks versions in it. */
@@ -259,6 +258,7 @@ export async function createServerApp({
   axCredentialDb,
   dockerCredentialProbeOwner,
   axBrowserSessions,
+  axWorkerPoolOperator,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
   axPlaywrightPreview: suppliedAxPlaywrightPreview,
   hoverDiffPostgres,
@@ -266,7 +266,6 @@ export async function createServerApp({
   axConfirmLoginStopped,
   axNativeCredentialAgents,
   axConfirmProbeStopped,
-  artifacts,
   skillRegistry,
   skillStore,
   skillResolver,
@@ -394,7 +393,7 @@ export async function createServerApp({
     });
   }
 
-  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, artifacts, skillRegistry });
+  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });
 
   registerPlanArchiveRoutes(fastify, {
     config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, hasProjectAccess,
@@ -447,6 +446,7 @@ export async function createServerApp({
     isManager: isAgentAuthManager,
     read: createSystemVersionReader({ config, store, runner, ...(gitlabClient ? { gitlab: gitlabClient } : {}), log: (message) => fastify.log.warn(message) }),
   });
+  registerAxWorkerPoolRoutes(fastify, { isSystemManager, hasProjectAccess }, axWorkerPoolOperator);
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
     config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
@@ -486,11 +486,6 @@ export async function createServerApp({
 
   registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser, dockerLiveQuestionWorker });
 
-  registerArtifactRoutes(fastify, {
-    artifacts,
-    store,
-    gitlabUrl: config.gitlabUrl,
-  });
   if (skillRegistry) {
     registerSkillRoutes(fastify, {
       registry: skillRegistry,

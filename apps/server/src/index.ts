@@ -51,16 +51,10 @@ import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
 import { authorizeAxSessionModel } from "./http/route-access.ts";
 import { createModulePorts } from "./module-ports.ts";
-import { tryCreateArtifactService } from "./artifacts/service.ts";
 import { SkillRegistry } from "./skills/registry.ts";
 import { SkillResolver } from "./skills/resolver.ts";
 import { SkillStore, skillSourceGitHosts } from "./skills/store.ts";
 import { skillSourceScope } from "./skills/types.ts";
-import {
-  DEFAULT_ARTIFACT_CONNECT_TIMEOUT_MS,
-  DEFAULT_ARTIFACT_SWEEP_INTERVAL_MS,
-  DEFAULT_ARTIFACT_SYNC_TIMEOUT_MS,
-} from "./artifacts/types.ts";
 
 const config = loadConfig();
 // AX Guest channel without a client certificate: allowed only as an explicit,
@@ -125,6 +119,13 @@ const credentialDeliveries = createCredentialDeliveryRegistry([
 // the tasks routed to AX at their claim (2.9 R2b); the SessionManager takes its Session
 // adapter and runs on it only the Sessions of tasks routed to AX (2.9 R5).
 const loadedAxBackend = await loadAxBackend(config, store, { credentialDelivery, userAuth });
+const { ax: axDeployment, axWorkerOperatorConfigFile } = config;
+const axWorkerOperator = axWorkerOperatorConfigFile && loadedAxBackend && axDeployment
+  ? await import("./runtime/ax/worker-pool-operator.ts").then(({ loadAxWorkerPoolOperator }) => loadAxWorkerPoolOperator(
+    axWorkerOperatorConfigFile, { atespace: axDeployment.atespace, db: loadedAxBackend.worker.db, client: loadedAxBackend.worker.client },
+    axDeployment.substrateTokenFile, console.warn,
+  )).catch(() => { console.warn("AX WorkerPool operator configuration could not be loaded"); return undefined; })
+  : undefined;
 const axBackend = config.runnerBackend === "ax" ? loadedAxBackend : undefined;
 const retainedDockerReceipts = config.runnerBackend === "docker"
   ? await prepareDockerRetainedExecAssembly({ workspaceRoot: config.workspaceRoot, db: prisma })
@@ -164,28 +165,6 @@ const gitlabContextProvider = new GitLabContextProvider(gitlabClient, {
   botUsername: config.botUsername,
   integrationParamPrefixes: config.integrationParamPrefixes ?? [],
 });
-if (config.artifactRoot && !userAuth.enabled) {
-  throw new Error(
-    "GitLab OAuth is required when ARTIFACT_ROOT is set (artifact source management uses GitLab identities)",
-  );
-}
-if (config.artifactRoot && (config.artifactManagerUsers?.length ?? 0) === 0) {
-  throw new Error(
-    "ARTIFACT_MANAGER_USERS is required when ARTIFACT_ROOT is set (refuse unrestricted artifact source management)",
-  );
-}
-const artifactService = config.artifactRoot
-  ? tryCreateArtifactService({
-      root: config.artifactRoot,
-      connectTimeoutMs: config.artifactConnectTimeoutMs ?? DEFAULT_ARTIFACT_CONNECT_TIMEOUT_MS,
-      syncTimeoutMs: config.artifactSyncTimeoutMs ?? DEFAULT_ARTIFACT_SYNC_TIMEOUT_MS,
-      allowHttp: config.artifactAllowHttp ?? false,
-      sweepIntervalMs: config.artifactSweepIntervalMs ?? DEFAULT_ARTIFACT_SWEEP_INTERVAL_MS,
-    })
-  : undefined;
-if (artifactService) {
-  await artifactService.init();
-}
 const gitlabHost = new URL(config.gitlabUrl).hostname.toLowerCase();
 const skillStore = config.skillStoreRoot
   ? new SkillStore({
@@ -440,7 +419,6 @@ const worker = createWorkerForQueue({
   queue,
   plannotatorProxy,
   userAuth: workerUserAuth,
-  artifacts: artifactService,
   ...workerCredentialHooks(credentialGateDeps),
   // The same credential delivery the AX backend, the sessions and the app got: a business task's issuance and revocations (1.6 C2).
   credentialDelivery,
@@ -500,13 +478,13 @@ const app = await createServerApp({
   } } : {}),
   runner,
   axCredentialDb: axBackend?.worker.db,
+  axWorkerPoolOperator: axWorkerOperator?.operator,
   ...(config.runnerBackend === "docker" ? { dockerCredentialProbeOwner: createDockerCredentialProbeOwner(prisma) } : {}),
   // 2.9 R4a: console credential writes take the AX credential lock whenever AX is loaded (the rollout too).
   axCredentialLockDb: loadedAxBackend?.worker.db,
   axConfirmLoginStopped: axBackend?.confirmLoginStopped,
   axNativeCredentialAgents: axBackend?.nativeCredentialAgents,
   axConfirmProbeStopped: axBackend?.confirmProbeStopped,
-  artifacts: artifactService,
   ...(skillRegistry ? { skillRegistry } : {}),
   ...(skillStore ? { skillStore } : {}),
   ...(skillResolver ? { skillResolver } : {}),
@@ -608,13 +586,8 @@ let stopCredentialOwnerSweep: (() => Promise<void>) | undefined;
 let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
-let stopArtifactSweep: (() => Promise<void>) | undefined;
 if (dockerLiveQuestion && !loadedAxBackend) {
   app.addHook("onClose", async () => { await stopDockerLiveQuestionRecovery?.(); });
-}
-if (artifactService) {
-  artifactService.startBackgroundSync((error) => app.log.error(error, "Artifact fetcher sweep failed"));
-  stopArtifactSweep = () => artifactService.stopBackgroundSync();
 }
 
 // AX only (RUNNER_BACKEND=ax, or RUNNER_AX_PROJECTS under docker since 2.9 R3):
@@ -652,7 +625,6 @@ const drainAxWork = () => axDrain ??= (async () => {
     withinAxShutdownBudget("credential owner sweep", stopCredentialOwnerSweep?.()),
     withinAxShutdownBudget("process reclaim", stopProcessReclaim?.()),
     withinAxShutdownBudget("Docker terminal reply recovery", stopDockerLiveQuestionRecovery?.()),
-    withinAxShutdownBudget("artifact sweep", stopArtifactSweep?.()),
     withinAxShutdownBudget("AX Session and sandbox sweeps", stopAxBackgroundSweep?.()),
     withinAxShutdownBudget("startup reconciliation", pendingStartupReconcile),
     // Bull close waits for active jobs; an unfinished job is recovered by the
@@ -666,6 +638,7 @@ const drainAxWork = () => axDrain ??= (async () => {
   if (failed.length) throw new Error("AX shutdown drain failed; unfinished runtimes retained", { cause: failed.map((result) => result.reason) });
 })();
 const closeAxBackend = async () => {
+  axWorkerOperator?.close();
   await withinAxShutdownBudget("status note drain", drainAxStatusNoteWork(store), AX_SHUTDOWN_CLOSE_TIMEOUT_MS)
     .catch((error) => { axShutdownFailed = true; app.log.error({ err: error }, "AX status note drain incomplete at shutdown"); });
   await withinAxShutdownBudget("AX client close", loadedAxBackend?.close(), AX_SHUTDOWN_CLOSE_TIMEOUT_MS)
@@ -741,7 +714,6 @@ await startServer({
     stopModuleSchedulers?.();
     stopCredentialOwnerSweep?.();
     stopProcessReclaim?.();
-    stopArtifactSweep?.();
     plannotatorProxy.close();
     // Login containers hold a RW mount of a plaintext credential directory and
     // outlive the process that started them, so the fatal path stops them here

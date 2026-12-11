@@ -1,0 +1,22 @@
+name: AX Worker operator relay
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ax-worker-operator-smoke.yml'
+      - 'docker/server.Dockerfile'
+      - 'fixtures/ax-worker-operator/**'
+      - 'packages/runner/src/ax/substrate-worker-pools.*'
+      - 'scripts/ax-worker-operator-reader.cjs'
+
+permissions:
+  contents: read
+
+jobs:
+  packaged-ax-worker-operator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --tag dev-agent-worker-operator-smoke --file docker/server.Dockerfile .
+      - run: bash fixtures/ax-worker-operator/smoke.sh dev-agent-worker-operator-smoke

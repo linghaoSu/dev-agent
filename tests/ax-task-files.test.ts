@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,9 +9,8 @@ import { renderSkillPrompt } from "../packages/runner/src/skill-resolver.ts";
 import type { SkillSnapshot } from "../packages/shared/src/index.ts";
 import { prepareAxFilesForStage, prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
-import { blobFileNameForDigest } from "../apps/server/src/artifacts/types.ts";
 
-describe("AX task skill and artifact files", () => {
+describe("AX task skill files", () => {
   let root: string;
   beforeEach(async () => { root = await realpath(await mkdtemp(path.join(tmpdir(), "ax-task-files-"))); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
@@ -30,7 +29,7 @@ describe("AX task skill and artifact files", () => {
     await put(`${pkg}/scripts/probe.sh`, "#!/bin/sh\nprintf script-ran");
     await chmod(`${root}/${pkg}/scripts/probe.sh`, 0o755);
     await put(`${pkg}/.git/config`, "must-not-transfer");
-    const config = loadConfig({ SKILL_STORE_ROOT: `${root}/skills`, ARTIFACT_ROOT: `${root}/artifacts` });
+    const config = loadConfig({ SKILL_STORE_ROOT: `${root}/skills` });
     const contentHash = createHash("sha256").update(content).digest("hex");
     const skills: SkillSnapshot[] = [{
       id: `task-1:package:probe:0:${contentHash.slice(0, 12)}`, taskId: "task-1", name: "probe", source: "package",
@@ -51,19 +50,10 @@ describe("AX task skill and artifact files", () => {
     expect(resumed).toEqual(initial);
   });
 
-  it("preserves relative resources and script execution, maps prompt paths, and transfers only pinned verified blobs", async () => {
+  it("preserves relative resources and script execution and maps prompt paths", async () => {
     const input = await fixture();
-    const blob = Buffer.from([0, 1, 2, 3, 255]);
-    const hex = createHash("sha256").update(blob).digest("hex");
-    const hash = `sha256:${hex}`;
-    await put(`artifacts/blobs/${blobFileNameForDigest(hash)}`, blob);
-    await put(`artifacts/blobs/${blobFileNameForDigest(`sha256:${"a".repeat(64)}`)}`, "unrelated-blob");
-    const hostFile = `${root}/artifacts/private-task-caps/task-1/agent-capabilities.json`;
-    const pins = ["one", "two"].map((sourceId) => ({ sourceId, kind: "design", format: "sketch", stale: false,
-      pin: { hash, path: "/untrusted/server/path" } }));
-    await put(path.relative(root, hostFile), JSON.stringify({ artifact_workspace: { version: "1", root: "/untrusted/root", pins } }));
     const original = structuredClone(input);
-    const files = await prepareAxTaskFiles({ ...input, capabilities: { hostFile } });
+    const files = await prepareAxTaskFiles(input);
     expect(input).toEqual(original);
     expect(files.skills[0]?.contentHash).toBe(input.skills[0]?.contentHash);
     expect(files.skills[0]?.filePath).toContain(`/private/skills/package/local/${sha}/skills/probe/SKILL.md`);
@@ -74,7 +64,8 @@ describe("AX task skill and artifact files", () => {
     // skill-resolver.ts (indexEntrySuffix), which lands with the slice that
     // builds AX agent prompts. Restore this assertion there.
     // expect(index).toContain(`/private/skills/package/local/${sha}\``);
-    expect(files.privateFiles.filter((file) => file.path.startsWith("artifacts/blobs/"))).toHaveLength(1);
+    expect(files.privateFiles.some((file) => file.path.startsWith("artifacts/"))).toBe(false);
+    expect(files.env.AGENT_CAPABILITIES_FILE).toBeUndefined();
     expect(files.privateFiles.some((file) => file.path.includes(".git"))).toBe(false);
     expect(files.privateFiles.find((file) => file.path.endsWith("probe.sh"))?.executable).toBe(true);
     const home = `${input.executionRoot}/.ci-agent/executions/attempt-1/private`;
@@ -84,15 +75,12 @@ describe("AX task skill and artifact files", () => {
 const skill=${JSON.stringify(files.skills[0]!.filePath)};const dir=path.dirname(skill);
 const guide=fs.readFileSync(path.resolve(dir,'../../references/guide.md'),'utf8');
 const script=path.resolve(dir,'../../scripts/probe.sh');const out=require('node:child_process').execFileSync(script).toString();
-const caps=JSON.parse(fs.readFileSync(process.env.AGENT_CAPABILITIES_FILE,'utf8'));
-const blob=fs.readFileSync(caps.artifact_workspace.pins[0].pin.path);
-console.log(JSON.stringify({guide,out,scriptMode:fs.statSync(script).mode&511,blob:[...blob],pins:caps.artifact_workspace.pins.length}));`;
+console.log(JSON.stringify({guide,out,scriptMode:fs.statSync(script).mode&511}));`;
     const request = { version: 1, executionId: input.executionId, command: [process.execPath, "-e", probe], cwd: root,
       env: { HOME: home, ...files.env }, files: files.privateFiles.map((file) => ({ ...file, content: Buffer.from(file.content).toString("base64") })) };
     await writeFile(`${root}/request.json`, JSON.stringify(request));
     const { stdout } = await promisify(execFile)(process.execPath, [path.resolve("docker/ax-execute.mjs"), `${root}/request.json`, directory]);
-    expect(JSON.parse(stdout)).toEqual({ guide: "relative-resource", out: "script-ran", scriptMode: 0o700, blob: [...blob], pins: 2 });
-    expect(await readFile(hostFile, "utf8")).toContain("/untrusted/server/path");
+    expect(JSON.parse(stdout)).toEqual({ guide: "relative-resource", out: "script-ran", scriptMode: 0o700 });
   });
 
   it("refuses changed instruction hashes, foreign task/path/package, and symlink resources before transfer", async () => {
@@ -107,23 +95,6 @@ console.log(JSON.stringify({guide,out,scriptMode:fs.statSync(script).mode&511,bl
     await put(`${pkg}/skills/probe/SKILL.md`, input.skills[0]!.content);
     await symlink(`${root}/${pkg}/references/guide.md`, `${root}/${pkg}/link`);
     await expect(prepareAxTaskFiles(input)).rejects.toThrow("symlink or nonregular");
-  });
-
-  it("rejects foreign capabilities and missing, changed or symlinked pinned blobs", async () => {
-    const input = await fixture();
-    const hash = `sha256:${"a".repeat(64)}`;
-    const hostFile = `${root}/artifacts/private-task-caps/task-1/agent-capabilities.json`;
-    await put(path.relative(root, hostFile), JSON.stringify({ artifact_workspace: { version: "1", root: "", pins: [
-      { sourceId: "one", kind: "design", format: "sketch", stale: false, pin: { hash, path: "../../auth.json" } },
-    ] } }));
-    await expect(prepareAxTaskFiles({ ...input, capabilities: { hostFile: `${root}/other-task.json` } })).rejects.toThrow("task scope");
-    await expect(prepareAxTaskFiles({ ...input, capabilities: { hostFile } })).rejects.toThrow("missing or its digest changed");
-    const filename = `artifacts/blobs/${blobFileNameForDigest(hash)}`;
-    await put(filename, "tampered");
-    await expect(prepareAxTaskFiles({ ...input, capabilities: { hostFile } })).rejects.toThrow("digest changed");
-    await rm(`${root}/${filename}`);
-    await symlink(hostFile, `${root}/${filename}`);
-    await expect(prepareAxTaskFiles({ ...input, capabilities: { hostFile } })).rejects.toThrow("safely opened");
   });
 
   it("refuses oversized resources and excessive directory depth instead of delivering an incomplete skill", async () => {

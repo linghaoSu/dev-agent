@@ -362,6 +362,9 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
     // row of its own is still not one (`isTaskGroupRow`).
     const counted = rows.filter((row) => discoversTaskGroup(row.task, filter)).map((row) => row.task);
     const summary = counted.length ? summarizeTaskGroup(groupKey, counted) : null;
+    if (summary?.taskCount === 1 && (summary.kind === "mr" || summary.kind === "issue")) {
+      summary.expandable = visible.length > 1 || visible.some((row) => row.viewTasks.length > 0);
+    }
     return {
       // A batch's progress covers every visible row, whatever the filter shows.
       group: summary && scanBatch ? { ...summary, scanBatch: summarizeScanBatch(all) } : summary,

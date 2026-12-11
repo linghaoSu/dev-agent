@@ -58,7 +58,6 @@ function baseConfig(patch: Partial<AppConfig> = {}): AppConfig {
     codexHomeHost: "/host/codex-home",
     claudeConfigHost: "/host/claude",
     opencodeConfigHost: "/host/opencode",
-    artifactRoot: "/host/artifacts",
     feSkillsHost: "/host/legacy-skill-pack",
     feSkillsDir: "/run/legacy-skill-pack",
     ...patch,

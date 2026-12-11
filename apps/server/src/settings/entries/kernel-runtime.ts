@@ -75,6 +75,8 @@ function axSettings(): SettingDefinition[] {
     ax("substrateTokenFile", "AX_SUBSTRATE_TOKEN_FILE", "访问 substrate 的令牌文件（绝对路径）。", { k8s: "podSpec" }),
     ax("substrateInsecure", "AX_SUBSTRATE_INSECURE", "与 substrate 之间走明文。", { default: { value: false } }),
     ax("backendStopEnabled", "AX_BACKEND_STOP_ENABLED", "受控任务结束时停止后端沙箱。", { default: { value: false } }),
+    d({ key: "runner.ax.workerOperatorConfigFile", owner: "kernel.runner", env: "AX_WORKER_OPERATOR_CONFIG_FILE", default: UNSET,
+      effect: "AX 工位只读管理来源的私有配置文件。适用于 AX 主后端或已启用 AX 灰度的部署。", k8s: "podSpec" }),
   ];
 }
 

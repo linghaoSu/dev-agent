@@ -27,7 +27,6 @@ import {
   mergeRequestContextSnapshot,
   renderApprovedPlan,
   renderAutoFixTriggerContext,
-  renderArtifactWorkspace,
   renderBrowserEnvironment,
   renderCiRebaseTriggerContext,
   renderIssueAutomation,
@@ -507,7 +506,6 @@ function buildPromptInternal(
     : undefined;
   const browserToolBlock = browserInPlay ? track("browser-tool-contract", browserToolContract(options.playwrightBrowser)) : undefined;
   const integrationEnvironmentBlock = trackOptional("integration-environment", renderIntegrationEnvironment(runnerEnv, prefixes));
-  const artifactWorkspaceBlock = trackOptional("artifact-workspace", renderArtifactWorkspace(runnerEnv));
   const runtimeWarningBlock = runtimeWarnings.length > 0
     ? ["Runtime warnings:", ...runtimeWarnings.map((warning) => `- ${warning}`)].join("\n")
     : undefined;
@@ -539,7 +537,6 @@ function buildPromptInternal(
     ...(browserToolBlock ? [`\n${browserToolBlock}`] : []),
     ...(browserEnvironmentBlock ? [`\n${browserEnvironmentBlock}`] : []),
     ...(integrationEnvironmentBlock ? [`\n${integrationEnvironmentBlock}`] : []),
-    ...(artifactWorkspaceBlock ? [`\n${artifactWorkspaceBlock}`] : []),
     "",
     track("task-metadata", [
       `Project: ${task.project.pathWithNamespace}`,

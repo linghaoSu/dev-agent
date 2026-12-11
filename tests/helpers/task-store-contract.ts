@@ -4541,6 +4541,22 @@ export function defineTaskStoreContract({
         expect(page.groups.find((group) => group.key === "project:123:PROFILE_HARVEST")).toMatchObject({ kind: "project", taskCount: 3, project: { id: 123 } });
         expect(page.groups.find((group) => group.key === "project:456:PROFILE_HARVEST")).toMatchObject({ kind: "project", taskCount: 1 });
         expect(page.groups.some((group) => group.latestTask.trigger === "MR_REVIEW_VIEW")).toBe(false);
+        const singleRun = page.groups.find(group => group.key === "mr:123:46");
+        expect(singleRun).toMatchObject({ taskCount: 1, expandable: false });
+        const view = await store.createTask(createReviewInput({
+          trigger: "MR_REVIEW_VIEW",
+          mergeRequest: singleRun!.latestTask.mergeRequest!,
+          headSha: singleRun!.latestTask.headSha!,
+          payload: { reviewView: { viewId: "group-single-view", reviewTaskId: singleRun!.latestTask.id } },
+          rerunReason: "group-single-view",
+        }));
+        await store.updateTask(view.id, { status: "RUNNING" });
+        const withView = await store.listTaskGroupPage({ limit: 50 });
+        expect(withView.groups.find(group => group.key === "mr:123:46")).toMatchObject({ taskCount: 1, expandable: true });
+        const running = await store.listTaskGroupPage({ limit: 50, filter: "running" });
+        expect(running.groups.find(group => group.key === "mr:123:46")).toMatchObject({
+          latestTask: { id: view.id }, taskCount: 1, expandable: false,
+        });
       });
     });
 
