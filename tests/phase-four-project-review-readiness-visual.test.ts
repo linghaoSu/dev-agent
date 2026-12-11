@@ -25,6 +25,7 @@ const scenarios = [
   { area: "readiness", name: "first-review-credentials-forbidden", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-credentials-transferred", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-moved-on-recheck", route: "/projects", width: 390, height: 844 },
+  { area: "readiness", name: "first-review-ready-assignee", route: "/projects", width: 1440, height: 900 },
 ] as const;
 
 const actor = {
@@ -45,7 +46,7 @@ let activeScenario = "";
 let submitted = false;
 let writes = 0;
 let bindingReads = 0;
-let singleProjectChecks = 0;
+let projectMoved = false;
 
 function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
   switch (url.pathname) {
@@ -97,15 +98,14 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       bindingReads += 1;
       if (activeScenario.includes("forbidden")) return { status: 403, value: { error: "不能读取群组绑定" } };
       return { value: { bindings: [{ id: "fixture-review-binding", label: "fe-codex", verifiedOk: true }] } };
-    case "/api/gitlab/connect-config": return { value: repoConfig };
+    case "/api/gitlab/connect-config": return { value: { ...repoConfig, reviewTrigger: activeScenario.includes("assignee") ? "assignee" : "reviewer" } };
     case "/api/gitlab/projects/connect-candidates": {
       const pattern = url.searchParams.get("pattern");
       return { value: { ...repoConfig, pattern, projects: pattern === "44" ? [repositories[2]] : repositories, truncated: false } };
     }
     case "/api/gitlab/projects/connect-status": {
       const { projectIds } = JSON.parse(body) as { projectIds: number[] };
-      if (submitted && projectIds.length === 1 && projectIds[0] === 43) singleProjectChecks += 1;
-      const moved = activeScenario.includes("moved-on-recheck") && singleProjectChecks > 1;
+      const moved = projectMoved && projectIds.length === 1 && projectIds[0] === 43;
       return { value: { projects: repositories.filter((repo) => projectIds.includes(repo.id)).map((repo) => {
         const configured = repo.id === 42 || (submitted && repo.id === 43);
         const identity = moved && repo.id === 43
@@ -181,10 +181,13 @@ async function finish() {
       } else {
         await waitFor(() => byText(".project-review-readiness", "上次验证通过")
           && byText(".project-review-readiness", "开启 · 打开时生成")
-          && byText(".project-review-readiness", "设为评审人")
+          && byText(".project-review-readiness", scenario.includes("assignee") ? "设为经办人" : "设为评审人")
+          && byText(".project-review-readiness code", "/review")
           && find('.project-first-review a[href="https://gitlab.example/sample/frontend/fe-sdk/-/merge_requests"]'),
           "Ready project did not show all three settings and the review path");
         if (scenario.includes("moved-on-recheck")) {
+          const moved = await fetch("/move-fixture-project", { method: "POST" });
+          if (!moved.ok) throw new Error("Could not advance the synthetic GitLab namespace");
           byText("button", "重新检测").click();
           await waitFor(() => find('.project-readiness-gitlab a[href="https://gitlab.example/sample/moved/fe-sdk/-/merge_requests"]')
             && byText(".project-review-readiness dl > div:nth-child(2)", "暂无法确认"), "Recheck did not use the live namespace");
@@ -234,6 +237,9 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
       for await (const chunk of request) body += chunk;
       receive?.(JSON.parse(body));
       response.writeHead(204).end();
+    } else if (url.pathname === "/move-fixture-project" && request.method === "POST") {
+      projectMoved = true;
+      response.writeHead(204).end();
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
     } else if (url.pathname.startsWith("/profile/") || url.pathname === "/projects") {
@@ -253,7 +259,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
       submitted = false;
       writes = 0;
       bindingReads = 0;
-      singleProjectChecks = 0;
+      projectMoved = false;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-review-readiness-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
