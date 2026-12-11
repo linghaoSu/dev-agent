@@ -214,6 +214,7 @@ describePrisma("Substrate Actor run reservations", () => {
       getActor: vi.fn(async () => ({
         metadata: { ...intent.actor, uid: randomUUID(), version: "1" },
         actorTemplate: intent.actorTemplate,
+        status: { state: 2, assignedNode: "" },
       })),
       createActor: vi.fn(), getActorEgressPolicy: vi.fn(), createActorEgressPolicy: vi.fn(), resumeActor: vi.fn(), deleteActor,
     } as ConstructorParameters<typeof SubstrateActorService>[1]);
