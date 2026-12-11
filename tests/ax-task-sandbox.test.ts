@@ -96,7 +96,7 @@ describe("AX sandbox capacity recovery", () => {
   });
 
   it.each(["capacity", "existing-workspace", "existing-execution", "other-failure", "image-deadline",
-    "existing-image-deadline", "startup-deadline", "controlled-startup-deadline"] as const)("handles an AX failure based on the prelaunch condition (%s)", async mode => {
+    "existing-image-deadline", "startup-deadline", "controlled-startup-deadline", "confirmed-existing-execution"] as const)("handles an AX failure based on the prelaunch condition (%s)", async mode => {
     const store = new InMemoryStore();
     const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
       project: { id: 1, pathWithNamespace: "test/ax" }, payload: {} });
@@ -105,7 +105,7 @@ describe("AX sandbox capacity recovery", () => {
     if (mode === "existing-workspace" || mode === "existing-image-deadline") {
       await store.updateTask(task.id, { workspacePath: "/workspace/existing" });
     }
-    if (mode === "existing-execution") {
+    if (mode === "existing-execution" || mode === "confirmed-existing-execution") {
       const name = `ci-agent-${createHash("sha256").update(task.id).digest("hex").slice(0, 40)}`;
       await store.updateTask(task.id, { payload: { runnerSandbox: { version: 1, backend: "ax", name, atespace: "ci-agent", image: "runner:test" } } });
       await store.checkpointRunnerExecution({ taskId: task.id, runOwner: "owner", expectedRevision: -1,
@@ -131,7 +131,7 @@ describe("AX sandbox capacity recovery", () => {
       ensureTask: vi.fn(async (input: AxTask) => ({ ...input, status: { phase: "Failed", conditions: [{
         type: "Ready", status: "False", reason: "ActorResumeFailed",
         message: detail,
-      }] } })), resumeTask, waitForReady,
+      }, ...(mode === "confirmed-existing-execution" ? [{ type: "ResumeFailureConfirmed", status: "True", reason: "OriginalActorReleased" }] : [])] } })), resumeTask, waitForReady,
     };
     const operation = ensureTaskAxSandbox({ store, client, taskId: task.id, runOwner: "owner",
       atespace: "ci-agent", image: "runner:test", timeoutMs: 1000,

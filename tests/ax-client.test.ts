@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AxClient, loadAxServiceDefinition, type AxTask } from "../packages/runner/src/ax/client.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { AxWorkerCapacityWaitError } from "../apps/server/src/runtime/ax/task/refusal.ts";
+import { AxDeterministicRefusalError, AxWorkerCapacityWaitError } from "../apps/server/src/runtime/ax/task/refusal.ts";
 import { ensureTaskAxSandbox, taskAxSandboxIncarnation, taskAxSandboxRef } from "../apps/server/src/runtime/ax/task/sandbox.ts";
 import { ensureAxWorkerSandbox } from "../apps/server/src/runtime/ax/worker-runtime.ts";
 
@@ -127,6 +127,34 @@ describe("AX control protocol over real gRPC", () => {
       expect(queried).toHaveBeenCalledTimes(2);
       expect((await store.getTask(record.id))?.runnerExecution).toBeUndefined();
     });
+
+  it.each(["confirmed", "missing marker", "replacement"] as const)("reads the confirmed startup receipt after a real gRPC deadline (%s)", async mode => {
+    const store = new InMemoryStore();
+    const record = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "test/ax" },
+      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, payload: {} });
+    await store.claimProcessTask({ taskId: record.id, runOwner: "owner", now: new Date().toISOString(),
+      claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
+    const incarnation = { id: "startup-incarnation", created: { seconds: "1796688000", nanos: 100 } };
+    created.mockImplementation((requested: AxTask) => {
+      requested.metadata.creationTimestamp = { ...incarnation.created };
+      requested.status = { phase: "Suspended", id: incarnation.id };
+    });
+    resumeError.mockImplementation(sandbox => {
+      if (mode === "replacement") sandbox.metadata.creationTimestamp = { ...incarnation.created, nanos: 101 };
+      sandbox.status = { phase: "Failed", id: incarnation.id, conditions: mode === "missing marker" ? []
+        : [{ type: "ResumeFailureConfirmed", status: "True", reason: "OriginalActorReleased" }] };
+      return { code: grpc.status.DEADLINE_EXCEEDED, details: "synthetic nested startup deadline" };
+    });
+    const stopped = await ensureAxWorkerSandbox({ client, atespace: "ci-agent", image: "runner:test", timeoutMs: 2_000 }, store,
+      { taskId: record.id, runOwner: "owner" }).catch(error => error);
+    expect(taskAxSandboxIncarnation((await store.getTask(record.id))!)).toEqual(incarnation);
+    if (mode === "confirmed") expect(stopped).toBeInstanceOf(AxDeterministicRefusalError);
+    else if (mode === "missing marker") expect(stopped).toMatchObject({ code: grpc.status.DEADLINE_EXCEEDED });
+    else expect(stopped.message).toContain("AX sandbox incarnation");
+    expect(resumed).toHaveBeenCalledOnce();
+    expect(queried).toHaveBeenCalledTimes(2);
+    expect(deleted).not.toHaveBeenCalled();
+  });
 
   it("round-trips the pinned schema and reuses an identical launch after restart", async () => {
     const requested = task();

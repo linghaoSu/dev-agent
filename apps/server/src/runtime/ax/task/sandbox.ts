@@ -70,6 +70,7 @@ export async function ensureTaskAxSandbox(input: {
   workerOptIn?: string;
   /** The controlled caller owns its startup and retirement protocol. */
   controlledLaunch?: true;
+  confirmControlledStartupUnstarted?: (task: Task) => Promise<boolean>;
   /** Save the first acknowledged incarnation under the current live Worker claim. */
   saveIncarnation?: (binding: SandboxBinding) => Promise<boolean>;
 } & ({ pinnedTemplate?: undefined } | { pinnedTemplate: PinnedTemplate;
@@ -92,7 +93,7 @@ export async function ensureTaskAxSandbox(input: {
   let task = await claimed();
   let binding = readBinding(task);
   const saveIncarnation = !binding && task.mergeRequest && !task.privateReviewQuestion && task.trigger !== "SESSION_ASK" &&
-    !input.controlledLaunch && !input.pinnedTemplate ? input.saveIncarnation : undefined;
+    !input.pinnedTemplate ? input.saveIncarnation : undefined;
   if (!binding) {
     if (task.runnerExecution || task.containerId) throw new Error("AX refuses to create a replacement for an existing execution or Docker container");
     binding = { version: 1, backend: "ax", name: sandboxName(task.id), atespace: input.atespace, image: input.image,
@@ -171,6 +172,10 @@ export async function ensureTaskAxSandbox(input: {
       }
     }
   }
+  const startupBinding = binding;
+  const canCheckStartupFailure = beforeExecution && Boolean(startupBinding.incarnation) && !input.pinnedTemplate &&
+    (!input.controlledLaunch || Boolean(input.confirmControlledStartupUnstarted));
+  if (canCheckStartupFailure) await refuseConfirmedStartupFailure(sandbox);
   if (sandbox.status?.phase === "Suspended" || capacityFailureBeforeExecution) {
     const wait = beforeExecution ? readAxWorkerCapacityWait(task.payload) : undefined;
     // A saved failure describes a previous ResumeTask, not current capacity.
@@ -190,11 +195,15 @@ export async function ensureTaskAxSandbox(input: {
           throw new AxWorkerCapacityWaitError(error);
         }
       }
+      await recheckConfirmedStartupFailure();
       throw error;
     }
     await claimed();
   }
-  const ready = await input.client.waitForReady(ref, { timeoutMs: remaining(), signal: input.signal });
+  const ready = await input.client.waitForReady(ref, { timeoutMs: remaining(), signal: input.signal }).catch(async error => {
+    await recheckConfirmedStartupFailure();
+    throw error;
+  });
   if (ready.metadata?.name !== ref.name || ready.metadata?.atespace !== ref.atespace) throw new Error("AX readiness returned another sandbox");
   if (binding.incarnation && !isDeepStrictEqual(readAxTaskIncarnation(ready), binding.incarnation)) throw incarnationPending();
   if (binding.workerOptIn && (ready.spec.workerOptIn !== binding.workerOptIn || ready.status?.workerOptIn !== binding.workerOptIn)) {
@@ -205,6 +214,35 @@ export async function ensureTaskAxSandbox(input: {
     throw new Error("AX sandbox binding changed during readiness");
   }
   return pinnedActorUid ? { ...ref, pinnedActorUid } : ref;
+
+  async function recheckConfirmedStartupFailure(): Promise<void> {
+    if (!canCheckStartupFailure || input.signal?.aborted) return;
+    const budget = AbortSignal.timeout(3_000);
+    const signal = input.signal ? AbortSignal.any([input.signal, budget]) : budget;
+    const observed = await input.client.getTask(ref, signal).catch(() => undefined);
+    if (observed) await refuseConfirmedStartupFailure(observed);
+  }
+
+  async function refuseConfirmedStartupFailure(observed: AxTask): Promise<void> {
+    if (observed.metadata?.name !== ref.name || observed.metadata.atespace !== ref.atespace ||
+        !isDeepStrictEqual(readAxTaskIncarnation(observed), startupBinding.incarnation)) throw incarnationPending();
+    if (observed.status?.phase !== "Failed" || observed.status.strictStop || axSandboxFailedToAllocateWorker(observed)) return;
+    const markers = observed.status.conditions?.filter(condition => condition.type === "ResumeFailureConfirmed");
+    if (markers?.length !== 1 || markers[0]?.status !== "True" || markers[0].reason !== "OriginalActorReleased") return;
+    // Re-read under this claim. A newly saved checkpoint or changed launch owns its recovery.
+    const current = await claimed();
+    if (!sameUnstartedLaunch(current)) return;
+    if (input.controlledLaunch) {
+      if (!await input.confirmControlledStartupUnstarted?.(current).catch(() => false)) return;
+      if (!sameUnstartedLaunch(await claimed())) return;
+    }
+    throw axRefusal("AX 控制面确认原工位启动失败，任务尚未启动。请查看 AX 工位启动日志",
+      "AX confirmed the original startup failure");
+  }
+
+  function sameUnstartedLaunch(current: Task): boolean {
+    return !current.runnerExecution && !current.workspacePath && !current.containerId && isDeepStrictEqual(readBinding(current), startupBinding);
+  }
 
   function remaining(): number {
     const budget = deadline - Date.now();

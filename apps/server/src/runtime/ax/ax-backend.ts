@@ -106,7 +106,12 @@ export async function createAxBackend(
       const scope = { store, db, client, guest, substrate, image: config.ax.image, workerOptIn: config.ax.workerOptIn };
       controlled = { store: controlStore,
         ensure: input => ensureTaskAxControlledBackend({ ...scope, ...input, atespace: config.ax!.atespace,
-          resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs }),
+          resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs,
+          confirmNoControlledStartupState: taskId => db.$transaction(async tx =>
+            await tx.taskControl.count({ where: { taskId } }) === 0 &&
+            await tx.axCredentialReservation.count({ where: { taskId } }) === 0 &&
+            await tx.proxyTaskToken.count({ where: { taskId, revokedAt: null } }) === 0),
+        }),
         prepare: (task, runOwner) => prepareTaskAxControlledRuntime({ ...scope, taskId: task.id, runOwner }),
         run: (task, input) => runTaskAxControlledAgent({
           ...input, store, db, config, guest: scope.guest, controlStore,
