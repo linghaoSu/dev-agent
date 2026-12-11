@@ -254,7 +254,7 @@ export class SubstrateReviewReceipts {
         AND task."sourceBranch" = receipt.input->>'sourceBranch' AND task."targetBranch" = receipt.input->>'targetBranch'
         AND receipt."gitCandidate" IS NOT NULL AND receipt."gitCandidateBundle" IS NOT NULL
     `);
-    return row && { ...row.gitCandidate, bytes: row.gitCandidateBundle };
+    return row ? { ...row.gitCandidate, bytes: row.gitCandidateBundle } : undefined;
   }
 
   async result(taskId: string, runId: string): Promise<SubstrateReviewResult | undefined> {
