@@ -159,9 +159,19 @@ try {
   await channel.stop(signal);
   const suspended = await api.checkpointActor({ ...ref, uid: actorUid }, signal);
   assert.equal(suspended.metadata.uid, actorUid);
+  const resumed = await api.resumeActor(ref, signal);
+  assert.equal(resumed.actor.metadata.uid, actorUid);
+  channel.close();
+  channel = new SessionActorChannel({ endpoint, binding, assertAccess: async () => {} });
+  await until(async () => {
+    const state = await channel!.activity(signal).catch(() => undefined);
+    if (state?.main === "idle" && state.descendants === "idle") return state;
+  }, 90_000);
+  await channel.stop(signal);
+  await api.checkpointActor({ ...ref, uid: actorUid }, signal);
   writeFileSync(process.env.RUNNER_TEMP + "/substrate-session-proof.json", JSON.stringify({
     actorUid, inputRevision: completed.inputRevision, ownedTurnIdle: completed.main === "idle",
-    rejectedForeignCapability: true, modelCalls: upstream.modelCalls,
+    rejectedForeignCapability: true, restoredHomeVerified: true, modelCalls: upstream.modelCalls,
     snapshotGeneration: suspended.status.lastAssignedGeneration,
   }, null, 2));
 } finally {
