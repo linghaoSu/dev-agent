@@ -279,14 +279,16 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
           await captureConsoleVisual(profile, origin, "usage", "long-trend-hover-narrow.png", undefined, {
             width: 390, height: 844, scrollTo: ".token-trend-panel", hover: ".token-trend-panel canvas",
             check: `(() => {
-              const width = document.documentElement.scrollWidth;
-              if (width === innerWidth) return true;
+              const page = document.scrollingElement;
+              const width = page.scrollWidth;
+              const viewport = page.clientWidth;
+              if (width === viewport) return true;
               const overflow = [...document.querySelectorAll('body *')].map(element => {
                 const box = element.getBoundingClientRect();
                 return { tag: element.tagName, className: element.getAttribute('class'),
                   right: Math.ceil(box.right), position: getComputedStyle(element).position };
-              }).filter(box => box.right > innerWidth).sort((left, right) => right.right - left.right).slice(0, 12);
-              return 'Long-range hover overflow ' + JSON.stringify({ width, viewport: innerWidth, overflow });
+              }).filter(box => box.right > viewport).sort((left, right) => right.right - left.right).slice(0, 12);
+              return 'Long-range hover overflow ' + JSON.stringify({ width, viewport, innerWidth, overflow });
             })()`,
           });
         }
