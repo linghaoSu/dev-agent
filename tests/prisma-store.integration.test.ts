@@ -301,7 +301,8 @@ describePrisma("Substrate rebase candidate receipts", () => {
       payload: { ciRebase: { targetProjectId: project.id, targetHeadSha: baseSha } } });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const input = { targetSha, baseSha, targetBranch: "main", prompt: "Produce a local rebase candidate",
-      repositoryUrl: "https://git.example.test/sample/project.git", outputKind: "rebase" as const };
+      repositoryUrl: "https://git.example.test/sample/project.git", outputKind: "rebase" as const, sourceBranch: "topic",
+      gitIdentity: { name: "Fixture", email: "fixture@example.test" } };
     const runId = task.id;
     expect(await receipts.stageInput(task.id, "owner", runId, { ...input, baseSha: "c".repeat(40) })).toBe(false);
     expect(await receipts.stageInput(task.id, "owner", runId, input)).toBe(true);

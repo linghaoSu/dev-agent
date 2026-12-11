@@ -13,14 +13,23 @@ const reviewInput = z.object({
   prompt: z.string().min(1).max(runnerRequestBytes),
   outputKind: z.enum(["mr-fix-plan", "issue-plan", "rebase"]).optional(),
   issueIid: z.number().int().positive().max(2147483647).optional(),
+  sourceBranch: z.string().min(1).max(255).optional(),
+  gitIdentity: z.object({
+    name: z.string().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/),
+    email: z.string().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/),
+  }).strict().optional(),
   repositoryUrl: z.string().max(2048).refine(value => {
     const url = URL.parse(value);
     return !!url && url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
   }),
 }).strict().refine(({ outputKind, issueIid, baseSha, targetSha }) =>
   outputKind === "issue-plan" ? issueIid !== undefined && baseSha === targetSha : issueIid === undefined,
-  "Issue plans must identify the issue and the exact single base commit").refine(({ targetSha, prompt }) =>
-  Buffer.byteLength(JSON.stringify({ targetSha, prompt })) <= runnerRequestBytes, "Input exceeds the Coding Runner request limit");
+  "Issue plans must identify the issue and the exact single base commit").refine(({ outputKind, sourceBranch, gitIdentity }) =>
+  outputKind === "rebase" ? Boolean(sourceBranch && gitIdentity) : !sourceBranch && !gitIdentity,
+  "Rebase inputs must identify the source branch and task Git identity").refine(({ targetSha, prompt, outputKind, baseSha, sourceBranch }) =>
+  Buffer.byteLength(JSON.stringify({ targetSha, prompt,
+    ...(outputKind === "rebase" ? { rebase: { baseSha, sourceRef: `refs/heads/${sourceBranch}` } } : {}),
+  })) <= runnerRequestBytes, "Input exceeds the Coding Runner request limit");
 
 export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("completed"), review: z.object({
@@ -40,7 +49,7 @@ const bundleEncodedLimit = Math.ceil(bundleLimit * 4 / 3);
 export const substrateGitCandidateBodyLimit = bundleEncodedLimit + 2048;
 export const substrateGitCandidateReceipt = z.object({
   targetSha: candidateCommit, baseSha: candidateCommit, candidateSha: candidateCommit, candidateTree: candidateCommit,
-  bundleSha256: z.string().regex(/^[a-f0-9]{64}$/), bundle: z.string().min(1).max(bundleEncodedLimit),
+  bundleSha256: z.string().regex(/^[a-f0-9]{64}$/), bundle: z.string().max(bundleEncodedLimit),
 }).strict();
 export type SubstrateGitCandidateReceipt = z.infer<typeof substrateGitCandidateReceipt>;
 
@@ -107,7 +116,7 @@ export class SubstrateReviewReceipts {
               AND "payloadJson"->>'substrateIssueBranch' = ${input.targetBranch}`
             : Prisma.sql`"targetBranch" = ${input.targetBranch} AND ${input.outputKind === "rebase"
               ? Prisma.sql`trigger = 'CI_REBASE' AND "payloadJson"#>>'{ciRebase,targetHeadSha}' = ${input.baseSha}
-                AND "payloadJson"#>>'{ciRebase,targetProjectId}' = "projectId"::text`
+                AND "payloadJson"#>>'{ciRebase,targetProjectId}' = "projectId"::text AND "sourceBranch" = ${input.sourceBranch!}`
               : input.outputKind === "mr-fix-plan"
                 ? Prisma.sql`trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')`
                 : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}`}
@@ -184,6 +193,7 @@ export class SubstrateReviewReceipts {
           AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND receipt."targetSha" = ${input.targetSha} AND receipt.input->>'baseSha' = ${input.baseSha}
           AND task."payloadJson"#>>'{ciRebase,targetHeadSha}' = ${input.baseSha}
+          AND task."sourceBranch" = receipt.input->>'sourceBranch'
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
@@ -191,7 +201,8 @@ export class SubstrateReviewReceipts {
       if (row.result !== null) return "conflict";
       const { bundle, ...candidate } = input;
       const bytes = Buffer.from(bundle, "base64url");
-      if (!bytes.length || bytes.length > bundleLimit || bytes.toString("base64url") !== bundle ||
+      if ((!bytes.length && candidate.candidateSha !== candidate.targetSha && candidate.candidateSha !== candidate.baseSha)
+        || bytes.length > bundleLimit || bytes.toString("base64url") !== bundle ||
         createHash("sha256").update(bytes).digest("hex") !== candidate.bundleSha256) return "invalid";
       if (row.gitCandidate !== null) return isDeepStrictEqual(row.gitCandidate, candidate) ? "accepted" : "conflict";
       await tx.substrateReviewReceipt.update({ where: { runId },
@@ -208,6 +219,7 @@ export class SubstrateReviewReceipts {
         AND task.status = 'RUNNING' AND task.trigger = 'CI_REBASE' AND task."headSha" = receipt."targetSha"
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         AND task."payloadJson"#>>'{ciRebase,targetHeadSha}' = receipt.input->>'baseSha'
+        AND task."sourceBranch" = receipt.input->>'sourceBranch' AND task."targetBranch" = receipt.input->>'targetBranch'
         AND receipt."gitCandidate" IS NOT NULL AND receipt."gitCandidateBundle" IS NOT NULL
     `);
     return row && { ...row.gitCandidate, bytes: row.gitCandidateBundle };

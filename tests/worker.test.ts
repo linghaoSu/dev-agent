@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -39,6 +42,7 @@ import type { AgentTaskHandler, TaskPrecheck } from "../apps/server/src/ports/ta
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { createTaskQueue, type TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import { tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
+import { GitLabClient } from "../packages/gitlab/src/index.ts";
 import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AgentLog, AgentName, Task } from "../packages/shared/src/index.ts";
@@ -2485,6 +2489,76 @@ describe("Worker", () => {
       expect(executePrompt).not.toHaveBeenCalled();
       expect(prepareIssue).not.toHaveBeenCalled();
     } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("finishes a native rebase only after the authorized publisher verifies the candidate HEAD", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd })).stdout.trim();
+    try {
+      await git(tempDir, "init", "--initial-branch=main", "--object-format=sha1", "--template=");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Source");
+      const source = await git(tempDir, "rev-parse", "HEAD");
+      await git(tempDir, "branch", "topic");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Target");
+      const target = await git(tempDir, "rev-parse", "HEAD");
+      const tree = await git(tempDir, "rev-parse", "HEAD^{tree}");
+      const bytes = Buffer.alloc(0);
+      const store = new InMemoryStore();
+      const triggerActor = { gitlabUserId: 79, username: "actor", name: "Actor", email: "actor@example.test" };
+      const task = await store.createTask({
+        ...createStatusInput(), trigger: "CI_REBASE", command: { kind: "ci-rebase" }, triggerActor, headSha: source, generation: 1,
+        mergeRequest: { iid: 29, sourceBranch: "topic", targetBranch: "main" },
+        payload: { ciRebase: { targetProjectId: 123, targetHeadSha: target },
+          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+      });
+      await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+        generation: 1, headSha: source, status: "OPEN", containerId: "", workspacePath: "" });
+      let remoteHead = source;
+      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({
+        state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
+        target_project_id: task.project.id, source_branch: "topic", target_branch: "main",
+      });
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
+        name: "topic", can_push: true, commit: { id: remoteHead },
+      }));
+      const publishVerifiedRebase = vi.fn(async () => {
+        remoteHead = target;
+        return { headSha: target, alreadyPublished: false };
+      });
+      const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
+      const executePrompt = vi.fn();
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
+        { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          substrateReview: { supports: () => true, modelProvider: "codex-native-oauth",
+            dispatch: async (_task, _owner, prompt) => {
+              const text = await prompt();
+              expect(text).toContain("Do not push or make GitLab API requests");
+              expect(text).not.toContain("synthetic-actor-token");
+              return { status: "git-candidate", targetSha: source, candidate: {
+                candidateSha: target, candidateTree: tree, bundleSha256: createHash("sha256").update(bytes).digest("hex"), bytes,
+              } };
+            },
+          },
+          workspaceProvider: {
+            prepareMergeRequest: vi.fn(), prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
+            prepareVerifiedRebaseReferences: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "topic", "main"); },
+            publishVerifiedRebase,
+          },
+          userAuth: { hasWriteScope: () => true, authenticateUserId: async () => ({
+            id: 79, username: "actor", name: "Actor", email: "actor@example.test", accessToken: "synthetic-actor-token", scopes: ["api", "write_repository"],
+          }) },
+        });
+      await worker.processTask(task.id);
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(publishVerifiedRebase).toHaveBeenCalledOnce();
+      expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", reportableHeadSha: target });
+      expect(reportSuccess).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
       await rm(tempDir, { recursive: true, force: true });
     }
   });

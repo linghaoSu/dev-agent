@@ -76,6 +76,21 @@ describe("native Git candidate import", () => {
     });
   });
 
+  it("can reuse a trusted original object without accepting an empty bundle for a new commit", async () => {
+    await fixture(async ({ baseSha, otherSha, prepare, root }) => {
+      const bytes = Buffer.alloc(0);
+      const candidate = { candidateSha: baseSha, candidateTree: await execGit(root, "rev-parse", `${baseSha}^{tree}`),
+        bundleSha256: sha256(bytes), bytes };
+      const consume = vi.fn(async ({ candidateSha }: { candidateSha: string }) => candidateSha);
+      const scope = { kind: "rebase" as const, sourceSha: otherSha, targetSha: baseSha };
+      const signal = new AbortController().signal;
+      await expect(withVerifiedSubstrateGitCandidate(candidate, scope, prepare, consume, signal)).resolves.toBe(baseSha);
+      await expect(withVerifiedSubstrateGitCandidate({ ...candidate, candidateSha: "e".repeat(40) },
+        scope, prepare, consume, signal)).rejects.toThrow("bundle digest");
+      expect(consume).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("rejects changed digests, incorrect ancestry and tree proof before publisher entry", async () => {
     await fixture(async ({ baseSha, otherSha, bundle, prepare }) => {
       const input = await bundle();

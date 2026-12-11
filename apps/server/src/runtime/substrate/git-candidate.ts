@@ -45,8 +45,10 @@ export async function withVerifiedSubstrateGitCandidate<T>(
 ): Promise<T> {
   const required = scope.kind === "implementation" ? [scope.baseSha] : [scope.sourceSha, scope.targetSha];
   const { candidateSha, candidateTree, bundleSha256 } = input;
+  const verifiedExistingCommit = scope.kind === "rebase"
+    && (candidateSha === scope.sourceSha || candidateSha === scope.targetSha);
   if (![candidateSha, candidateTree, ...required].every(value => sha.test(value))
-    || !digest.test(bundleSha256) || !input.bytes.byteLength || input.bytes.byteLength > maxBundleBytes) {
+    || !digest.test(bundleSha256) || (!input.bytes.byteLength && !verifiedExistingCommit) || input.bytes.byteLength > maxBundleBytes) {
     throw new Error("Native Git candidate has invalid objects or bundle digest");
   }
 
@@ -60,7 +62,7 @@ export async function withVerifiedSubstrateGitCandidate<T>(
     const workspacePath = join(root, "candidate.git");
     const path = join(root, "candidate.bundle");
     await mkdir(workspacePath, { mode: 0o700 });
-    await writeFile(path, bytes, { mode: 0o600, flag: "wx" });
+    if (bytes.length) await writeFile(path, bytes, { mode: 0o600, flag: "wx" });
     const git = async (command: string[], stdin?: string) => {
       signal.throwIfAborted();
       try {
@@ -91,28 +93,32 @@ export async function withVerifiedSubstrateGitCandidate<T>(
         throw new Error("Native Git candidate does not have its frozen commit");
       }
     }
-    if (await git(["bundle", "list-heads", path]) !== `${candidateSha} ${candidateRef}`) {
-      throw new Error("Native Git candidate advertises an unexpected ref");
-    }
-    const packDir = join(workspacePath, "objects", "pack");
-    const prior = new Set(await readdir(packDir));
-    await git(["bundle", "verify", path]);
-    await git(["-c", "fetch.unpackLimit=1", "fetch", "--no-tags", "--no-write-fetch-head",
-      "--no-auto-maintenance", "--recurse-submodules=no", "--", path, `${candidateRef}:${candidateRef}`]);
-    let count = 0;
-    let inflated = 0;
-    const newPacks = (await readdir(packDir)).filter(file => /^pack-[a-f0-9]{40}\.idx$/.test(file) && !prior.has(file));
-    for (const pack of newPacks) {
-      const oids = (await git(["verify-pack", "-v", join(packDir, pack)])).split("\n")
-        .flatMap(line => /^([a-f0-9]{40})\s+(?:commit|tree|blob|tag)\s/.exec(line)?.[1] ?? []);
-      count += oids.length;
-      if (count > maxObjects) throw new Error("Native Git candidate exceeds the object count limit");
-      const sizes = (await git(["cat-file", "--batch-check=%(objectsize)"], oids.join("\n") + "\n")).split("\n");
-      if (sizes.length !== oids.length || sizes.some(size => !/^\d+$/.test(size) || Number(size) > maxObjectBytes)) {
-        throw new Error("Native Git candidate exceeds the object size limit");
+    if (bytes.length) {
+      if (await git(["bundle", "list-heads", path]) !== `${candidateSha} ${candidateRef}`) {
+        throw new Error("Native Git candidate advertises an unexpected ref");
       }
-      inflated += sizes.reduce((sum, size) => sum + Number(size), 0);
-      if (inflated > maxInflatedBytes) throw new Error("Native Git candidate exceeds the expanded size limit");
+      const packDir = join(workspacePath, "objects", "pack");
+      const prior = new Set(await readdir(packDir));
+      await git(["bundle", "verify", path]);
+      await git(["-c", "fetch.unpackLimit=1", "fetch", "--no-tags", "--no-write-fetch-head",
+        "--no-auto-maintenance", "--recurse-submodules=no", "--", path, `${candidateRef}:${candidateRef}`]);
+      let count = 0;
+      let inflated = 0;
+      const newPacks = (await readdir(packDir)).filter(file => /^pack-[a-f0-9]{40}\.idx$/.test(file) && !prior.has(file));
+      for (const pack of newPacks) {
+        const oids = (await git(["verify-pack", "-v", join(packDir, pack)])).split("\n")
+          .flatMap(line => /^([a-f0-9]{40})\s+(?:commit|tree|blob|tag)\s/.exec(line)?.[1] ?? []);
+        count += oids.length;
+        if (count > maxObjects) throw new Error("Native Git candidate exceeds the object count limit");
+        const sizes = (await git(["cat-file", "--batch-check=%(objectsize)"], oids.join("\n") + "\n")).split("\n");
+        if (sizes.length !== oids.length || sizes.some(size => !/^\d+$/.test(size) || Number(size) > maxObjectBytes)) {
+          throw new Error("Native Git candidate exceeds the object size limit");
+        }
+        inflated += sizes.reduce((sum, size) => sum + Number(size), 0);
+        if (inflated > maxInflatedBytes) throw new Error("Native Git candidate exceeds the expanded size limit");
+      }
+    } else {
+      await git(["update-ref", candidateRef, candidateSha]);
     }
     if (await git(["rev-parse", "--verify", `${candidateRef}^{commit}`]) !== candidateSha
       || await git(["rev-parse", "--verify", `${candidateRef}^{tree}`]) !== candidateTree) {
