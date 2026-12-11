@@ -95,17 +95,17 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
     ],
   };
-  const version = createHash("sha256").update(immutableSpec(template)).digest("hex").slice(0, 40);
+  const version = createHash("sha256").update(actorTemplateComparisonKey(template)).digest("hex").slice(0, 40);
   return { template: { ...template, metadata: { atespace, name: `ci-review-${version}` } }, templateVersion: version };
 }
 
 /** Compare known immutable fields after native response defaults are populated. */
 export function matchesReviewActorTemplate(actual: SubstrateActorTemplateSpec, expected: SubstrateActorTemplateSpec): boolean {
   return actual.metadata.atespace === expected.metadata.atespace && actual.metadata.name === expected.metadata.name
-    && immutableSpec(actual) === immutableSpec(expected);
+    && actorTemplateComparisonKey(actual) === actorTemplateComparisonKey(expected);
 }
 
-function immutableSpec(spec: SubstrateActorTemplateSpec): string {
+export function actorTemplateComparisonKey(spec: SubstrateActorTemplateSpec): string {
   const containers = spec.containers.map(container => [
     container.name, container.image, container.command ?? [], container.args ?? [],
     container.env?.map(item => [item.name, item.value]) ?? [],
@@ -116,7 +116,8 @@ function immutableSpec(spec: SubstrateActorTemplateSpec): string {
   const volumes = spec.volumes?.map(volume => [
     volume.name, Boolean(volume.durableDir),
     volume.systemInfo?.dataSources.map(source => source.trustBundle
-      ? [[...source.trustBundle.names].sort(), source.trustBundle.path] : null) ?? [],
+      ? [[...source.trustBundle.names].sort(), source.trustBundle.path]
+      : source.actorMetadata?.items.map(item => [item.field, item.path]) ?? null) ?? [],
   ]) ?? [];
   const resources = spec.resources?.limits;
   const snapshot = spec.snapshotConfig;

@@ -253,9 +253,15 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 
 The native OAuth mode requires a scoped Codex OAuth credential from the task admission gate and a resolved effective model. It allows HTTPS to the CI Agent intake and GitLab origins. CI Agent streams Responses requests at `/internal/substrate/model/v1/responses` after validating the Actor identity, live task claim, registered manager key, and frozen model binding. CI Agent holds and refreshes the OAuth credential. The Actor sees a placeholder header and the configured model and effort. The fixture mode adds a direct `api.openai.com` rule and refuses tasks with an existing model credential binding.
 
+Configure `reviewOrigin` as the trusted HTTPS origin in front of the web service. Its Nginx configuration forwards only the Substrate discovery, run input, manager-key, result, and fixed Responses paths to the server. If a separate ingress terminates TLS, leave response buffering disabled for Responses and forward the Actor's Authorization header intact.
+
 Pilot enablement requires a verified manager image with manager-key result authorization and a verified Codex image configured for Substrate gVisor and the Responses gateway. CI Agent retains GitLab publication. The trial accepts assigned and slash-triggered Codex reviews for direct same-project MRs when the task needs no retained agent context or unsupported integrations.
 
 The active template identity includes image digests and runtime configuration. Let already started Actors return their results before changing the trial. A pending start whose configured template version changed fails explicitly and can be rerun on a new task. Malformed review settings or a missing issuer fail startup. A task with an existing Substrate route requires its trial runtime to recover.
 
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
+
+### Substrate Go symbol scan trial
+
+The same private JSON file can include a `dependencyScan` object with an exact `project` (`id` and `pathWithNamespace`), `scanOrigin`, digest-pinned `image`, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`) and `gitlabReadCredentialUri`. Supply a project-scoped GitLab `read_repository` credential and set `SUBSTRATE_ACTOR_JWT_ISSUER`. The scan has its own Actor JWT audience and ensures its pinned template via the same Control API identity. Removing `dependencyScan` stops new Go Actor admissions while the cleanup sweep remains available. See [Go dependency symbol scan](../development/substrate-dependency-scan) for the request and result contract.

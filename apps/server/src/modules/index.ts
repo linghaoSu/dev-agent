@@ -23,7 +23,7 @@ import { profileConsoleHooks } from "./project-profile/console.ts";
 import { profilePromptContextProvider, type ProfilePromptContextDeps } from "./project-profile/prompt-context.ts";
 import { profileWritebackHooks, type ProfileWritebackHookDeps } from "./project-profile/writeback-hooks.ts";
 import { dependencyScanLaneHandler } from "./project-profile/dependency-scan-lane.ts";
-import { dependencyScanGitLab, profileDependencyScanRunner, type ProfileDependencyScanDeps } from "./project-profile/dependency-scan-runner.ts";
+import { dependencyScanGitLab, profileDependencyScanRunner, type ProfileDependencyScanDeps, type ProjectGoScanPort } from "./project-profile/dependency-scan-runner.ts";
 import { startProfileDependencyScheduler } from "./project-profile/dependency-task.ts";
 import { interruptProfileBackfills } from "./project-profile/backfill.ts";
 import { startProfileHarvestScheduler } from "./project-profile/harvest-scheduler.ts";
@@ -210,6 +210,7 @@ export interface ModuleTaskHandlerDeps {
   axProjectReferences?: boolean;
   /** project-profile-design §2.5.3：符号扫描检出消费方默认分支的快照（P2 待定 4：不是端口）。 */
   prepareDefaultBranchCheckout: ProfileDependencyScanDeps["prepareCheckout"];
+  projectGoScan?: ProjectGoScanPort;
   /** 依赖扫描的告警日志（生产上是 app.log.warn）。 */
   log: (message: string) => void;
   /** 机器人 GitLab 客户端（审查视图生成读 MR、关联 issue、diffs）。 */
@@ -242,7 +243,11 @@ export function moduleTaskHandlers(deps: ModuleTaskHandlerDeps): TaskHandler[] {
   const hoverDiffs = hover ? fileReviewViewHoverDiffStore(hoverRootStorageArea(hover).dataRoot("diffs"), deps.hoverDiffPostgres) : undefined;
   return [
     dependencyScanLaneHandler({
-      runDependencyScan: profileDependencyScanRunner({ store, config, prepareCheckout: deps.prepareDefaultBranchCheckout, log: deps.log, exportTree: gitArchive }),
+      runDependencyScan: profileDependencyScanRunner({
+        store, config, prepareCheckout: deps.prepareDefaultBranchCheckout, log: deps.log, exportTree: gitArchive,
+        ...(deps.projectGoScan ? { goScan: deps.projectGoScan } : {}),
+      }),
+      ...(deps.projectGoScan ? { watchCancellation: (task) => deps.projectGoScan!.supports(task) } : {}),
     }),
     reviewViewHoverLaneHandler({
       store,
