@@ -125,6 +125,8 @@ export interface InteractiveProcessHandle extends EventEmitter {
    * A lost observer reports transportError; only confirmed termination emits close.
    * Push-based transports deliver output without this capability. */
   resumeOutput?(): void;
+  /** The current authenticated terminal idle warning, independent of retained PTY output. */
+  getIdleWarning?(): { generation: string; sequence: number; closeAt: number | null };
   /** Docker checks the selected executable inside the actual container before advertising a session. */
   waitForExecutable?(signal?: AbortSignal): Promise<void>;
   /** Confirmed output modes at a recovered stream offset; contains no historical text. */
