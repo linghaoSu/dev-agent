@@ -6,17 +6,26 @@ umask 077
 [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
 [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.]+)*$ ]]
 case "$COMPONENT" in
-  codex)
+  codex|codex-playwright)
     [[ "$CODEX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
     recipe=docker/substrate-codex-runner.Dockerfile
     image_version=$CODEX_VERSION
     build_args=(--build-arg "CODEX_CLI_VERSION=$CODEX_VERSION")
+    if [[ "$COMPONENT" == codex-playwright ]]; then
+      build_args+=(--target substrate-codex-playwright-client)
+    fi
     ;;
   manager|checkout)
     [[ -z "$CODEX_VERSION" ]]
     recipe="docker/substrate-review-$COMPONENT.Dockerfile"
     image_version=$RELEASE_TAG
     build_args=()
+    ;;
+  playwright)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/runner.Dockerfile
+    image_version=$RELEASE_TAG
+    build_args=(--target substrate-playwright)
     ;;
   *) exit 2 ;;
 esac
