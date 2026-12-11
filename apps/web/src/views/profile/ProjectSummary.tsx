@@ -16,6 +16,7 @@ export function ProjectSummary({ profile, readinessOpen, onOpenReadiness }: {
 }) {
   const { hasConnectionRecord, projectId, projectPath, role } = profile;
   const name = projectPath?.split("/").at(-1) ?? `项目 ${projectId}`;
+  const roleName = role[0]!.toUpperCase() + role.slice(1);
   return (
     <header className="project-summary">
       <div className="project-summary-identity">
@@ -35,7 +36,7 @@ export function ProjectSummary({ profile, readinessOpen, onOpenReadiness }: {
           <dd><button className="project-readiness-toggle" type="button" aria-expanded={readinessOpen}
             onClick={onOpenReadiness}>就绪清单<ChevronDown aria-hidden="true" size={14} /></button></dd>
         </div>
-        <div><dt>我的权限</dt><dd>{ROLE_LABEL[role]}</dd></div>
+        <div><dt>我的权限</dt><dd title={ROLE_LABEL[role]}>{roleName}</dd></div>
       </dl>
     </header>
   );
