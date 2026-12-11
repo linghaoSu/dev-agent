@@ -1250,6 +1250,8 @@ describePrisma("PrismaTaskStore", () => {
 
     await db.substrateReviewReceipt.create({ data: { runId: task.id, taskId: task.id, targetSha: headSha,
       input: {}, managerKey: "validated-fixture-key", result: { targetSha: headSha, status: "completed", review: { comments: [] } } } });
+    await expect(store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1)).resolves.toBeUndefined();
+    await db.task.update({ where: { id: task.id }, data: { substrateReviewRunId: task.id } });
     expect((await store.findSubstrateMergeRequestSessionSource(33, 17, headSha, 1))?.id).toBe(task.id);
     const opening = await store.createSession(task.id, "codex", undefined, expires, context);
     expect((await store.createSession(task.id, "codex", undefined, expires, context)).id).toBe(opening.id);

@@ -2060,15 +2060,20 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
+    const receipt: Prisma.SubstrateReviewReceiptWhereInput = {
+      targetSha: headSha, managerKey: { not: null }, result: { path: ["status"], equals: "completed" },
+    };
     const rows = await this.prisma.task.findMany({
       where: {
         projectId, mergeRequestIid, headSha, status: "COMPLETED", agent: "codex", startedAt: { not: null },
         ...(generation === 1 ? { OR: [{ generation: 1 }, { generation: null }] } : { generation }),
-        substrateReviewReceipts: { some: { targetSha: headSha, managerKey: { not: null }, result: { path: ["status"], equals: "completed" } } },
+        substrateReviewRunId: { not: null }, substrateReviewReceipts: { some: receipt },
       },
+      include: { substrateReviewReceipts: { where: receipt, select: { runId: true } } },
       orderBy: [{ startedAt: "desc" }, { id: "desc" }],
     });
-    return rows.map(taskFromRow).find(isSubstrateSessionSource);
+    return rows.filter(row => row.substrateReviewReceipts.some(receipt => receipt.runId === row.substrateReviewRunId))
+      .map(taskFromRow).find(isSubstrateSessionSource);
   }
 
   async findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
@@ -2215,11 +2220,11 @@ export class PrismaTaskStore implements TaskStore {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`);
       const task = await tx.task.findUnique({ where: { id: taskId } });
       assertTaskSessionCreationAllowed(task ? taskFromRow(task) : undefined, context);
-      if (context.substrateSource && !await tx.substrateReviewReceipt.findFirst({
-        where: { taskId, targetSha: context.substrateSource.headSha, managerKey: { not: null },
-          result: { path: ["status"], equals: "completed" } },
+      if (context.substrateSource && (!task?.substrateReviewRunId || !await tx.substrateReviewReceipt.findFirst({
+        where: { runId: task.substrateReviewRunId, taskId, targetSha: context.substrateSource.headSha,
+          managerKey: { not: null }, result: { path: ["status"], equals: "completed" } },
         select: { runId: true },
-      })) throw new SessionActionError("task_not_resumable", 409, "A confirmed Substrate review result is required");
+      }))) throw new SessionActionError("task_not_resumable", 409, "A confirmed Substrate review result is required");
       const freshIdentity = context.freshAxIdentity || Boolean(context.substrateSource);
       // Close/expiry writers also lock the Session row. Read OPEN/CLOSED
       // after that lock so a concurrent close cannot turn a reuse into an
