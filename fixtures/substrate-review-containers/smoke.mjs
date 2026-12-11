@@ -124,7 +124,7 @@ try {
       "-e", "NODE_EXTRA_CA_CERTS=/test/ca.crt", "-v", `${cert}:/test/ca.crt:ro`, "-v", `${checkout}:/run/ci-agent-checkout`];
     const outcomes = await Promise.allSettled([
       exec("docker", [...common, "-v", `${workspace}:/workspace`, "-v", `${cert}:/etc/ssl/certs/ca-certificates.crt:ro`, "substrate-review-checkout"], { timeout: 40_000 }),
-      exec("docker", [...common, "-v", `${output}:/run/ci-agent-output", "-v", `${control}:/run/ci-agent-control`, "substrate-review-manager"], { timeout: 40_000 }),
+      exec("docker", [...common, "-v", `${output}:/run/ci-agent-output`, "-v", `${control}:/run/ci-agent-control`, "substrate-review-manager"], { timeout: 40_000 }),
     ]);
     if (test.error) throw test.error;
     if (outcomes[1].status === "rejected") throw outcomes[1].reason;
