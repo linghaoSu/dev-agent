@@ -15,6 +15,10 @@ const visual = process.env.CONSOLE_VISUAL_ARTIFACTS;
 const webRoot = path.resolve("apps/web");
 
 const scenarios = [
+  { area: "project-overview", name: "overview-new-desktop", route: "/profile/43", width: 1440, height: 900 },
+  { area: "project-overview", name: "overview-new-narrow", route: "/profile/43", width: 390, height: 844 },
+  { area: "project-overview", name: "overview-reported-desktop", route: "/profile/43", width: 1440, height: 900 },
+  { area: "project-overview", name: "overview-reported-narrow", route: "/profile/43", width: 390, height: 844 },
   { area: "readiness", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-narrow", route: "/projects", width: 390, height: 844 },
@@ -68,6 +72,7 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       const repo = repositories.find((item) => item.id === id)!;
       return { value: {
         projectId: id, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
+        hasConnectionRecord: submitted && id === 43, hasRetainedReportedReview: activeScenario.startsWith("overview-reported"),
       } };
     }
     case "/api/preferences/effective": return { value: {
@@ -145,6 +150,45 @@ async function finish() {
 
 (async () => {
   try {
+    if (scenario.startsWith("overview")) {
+      await waitFor(() => byText(".project-summary h1", "fe-sdk"), "Project summary missing");
+      const summary = find(".project-summary");
+      const tabs = find('nav[aria-label="项目主页"]');
+      const checklist = () => find(".project-overview-readiness .project-review-readiness");
+      const toggle = () => byText(".project-summary button", "就绪清单");
+      if (!byText(".project-summary", "已记录接入") || !byText(".project-summary", "Maintainer")
+        || tabs.querySelectorAll("a").length !== 5 || !find(".project-summary .project-star")) {
+        throw new Error("Project identity, access or navigation missing");
+      }
+      const reported = scenario.includes("reported");
+      if (Boolean(checklist()) === reported || toggle().getAttribute("aria-expanded") !== String(!reported)) {
+        throw new Error("Checklist initial disclosure did not match retained GitLab writeback");
+      }
+      if (reported) toggle().click();
+      await waitFor(() => checklist() && byText(".project-review-readiness", "上次验证通过")
+        && byText(".project-review-readiness code", "fixture-bot")
+        && byText(".project-review-readiness code", "/review"), "Overview readiness facts missing");
+      if (reported) {
+        let copied;
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+          writeText: async (text) => { copied = text; }
+        } });
+        byText(".project-review-readiness button", "复制账号名").click();
+        await waitFor(() => copied === "fixture-bot" && byText(".project-readiness-copy [role=status]", "已复制"),
+          "Copy account did not write the configured GitLab bot name");
+        byText('nav[aria-label="项目主页"] a', "接入").click();
+        await waitFor(() => location.pathname === "/profile/43/connection" && byText(".pp-card", "接入状态"),
+          "Project connection tab missing");
+        if (summary !== find(".project-summary")) throw new Error("Project header was remounted during navigation");
+        toggle().click();
+        await waitFor(() => location.pathname === "/profile/43" && checklist(), "Header did not reopen overview readiness");
+        toggle().click();
+        await waitFor(() => !checklist() && toggle().getAttribute("aria-expanded") === "false"
+          && byText(".pp-card", "当前生效的运行设置"), "Checklist did not collapse");
+      }
+      await finish();
+      return;
+    }
     await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
     byText("button", "接入项目").click();
     await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
@@ -256,7 +300,7 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
   try {
     for (const { name, route, area, width, height } of scenarios) {
       activeScenario = name;
-      submitted = false;
+      submitted = name.startsWith("overview");
       writes = 0;
       bindingReads = 0;
       projectMoved = false;
@@ -273,12 +317,19 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
         ])).toEqual({ scenario: name });
-        expect(writes).toBe(1);
+        expect(writes).toBe(name.startsWith("overview") ? 0 : 1);
         if (name.includes("forbidden") || name.includes("ready")) expect(bindingReads).toBe(1);
         if (name.includes("transferred")) expect(bindingReads).toBe(0);
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
           width, height, scrollTo: name.includes("first-review") && !name.includes("repair")
             ? ".project-review-readiness" : undefined,
+          check: name.startsWith("overview") ? `(() => {
+            const header = document.querySelector(".project-summary");
+            const tabs = document.querySelector('nav[aria-label="项目主页"]');
+            return header && tabs && header.getBoundingClientRect().top > 0 &&
+              tabs.getBoundingClientRect().bottom < innerHeight && tabs.scrollWidth <= tabs.clientWidth &&
+              document.documentElement.scrollWidth <= innerWidth;
+          })()` : undefined,
         });
       } finally {
         clearTimeout(timer);
