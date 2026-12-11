@@ -100,7 +100,8 @@ export type SubstrateViewDiffOptions = z.infer<typeof viewDiffOptions>;
 const viewHoverOptions = viewDiffOptions.omit({ viewDiffOrigin: true }).extend({
   viewHoverOrigin: z.string(), language: z.enum(["ts", "go", "vue"]).optional(), vueRegistry: z.string().optional(),
   durableGoCache: z.object({ preparerDigest: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(),
-}).refine(value => !value.durableGoCache || value.language === "go");
+  durableVueCache: z.object({ preparerDigest: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(),
+}).refine(value => (!value.durableGoCache || value.language === "go") && (!value.durableVueCache || value.language === "vue"));
 export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
 
 export function parseSubstrateDeploymentConfig(value: unknown) {

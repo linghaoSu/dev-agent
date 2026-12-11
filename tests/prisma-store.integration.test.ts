@@ -3647,13 +3647,13 @@ describePrisma("Substrate early view dependency prewarm", () => {
     const borrower = (await hoverReceipts.stage(borrowedClaim, { ...input, maxTokensPerFile: 100, fullFileMaxLines: 0,
       targets: [{ fileId: "changed", path: "native.go", oldPath: null, lines: [1], addedLines: [1], deletedLines: [] }],
     }, diff))!;
-    await expect(hoverReceipts.preparedGoDigest(borrowedClaim, borrower.runId, { ...diff, startSha: baseSha })).resolves.toBeUndefined();
-    await expect(hoverReceipts.preparedGoDigest(borrowedClaim, borrower.runId, diff)).resolves.toBe(dependencyDigest);
+    await expect(hoverReceipts.preparedDependencyDigest(borrowedClaim, borrower.runId, "go", { ...diff, startSha: baseSha })).resolves.toBeUndefined();
+    await expect(hoverReceipts.preparedDependencyDigest(borrowedClaim, borrower.runId, "go", diff)).resolves.toBe(dependencyDigest);
     const second = { atespace: actor.atespace, name: "cache-borrower", uid: randomUUID() };
     await runs.reserve({ actor: second, runId: borrower.runId, taskId: hover.id, targetSha: headSha,
       planHash: "test", templateVersion: "test", actorTemplate: { atespace: "ci", name: "warm-template" }, sourceCache: await cache.get(key, templateUid) });
     await runs.compareAndSet(borrower.runId, 0, { state: "starting", actorUid: second.uid });
-    await expect(hoverReceipts.input(second)).resolves.toMatchObject({ preparedGoCache: { startSha, dependencyDigest } });
+    await expect(hoverReceipts.input(second)).resolves.toMatchObject({ preparedCache: { language: "go", startSha, dependencyDigest } });
     await expect(hoverReceipts.input({ ...second, uid: actor.uid })).resolves.toBeUndefined();
     await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
       status: "OPEN", headSha: "d".repeat(40), containerId: "", workspacePath: "" });

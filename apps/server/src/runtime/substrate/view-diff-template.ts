@@ -34,6 +34,7 @@ export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOption
   viewHoverOrigin: string;
   goNetwork?: GoHoverNetwork;
   durableGoCache?: boolean;
+  durableVueCache?: boolean;
   vueRegistry?: string;
 }) {
   if (options.vueRegistry !== undefined) {
@@ -45,7 +46,12 @@ export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOption
     }
     return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin }, {
       name: "view-vue-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE,
-      extraEnv: [{ name: "CI_AGENT_VUE_REGISTRY", value: registry.href }],
+      ...(options.durableVueCache && {
+        capabilities: ["CHOWN", "SETGID", "SETUID"],
+        cacheMount: { name: "vue-cache", mountPath: "/run/ci-agent-vue-cache" },
+      }),
+      extraEnv: [{ name: "CI_AGENT_VUE_REGISTRY", value: registry.href },
+        ...(options.durableVueCache ? [{ name: "CI_AGENT_VUE_CACHE", value: "/run/ci-agent-vue-cache" }] : [])],
       networkRules: [{ https: { hostnames: [registry.hostname], ports: { numbers: [Number(registry.port || 443)] } } }],
     });
   }

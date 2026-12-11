@@ -70,6 +70,11 @@ describe("native Vue workspace result", () => {
       ] };
     const input = parseSubstrateViewHoverInput(source, "https://git.example.test", supportsNativeVueWorkspace)!;
     expect(input).toEqual(source);
+    const preparedCache = { language: "vue", startSha: "c".repeat(40), dependencyDigest: "d".repeat(64) };
+    expect(parseSubstrateViewHoverInput({ ...source, preparedCache }, "https://git.example.test", supportsNativeVueWorkspace))
+      .toMatchObject({ preparedCache });
+    expect(parseSubstrateViewHoverInput({ ...source, preparedCache: { ...preparedCache, language: "go" } },
+      "https://git.example.test", supportsNativeVueWorkspace)).toBeUndefined();
     const result = { headSha: source.headSha, baseSha: source.baseSha, status: "ready",
       result: { typescript: { from: "bundled", version: "5.9.3" }, vue: { version: "2.1.10" },
         head: { files: {}, diagnostics: [], unindexed: [] } } };

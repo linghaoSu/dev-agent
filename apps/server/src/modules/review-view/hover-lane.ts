@@ -127,7 +127,7 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
         await ctx.markExecuting();
         const result = await native.runPrewarm(ctx, { ...prewarmPayload, budgetMs });
         if (ctx.signal.aborted) return { endedElsewhere: true };
-        const log = result.cachePublished ? `Go 依赖缓存已保存（${result.preparedRoots} 处）`
+        const log = result.cachePublished ? `${native.language === "vue" ? "Vue" : "Go"} 依赖缓存已保存（${result.preparedRoots} 处）`
           : result.status === "prewarmed" ? `包代理预热完成（${result.preparedRoots} 处）`
             : `包代理预热未全部完成（${result.preparedRoots} 处）`;
         return { status: "COMPLETED", log };
