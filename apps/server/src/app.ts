@@ -20,7 +20,7 @@ import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS, type StatusReporter } fr
  */
 const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
 import type { TaskQueueAdapter } from "./task-queue.ts";
-import { cancelActiveMergeRequestTasks, cancelTaskIfActive, type CancelTaskOptions } from "./http/task-enqueue.ts";
+import { cancelActiveMergeRequestTasks, cancelTaskIfActive, enqueueWithQueuedStatusNote, type CancelTaskOptions } from "./http/task-enqueue.ts";
 import type { TaskApiOptions } from "./http/operator-api.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
 import type { ProjectConnectGitLab } from "./http/gitlab-project-connect.ts";
@@ -448,7 +448,8 @@ export async function createServerApp({
     read: createSystemVersionReader({ config, store, runner, ...(gitlabClient ? { gitlab: gitlabClient } : {}), log: (message) => fastify.log.warn(message) }),
   });
   registerAxWorkerPoolRoutes(fastify, { isSystemManager, hasProjectAccess }, axWorkerPoolOperator);
-  registerControlledWorkerStopRoutes(fastify, { isSystemManager, taskForUser }, store, config, axWorkerPoolOperator);
+  registerControlledWorkerStopRoutes(fastify, { isSystemManager, taskForUser }, store, config, axWorkerPoolOperator,
+    taskId => enqueueWithQueuedStatusNote(taskId, queue, store, statusReporter));
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
     config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },

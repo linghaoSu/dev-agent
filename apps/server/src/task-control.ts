@@ -1,3 +1,4 @@
+import { isAxWorkerStopOwner } from "./task-execution-ownership.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { posix } from "node:path";
@@ -1500,7 +1501,7 @@ async function lockTask(tx: Prisma.TransactionClient, input: TaskControlClaim, n
   id(input.taskId); id(input.runOwner);
   const tasks = await tx.$queryRawUnsafe<Array<TaskFacts & { privateReviewQuestion: boolean }>>('SELECT id, status::text, agent::text, trigger::text, "privateReviewQuestion", "projectId", "projectPath", "mergeRequestIid", "sourceBranch", "targetBranch", "sourceProjectId", "issueIid", "headSha", generation, "workspacePath", "payloadJson", "triggerActorJson", "approvalActorJson", "runOwner", "runClaimUntil", "runnerExecutionJson" FROM "Task" WHERE id = $1 FOR UPDATE', input.taskId);
   const task = tasks[0];
-  if (!task || task.privateReviewQuestion || task.status !== "RUNNING") fail("running_task_required");
+  if (!task || task.privateReviewQuestion || task.status !== "RUNNING" || isAxWorkerStopOwner(task.runOwner)) fail("running_task_required");
   await assertLiveTaskClaim(tx, input);
   if (task.mergeRequestIid !== null) {
     const lifecycles = await tx.$queryRawUnsafe<{ status: string; headSha: string | null; generation: number }[]>('SELECT status, "headSha", generation FROM "MergeRequestLifecycle" WHERE "projectId" = $1 AND "mergeRequestIid" = $2', task.projectId, task.mergeRequestIid);

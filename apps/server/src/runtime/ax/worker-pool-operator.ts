@@ -19,7 +19,7 @@ function endpoint(value: string): URL | undefined {
 
 const configuration = z.object({
   pools: z.array(z.object({ namespace: z.string().max(63).regex(dnsLabel), name: z.string().max(253)
-    .refine(value => value.split(".").every(part => part.length <= 63 && dnsLabel.test(part))), allowControlledStop: z.boolean().optional() }).strict()).min(1).max(12),
+    .refine(value => value.split(".").every(part => part.length <= 63 && dnsLabel.test(part))), allowControlledStop: z.boolean().optional(), allowRunningControlledStop: z.boolean().optional() }).strict()).min(1).max(12),
   kubernetes: access.extend({ origin: z.string().refine(value => Boolean(endpoint(value))) }).strict(),
   substrate: access.extend({ address: z.string().regex(/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\]):[0-9]{1,5}$/i)
     .refine(value => Boolean(endpoint(`https://${value}`))) }).strict(),
@@ -37,6 +37,7 @@ export function createAxWorkerPoolOperator(filename: string, scope: Pick<AxWorke
   const substrate = connectSubstrateWorkerPoolReader(settings.substrate);
   return {
     operator: { ...scope, pools, substrate, controlledStopPools: new Set(pools.filter(pool => pool.allowControlledStop)
+      .map(pool => `${pool.namespace}/${pool.name}`)), runningControlledStopPools: new Set(pools.filter(pool => pool.allowControlledStop && pool.allowRunningControlledStop)
       .map(pool => `${pool.namespace}/${pool.name}`)), getPool: (ref, signal) => getKubernetesWorkerPool(
       (url, requestSignal) => readResource(new URL(url, origin), ca, kubernetes.tokenFile, requestSignal), ref, signal) },
     close: () => substrate.close(),

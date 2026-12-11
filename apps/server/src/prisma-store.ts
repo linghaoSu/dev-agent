@@ -1,3 +1,4 @@
+import { AX_WORKER_STOP_OWNER_PREFIX, isAxWorkerStopOwner } from "./task-execution-ownership.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import type { ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
@@ -849,6 +850,7 @@ export const REDACT_STORED_TEXT_MAX_LOGS = 50_000;
  * for the same reason it does when the scan runs out.
  */
 export const REDACT_STORED_TEXT_MAX_LOG_WRITES = 5_000;
+const workerStopUnheld = { OR: [{ runOwner: null }, { runOwner: { not: { startsWith: AX_WORKER_STOP_OWNER_PREFIX } } }] } satisfies Prisma.TaskWhereInput;
 const RECOVERABLE_REPORT_STATUSES = ["PENDING", "SENDING", "RETRY_SCHEDULED"] as const satisfies readonly ReportStatus[];
 /**
  * The single source of truth for "this task will not change status again" in
@@ -1204,7 +1206,7 @@ export class PrismaTaskStore implements TaskStore {
             };
           }
 
-          if (adoptedLegacyActiveRow || !preemptsAutomaticReviewOnHeadChange(activeRow, activeHeadSha, headSha)) {
+          if (adoptedLegacyActiveRow || isAxWorkerStopOwner(activeRow.runOwner) || !preemptsAutomaticReviewOnHeadChange(activeRow, activeHeadSha, headSha)) {
             const pendingTask = await this.reservePendingLatestHead(tx, reservationInput, lifecycle, activeRow);
             return { task: summarizeTask(taskFromRow(pendingTask)), status: "pending_latest_head" };
           }
@@ -1306,7 +1308,7 @@ export class PrismaTaskStore implements TaskStore {
           throw new Error(`Task not found: ${input.taskId}`);
         }
         const task = taskFromRow(taskRow);
-        if (!task.mergeRequest || !isActiveTaskRow(taskRow)) {
+        if (!task.mergeRequest || !isActiveTaskRow(taskRow) || isAxWorkerStopOwner(taskRow.runOwner)) {
           return { task: summarizeTask(task), cancelled: false };
         }
 
@@ -1585,7 +1587,7 @@ export class PrismaTaskStore implements TaskStore {
 
   async updateTaskIfStatus(id: string, status: Task["status"], patch: UpdateTaskPatch): Promise<Task | undefined> {
     const result = await this.prisma.task.updateMany({
-      where: { id, status },
+      where: { id, status, ...(status === "RUNNING" ? workerStopUnheld : {}) },
       data: taskPatchData(patch),
     });
     if (result.count === 0) {
@@ -1871,7 +1873,7 @@ export class PrismaTaskStore implements TaskStore {
             where: { projectId_mergeRequestIid: { projectId, mergeRequestIid } },
           }),
         ]);
-        if (!task || task.status !== status || lifecycle?.status === "CLOSED") {
+        if (!task || task.status !== status || isAxWorkerStopOwner(task.runOwner) || lifecycle?.status === "CLOSED") {
           return undefined;
         }
         const row = await tx.task.update({
@@ -5977,7 +5979,7 @@ export async function finalizeMergeRequestReviewInTransaction(
     throw new Error(`Task not found: ${input.taskId}`);
   }
   const task = taskFromRow(taskRow);
-  if (input.runOwner && task.runOwner !== input.runOwner) {
+  if (isAxWorkerStopOwner(task.runOwner) || (input.runOwner && task.runOwner !== input.runOwner)) {
     return { task: summarizeTask(task), shouldReport: false };
   }
   if (!task.mergeRequest) {
@@ -7525,7 +7527,7 @@ function isClaimableForProcessRow(task: PrismaTaskRow, now: string): boolean {
 }
 
 function isExpiredRunningProcessRow(task: PrismaTaskRow, now: string): boolean {
-  if (task.status !== "RUNNING") {
+  if (task.status !== "RUNNING" || isAxWorkerStopOwner(task.runOwner)) {
     return false;
   }
   if (!task.runClaimUntil) {

@@ -18,7 +18,7 @@ const receipt = (marker: AxControlledBackendStop) => ({
 });
 
 export function registerControlledWorkerStopRoutes(fastify: FastifyInstance, access: Pick<RouteAccess, "isSystemManager" | "taskForUser">,
-  store: TaskStore, config: AppConfig, operator?: AxWorkerPoolOperator): void {
+  store: TaskStore, config: AppConfig, operator?: AxWorkerPoolOperator, enqueueFollowUp?: (taskId: string) => Promise<void>): void {
   function authorized(request: FastifyRequest, reply: FastifyReply, pool: OperatorStopPool): boolean {
     reply.header("cache-control", "no-store");
     if (!access.isSystemManager(request)) reply.code(403).send({ code: "forbidden" });
@@ -39,9 +39,13 @@ export function registerControlledWorkerStopRoutes(fastify: FastifyInstance, acc
       taskId: task.id, projectId: task.project.id, mergeRequestIid: task.mergeRequest?.iid } as const;
     try {
       await store.createAuditEvent({ ...audit, result: "requested", detail: JSON.stringify({ ...pool, ...parsed.data }) });
-      const marker = await stopControlledWorkerAssignment({ ...operator, ...operator.controlledStop, store, config }, operator.substrate, pool, task, parsed.data);
-      if (!marker) return reply.code(409).send({ code: "AX_CONTROLLED_STOP_TARGET_CHANGED" });
-      const result = receipt(marker);
+      const outcome = await stopControlledWorkerAssignment({ ...operator, ...operator.controlledStop, store, config }, operator.substrate, pool, task, parsed.data, operator.runningControlledStopPools?.has(`${pool.namespace}/${pool.name}`));
+      if (!outcome) return reply.code(409).send({ code: "AX_CONTROLLED_STOP_TARGET_CHANGED" });
+      if (outcome.followUpTaskId) await enqueueFollowUp?.(outcome.followUpTaskId).catch(() => {
+        // The follow-up remains PENDING for the ordinary process reconciliation.
+        request.log.warn({ followUpTaskId: outcome.followUpTaskId }, "AX controlled stop follow-up could not be enqueued");
+      });
+      const result = receipt(outcome.marker);
       await store.createAuditEvent({ ...audit, result: result.state, detail: JSON.stringify({ ...pool, ...result }) }).catch(() => {
         request.log.warn({ operationId: result.operationId }, "AX controlled stop audit result could not be saved");
       });

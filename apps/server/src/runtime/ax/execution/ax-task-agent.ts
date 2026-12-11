@@ -36,7 +36,7 @@ import { importAxBrowserScreenshot } from "../browser-artifact.ts";
 import { AxRoundOutput } from "./round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "../../../proxy-task-token.ts";
-import { canStopAxFailedAutoReview, stopAxTerminalControlledBackend, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
+import { AX_CONTROLLED_BACKEND_STOP_FIELD, canStopAxFailedAutoReview, stopAxTerminalControlledBackend, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
 import { controlledAxExecutionKey } from "../../native-credential-key.ts";
 import { hasAxOrdinaryWriterStopIntent } from "../task/ax-ordinary-stop-evidence.ts";
 import { settleAxOrdinaryWriterStop } from "../task/ax-ordinary-writer-stop.ts";
@@ -664,6 +664,7 @@ export async function cleanupTaskAxNativeAgent(input: {
   try {
     const rows = await input.db.axCredentialReservation.findMany({ where: { taskId: task.id, backend: "ax" } });
     if (!rows.length) {
+      if (task.payload && typeof task.payload === "object" && AX_CONTROLLED_BACKEND_STOP_FIELD in task.payload) return "no-reservation";
       // A provider execution without a writer (an Issue or project task, or a read-only snapshot task) holds no row at
       // all: it is still stopped. So is a workspace stage execution a task was ended during (its preparation takes no
       // reservation): left running, its sandbox would never be suspended and would hold an AX worker for good.
