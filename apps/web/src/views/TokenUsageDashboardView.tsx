@@ -204,16 +204,7 @@ export function TokenUsageDashboardView({
   return (
     <TokenUsageRangeView>
       <section className="token-dashboard" aria-label="Token 消耗与运营 Dashboard">
-        <div className="token-period-grid">
-          {(Object.keys(periodLabels) as PeriodKey[]).map((period) => (
-            <PeriodSummaryCard
-              key={period}
-              label={periodLabels[period]}
-              period={dashboard.periods[period]}
-              operations={dashboard.operations?.periods[period]}
-            />
-          ))}
-        </div>
+        <PeriodSummaryGrid dashboard={dashboard} />
 
         <KpiRow dashboard={dashboard} />
         <TokenTrendPanel daily={dashboard.daily} />
@@ -230,14 +221,71 @@ export function TokenUsageDashboardView({
   );
 }
 
+function PeriodSummaryGrid({ dashboard }: { dashboard: TokenUsageDashboard }) {
+  return (
+    <div className="token-period-grid">
+      {(Object.keys(periodLabels) as PeriodKey[]).map((period) => (
+        <PeriodSummaryCard
+          key={period}
+          label={periodLabels[period]}
+          period={dashboard.periods[period]}
+          operations={dashboard.operations?.periods[period]}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function ProjectUsageOverview({ dashboard, projectId }: { dashboard: TokenUsageDashboard; projectId: number }) {
+  const generatedAt = dashboard.generatedAt;
+  const dates = useMemo(() => recentUsageDates(30, new Date(generatedAt)), [generatedAt]);
+  const [review, setReview] = useState<{ projectId: number; from: string; period: TokenUsagePeriod | null }>();
+  useEffect(() => {
+    const request = new AbortController();
+    void fetchTokenUsageRange(dates.from, dates.to, projectId, request.signal).then(
+      ({ period }) => { if (!request.signal.aborted) setReview({ projectId, from: dates.from, period }); },
+      () => { if (!request.signal.aborted) setReview({ projectId, from: dates.from, period: null }); },
+    );
+    return () => request.abort();
+  }, [dates, projectId]);
+  const reviewPeriod = review?.projectId === projectId && review.from === dates.from ? review.period : undefined;
+  const week = dashboard.periods.week;
+  const actors = week.breakdowns.actor.map((row) => ({
+    ...row, key: /^[a-z\d][a-z\d_.-]*$/i.test(row.key) ? `@${row.key}` : row.key,
+  }));
+  return (
+    <section className="token-dashboard project-usage-overview" aria-label="项目用量概览">
+      <PeriodSummaryGrid dashboard={dashboard} />
+      <div className="token-chart-grid">
+        {reviewPeriod ? (
+          <ReviewViewPanel parts={reviewPeriod.reviewView} generation={undefined} notGenerated={0}
+            periodLabel="近 30 天" dates={dates} />
+        ) : (
+          <article className="token-breakdown-card">
+            <header>
+              <h2>审查视图 · 近 30 天</h2>
+              <span className="token-card-subtitle">{dates.from} 至 {dates.to}</span>
+            </header>
+            <p className="token-period-empty" role={reviewPeriod === null ? "alert" : "status"}>
+              {reviewPeriod === null ? "无法读取审查视图用量" : "正在读取审查视图用量…"}
+            </p>
+          </article>
+        )}
+        <BreakdownPanel mono={false} rows={actors} title="按触发者 · 本周"
+          total={week.total.totalTokens} />
+      </div>
+      <TaskThroughputCard dashboard={dashboard} project />
+    </section>
+  );
+}
+
 const shanghaiDay = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
 });
 
 type UsageDates = { from: string; to: string };
 
-function recentUsageDates(days: number): UsageDates {
-  const today = new Date();
+function recentUsageDates(days: number, today = new Date()): UsageDates {
   const first = new Date(today.getTime() - (days - 1) * 86_400_000);
   return { from: shanghaiDay.format(first), to: shanghaiDay.format(today) };
 }
@@ -257,7 +305,7 @@ export function TokenUsageRangeView({ children, projectId, initialDates, onReset
   const [dimension, setDimension] = useState<(typeof rangeDimensions)[number]["id"]>(projectId === undefined ? "project" : "trigger");
   const [requestState, setRequestState] = useState<
     { kind: "idle" | "loading" } | { kind: "error"; message: string }
-  >({ kind: "idle" });
+  >({ kind: initialDates ? "loading" : "idle" });
   const pending = useRef<AbortController>();
   const loading = requestState.kind === "loading";
 
@@ -367,7 +415,7 @@ export function TokenUsageRangeView({ children, projectId, initialDates, onReset
             <TopTasksPanel period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" />
           </>}
         </section>
-      ) : children}
+      ) : initialDates && loading ? null : children}
     </div>
   );
 }
@@ -1023,11 +1071,13 @@ function ReviewViewPanel({
   generation,
   notGenerated,
   periodLabel,
+  dates,
 }: {
   parts: TokenUsagePeriod["reviewView"];
   generation: TokenUsagePeriod["reviewViewGeneration"];
   notGenerated: number;
   periodLabel: string;
+  dates?: UsageDates;
 }) {
   if (!parts) return null;
   const generationLines = reviewViewGenerationLines(generation);
@@ -1038,7 +1088,9 @@ function ReviewViewPanel({
     <article className="token-breakdown-card token-review-view-card">
       <header>
         <h2>审查视图 · {periodLabel}</h2>
-        <span className="token-card-subtitle">合计 {formatTokenCount(total)}</span>
+        <span className="token-card-subtitle">
+          {dates ? `${dates.from} 至 ${dates.to}` : `合计 ${formatTokenCount(total)}`}
+        </span>
       </header>
       <div className="token-card-body">
         <ul className="token-rows">
@@ -1175,7 +1227,7 @@ function BreakdownLabel({ mono, value }: { mono: boolean; value: string }) {
 
 /* -------------------------------------------------------------- throughput */
 
-function TaskThroughputCard({ dashboard }: { dashboard: TokenUsageDashboard }) {
+function TaskThroughputCard({ dashboard, project = false }: { dashboard: TokenUsageDashboard; project?: boolean }) {
   const chartTheme = useChartTheme();
   const [rangeDays, setRangeDays] = useState<(typeof rangeOptions)[number]>(7);
   const points = useMemo(
@@ -1190,7 +1242,7 @@ function TaskThroughputCard({ dashboard }: { dashboard: TokenUsageDashboard }) {
     }
     return {
       color: chartTheme.throughput,
-      tooltip: { trigger: "axis" },
+      tooltip: { trigger: "axis", confine: true },
       legend: { top: 0, textStyle: chartTheme.axisLabel },
       grid: gridDefaults,
       xAxis: {
@@ -1219,7 +1271,7 @@ function TaskThroughputCard({ dashboard }: { dashboard: TokenUsageDashboard }) {
     <article className="token-trend-card">
       <header>
         <div>
-          <h2>任务吞吐</h2>
+          <h2>{project ? "本项目的任务数与成败" : "任务吞吐"}</h2>
           <span>近 {rangeDays} 天共 {rangeTotal} 个任务（完成/失败按结束日期，其他按创建日期）</span>
         </div>
         <RangeTabs value={rangeDays} onChange={setRangeDays} />
@@ -1228,23 +1280,25 @@ function TaskThroughputCard({ dashboard }: { dashboard: TokenUsageDashboard }) {
         ? (
           <div className="token-card-body">
             <div aria-hidden="true" className="token-chart" ref={chartRef} />
-            <table className="sr-only-table">
-              <caption>近 {rangeDays} 天每日任务吞吐</caption>
-              <thead>
-                <tr><th scope="col">日期</th><th scope="col">完成</th><th scope="col">失败</th><th scope="col">其他</th><th scope="col">合计</th></tr>
-              </thead>
-              <tbody>
-                {points.map((point) => (
-                  <tr key={point.date}>
-                    <th scope="row">{point.date}</th>
-                    <td>{point.completed}</td>
-                    <td>{point.failed}</td>
-                    <td>{point.other}</td>
-                    <td>{point.total}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="sr-only-table">
+              <table>
+                <caption>近 {rangeDays} 天每日任务吞吐</caption>
+                <thead>
+                  <tr><th scope="col">日期</th><th scope="col">完成</th><th scope="col">失败</th><th scope="col">其他</th><th scope="col">合计</th></tr>
+                </thead>
+                <tbody>
+                  {points.map((point) => (
+                    <tr key={point.date}>
+                      <th scope="row">{point.date}</th>
+                      <td>{point.completed}</td>
+                      <td>{point.failed}</td>
+                      <td>{point.other}</td>
+                      <td>{point.total}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )
         : <div className="token-period-empty">近 {rangeDays} 天暂无任务</div>}

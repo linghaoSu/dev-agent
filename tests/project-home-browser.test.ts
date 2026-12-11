@@ -21,6 +21,7 @@ import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { App } from "./src/App.tsx";
 
 const reads = [];
+const reviewReads = [];
 const repositoryRequests = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
@@ -43,10 +44,11 @@ window.fetch = (input, options) => {
     if (JSON.parse(options.body).starred) stars.add(123); else stars.delete(123);
     return Promise.resolve(new Response(null, { status: 204 }));
   }
-  const profile = /^\/api\/projects\/(123|456)\/profile$/.exec(url.pathname);
+  const profile = /^\/api\/projects\/(123|456|789)\/profile$/.exec(url.pathname);
   if (profile) return Promise.resolve(Response.json({
-    projectId: Number(profile[1]), projectPath: "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
-    settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "developer",
+    projectId: Number(profile[1]), projectPath: profile[1] === "789" ? "ndx/frontend-engineering/vue-cli-plugins/fe-agent"
+      : "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
+    settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: profile[1] === "789" ? "maintainer" : "developer",
   }));
   if (url.pathname.endsWith("/repository-conventions")) {
     repositoryRequests.push(options?.method ?? "GET");
@@ -77,6 +79,16 @@ window.fetch = (input, options) => {
     const from = url.searchParams.get("from");
     const totals = (totalTokens) => ({ totalTokens, inputTokens: totalTokens, outputTokens: 0, cachedInputTokens: 0 });
     const breakdowns = { model: [], agent: [], actor: [], project: [] };
+    if (from === "2026-10-26" && url.searchParams.get("to") === "2026-11-24") {
+      reviewReads.push([id, from, "2026-11-24"]);
+      if (id === "456") return Promise.resolve(new Response(null, { status: 503 }));
+      const reviewView = id === "789" ? {
+        generate: { total: totals(1100000), taskCount: 18 },
+        autoCompare: { total: totals(300000), taskCount: 6 },
+        manualCompare: { total: totals(100000), taskCount: 2 },
+      } : Object.fromEntries(["generate", "autoCompare", "manualCompare"].map((key) => [key, { total: totals(0), taskCount: 0 }]));
+      return Promise.resolve(Response.json({ period: { reviewView } }));
+    }
     if (from) {
       const to = url.searchParams.get("to");
       reads.push(["usage-range", id, from, to]);
@@ -102,9 +114,32 @@ window.fetch = (input, options) => {
       }));
     }
     reads.push(["usage", id]);
+    const generatedAt = "2026-11-24T12:00:00+08:00";
+    if (id === "789") {
+      const actor = [
+        { key: "alice", ...totals(1900000), estimatedCostUsd: 4.4, unpricedTokens: 0 },
+        { key: "bob", ...totals(900000), estimatedCostUsd: 2.1, unpricedTokens: 0 },
+        { key: "机器人（自动修复）", ...totals(500000), estimatedCostUsd: 1.2, unpricedTokens: 0 },
+      ];
+      const periods = Object.fromEntries([
+        ["day", 1830000, 4.26, "2026-11-24"], ["week", 8130000, 18.92, "2026-11-24"], ["month", 33780000, 78.43, "2026-11-01"],
+      ].map(([key, tokens, estimatedCostUsd, date]) => [key, {
+        total: totals(tokens), estimatedCostUsd, unpricedTokens: 0, startAt: date + "T00:00:00+08:00", topTasks: [],
+        breakdowns: { ...breakdowns, actor: key === "week" ? actor : [] },
+      }]));
+      const operations = { periods: {
+        day: { taskCount: 7, successRate: 0.94, avgDurationMs: 192000 },
+        week: { taskCount: 33, successRate: 0.92, avgDurationMs: 211000 },
+        month: { taskCount: 134, successRate: 0.91, avgDurationMs: 220000 },
+      }, daily: [
+        { date: "2026-11-18", completed: 7, failed: 1, other: 1, total: 9 },
+        { date: "2026-11-24", completed: 6, failed: 1, other: 0, total: 7 },
+      ] };
+      return Promise.resolve(Response.json({ generatedAt, periods, operations }));
+    }
     const total = totals(id === "123" ? 37 : id === "456" ? 59 : 96);
     const period = { total, breakdowns, unpricedTokens: total.totalTokens, startAt: "2026-11-18T00:00:00+08:00", topTasks: [] };
-    return Promise.resolve(Response.json({ periods: { day: period, week: period, month: period } }));
+    return Promise.resolve(Response.json({ generatedAt, periods: { day: period, week: period, month: period } }));
   }
   if (url.pathname === "/api/gitlab/projects/connect-status") {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
@@ -125,6 +160,7 @@ window.fetch = (input, options) => {
 };
 createRoot(document.getElementById("root")).render(<BrowserRouter>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/456/usage">Other project usage</Link>
+  <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/789/usage">Design project usage</Link>
   <App />
 </BrowserRouter>);
 
@@ -203,7 +239,10 @@ try {
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
   await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
-  const scoped = !summary().textContent.includes("sample/frontend/project-123");
+  await waitFor(() => document.querySelector('.project-usage-overview [role="alert"]')?.textContent.includes("无法读取审查视图用量"),
+    "The scoped review failure did not leave the current project overview readable");
+  const scoped = !summary().textContent.includes("sample/frontend/project-123") &&
+    document.querySelector('.project-usage-overview .token-period-grid').textContent.includes("59");
   summary().querySelector('a[href="/projects"]').click();
   const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
   await waitFor(() => catalogLink(), "Grouped project directory did not load");
@@ -265,7 +304,25 @@ try {
   [...document.querySelectorAll('.token-custom-range button')].find((item) => item.textContent === "返回周期概览").click();
   await waitFor(() => location.search === "" && document.body.textContent.includes("37") &&
     !document.querySelector('[aria-label="区间用量"]'), "Reset did not return the deep-linked project to the overview");
+  const overviewReads = reads.length;
+  document.querySelector('a[href="/profile/789/usage"]').click();
+  const projectOverview = () => document.querySelector('[aria-label="项目用量概览"]');
+  await waitFor(() => projectOverview()?.querySelector(".token-review-view-card")?.textContent.includes("1.1M") &&
+    projectOverview().querySelector(".token-trend-card canvas"), "The design project did not load its scoped overview and throughput");
+  const overview = projectOverview();
+  const totalsInHeadlines = [...overview.querySelectorAll(".token-period-headline strong")].map((node) => node.textContent);
+  const exactReviewDates = overview.querySelector(".token-review-view-card header").textContent.includes("2026-10-26 至 2026-11-24");
+  const reviewParts = [...overview.querySelectorAll(".token-review-view-card li")].map((node) => node.querySelector(".token-row-label").textContent);
+  const actors = [...overview.querySelectorAll(".token-breakdown-card:not(.token-review-view-card) .token-row-label")].map((node) => node.textContent);
+  const throughput = overview.querySelector(".token-trend-card header").textContent.includes("近 7 天共 16 个任务");
+  const designReads = reads.slice(overviewReads);
+  if (reviewReads.some(([id]) => !["123", "456", "789"].includes(id))) {
+    throw new Error("A project overview sent an unscoped review usage request");
+  }
+  await capture("project-overview");
+  await capture("project-throughput");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
+    totalsInHeadlines, exactReviewDates, reviewParts, actors, throughput, designReads, reviewReads,
     linkedDates, linkedReads, tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
     catalogSharedStar, starRemoved,
     source: first.textContent.includes("群组 sample"), repositoryRequests, reads: reads.slice(0, entriesBeforeProject),
@@ -324,6 +381,21 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
               if (width === viewport && complete && contained) return { measurements };
               return 'Long-range hover cut off trend information ' + JSON.stringify({ measurements, text });
             })()`,
+          });
+        }
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
+    } else if (request.url === "/star-visual/project-overview" || request.url === "/star-visual/project-throughput") {
+      const name = request.url.split("/").at(-1);
+      try {
+        for (const [size, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
+          await captureConsoleVisual(profile, origin, "usage", `${name}-${size}.png`, undefined, {
+            width, height,
+            scrollTo: name === "project-throughput" ? ".project-usage-overview .token-trend-card" : undefined,
+            check: `Boolean(document.querySelector('.project-usage-overview .token-trend-card canvas')) &&
+              document.scrollingElement.scrollWidth === document.scrollingElement.clientWidth`,
           });
         }
         response.writeHead(204).end();
@@ -397,6 +469,14 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
+      totalsInHeadlines: ["1.83M", "8.13M", "33.78M"],
+      exactReviewDates: true,
+      reviewParts: ["视图生成", "自动对比", "手动对比"],
+      actors: ["@alice", "@bob", "机器人（自动修复）"],
+      throughput: true,
+      designReads: [["usage", "789"]],
+      reviewReads: expect.arrayContaining([["123", "2026-10-26", "2026-11-24"], ["456", "2026-10-26", "2026-11-24"],
+        ["789", "2026-10-26", "2026-11-24"]]),
       linkedDates: ["2026-11-18", "2026-11-21"],
       linkedReads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"]],
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
