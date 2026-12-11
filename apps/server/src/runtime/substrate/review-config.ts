@@ -19,6 +19,7 @@ const reviewOptions = z.object({
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
   gitlabCredentialUri: z.string(),
   allowUpdatedReview: z.boolean().optional(),
+  indexImage: z.string().optional(),
   model: z.discriminatedUnion("provider", [
     z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
     z.object({ provider: z.literal("codex-native-oauth") }).strict(),

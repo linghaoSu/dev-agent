@@ -11,6 +11,7 @@ import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { setupEnforce } from "./helpers/enforce-fixture.ts";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { SubstrateReviewDispatcher, substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import { SubstrateReviewIndexDispatcher } from "../apps/server/src/runtime/substrate/review-index-dispatch.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
@@ -122,10 +123,20 @@ describe("§19.6.2 incremental re-review", () => {
     const gitlab = { getMergeRequest, createDraftMergeRequest: vi.fn(),
       getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace })) };
     let staged: SubstrateReviewInput | undefined;
-    const start = vi.fn();
+    const start = vi.fn(), indexStart = vi.fn(), indexCleanup = vi.fn();
+    const indexRunId = "review-index-" + "1".repeat(40);
+    const indexStage = vi.fn<ConstructorParameters<typeof SubstrateReviewIndexDispatcher>[0]["receipts"]["stage"]>()
+      .mockImplementation(async (_claim, value) => ({ ...value, runId: indexRunId }));
+    const indexBuilder = new SubstrateReviewIndexDispatcher({ project, gitlabBaseUrl: config.gitlabUrl,
+      actors: { start: indexStart, cleanup: indexCleanup }, runs: { get: async () => undefined },
+      receipts: { stage: indexStage, result: async () => indexStart.mock.calls.length ? {
+        status: "completed", headSha: head, indexes: [{ sha: head, gzip: gzipSync(JSON.stringify(index.data)).toString("base64") }],
+      } : undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "index" }, templateVersion: "index-v1", rules: [] }),
+    });
     const dispatcher = new SubstrateReviewDispatcher({
       project, gitlabOrigin: config.gitlabUrl, modelProvider: "codex-native-oauth", allowUpdatedReview: true,
-      gitlab, actors: { start }, runs: { get: async () => undefined },
+      buildCodeIndexes: indexBuilder.build.bind(indexBuilder), gitlab, actors: { start }, runs: { get: async () => undefined },
       receipts: {
         stageInput: async (_taskId, _owner, _runId, value) => { staged = value; return true; },
         stagedInput: async () => staged,
@@ -157,10 +168,9 @@ describe("§19.6.2 incremental re-review", () => {
       });
       const indexes = new CodeIndexStore({ root: path.join(cwd, "indexes") });
       const fixtureIndex = path.join(cwd, "index.json.gz");
-      for (const [sha, fixture] of [[head, index], [reviewed, previousIndex]] as const) {
-        writeFileSync(fixtureIndex, gzipSync(JSON.stringify(fixture.data)));
-        await indexes.save(project.id, sha, fixtureIndex);
-      }
+      writeFileSync(fixtureIndex, gzipSync(JSON.stringify(previousIndex.data)));
+      await indexes.save(project.id, reviewed, fixtureIndex);
+      expect(await indexes.has(project.id, head)).toBe(false);
       const reportSuccess = vi.fn(async () => undefined);
       const reporter = { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter;
       const worker = await createEnforceWorker(store, config, runner, reporter, { ...workerDeps, gitlabClient: gitlab,
@@ -181,6 +191,13 @@ describe("§19.6.2 incremental re-review", () => {
       expect(staged?.prompt).toContain(`the previous review covered ${reviewed}`);
       expect(staged?.prompt).toContain("Previous exact-head finding");
       expect(staged?.prompt).not.toContain("Older finding");
+      expect(indexStage).toHaveBeenCalledWith(expect.objectContaining({ taskId }), expect.objectContaining({
+        headSha: head, previousHeadSha: reviewed, commits: [head],
+      }));
+      expect(indexStart).toHaveBeenCalledOnce();
+      expect(indexStart).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId, runId: indexRunId }), expect.any(AbortSignal));
+      expect(indexCleanup).toHaveBeenCalledWith(indexRunId, expect.any(AbortSignal));
+      expect(await indexes.has(project.id, head)).toBe(true);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId }), expect.any(AbortSignal));
       expect(reportSuccess).toHaveBeenCalledTimes(1);
       expect((await push(reviewed, base)).json()).toMatchObject({ status: "ignored", reason: "stale_merge_request_head" });

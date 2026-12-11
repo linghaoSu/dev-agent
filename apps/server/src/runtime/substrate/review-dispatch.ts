@@ -5,12 +5,14 @@ import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
+import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "./review-receipt.ts";
 
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   project: { id: number; pathWithNamespace: string };
   allowUpdatedReview?: boolean;
+  buildCodeIndexes?: SubstrateReviewIndexDispatcher["build"];
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject">;
   actors: Pick<SubstrateActorService, "start">;
@@ -33,6 +35,7 @@ export class SubstrateReviewDispatcher {
   constructor(private readonly deps: ReviewDispatchDependencies) {}
 
   get modelProvider() { return this.deps.modelProvider; }
+  get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
 
   supports(task: Task): boolean {
     return Boolean(task.headSha && sha.test(task.headSha)) && this.supportsScope(task);
