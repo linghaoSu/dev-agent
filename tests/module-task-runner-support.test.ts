@@ -50,6 +50,30 @@ describe("the module task port's runner environment check (phase 2 2.0 E2b-2)", 
     expect(gitlab.getBranchHeadSha).toHaveBeenCalledTimes(2);
   });
 
+  it("pins a native change notice only for the configured project and live default commit", async () => {
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40);
+    const gitlab = {
+      getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" })),
+      getBranchHeadSha: vi.fn(async () => headSha),
+    };
+    const legacyCheck = vi.fn(refusing);
+    const port = taskEnqueuePort({ store, runnerSupport: legacyCheck, projectSnapshot: { config: { runnerBackend: "docker" },
+      gitlab, substrateChangeNoticeProject: project } });
+    const notice = { ...request, trigger: "PROFILE_CHANGE_NOTICE" as const };
+    const result = await port.create(notice);
+    expect(result).toMatchObject({ created: true, task: { project: { ...project, defaultBranch: "main" }, headSha } });
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledTimes(1);
+    expect(legacyCheck).not.toHaveBeenCalled();
+    expect(await port.create({ ...notice, project: { ...project, pathWithNamespace: "group/other" }, dedupeKey: "other" }))
+      .toEqual({ created: false, refused: REASON });
+    expect(legacyCheck).toHaveBeenCalledTimes(1);
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledTimes(1);
+    expect(await port.create({ ...notice, headSha: "b".repeat(40), dedupeKey: "stale" }))
+      .toMatchObject({ created: false, refused: expect.stringContaining("Substrate") });
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses without touching the store, and creates as before without a check", async () => {
     const store = new InMemoryStore();
     const tryCreateTask = vi.spyOn(store, "tryCreateTask");
