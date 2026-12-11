@@ -234,6 +234,7 @@ const taskHandlerRegistry = createTaskHandlerRegistry(
     config,
     axProjectReferences: Boolean(loadedAxBackend?.worker.prepareProjectInputs),
     ...(substrateRuntime?.dependencyGoScan ? { projectGoScan: substrateRuntime.dependencyGoScan } : {}),
+    ...(substrateRuntime?.nativeViewDiff ? { nativeViewDiff: substrateRuntime.nativeViewDiff } : {}),
     // project-profile-design §2.5.3: symbol scans check out the consumer's default branch (P2 待定 4: not a port).
     prepareDefaultBranchCheckout: (project, dir) =>
       workspaceProvider.prepareDefaultBranchSnapshot({ id: project.id, pathWithNamespace: project.pathWithNamespace, defaultBranch: project.defaultBranch }, dir),
@@ -527,6 +528,10 @@ if (config.substrateActorJwtIssuer) {
     const { registerSubstrateDependencyScanIntake } = await import("./runtime/substrate/dependency-scan-intake.ts");
     registerSubstrateDependencyScanIntake(app, substrateRuntime.scanReceipts, config.substrateActorJwtIssuer);
   }
+  if (substrateRuntime?.viewDiffReceipts) {
+    const { registerSubstrateViewDiffIntake } = await import("./runtime/substrate/view-diff-intake.ts");
+    registerSubstrateViewDiffIntake(app, substrateRuntime.viewDiffReceipts, config.substrateActorJwtIssuer);
+  }
 }
 // AX only, every 30s: reconcile closed/expired AX Sessions (stop, archive
 // history, release credentials, delete the sandbox), then suspend the sandboxes
@@ -606,7 +611,7 @@ let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
 if (substrateRuntime) {
-  if ((substrateRuntime.dispatcher || substrateRuntime.dependencyGoScan) && !loadedAxBackend) {
+  if (substrateRuntime.requiresWorkerShutdown && !loadedAxBackend) {
     app.addHook("preClose", async () => { await worker.shutdown(); });
   }
   app.addHook("onClose", async () => {

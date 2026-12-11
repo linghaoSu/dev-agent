@@ -6,12 +6,15 @@ import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions } from "./review-config.ts";
+import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { buildDependencyScanActorTemplate } from "./dependency-scan-template.ts";
 import { SubstrateReviewDispatcher } from "./review-dispatch.ts";
 import { SubstrateReviewReceipts } from "./review-receipt.ts";
+import { SubstrateViewDiffDispatcher } from "./view-diff-dispatch.ts";
+import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
+import { buildViewDiffActorTemplate } from "./view-diff-template.ts";
 import { buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
@@ -41,6 +44,20 @@ export function dependencyScanActorPlan(control: Control, atespace: string, scan
       if (prior && prior.templateVersion !== templateVersion) {
         throw new Error("Substrate dependency scan cannot resume startup on a different template version");
       }
+      await ensureActorTemplate(control, template, signal);
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules };
+    },
+  };
+}
+
+export function viewDiffActorPlan(control: Control, atespace: string, options: SubstrateViewDiffOptions, gitlabBaseUrl: string) {
+  const gitlab = new URL(gitlabBaseUrl);
+  if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view diff");
+  const { template, templateVersion, rules } = buildViewDiffActorTemplate({ atespace, ...options, repositoryOrigin: gitlab.origin });
+  return {
+    repositoryOrigin: gitlab.origin,
+    plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (prior && prior.templateVersion !== templateVersion) throw new Error("View diff cannot resume a different template version");
       await ensureActorTemplate(control, template, signal);
       return { atespace, actorTemplate: template.metadata, templateVersion, rules };
     },
@@ -79,8 +96,9 @@ export async function loadSubstrateRuntime(input: {
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha">;
   onCleanupError(runId: string): void;
 }) {
-  const { cleanup: { atespace, ...connection }, review, dependencyScan } = await readSubstrateDeploymentConfig(input.configFile);
+  const { cleanup: { atespace, ...connection }, review, dependencyScan, viewDiff } = await readSubstrateDeploymentConfig(input.configFile);
   if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
+  if (viewDiff && !input.issuer) throw new Error("Substrate view diff requires an Actor JWT issuer");
   if (dependencyScan && !input.issuer) throw new Error("Substrate dependency scan requires an Actor JWT issuer");
   let control: SubstrateControlClient;
   try { control = new SubstrateControlClient(connection); }
@@ -100,8 +118,17 @@ export async function loadSubstrateRuntime(input: {
       project: dependencyScan.project, gitlabBaseUrl: input.gitlabBaseUrl, gitlab: input.gitlab, runs, actors,
       receipts: scanReceipts, plan: scanPlan.plan,
     });
+    const viewPlan = viewDiff && viewDiffActorPlan(control, atespace, viewDiff, input.gitlabBaseUrl);
+    const viewDiffReceipts = viewPlan && new SubstrateViewDiffReceipts(input.db, viewPlan.repositoryOrigin);
+    const nativeViewDiff = viewDiff && viewPlan && viewDiffReceipts && new SubstrateViewDiffDispatcher({
+      project: viewDiff.project, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
+      receipts: viewDiffReceipts, runs, actors, plan: viewPlan.plan,
+    });
     return {
       dispatcher,
+      nativeViewDiff,
+      viewDiffReceipts,
+      requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff),
       dependencyGoScan,
       scanReceipts,
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,

@@ -227,3 +227,5 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 ## Configuration
 
 See the Compose deployment guide and the example environment files.
+
+An optional `viewDiff` object enables deterministic comparison diffs for one exact `project` (`id` and `pathWithNamespace`). Set `viewDiffOrigin`, a digest-pinned `image`, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`) and a project-scoped `gitlabReadCredentialUri`. Set `SUBSTRATE_ACTOR_JWT_ISSUER` for authenticated inputs and results.

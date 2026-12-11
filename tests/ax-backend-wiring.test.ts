@@ -238,7 +238,7 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
       if (event === "preClose") {
         const statement = substrateCalls[0]!.parent;
         const guarded = statement.parent.parent;
-        expect(ts.isIfStatement(guarded) && guarded.expression.getText()).toBe("substrateRuntime.dispatcher && !loadedAxBackend");
+        expect(ts.isIfStatement(guarded) && guarded.expression.getText()).toBe("substrateRuntime.requiresWorkerShutdown && !loadedAxBackend");
         expect(substrateCalls[0]!.arguments[1]?.getText()).toContain("await worker.shutdown()");
       }
     }

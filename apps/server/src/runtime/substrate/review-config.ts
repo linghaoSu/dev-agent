@@ -32,13 +32,19 @@ const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector
 });
 export type SubstrateDependencyScanOptions = z.infer<typeof dependencyScanOptions>;
 
+const viewDiffOptions = dependencyScanOptions.pick({
+  project: true, workerSelector: true, resources: true, image: true, gitlabReadCredentialUri: true,
+}).extend({ viewDiffOrigin: z.string() });
+export type SubstrateViewDiffOptions = z.infer<typeof viewDiffOptions>;
+
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
-  const { review, dependencyScan, ...cleanup } = value as Record<string, unknown>;
+  const { review, dependencyScan, viewDiff, ...cleanup } = value as Record<string, unknown>;
   return {
     cleanup: parseSubstrateCleanupConfig(cleanup),
     ...(review === undefined ? {} : { review: reviewOptions.parse(review) }),
     ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),
+    ...(viewDiff === undefined ? {} : { viewDiff: viewDiffOptions.parse(viewDiff) }),
   };
 }
 
