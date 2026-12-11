@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
@@ -45,6 +46,12 @@ const { template } = buildReviewActorTemplate({
   resources: { cpuMillicores: 1000, memoryBytes: 1073741824 }, reviewOrigin: origin, projectReferenceOrigin: origin,
   images: { codex: process.env.SMOKE_RUNNER!, checkout: process.env.SMOKE_CHECKOUT!, manager: process.env.SMOKE_MANAGER! },
 });
+const probe = readFileSync(new URL("./manager-diagnostics.mjs", import.meta.url)).toString("base64");
+template.containers = template.containers.map(container => container.name === "management" ? {
+  ...container, env: [...(container.env ?? []), {
+    name: "NODE_OPTIONS", value: "--import=data:text/javascript;base64," + probe,
+  }],
+} : container);
 const ref = { atespace, name };
 let uid: string | undefined;
 try {
@@ -83,6 +90,10 @@ try {
   }
   assert.equal(outcome?.keyBound, true);
   assert.equal(outcome?.accepted?.targetSha, targetSha);
+  if (outcome?.accepted?.status === "failed") {
+    const failure = outcome.accepted as { exitCode?: number };
+    console.error("Synthetic result exit", Number.isSafeInteger(failure.exitCode) ? failure.exitCode : "unavailable");
+  }
   assert.equal(outcome?.accepted?.status, "profile-draft");
   assert.deepEqual(JSON.parse(outcome?.accepted?.draft ?? ""), {
     summary: "UID 1000 read the pinned head and could not change reference or input",
@@ -90,6 +101,17 @@ try {
   });
   console.log(JSON.stringify({ event: "gvisor-native-profile-exact-reference-denied-writes", actorUid: uid,
     targetSha, codexImage: process.env.SMOKE_RUNNER, managerImage: process.env.SMOKE_MANAGER, checkoutImage: process.env.SMOKE_CHECKOUT }));
+} catch (error) {
+  if (uid && process.env.SMOKE_ATE) {
+    for (const container of ["management", "gitlab-checkout", "coding-agent"]) {
+      try {
+        execFileSync(process.env.SMOKE_ATE, [
+          "--token-file", process.env.SMOKE_TOKEN!, "logs", "actor", name, "--atespace", atespace, "--container", container,
+        ], { timeout: 10_000, stdio: "inherit" });
+      } catch { console.error("Synthetic Actor logs unavailable", container); }
+    }
+  }
+  throw error;
 } finally {
   try {
     const current = uid && await api.getActor(ref);

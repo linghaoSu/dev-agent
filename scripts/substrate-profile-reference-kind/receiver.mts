@@ -41,7 +41,7 @@ registerSubstrateReviewIntake(app, {
 }, substrateActorVerifier("https://idp.ate-system.svc"));
 app.addHook("onResponse", async (request, reply) => {
   const route = request.routeOptions.url;
-  if (route?.startsWith("/internal/substrate/")) {
+  if (route?.startsWith("/internal/substrate/") || route === "/reference.git/*") {
     console.info("fixture-receipt", request.method, route, reply.statusCode);
   }
 });
