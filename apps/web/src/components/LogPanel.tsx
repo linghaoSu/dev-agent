@@ -35,7 +35,7 @@ export function LogPanel({
   // the task total above them; without it each turn reports the whole
   // session's running total instead of this task's share.
   const turns = useMemo(
-    () => parseAgentTurns(logs, { terminalOutput: true, ...(tokenUsageBaseline ? { baseline: tokenUsageBaseline } : {}) }),
+    () => parseAgentTurns(logs, { terminalOutput: true, liveOutput: true, ...(tokenUsageBaseline ? { baseline: tokenUsageBaseline } : {}) }),
     [logs, tokenUsageBaseline],
   );
   const followResetKey = `${autoFollowKey}-${autoFollow ? "follow" : "manual"}`;
