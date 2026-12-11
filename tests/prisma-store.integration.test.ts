@@ -24,6 +24,7 @@ import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/revi
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { holdSubstrateSessionTeardown } from "../apps/server/src/runtime/substrate/session-teardown.ts";
 import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
@@ -228,6 +229,35 @@ describePrisma("Substrate Actor run reservations", () => {
     await expect(models.active({ ...actor, uid: randomUUID() })).resolves.toBeUndefined();
     await tasks.closeSession(source.id, opening.id, 17);
     await expect(models.active(actor)).resolves.toBeUndefined();
+  });
+
+  it("gives the exact close owner time to stop the PTY and save the original Actor before reaping", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const task = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW",
+      project: { id: 11, pathWithNamespace: "fixture/teardown" }, payload: {} });
+    await tasks.updateTask(task.id, { status: "COMPLETED" });
+    const opening = await tasks.createSession(task.id, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    await db.agentSession.update({ where: { id: opening.id }, data: { gitlabUserId: 17 } });
+    const actorUid = randomUUID();
+    const run = await runs.reserve({ ...intent, taskId: task.id, sessionId: opening.id });
+    await runs.compareAndSet(run.runId, run.revision, { state: "running", actorUid });
+    const bound = { taskId: task.id, sessionId: opening.id, openedAt: opening.createdAt, actorUid, gitlabUserId: 17 };
+    await expect(holdSubstrateSessionTeardown(db, { ...bound, actorUid: randomUUID() })).resolves.toBe(false);
+    await expect(holdSubstrateSessionTeardown(db, bound)).resolves.toBe(true);
+    await tasks.closeSession(task.id, opening.id, 17);
+    const cleanup = vi.fn(async (runId: string) => runs.get(runId));
+    const onError = vi.fn();
+    const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", onError);
+    const signal = new AbortController().signal;
+    await sweep(signal);
+    expect(cleanup).not.toHaveBeenCalled();
+    await expect(holdSubstrateSessionTeardown(db, bound)).resolves.toBe(false);
+    await db.substrateActorRun.update({ where: { runId: run.runId }, data: { sessionTeardownUntil: new Date(0) } });
+    await sweep(signal);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect((await runs.get(run.runId))?.progress).toEqual({ state: "cleanup", actorUid });
   });
 
   it("retains the cleanup intent when a closed opening's native Actor name reports another UID", async () => {

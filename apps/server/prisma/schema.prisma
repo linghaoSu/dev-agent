@@ -789,6 +789,7 @@ model SubstrateActorRun {
   sessionBootPublicKey String?
   sessionBootId   String?
   sessionBootIssuedAt DateTime?
+  sessionTeardownUntil DateTime?
   atespace        String
   actorName       String
   actorUid        String?                @unique
