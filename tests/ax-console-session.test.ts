@@ -109,6 +109,29 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
 }
 
 describe("Substrate task console and GitLab Session alias", () => {
+  it("denies native terminal input and output as soon as the OAuth grant expires", async () => {
+    const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
+    const signedIn = user(), terminal = new Socket();
+    try {
+      f.setUser(signedIn);
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, signedIn, terminal);
+      expect(f.start).toHaveBeenCalledTimes(1);
+      f.process.emit("data", "Before the expiry");
+      expect(terminal.send).toHaveBeenCalledWith("Before the expiry");
+
+      // Advance the expiry read without executing the scheduled cleanup callback.
+      const time = vi.spyOn(Date, "now").mockReturnValue(Date.parse(signedIn.accessTokenExpiresAt));
+      try {
+        f.process.emit("data", "After the expiry");
+        terminal.emit("message", "Blocked input");
+        expect(terminal.close).toHaveBeenCalledWith(4403, "Session authorization expired");
+        expect(terminal.send).not.toHaveBeenCalledWith("After the expiry");
+        expect(f.process.write).not.toHaveBeenCalled();
+      } finally { time.mockRestore(); }
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
   it("reuse one opening for the same owner and reject a different user before attach", async () => {
     const f = await fixture({ runnerBackend: "docker", axProjects: [], webhookSecret: "synthetic-webhook" }, { native: true });
     try {
