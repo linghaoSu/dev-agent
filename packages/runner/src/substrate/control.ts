@@ -24,14 +24,32 @@ export interface SubstrateActor extends ActorSpec {
   };
 }
 
-interface ActorTemplateSpec {
+interface SubstrateVolume {
+  name: string;
+  durableDir?: Record<string, never>;
+  systemInfo?: { dataSources: Array<{ trustBundle: { names: string[]; path: string } }> };
+}
+
+interface SubstrateContainer {
+  name: string;
+  image: string;
+  command?: string[];
+  args?: string[];
+  env?: Array<{ name: string; value: string }>;
+  volumeMounts?: Array<{ name: string; mountPath: string }>;
+  securityContext?: { capabilities: { add?: string[]; drop?: string[] } };
+}
+
+export interface SubstrateActorTemplateSpec {
   metadata: SubstrateRef;
   workerSelector?: Selector;
-  containers: Array<{ name: string; image: string; command?: string[]; args?: string[]; env?: Array<{ name: string; value: string }> }>;
+  containers: SubstrateContainer[];
+  volumes?: SubstrateVolume[];
+  snapshotConfig?: { preferredFidelity: number; goldenSnapshotConfig: { mode: number } };
   resources?: { limits: { cpuMillicores?: string; memoryBytes?: string } };
 }
 
-export interface SubstrateActorTemplate extends ActorTemplateSpec { metadata: SubstrateMetadata; }
+export interface SubstrateActorTemplate extends SubstrateActorTemplateSpec { metadata: SubstrateMetadata; }
 
 type Ports = { all: Record<string, never>; numbers?: never } | { numbers: number[]; all?: never };
 type Hosts = { hostnames: string[]; ports?: Ports };
@@ -115,7 +133,7 @@ export class SubstrateControlClient {
 
   close(): void { this.client.close(); }
 
-  createActorTemplate(template: ActorTemplateSpec, signal?: AbortSignal): Promise<SubstrateActorTemplate> {
+  createActorTemplate(template: SubstrateActorTemplateSpec, signal?: AbortSignal): Promise<SubstrateActorTemplate> {
     return this.call("CreateActorTemplate", { actorTemplate: { ...template, metadata: objectRef(template.metadata) } }, signal);
   }
 
