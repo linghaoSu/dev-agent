@@ -14,7 +14,7 @@ async function readable(path) {
   });
 }
 
-const keyFile = "/root/.ci-agent-review-manager.pem";
+const keyFile = "/run/ci-agent-manager/manager.pem";
 assert.equal(await readable(keyFile), false);
 assert.equal(await readable("/run/ci-agent-control/token"), false);
 assert.equal(await readable("/proc/self/root/etc/passwd"), true);

@@ -4,13 +4,22 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-const [origin, peer] = process.argv.slice(1);
+const [origin, peer, checkpointNotice] = process.argv.slice(1);
 const output = "/run/ci-agent-output";
 let status;
+const firstBoot = await writeFile(`${output}/first-boot`, "started", { flag: "wx", mode: 0o400 }).then(() => true, error => {
+  if (error.code !== "EEXIST") throw error;
+  return false;
+});
 async function respond(request, response) {
   const token = (await readFile("/run/ci-agent-control/token", "utf8")).trim();
   if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(403).end();
-  if (request.url === "/healthz") return response.writeHead(204).end();
+  if (request.url === "/healthz") {
+    if (!firstBoot) return response.writeHead(204).end();
+    // Leave the first management process waiting until the driver suspends the Actor.
+    await fetch(checkpointNotice, { method: "PATCH", signal: AbortSignal.timeout(5000) });
+    return response.writeHead(503).end();
+  }
   const runId = /^\/runs\/([\w-]+)$/.exec(request.url)?.[1];
   if (!runId) return response.writeHead(404).end();
   if (request.method === "GET" && status?.runId === runId) {
