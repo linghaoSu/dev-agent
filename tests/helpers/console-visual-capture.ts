@@ -14,7 +14,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
   clip?: { x: number; y: number; width: number; height: number },
-  viewport?: { width: number; height: number; scrollTo?: string; check?: string },
+  viewport?: { width: number; height: number; scrollTo?: string; hover?: string; check?: string },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -50,18 +50,33 @@ export async function captureConsoleVisual(
         });
       }, { once: true });
       browser.addEventListener("message", (event) => {
-        const message = JSON.parse(String(event.data)) as { id?: number; result?: { data?: string; result?: { value?: boolean } }; error?: { message?: string } };
+        const message = JSON.parse(String(event.data)) as {
+          id?: number; result?: { data?: string; result?: { value?: boolean | string | { x: number; y: number } } }; error?: { message?: string };
+        };
         if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
         if (message.id === 2) return send(3, "Runtime.evaluate", {
           expression: `
             ${viewport?.scrollTo ? `document.querySelector(${JSON.stringify(viewport.scrollTo)}).scrollIntoView({ block: "center" });` : ""}
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(${viewport?.check ?? "true"}))))
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(${viewport?.hover ? `(() => {
+              const target = document.querySelector(${JSON.stringify(viewport.hover)}).getBoundingClientRect();
+              return { x: target.left + target.width / 2, y: target.top + target.height / 2 };
+            })()` : viewport?.check ?? "true"}))))
           `,
           awaitPromise: true,
           returnByValue: true,
         });
-        if (message.id === 3) {
-          if (message.result?.result?.value !== true) return reject(new Error("Console viewport layout assertion failed"));
+        if (message.id === 3 && viewport?.hover) {
+          const point = message.result?.result?.value;
+          if (!point || typeof point !== "object") return reject(new Error("Console hover target was unavailable"));
+          return send(4, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+        }
+        if (message.id === 4) return send(5, "Runtime.evaluate", {
+          expression: `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(${viewport?.check ?? "true"}))))`,
+          awaitPromise: true, returnByValue: true,
+        });
+        if (message.id === 3 || message.id === 5) {
+          const result = message.result?.result?.value;
+          if (result !== true) return reject(new Error(typeof result === "string" ? result : "Console viewport layout assertion failed"));
           return capture();
         }
         if (message.id !== 1) return;
