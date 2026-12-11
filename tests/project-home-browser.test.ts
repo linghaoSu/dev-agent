@@ -74,9 +74,25 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
+    const from = url.searchParams.get("from");
+    const totals = (totalTokens) => ({ totalTokens, inputTokens: totalTokens, outputTokens: 0, cachedInputTokens: 0 });
+    const breakdowns = { model: [], agent: [], actor: [], project: [] };
+    if (from) {
+      reads.push(["usage-range", id, from, url.searchParams.get("to")]);
+      const totalTokens = from === "2026-11-22" ? 0 : id === "123" ? 19 : 24;
+      const total = totals(totalTokens);
+      const day = { date: from, total, unpricedTokens: totalTokens, taskCount: 2 };
+      return Promise.resolve(Response.json({
+        period: { total, breakdowns, unpricedTokens: totalTokens },
+        operations: { range: totalTokens ? { taskCount: 2, completed: 1, failed: 1, successRate: 0.5 } : { taskCount: 0, completed: 0, failed: 0 } },
+        byTrigger: totalTokens ? [{ key: "ISSUE_PLAN", ...total, unpricedTokens: totalTokens }] : [],
+        daily: totalTokens ? [day] : [], topTasks: [],
+      }));
+    }
     reads.push(["usage", id]);
-    const total = { totalTokens: id === "123" ? 37 : 59, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
-    return Promise.resolve(Response.json({ periods: { day: { total }, week: { total }, month: { total } } }));
+    const total = totals(id === "123" ? 37 : id === "456" ? 59 : 96);
+    const period = { total, breakdowns, unpricedTokens: total.totalTokens, startAt: "2026-11-18T00:00:00+08:00", topTasks: [] };
+    return Promise.resolve(Response.json({ periods: { day: period, week: period, month: period } }));
   }
   if (url.pathname === "/api/gitlab/projects/connect-status") {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
@@ -115,8 +131,28 @@ async function capture(page) {
   if (!response.ok) throw new Error(await response.text());
 }
 
+async function applyDates(from, to) {
+  const dateInputs = [...document.querySelectorAll('.token-custom-range input[type="date"]')];
+  const setDate = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  for (const [input, date] of dateInputs.map((input, index) => [input, [from, to][index]])) {
+    setDate.call(input, date);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  document.querySelector('.token-custom-range button[type="submit"]').click();
+}
+
 try {
   await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
+  await applyDates("2026-11-18", "2026-11-21");
+  await waitFor(() => document.querySelector('[aria-label="区间用量"]')?.textContent.includes("50.0%"), "Project range summary did not load");
+  const hasRange = document.querySelector('.token-custom-range + [role="status"]').textContent.includes("2026-11-18 至 2026-11-21");
+  const unknownPrice = document.querySelector('[aria-label="区间指标"]').textContent.includes("无法估算");
+  await capture("project-usage");
+  await applyDates("2026-11-21", "2026-11-18");
+  await waitFor(() => document.querySelector('.token-custom-range ~ [role="alert"]'), "Inverted dates were not rejected");
+  const keepsValidReport = document.querySelector('[aria-label="区间指标"]').textContent.includes("19");
   const first = summary();
   const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
   await waitFor(() => !first.querySelector(".project-star").disabled, "Project header star did not load");
@@ -169,8 +205,17 @@ try {
   await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
+  const starRemoved = pressed(summary()) === "false";
+  document.querySelector('.nav-list a[href="/usage"]').click();
+  await waitFor(() => document.querySelector('.token-custom-range input[name="from"]'), "Global usage filters did not load");
+  await applyDates("2026-11-18", "2026-11-21");
+  await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("24"), "Global usage range did not load");
+  await capture("global-usage");
+  await applyDates("2026-11-22", "2026-11-23");
+  await waitFor(() => document.querySelector('[aria-label="区间用量"]')?.textContent.includes("暂无 Token 消耗"), "A zero-usage range has no empty state");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
+    tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, catalogSharedStar, starRemoved,
+    source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -196,6 +241,17 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
+    } else if (request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage") {
+      const name = request.url.split("/").at(-1);
+      try {
+        const check = `document.querySelector('.token-custom-range').getBoundingClientRect().right <= innerWidth
+          && Boolean(document.querySelector('[aria-label="区间指标"]'))`;
+        await captureConsoleVisual(profile, origin, "usage", `${name}-desktop.png`, undefined, { width: 1440, height: 900, check });
+        await captureConsoleVisual(profile, origin, "usage", `${name}-narrow.png`, undefined, { width: 390, height: 844, check });
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
     } else if (request.url === "/star-visual/project-detail" || request.url === "/star-visual/project-list") {
       const name = request.url.split("/").at(-1);
       try {
@@ -234,8 +290,10 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
-      reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      scoped: true, catalog: true, hasRange: true, unknownPrice: true, keepsValidReport: true,
+      catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
+      reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"],
+        ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-11-22", "2026-11-23"]],
     });
   } finally {
     clearTimeout(timer);
