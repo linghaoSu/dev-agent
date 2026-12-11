@@ -77,7 +77,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
       ) => {
         deleted(call.request);
         if (call.request.options?.uid !== metadata.uid || call.request.options?.version !== metadata.version) {
-          return done({ code: grpc.status.FAILED_PRECONDITION, details: "private upstream detail" });
+          return done({ code: grpc.status.ABORTED, details: "private upstream detail" });
         }
         currentActor = undefined;
         done(null, actor);
@@ -158,7 +158,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
     } catch (error) {
       rejection = error;
     }
-    expect(rejection).toMatchObject({ code: grpc.status.FAILED_PRECONDITION });
+    expect(rejection).toMatchObject({ code: grpc.status.ABORTED });
     expect(String(rejection)).not.toContain("private upstream detail");
     expect(deleted).toHaveBeenCalledTimes(1);
     expect(deleted).toHaveBeenCalledWith({ actor: ref, options: { uid: oldUid, version: metadata.version } });
