@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
-import { unaryRpc } from "../grpc.ts";
+import { unaryRpc } from "../transport/grpc.ts";
 
 export interface SubstrateRef { atespace: string; name: string; }
 export interface SubstrateMetadata extends SubstrateRef { uid: string; version: string; }

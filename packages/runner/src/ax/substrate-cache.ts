@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
 import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
-import { unaryRpc } from "../grpc.ts";
+import { unaryRpc } from "../transport/grpc.ts";
 
 const CACHE_ATESPACE = "dev-agent-cache";
 const PRIVATE = 1;
