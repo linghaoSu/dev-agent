@@ -92,18 +92,59 @@ func (r *Runner) exportRebaseCandidate(sourceSHA string, request *RebaseRequest)
 		r.candidateGit(ctx, "merge-base", "--is-ancestor", request.BaseSHA, commit).Run() != nil {
 		return nil, errors.New("candidate does not contain the frozen rebase target")
 	}
+	if commit == sourceSHA || commit == request.BaseSHA {
+		return r.persistCandidate(ctx, commit, tree)
+	}
+	return r.persistCandidate(ctx, commit, tree, sourceSHA, request.BaseSHA)
+}
+
+func (r *Runner) exportImplementationCandidate(base string) (*RebaseCandidate, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	head, err := r.candidateGitRead(ctx, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil || head != base || r.candidateGit(ctx, "add", "-A", "--", ".").Run() != nil {
+		return nil, errors.New("the implementation departed from its approved base")
+	}
+	original, err := r.candidateGitRead(ctx, "rev-parse", "--verify", base+"^{tree}")
+	if err != nil {
+		return nil, err
+	}
+	tree, err := r.candidateGitRead(ctx, "write-tree")
+	if err != nil || !rebaseSHA.MatchString(tree) || original == tree {
+		return nil, errors.New("the approved implementation produced no changed tree")
+	}
+	command := r.candidateGit(ctx, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", base, "-m", "Implementation candidate")
+	command.Env = append(command.Env, "GIT_AUTHOR_NAME=CI Agent Candidate", "GIT_AUTHOR_EMAIL=ci-agent-candidate@example.invalid",
+		"GIT_COMMITTER_NAME=CI Agent Candidate", "GIT_COMMITTER_EMAIL=ci-agent-candidate@example.invalid")
+	var result strings.Builder
+	command.Stdout = &boundedWriter{writer: &result, remaining: 128}
+	if err := command.Run(); err != nil {
+		return nil, err
+	}
+	commit := strings.TrimSpace(result.String())
+	if !rebaseSHA.MatchString(commit) {
+		return nil, errors.New("the implementation candidate is invalid")
+	}
+	return r.persistCandidate(ctx, commit, tree, base)
+}
+
+func (r *Runner) persistCandidate(ctx context.Context, commit, tree string, prerequisites ...string) (*RebaseCandidate, error) {
 	file, err := os.CreateTemp(r.output, ".candidate-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.Remove(file.Name())
 	hash := sha256.New()
-	if commit != sourceSHA && commit != request.BaseSHA {
+	if len(prerequisites) > 0 {
 		if err := r.candidateGit(ctx, "update-ref", rebaseCandidateRef, commit).Run(); err != nil {
 			file.Close()
 			return nil, err
 		}
-		cmd := r.candidateGit(ctx, "bundle", "create", "-", rebaseCandidateRef, "^"+sourceSHA, "^"+request.BaseSHA)
+		args := []string{"bundle", "create", "-", rebaseCandidateRef}
+		for _, sha := range prerequisites {
+			args = append(args, "^"+sha)
+		}
+		cmd := r.candidateGit(ctx, args...)
 		cmd.Stdout = &boundedWriter{writer: io.MultiWriter(file, hash), remaining: rebaseBundleMaxBytes}
 		if err := cmd.Run(); err != nil {
 			file.Close()
