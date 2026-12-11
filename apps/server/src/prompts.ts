@@ -126,6 +126,7 @@ export interface PromptOptions {
   projectPrompt?: string;
   playwrightBrowser?: boolean;
   approvedIssuePlanFile?: string;
+  nativeApprovedPlanMarkdown?: string;
   axAskPublishedReviewFile?: string;
   /** Trusted path to a question's pinned MR diff in the AX execution. */
   axAskContextFile?: string;
@@ -520,10 +521,11 @@ function buildPromptInternal(
       ? options.axRebaseCandidate
         ? "Prepare the rebase locally. The Worker publishes the verified source branch. Do not push or make GitLab API requests."
         : CI_REBASE_PUSH_PERMISSION
-      : isFixWritingTask(task)
-        ? FIX_WRITING_PUSH_PERMISSION
+      : options.nativeApprovedPlanMarkdown
+        ? "Implement the approved plan locally. Leave the changes in the working tree without committing, pushing, or using GitLab write APIs."
+        : isFixWritingTask(task) ? FIX_WRITING_PUSH_PERMISSION
         : READ_ONLY_PUSH_BOUNDARY,
-    ...(triggerTraits(task.trigger).writesToRepo && !options.axRebaseCandidate ? [
+    ...(triggerTraits(task.trigger).writesToRepo && !options.axRebaseCandidate && !options.nativeApprovedPlanMarkdown ? [
       "For GitLab REST API requests, use the existing `GITLAB_TOKEN` environment variable in the `Authorization: Bearer $GITLAB_TOKEN` header; Bearer supports both OAuth access tokens and personal access tokens. Do not use bot token aliases, HTTP Basic authentication, or `PRIVATE-TOKEN` guesses for API requests, and do not extract API credentials with `git credential fill`; Git transport authentication is already configured separately. Never print token values, dump credential files, or include authentication headers in logs or the final answer.",
     ] : []),
     // #60 T3.0: `header` is element 0 of every trigger's prompt array, so the
@@ -724,11 +726,17 @@ function buildPromptInternal(
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),
       ...projectProfile(),
-      statement("Modify files as needed, run focused verification, commit with a commitlint-compatible Conventional Commit message, and push the MR source branch."),
-      track("approved-plan", renderApprovedPlan(task)),
+      statement(options.nativeApprovedPlanMarkdown
+        ? "Modify files and run focused verification. Leave the working tree changes for the CI Agent publisher."
+        : "Modify files as needed, run focused verification, commit with a commitlint-compatible Conventional Commit message, and push the MR source branch."),
+      options.nativeApprovedPlanMarkdown
+        ? track("approved-plan-source", options.nativeApprovedPlanMarkdown)
+        : track("approved-plan", renderApprovedPlan(task)),
       mergeRequestContext(),
-      commitRules(),
-      resultContract(APPROVED_PLAN_RESULT_CONTRACT),
+      ...(options.nativeApprovedPlanMarkdown ? [] : [commitRules()]),
+      resultContract(options.nativeApprovedPlanMarkdown
+        ? "Start the final response with `实施候选已准备:` only when the working-tree changes are complete, or `无法安全修复:` when you could not complete the approved plan."
+        : APPROVED_PLAN_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));
   }

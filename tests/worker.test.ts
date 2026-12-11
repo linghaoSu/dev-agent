@@ -2407,25 +2407,28 @@ describe("Worker", () => {
     const headSha = "a".repeat(40);
     const issue = { iid: 9, title: "Plan CSV export" };
     const project = createStatusInput().project;
-    const previous = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project, issue, payload: {} });
-    const original = "# Original export plan\n\nNormal CSV with UTF-8 output.";
-    const sourcePath = path.join(tempDir, "previous.md");
-    await writeFile(sourcePath, original);
-    const artifact = await store.createIssuePlanArtifact({
-      id: "previous-artifact", taskId: previous.id, projectId: project.id, issueIid: issue.iid, planHash: planHash(original),
-      sourcePath, sourceTokenHash: "old-token-hash", publicSourceUrl: "https://ci-agent.example/source",
-      plannotatorUrl: "https://ci-agent.example/previous",
-    });
+    const previousPlan = revised ? await (async () => {
+      const previous = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project, issue, payload: {} });
+      await store.updateTask(previous.id, { status: "COMPLETED" });
+      const original = "# Original export plan\n\nNormal CSV with UTF-8 output.";
+      const sourcePath = path.join(tempDir, "previous.md");
+      await writeFile(sourcePath, original);
+      const artifact = await store.createIssuePlanArtifact({
+        id: "previous-artifact", taskId: previous.id, projectId: project.id, issueIid: issue.iid, planHash: planHash(original),
+        sourcePath, sourceTokenHash: "old-token-hash", publicSourceUrl: "https://ci-agent.example/source",
+        plannotatorUrl: "https://ci-agent.example/previous",
+      });
+      return { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
+        projectId: project.id, issueIid: issue.iid };
+    })() : undefined;
     const task = await store.createTask({
       ...createStatusInput(), trigger: revised ? "ISSUE_PLAN_REVISED" : "ISSUE_ASSIGNED_PLAN",
       command: revised ? { kind: "plan", action: "revise", feedback: "Add a streaming variant" } : undefined, issue,
       payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
-        ...(revised ? { runnerContextReuse: { inheritContext: true, target: "issue_plan", previous: {
-          source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
-          projectId: project.id, issueIid: issue.iid,
-        } } } : {}),
+        ...(previousPlan ? { runnerContextReuse: { inheritContext: true, target: "issue_plan", previous: previousPlan } } : {}),
       },
     });
+    expect(task.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth" } });
     let staged: SubstrateReviewInput | undefined;
     const start = vi.fn();
     const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
@@ -2473,7 +2476,7 @@ describe("Worker", () => {
     try {
       await worker.processTask(task.id);
       const stored = await store.getTask(task.id);
-      expect(stored).toMatchObject({ status: "COMPLETED", headSha });
+      expect(stored, stored?.errorMessage).toMatchObject({ status: "COMPLETED", headSha });
       expect(staged).toMatchObject({ outputKind: "issue-plan", issueIid: 9, targetSha: headSha,
         baseSha: headSha, targetBranch: "main", prompt: expect.stringContaining("Include headers in every download.") });
       if (revised) {
