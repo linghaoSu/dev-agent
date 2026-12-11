@@ -25,7 +25,7 @@ From a successful result, open **检查首评审**. The **接入** tab shows the
 
 On the **概览** tab, the first-review checklist starts open. If the project has a retained review that was successfully written back to GitLab, the checklist starts collapsed. Select **就绪清单** in the project header to reopen it and copy the bot username when available.
 
-Projects with a retained written-back review show **今日运行** in Asia/Shanghai time. The overview also shows the effective Agent and credential source, related issues and merge requests, review settings that differ from their defaults, and pending items scoped to the project. Find profile collection and filtering under **项目约定 → 约定概览**.
+**今日运行** shows tasks created today and outcomes recorded today in Asia/Shanghai time. A project with activity today shows it even before the first successful GitLab writeback. The overview also shows the effective Agent and credential source, related issues and merge requests, review settings that differ from their defaults, and pending items scoped to the project. Find profile collection and filtering under **项目约定 → 约定概览**.
 
 Every project onboarded writes one `repo_connect` audit record (no secret included).
 

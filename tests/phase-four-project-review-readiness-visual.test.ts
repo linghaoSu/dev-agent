@@ -20,6 +20,7 @@ const scenarios = [
   { area: "project-overview", name: "overview-reported-desktop", route: "/profile/43", width: 1440, height: 900 },
   { area: "project-overview", name: "overview-reported-narrow", route: "/profile/43", width: 390, height: 844 },
   { area: "project-overview", name: "overview-reported-reporter-narrow", route: "/profile/43", width: 390, height: 844 },
+  { area: "project-overview", name: "overview-no-writeback-active-narrow", route: "/profile/43", width: 390, height: 844 },
   { area: "readiness", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-narrow", route: "/projects", width: 390, height: 844 },
@@ -72,10 +73,15 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
         taskCount: kind === "mr" ? 2 : 1, latestTask: { id: taskId },
       }] } };
     }
-    case "/api/token-usage": return url.searchParams.get("projectId") === "43" ? { value: {
-      periods: { day: { total: { totalTokens: 1_300_000 } } },
-      operations: { periods: { day: { taskCount: 5, completed: 4, failed: 1 } } },
-    } } : { status: 404, value: {} };
+    case "/api/token-usage": {
+      if (url.searchParams.get("projectId") !== "43") return { status: 404, value: {} };
+      const reported = activeScenario.startsWith("overview-reported");
+      return { value: {
+        periods: { day: { total: { totalTokens: reported ? 1_300_000 : 0 } } },
+        operations: { periods: { day: { taskCount: reported ? 5 : 0, completed: reported ? 4 : 0,
+          failed: reported || activeScenario.includes("no-writeback-active") ? 1 : 0 } } },
+      } };
+    }
     case "/api/approvals": return { value: { approvals: !activeScenario.startsWith("overview") ? [] : [
       { id: "mine", type: "issue", needsYourReview: !activeScenario.includes("reporter"),
         project: { id: 43, pathWithNamespace: "sample/frontend/fe-sdk" }, task: { triggerActor: { username: "alice", gitlabUserId: 2 } } },
@@ -197,7 +203,13 @@ async function finish() {
         throw new Error("Project object links lost the authorized project scope");
       }
       if (reported) await waitFor(() => byText(".project-overview-today", "1.3M"), "Project-only usage missing");
-      else if (find(".project-overview-today")) throw new Error("New project displayed reported-project layout");
+      else if (scenario.includes("no-writeback-active")) {
+        await waitFor(() => byText(".project-overview-today", "今日创建0") && byText(".project-overview-today", "失败1"),
+          "Failure completed today disappeared because its task was created earlier");
+      } else if (find(".project-overview-today")) throw new Error("New project without runs displayed a usage card");
+      if (!find('.project-overview-attention a[href="/approvals?aproject=sample%2Ffrontend%2Ffe-sdk"]')) {
+        throw new Error("Approval link lost the current project filter");
+      }
       if (reporter) {
         if (byText(".project-overview-attention", "规则候选") || byText(".project-overview-attention", "变更须知草稿")
           || byText(".project-overview-runtime", "fe-codex")) throw new Error("Reporter received private settings or maintainer actions");

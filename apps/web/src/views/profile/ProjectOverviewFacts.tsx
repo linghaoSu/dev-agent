@@ -17,16 +17,7 @@ import { queueCounts } from "./model.ts";
 const number = new Intl.NumberFormat("zh-CN");
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
-function Today({ projectId }: { projectId: number }) {
-  const [usage, setUsage] = useState<TokenUsageDashboard | null>();
-  useEffect(() => {
-    let current = true;
-    void fetchTokenUsageDashboard(projectId).then(
-      (value) => { if (current) setUsage(value); },
-      () => { if (current) setUsage(null); },
-    );
-    return () => { current = false; };
-  }, [projectId]);
+function Today({ projectId, usage }: { projectId: number; usage?: TokenUsageDashboard | null }) {
   const tokens = usage?.periods.day.total.totalTokens;
   const runs = usage?.operations?.periods.day;
   return (
@@ -36,7 +27,7 @@ function Today({ projectId }: { projectId: number }) {
         <dl className="project-overview-metrics">
           <div><dt>用量（token）</dt><dd title={number.format(tokens)}>{compact.format(tokens)}</dd></div>
           {runs && <>
-            <div><dt>任务数</dt><dd>{number.format(runs.taskCount)}</dd></div>
+            <div><dt>今日创建</dt><dd>{number.format(runs.taskCount)}</dd></div>
             <div><dt>完成</dt><dd>{number.format(runs.completed)}</dd></div>
             <div><dt>失败</dt><dd>{number.format(runs.failed)}</dd></div>
           </>}
@@ -79,7 +70,7 @@ function ProjectAttention({ profile, approvals, canWrite }: { profile: ProjectPr
   const [drafts, setDrafts] = useState<number | null>();
   const queue = queueCounts(profile.rules);
   const mine = approvals?.filter((item) => item.project.id === projectId && item.needsYourReview === true);
-  const approvalsPath = mine?.[0]?.project.pathWithNamespace;
+  const approvalsPath = mine?.[0]?.project.pathWithNamespace ?? profile.projectPath;
   const approvalsUrl = approvalsPath
     ? `/approvals?${new URLSearchParams({ aproject: approvalsPath })}` : "/approvals";
   useEffect(() => {
@@ -113,6 +104,15 @@ export function ProjectOverviewFacts({ profile, preferenceRevision, approvals, c
 }) {
   const { projectId, role } = profile;
   const [effective, setEffective] = useState<ProjectEffectiveSettings | null>();
+  const [usage, setUsage] = useState<TokenUsageDashboard | null>();
+  useEffect(() => {
+    let current = true;
+    void fetchTokenUsageDashboard(projectId).then(
+      (value) => { if (current) setUsage(value); },
+      () => { if (current) setUsage(null); },
+    );
+    return () => { current = false; };
+  }, [projectId]);
   useEffect(() => {
     if (role === "reporter") return;
     let current = true;
@@ -123,10 +123,13 @@ export function ProjectOverviewFacts({ profile, preferenceRevision, approvals, c
     return () => { current = false; };
   }, [preferenceRevision, projectId, role]);
 
+  const day = usage?.operations?.periods.day;
+  const showToday = profile.hasRetainedReportedReview || Boolean(usage?.periods.day.total.totalTokens
+    || day?.taskCount || day?.completed || day?.failed || day?.cancelled || day?.superseded);
   return (
-    <div className={`project-overview-facts${profile.hasRetainedReportedReview ? "" : " awaiting-review"}`}>
+    <div className={`project-overview-facts${showToday ? "" : " no-today"}`}>
       <ProjectEffectiveRuntime profile={profile} preferenceRevision={preferenceRevision} effective={role === "reporter" ? null : effective} />
-      {profile.hasRetainedReportedReview && <Today projectId={projectId} />}
+      {showToday && <Today projectId={projectId} usage={usage} />}
       <ProjectRelatedTasks projectId={projectId} />
       <SettingsDiff projectId={projectId} effective={role === "reporter" ? null : effective} />
       <ProjectAttention profile={profile} approvals={approvals} canWrite={canWrite} />
