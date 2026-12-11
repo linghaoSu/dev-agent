@@ -24,7 +24,7 @@ def set_size(fd, cols, rows):
     return actual_cols, actual_rows
 
 
-def relay(master, control, requests):
+def relay(master, control, requests, substrate_peer):
     peer_limit = 64 * 1024
     pending = b""
     peer_pending = b""
@@ -75,6 +75,8 @@ def relay(master, control, requests):
                     frame = json.loads(line)
                     if frame["type"] == "input":
                         write_all(master, base64.b64decode(frame["data"], validate=True))
+                        if substrate_peer:
+                            write_all(2, (json.dumps({"type": "input-confirmed", "id": frame["id"]}) + "\n").encode())
                     elif frame["type"] == "resize":
                         cols, rows = frame["cols"], frame["rows"]
                         if type(cols) is not int or type(rows) is not int or not (2 <= cols <= 500 and 2 <= rows <= 400):
@@ -82,6 +84,12 @@ def relay(master, control, requests):
                         cols, rows = set_size(master, cols, rows)
                         receipt = {"type": "resized", "id": frame["id"], "cols": cols, "rows": rows}
                         write_all(2, (json.dumps(receipt) + "\n").encode())
+                    elif substrate_peer and frame["type"] == "read-activity":
+                        request = str(frame["id"]).encode() + b"\n"
+                        try:
+                            os.write(requests, request)
+                        except (BlockingIOError, BrokenPipeError):
+                            pass
                     elif frame["type"] == "read-owned-codex-turn" and requests is not None:
                         request = json.dumps({"id": frame["id"], "turnId": frame["turnId"]}).encode() + b"\n"
                         if len(request) <= 256:
@@ -94,7 +102,8 @@ def relay(master, control, requests):
 
 
 def main(command):
-    owned_peer = command[:1] == ["--owned-codex-peer"]
+    substrate_peer = command[:1] == ["--substrate-codex-peer"]
+    owned_peer = command[:1] == ["--owned-codex-peer"] or substrate_peer
     if owned_peer:
         command = command[1:]
     if not command:
@@ -106,10 +115,12 @@ def main(command):
         if owned_peer:
             os.close(control)
             os.set_inheritable(publisher, True)
-            os.environ["CI_AGENT_DOCKER_PEER_CONTROL_FD"] = str(publisher)
+            control_env = "CI_AGENT_SUBSTRATE_PEER_CONTROL_FD" if substrate_peer else "CI_AGENT_DOCKER_PEER_CONTROL_FD"
+            os.environ[control_env] = str(publisher)
             os.close(requests)
             os.set_inheritable(reader, True)
-            os.environ["CI_AGENT_DOCKER_PEER_REQUEST_FD"] = str(reader)
+            request_env = "CI_AGENT_SUBSTRATE_PEER_REQUEST_FD" if substrate_peer else "CI_AGENT_DOCKER_PEER_REQUEST_FD"
+            os.environ[request_env] = str(reader)
         set_size(0, 120, 40)
         os.execvp(command[0], command)
 
@@ -119,7 +130,7 @@ def main(command):
         os.set_blocking(requests, False)
     disconnected = True
     try:
-        disconnected = relay(master, control, requests)
+        disconnected = relay(master, control, requests, substrate_peer)
     finally:
         os.close(master)
         if owned_peer:
