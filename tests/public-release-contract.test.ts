@@ -48,6 +48,35 @@ describe("public release workflow", () => {
     expect(smoke.permissions).toEqual({ contents: "read" });
   });
 
+  it("publishes an index receipt only for the approved recipe, release and digest", () => {
+    const addon = yaml.load(read(".github/workflows/substrate-addon-image.yml"));
+    expect(addon.on.workflow_dispatch.inputs.component.options).toContain("review-index");
+    expect(addon.jobs.publish.if).toContain("github.ref == 'refs/heads/main'");
+    expect(read("scripts/publish-substrate-addon-image.sh")).toMatch(/review-index\)[\s\S]*recipe=docker\/substrate-review-index\.Dockerfile/);
+
+    const directory = mkdtempSync(join(tmpdir(), "substrate-index-receipt-"));
+    const receipt = join(directory, "receipt.json");
+    const releaseTag = "v0.0.0-dev.fixture";
+    const releaseCommit = "a".repeat(40);
+    const recipeCommit = "b".repeat(40);
+    const image = `ghcr.io/linghaosu/dev-agent-substrate-review-index@sha256:${"c".repeat(64)}`;
+    const document = { version: 1, platform: "linux/amd64", component: "review-index", repository: "linghaoSu/dev-agent",
+      releaseTag, releaseCommit, recipeCommit, imageVersion: releaseTag, image };
+    const verifier = fileURLToPath(new URL("../scripts/verify-substrate-addon-image.sh", import.meta.url));
+    const verify = (version: string) => spawnSync("bash", [
+      verifier, "--schema-only", receipt, "review-index", releaseTag, releaseCommit, recipeCommit, version, image,
+    ], { encoding: "utf8" });
+    try {
+      writeFileSync(receipt, JSON.stringify(document));
+      expect(verify(releaseTag).stdout).toBe(`${image}\n`);
+      expect(verify("1.0.0").status).not.toBe(0);
+      writeFileSync(receipt, JSON.stringify({ ...document, recipeCommit: "d".repeat(40) }));
+      expect(verify(releaseTag).status).not.toBe(0);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("builds the CLI downloads before packaging the web image", () => {
     expect(release.jobs.cli.steps.some((step: { with?: { path?: string } }) => step.with?.path === "cli/dist/")).toBe(true);
     expect(read("scripts/github-build-image.sh")).toContain("REQUIRE_CLI=1");

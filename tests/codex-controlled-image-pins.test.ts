@@ -183,8 +183,10 @@ describe("controlled helper image packaging", () => {
     const execute = fs.readFileSync(new URL("../docker/ax-execute.mjs", import.meta.url), "utf8");
     for (const match of execute.matchAll(/from "\.\/(.+\.mjs)"/g)) expect(dockerfile).toContain(`docker/${match[1]}`);
     expect(dockerfile.indexOf("--backend docker")).toBeGreaterThan(dockerfile.indexOf("@openai/codex@${CODEX_CLI_VERSION}"));
-    expect(dockerfile.match(/^ENTRYPOINT .+$/gm)).toEqual(['ENTRYPOINT ["/usr/local/bin/ci-agent-runner-entrypoint"]']);
-    expect(dockerfile.match(/^CMD .+$/gm)).toEqual(['CMD ["sleep", "infinity"]']);
+    const runner = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
+    expect(runner).toMatch(/^\nFROM [^\n]+ AS runner\n/);
+    expect(runner.match(/^ENTRYPOINT .+$/gm)).toEqual(['ENTRYPOINT ["/usr/local/bin/ci-agent-runner-entrypoint"]']);
+    expect(runner.match(/^CMD .+$/gm)).toEqual(['CMD ["sleep", "infinity"]']);
   });
   it("packages server imported MJS and declarations under the exact /app/docker relative import directory", () => {
     const dockerfile = fs.readFileSync(new URL("../docker/server.Dockerfile", import.meta.url), "utf8");

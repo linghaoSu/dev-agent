@@ -37,7 +37,7 @@ import { createCodexTaskSubagentReader } from "./agents/codex/subagent-history.t
 import { systemRowPreferred } from "./run-preference.ts";
 import { registerGitCredentialRoute } from "./http/git-credential.ts";
 import type { ActorTokenFeed } from "./git-credential-grant.ts";
-import { createProviderAssembly } from "./http/provider-assembly.ts";
+import { createProviderAssembly, type ProviderAssemblyDeps } from "./http/provider-assembly.ts";
 import type { ModelUpstream } from "./outbound-http.ts";
 import { registerCredentialBindingRoutes } from "./http/credential-bindings.ts";
 import { createModuleOutputFilter, moduleEffectiveSettings, moduleLifecycleHooks, moduleRequestHooks, moduleTaskConsoleHooks, registerCapabilityModules } from "./modules/index.ts";
@@ -53,6 +53,7 @@ import type { OwnerCacheInvalidator } from "./credential-owner-sweep.ts";
 import { registerCredentialRoutes } from "./http/credentials.ts";
 import { createSystemCredentialRouting } from "./http/system-credential-routing.ts";
 import { authorizeAxSessionModel, developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
+import type { SubstrateReviewScope } from "./runtime/substrate/review-dispatch.ts";
 import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
 import { registerTaskListRoutes } from "./http/task-list.ts";
 import { createModuleConsole } from "./http/module-console.ts";
@@ -214,6 +215,8 @@ export interface ServerAppDependencies {
    */
   modelUpstream?: ModelUpstream;
   nativeCodexRefreshDb?: PrismaClient;
+  substrateCodexModel?: ProviderAssemblyDeps["substrateCodexModel"];
+  nativeReviewScope?(task: SubstrateReviewScope): boolean;
   /** Explicit controlled-runtime assembly. Omitted by ordinary Compose and
    * legacy executions (the control routes are then not registered); watching
    * remains available independently. */
@@ -285,6 +288,8 @@ export async function createServerApp({
   copilotAuth: injectedCopilotAuth,
   modelUpstream,
   nativeCodexRefreshDb,
+  substrateCodexModel,
+  nativeReviewScope,
   actorTokenFeed,
   cliControl,
   profileOutputFilter: injectedOutputFilter,
@@ -330,7 +335,7 @@ export async function createServerApp({
   // Upstream provider plumbing, operator log redaction and the provider / gateway proxies
   // (http/provider-assembly.ts, consolidation-plan-2026-11「阶段一零散退出项」S3): before cors and every other route, as before.
   const { operatorLogRedactor, credentialEncryptionKey, copilotAuth } = await createProviderAssembly({
-    fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb,
+    fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel,
   });
   // 每一条取消路径都要带上它：用户在控制台点「取消任务」走的正是 http/task-actions.ts 取消路由里的三个调用点，
   // 漏传会让被取消任务的容器在 TTL 到期前仍能用原凭证转发。
@@ -404,7 +409,7 @@ export async function createServerApp({
   const lifecycleHooks = moduleLifecycleHooks({ store, config, tasks: () => modulePorts.tasks });
   registerGitLabWebhookRoute(fastify, {
     config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate,
-    userAuth, gitlabUserClientFactory, dockerLiveQuestionWorker,
+    userAuth, gitlabUserClientFactory, dockerLiveQuestionWorker, nativeReviewScope,
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed: lifecycleClosedDispatcher(lifecycleHooks),
     onHeadMoved: headMovedDispatcher(lifecycleHooks), onMerged: mergedDispatcher(lifecycleHooks),
   });
