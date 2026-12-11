@@ -147,7 +147,11 @@ const directoryFits = `(() => {
   const table = document.querySelector(".project-tree");
   const heading = document.querySelector(".project-directory-head h2");
   const group = document.querySelector(".project-table-group button");
-  return page.scrollWidth <= page.clientWidth + 1 && wrap.scrollWidth <= wrap.clientWidth + 1
+  const projectRow = table.querySelector("tbody th[scope=row]");
+  const projectWidth = projectRow.getBoundingClientRect().width;
+  const rowEnd = projectRow.parentElement.lastElementChild.getBoundingClientRect().right;
+  return projectWidth > table.clientWidth * 0.48 && Math.abs(rowEnd - table.getBoundingClientRect().right) <= 2
+    && page.scrollWidth <= page.clientWidth + 1 && wrap.scrollWidth <= wrap.clientWidth + 1
     && table.querySelectorAll("tbody th[scope=row]").length === 7 && heading.textContent === "已接入项目"
     && group.getAttribute("aria-expanded") === "true";
 })()`;

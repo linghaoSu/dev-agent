@@ -19,7 +19,7 @@ interface ProjectBranch {
 
 function projectBranches(projects: ConnectedProject[]): ProjectBranch {
   const root: ProjectBranch = { path: "", names: [], groups: new Map(), projects: [], count: projects.length };
-  for (const project of [...projects].sort((left, right) => (left.path ?? "").localeCompare(right.path ?? ""))) {
+  for (const project of projects) {
     const parents = project.path?.split("/").slice(0, -1) ?? [];
     let branch = root;
     for (const name of parents) {
@@ -160,7 +160,7 @@ export function ProjectsView() {
         </div>
       </div>
       <div className="project-directory-tools">
-        <input aria-label="过滤已接入项目" onChange={(event) => setQuery(event.target.value)} placeholder="过滤群组、项目或 ID" type="search" value={query} />
+        <input aria-label="按群组、项目或 ID 过滤已接入项目" onChange={(event) => setQuery(event.target.value)} placeholder="过滤项目" type="search" value={query} />
         <Link className="text-button" state={{ settingsReturn }} to="/settings/project">管理项目与群组</Link>
         <Link className="text-button" to="/profile/integrated">依赖画像</Link>
       </div>
