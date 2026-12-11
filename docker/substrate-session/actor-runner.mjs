@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { chmod, chown, lstat, open, rename, rm } from "node:fs/promises";
@@ -115,12 +116,22 @@ async function waitForCheckout(sessionId, targetSha) {
   }
 }
 
+let startupPhase = "binding";
+
 async function run() {
   const bootstrapOrigin = process.env.CI_AGENT_SESSION_ORIGIN;
   const fixed = verifyBinding(bootstrapOrigin ? await requestSessionBinding(bootstrapOrigin) : await waitForBinding());
-  if (!(await lstat(home)).isDirectory()) throw new Error("Session home volume is unavailable");
-  await chown(home, 1000, 1000);
-  await chmod(home, 0o700);
+  startupPhase = "home";
+  const homeInfo = await lstat(home);
+  if (!homeInfo.isDirectory()) throw new Error("Session home volume is unavailable");
+  if (homeInfo.uid === 0) {
+    // The Runner drops CAP_FOWNER. Set the mode before handing off the volume.
+    await chmod(home, 0o700);
+    await chown(home, 1000, 1000);
+  } else if (homeInfo.uid !== 1000 || homeInfo.gid !== 1000 || (homeInfo.mode & 0o777) !== 0o700) {
+    throw new Error("Invalid owned Session home volume");
+  }
+  startupPhase = "workspace";
   const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = fixed;
   if (bootstrapOrigin) await waitForCheckout(sessionId, headSha);
   const { stdout } = await promisify(execFile)("/usr/bin/git", ["rev-parse", "--verify", "HEAD"], {
@@ -129,6 +140,7 @@ async function run() {
   if (stdout.trim() !== headSha) throw new Error("Wrong Session workspace revision");
   let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);
   if (resume !== undefined && resume !== ownedRoot) throw new Error("Session thread was not observed in this Actor");
+  startupPhase = "terminal";
   const pty = openPty({ home, resume: ownedRoot, startingRevision: inputRevision,
     async persistRootThread(rootThreadId) {
       if (rootThreadId === ownedRoot) return;
@@ -175,7 +187,9 @@ async function run() {
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...identity, ...result }));
     } catch { response.writeHead(409).end(); }
   });
-  server.listen(80, "0.0.0.0");
+  startupPhase = "listener";
+  try { await once(server.listen(80, "0.0.0.0"), "listening"); }
+  catch (error) { await pty.stop().catch(() => {}); throw error; }
   for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => {
     server.close();
     void pty.stop().catch(() => { process.exitCode = 1; });
@@ -183,4 +197,4 @@ async function run() {
 }
 
 try { await run(); }
-catch { console.error("Substrate Session runner could not start"); process.exitCode = 1; }
+catch { console.error("Substrate Session runner could not start", startupPhase); process.exitCode = 1; }
