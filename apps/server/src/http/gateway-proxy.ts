@@ -517,6 +517,7 @@ export const SUBSTRATE_CODEX_GATEWAY_BASE_PATH = "/internal/substrate/model/v1";
 
 /** Register separately from public credentials. The caller binds the signed Actor to a live, frozen review model. */
 export async function registerSubstrateCodexGateway(fastify: FastifyInstance, deps: {
+  lane?: "session";
   authorize(token: string): Promise<SubstrateCodexLease | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }): Promise<void> {
@@ -528,7 +529,9 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
       return reply.code(status).send({ error: "Substrate model request failed" });
     });
-    scope.post(`${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`, {
+    const route = deps.lane === "session" ? "/internal/substrate/session/model/v1/responses"
+      : `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`;
+    scope.post(route, {
       onRequest: async (request, reply) => {
         const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
         const lease = token && await deps.authorize(token);
@@ -544,7 +547,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       if (!body || typeof body !== "object" || Array.isArray(body) || (body as { model?: unknown }).model !== entry.lease.model) {
         return reply.code(403).send({ error: "Model is outside the review binding" });
       }
-      if (!await entry.lease.isActive()) return reply.code(403).send({ error: "Review model lease ended" });
+      if (!await entry.lease.isActive()) return reply.code(403).send({ error: deps.lane ? "Session model lease ended" : "Review model lease ended" });
       const signal = reviewLeaseSignal(reply, entry.lease);
       const { authorization } = entry.lease;
       return forwardCodexResponses(request, reply, fetcher, {
