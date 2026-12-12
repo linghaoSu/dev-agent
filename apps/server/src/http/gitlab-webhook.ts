@@ -569,9 +569,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         const openSession = command.action === "url"
           ? await store.resolveLatestOpenMergeRequestSession(project.id, mergeRequest.iid, now)
           : undefined;
-        const lifecycle = command.action === "open"
-          ? await store.getMergeRequestLifecycle(project.id, mergeRequest.iid)
-          : undefined;
         const nativeEnabled = sessions.substrateSessionsAvailable(project.id);
         const nativeSessionRequested = command.action === "open" ? nativeEnabled :
           Boolean(openSession && isPinnedSubstrateReview(openSession.task));

@@ -2060,7 +2060,7 @@ describe("SessionManager credential scope", () => {
         encryptedMaterial: encryptCustomProviderSecret({ baseUrl: "https://provider.example/v1", apiKey: options.apiKey ?? apiKey }, encryptionKey),
       });
       const config = ownCredentialSetup({ ...(options.oauth ? { ...createOAuthConfig(), ...CREDENTIAL_CONFIG } : createConfig()),
-        runnerBackend: "docker",
+        runnerBackend: "docker" as const,
         gitlabUserTokenEncryptionKey: encryptionKey.toString("base64") });
       const tokens = createProxyTaskTokenService(store);
       const copilot = createCopilotCredentialDelivery({ tokens, config });
