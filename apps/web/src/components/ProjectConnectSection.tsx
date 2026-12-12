@@ -915,6 +915,7 @@ export function ProjectConnectSection({
   const busy = running || disconnecting.size > 0;
   const overSelect = selectedItems.length > MAX_CONNECT_PROJECTS;
   const visibleProjectIds = new Set(pageCandidates.map(({ id }) => id));
+  const showSearchPrompt = picker && !pattern.trim() && !loading && !candidates && !otherError && !inputError && !cooling && !running;
   const resultOverview = [...(results?.values() ?? [])].filter((result) => picker || !visibleProjectIds.has(result.id));
 
   if (oauthMissing) {
@@ -975,11 +976,17 @@ export function ProjectConnectSection({
             搜索
           </button>}
         </div>
-        <p className={picker && (candidates || otherError || loading) ? "sr-only" : "sc-hint repo-hint"} id="repo-hint">
+        <p className={picker && (showSearchPrompt || candidates || otherError || loading) ? "sr-only" : "sc-hint repo-hint"} id="repo-hint">
           仅搜索你有权配置且未归档的项目。支持关键词、完整路径、项目 URL、数字 ID 和通配符 *。只检测当前页的状态。
         </p>
         {cooling && <p className="sc-hint repo-hint" role="status">GitLab 限流，等待结束后可以重试。</p>}
         {inputError ? <p className="sc-err repo-err" id="repo-err" role="alert">{inputError}</p> : null}
+        {showSearchPrompt && (
+          <div className="repo-search-prompt">
+            <strong>搜索要接入的项目</strong>
+            <span>可输入项目名称、路径、URL、数字 ID 或通配符。</span>
+          </div>
+        )}
         <div aria-live="polite" className="repo-summary">
           {candidates && counts.total > 0 && picker ? <span>已找到 {counts.total} 个项目</span> : candidates && counts.total > 0 ? (
             <>
@@ -1163,7 +1170,7 @@ export function ProjectConnectSection({
           </div>
         ) : null}
 
-        {((candidates && counts.total > 0) || selectedItems.length > 0) && (
+        {(showSearchPrompt || (candidates && counts.total > 0) || selectedItems.length > 0) && (
           <div className="repo-foot">
             <div className="repo-selection">
               <span aria-live="polite" className="repo-selected">

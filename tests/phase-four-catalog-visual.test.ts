@@ -18,6 +18,7 @@ const scenarios = [
   { area: "project-directory", name: "project-list-narrow", route: "/projects", width: 390, height: 844 },
   { area: "project-directory", name: "project-zero-task-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-default-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "onboarding", name: "connect-default-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-search-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-confirm-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "onboarding", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
@@ -210,6 +211,17 @@ async function waitFor(check, description) {
       connect().click();
       await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
     }
+    if (scenario.startsWith("connect-default-")) {
+      const button = find(".repo-picker .repo-foot .btn-primary");
+      if (!button?.disabled || !button.checkVisibility() || !byText(".repo-selected", "已选 0 个项目") ||
+          !byText(".repo-search-prompt", "搜索要接入的项目") || find("#repo-pattern").value) {
+        throw new Error("Project picker should explain search and disable submission with no selection");
+      }
+      const frame = find(".repo-picker").getBoundingClientRect();
+      if (frame.left < 0 || frame.right > innerWidth || button.getBoundingClientRect().right > frame.right) {
+        throw new Error("Empty picker actions must fit the viewport");
+      }
+    }
     if (scenario.startsWith("connect-") && !scenario.includes("default")) {
       const input = find("#repo-pattern");
       const value = scenario.includes("empty") ? "empty" : scenario.includes("forbidden") ? "private" : scenario.includes("limit") ? "rate"
@@ -279,11 +291,13 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
   let receive: ((value: unknown) => void) | undefined;
   let geometry: unknown;
   let activeScenario = "";
+  let candidateReads = 0;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (url.pathname.startsWith("/api/")) {
       let body = "";
       for await (const chunk of request) body += chunk;
+      if (url.pathname.endsWith("/connect-candidates")) candidateReads++;
       const fixture = fixtureApi(url, body, activeScenario);
       if (url.pathname.endsWith("/connect-candidates") && url.searchParams.get("pattern") === "loading") {
         await new Promise((resolve) => setTimeout(resolve, 6_000));
@@ -316,6 +330,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
     for (const { name, route, area, width, height } of scenarios) {
       geometry = undefined;
       activeScenario = name;
+      candidateReads = 0;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-catalog-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
@@ -338,6 +353,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
+        if (name.startsWith("connect-default-")) expect(candidateReads).toBe(0);
         if (name.includes("search")) {
           expect(geometry).toBeTruthy();
           await writeFile(path.join(visual!, area, `${name}-geometry.json`), JSON.stringify(geometry, null, 2));
