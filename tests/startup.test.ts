@@ -38,12 +38,27 @@ describe("server startup orchestration", () => {
       listen: vi.fn(async () => {
         events.push("listen");
       }),
+      afterListen: () => { events.push("maintenance"); },
       onError: vi.fn(async () => {
         events.push("error");
       }),
     });
 
-    expect(events).toEqual(["reconcile", "queue", "listen"]);
+    expect(events).toEqual(["reconcile", "queue", "listen", "maintenance"]);
+  });
+
+  it.each(["reconcile", "listen"])("skips replay and cleanup when shutdown starts during %s", async phase => {
+    let closing = false;
+    const events: string[] = [];
+    await startServer({
+      isClosing: () => closing,
+      reconcile: async () => { closing = phase === "reconcile"; },
+      startQueue: () => { events.push("queue"); },
+      listen: async () => { events.push("listen"); closing = true; },
+      afterListen: () => { events.push("maintenance"); },
+      onError: async error => { throw error; },
+    });
+    expect(events).toEqual(phase === "reconcile" ? [] : ["queue", "listen"]);
   });
 
   it("warns periodically while reconcile is still running, then stops", async () => {
@@ -322,9 +337,8 @@ describe("credential resolver cache (syntax tree, pending injectable assembly)",
 });
 
 /**
- * Post-listen start-up order, still asserted on index.ts text. Turning these
- * into behaviour checks needs the whole block after `startServer(...)` moved
- * into an injectable `startAfterListen`, which D-11 tracks as a separate step.
+ * Retention and credential sweeps still start outside afterListen. D-11 tracks
+ * replacing these remaining wiring checks with behavior tests.
  */
 // Text guard, docs/development/testing.md "只能读文本的守护", group 3.
 describe("post-listen start-up order (text contract, pending startAfterListen)", () => {
