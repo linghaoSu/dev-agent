@@ -61,30 +61,6 @@ the server address and is denied from a different source address.
 
 Keep the exact image digest and the test task's outcome in the deployment record. For implementation and recovery semantics see [AX runtime](../development/ax-runtime).
 
-## Read-only AX WorkerPool administration
-
-Run the Worker operator relay separately in the AX cluster with the Dev Agent server image and command `node /app/scripts/ax-worker-operator-reader.cjs`. Give its service account the Substrate upstream identity and keep that credential inside the relay. The relay serves TLS on port 8443, with an identity bundle at `/run/operator-tls/identity.pem` and the Substrate CA at `/run/operator-tls/upstream-ca.pem`. Mount the relay's upstream bearer at `/run/operator-upstream/token` and a separate client bearer at `/run/operator-client/token`. Limit ingress to the Console's service. Mount a read-only `/run/operator-scope/config.json` containing the approved Dev Agent `atespace` and `pools` array of namespace/name pairs.
-
-For the Console, mount this operator configuration file using the server's existing private AX secret mount. Set `AX_WORKER_OPERATOR_CONFIG_FILE` to its container path. The Kubernetes credential should have only `get` on `ate.dev` `workerpools` for the configured resource names, bound within the corresponding namespace. The Substrate address and bearer below are the relay's identity, separate from the Task provenance connection.
-
-```json
-{
-  "pools": [{ "namespace": "ax-workers", "name": "reference" }],
-  "kubernetes": {
-    "origin": "https://kubernetes.example.test:6443",
-    "caFile": "/run/secrets/ax/worker-operator-kube-ca.pem",
-    "tokenFile": "/run/secrets/ax/worker-operator-kube.token"
-  },
-  "substrate": {
-    "address": "worker-operator.example.test:8443",
-    "caFile": "/run/secrets/ax/worker-operator-relay-ca.pem",
-    "tokenFile": "/run/secrets/ax/worker-operator-relay.token"
-  }
-}
-```
-
-Use the same pool scope in both files. The console serves the snapshot only for system managers on deployments with AX enabled. Incomplete reads display unavailable. Existing WorkerPool scale and strict task termination permissions are not part of this reader.
-
 ## Project reference preparation
 
 Set `AX_SUBSTRATE_ADDRESS` to the read-only Substrate endpoint that the server

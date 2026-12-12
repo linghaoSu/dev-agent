@@ -741,7 +741,12 @@ function buildPromptInternal(
         ? track("approved-plan-source", options.nativeApprovedPlanMarkdown)
         : track("approved-plan", renderApprovedPlan(task)),
       mergeRequestContext(),
-      ...(options.nativeApprovedPlanMarkdown ? [] : [commitRules()]),
+      ...(options.nativeApprovedPlanMarkdown ? [statement(
+        `CI Agent verified the GitLab MR and the live source branch at ${task.headSha} before dispatch. `
+        + "For the plan's remote HEAD check, compare local git rev-parse HEAD with this verified SHA and stop on mismatch. "
+        + "The isolated checkout has no GitLab credentials. Do not fetch, commit or push. "
+        + "CI Agent rechecks the live branch before publishing your working tree changes.",
+      )] : [commitRules()]),
       resultContract(options.nativeApprovedPlanMarkdown
         ? "Start the final response with `实施候选已准备:` only when the working-tree changes are complete, or `无法安全修复:` when you could not complete the approved plan."
         : APPROVED_PLAN_RESULT_CONTRACT),

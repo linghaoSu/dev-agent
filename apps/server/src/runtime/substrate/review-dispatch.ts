@@ -447,6 +447,12 @@ export class SubstrateReviewDispatcher {
         || (approvedMr && staged.sourceBranch !== details.source_branch)))) {
       throw new Error("GitLab merge request no longer matches the pinned Substrate review");
     }
+    // MR diff metadata may lag a push. The isolated implementation cannot query the remote itself.
+    if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"
+      && (!this.deps.gitlab.getBranchHeadSha || !details.source_branch
+        || await this.deps.gitlab.getBranchHeadSha(task.project.id, details.source_branch) !== task.headSha)) {
+      throw new Error("GitLab source branch no longer matches the approved Substrate MR plan");
+    }
     return { baseSha, targetBranch };
   }
 }
