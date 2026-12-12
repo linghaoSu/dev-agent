@@ -27,6 +27,7 @@ export interface Config {
   snapshotRoot: string;
   cache: string;
   scratchRoot?: string;
+  offline?: boolean;
   tools: string;
   proxy: string;
   sumDb?: string;
@@ -60,7 +61,7 @@ export function goPrewarmEnvironment(config: Config) {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_TERMINAL_PROMPT: "0",
-    GOPROXY: configured.join(","),
+    GOPROXY: config.offline ? "off" : configured.join(","),
     GONOPROXY: "none",
     GONOSUMDB: "none",
   };

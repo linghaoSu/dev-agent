@@ -7,6 +7,7 @@ import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import type { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
+import { hoverPreparedCacheKey, type SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 import type { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
 
 const retryable = new Set([4, 8, 10, 14]);
@@ -16,10 +17,11 @@ interface DispatchDeps {
   language?: "ts" | "go" | "vue";
   gitlabBaseUrl: string;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
-  receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read">;
+  receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read"> & Partial<Pick<SubstrateViewHoverReceipts, "preparedGoDigest">>;
   prewarmReceipts?: Pick<SubstrateViewPrewarmReceipts, "stage" | "read">;
   preparedCache?: {
     publisher: Pick<SubstrateHoverCachePublisher, "publish">;
+    store?: Pick<SubstrateHoverPreparedCache, "get">;
     templateUid(signal: AbortSignal): Promise<string>;
     imageDigest: string;
     preparerDigest: string;
@@ -103,7 +105,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
   async run(...[context, input]: Parameters<NativeViewHoverPort["run"]>): ReturnType<NativeViewHoverPort["run"]> {
     const { task, runOwner } = context;
     const claim = { taskId: task.id, runOwner };
-    const { receipts, gitlab, project, actors, runs } = this.deps;
+    const { receipts, gitlab, project, actors, runs, preparedCache } = this.deps;
     const { diff, targets, budgetMs, ...options } = input;
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(budgetMs)]);
     if (!this.supports(task) || !task.mergeRequest || task.headSha !== diff.headSha) throw new Error("Hover task is outside native scope");
@@ -130,7 +132,25 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
       const prior = await runs.get(runId);
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Hover Actor released without a result");
       if (prior?.progress.state !== "running") {
-        plan ??= { ...await this.deps.plan(prior, signal), taskId: claim.taskId, runId, targetSha: diff.headSha };
+        if (!plan) {
+          const refs = mergeRequest.diff_refs;
+          let sourceCache = prior?.sourceCache;
+          if (!prior && preparedCache?.store && refs?.head_sha === diff.headSha && refs.base_sha === diff.baseSha
+            && (refs.start_sha ?? refs.base_sha) === diff.startSha) {
+            const dependencyDigest = await receipts.preparedGoDigest?.(claim, runId, diff);
+            if (dependencyDigest) {
+              const { imageDigest, preparerDigest, networkDigest } = preparedCache;
+              const key = hoverPreparedCacheKey({ projectId: project.id, projectPath: project.pathWithNamespace,
+                language: "go", baseSha: diff.baseSha, startSha: diff.startSha, headSha: diff.headSha,
+                dependencyDigest, imageDigest, preparerDigest, networkDigest });
+              sourceCache = await preparedCache.store.get(key, await preparedCache.templateUid(signal));
+            }
+          }
+          const configured = await this.deps.plan(prior, signal);
+          // A restored worker only needs the authenticated intake and repository rules.
+          plan = { ...configured, taskId: claim.taskId, runId, targetSha: diff.headSha,
+            ...(sourceCache && { sourceCache, rules: configured.rules.filter(rule => rule.https?.effects) }) };
+        }
         if (!await receipts.read(claim, runId)) throw new Error("Hover claim or published diff changed");
         try { await actors.start(plan, signal); }
         catch (error) { if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error; }

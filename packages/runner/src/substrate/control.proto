@@ -22,7 +22,14 @@ service Control {
 }
 
 message ObjectRef { string atespace = 1; string name = 2; }
-message ResourceMetadata { string atespace = 1; string name = 2; string uid = 3; int64 version = 4; }
+message ResourceMetadata {
+  string atespace = 1;
+  string name = 2;
+  string uid = 3;
+  int64 version = 4;
+  MetadataTimestamp delete_time = 7;
+}
+message MetadataTimestamp { int64 seconds = 1; int32 nanos = 2; }
 message DeleteOptions { int64 version = 1; string uid = 2; }
 message Selector { map<string, string> match_labels = 1; }
 message EnvVar { string name = 1; string value = 2; }

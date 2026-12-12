@@ -5,7 +5,11 @@ import { loadSync } from "@grpc/proto-loader";
 import { unaryRpc } from "../transport/grpc.ts";
 
 export interface SubstrateRef { atespace: string; name: string; }
-export interface SubstrateMetadata extends SubstrateRef { uid: string; version: string; }
+export interface SubstrateMetadata extends SubstrateRef {
+  uid: string;
+  version: string;
+  deleteTime?: { seconds: string; nanos: number };
+}
 
 type Selector = { matchLabels: Record<string, string> };
 interface ActorSpec {
@@ -319,7 +323,7 @@ export class SubstrateControlClient {
     const tag = await this.call<SubstrateTag>("CreateTag", { tag: { metadata, sourceActor, scope: privateTagScope } }, signal);
     const saved = tag?.status?.snapshot;
     // Stock v1.0.1 stores the template UID on TagStatus, and omits it from the copied Snapshot.
-    if (tag?.metadata?.atespace !== metadata.atespace || tag.metadata.name !== metadata.name || !uuid.test(tag.metadata.uid)
+    if (tag?.metadata?.atespace !== metadata.atespace || tag.metadata.name !== metadata.name || !uuid.test(tag.metadata.uid) || tag.metadata.deleteTime
       || tag.scope !== privateTagScope || tag.sourceActor?.name !== sourceActor.name || tag.sourceActor.atespace !== sourceActor.atespace
       || tag.status?.actorTemplateUid !== templateUid || (tag.status.sourceActorUid && tag.status.sourceActorUid !== identity.uid)
       || saved?.owner !== tagSnapshotOwner || saved.fidelity !== volumeOnly

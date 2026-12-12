@@ -40,11 +40,11 @@ export class SubstrateHoverCachePublisher {
     const tag = existing ?? await this.createTag(ref, identity, input, signal);
     if (!tag) return undefined;
     const snapshot = tag.status?.snapshot;
-    if (tag.metadata.atespace !== ref.atespace || tag.metadata.name !== ref.name || tag.scope !== 1
+    if (tag.metadata.atespace !== ref.atespace || tag.metadata.name !== ref.name || tag.metadata.deleteTime || tag.scope !== 1
       || tag.sourceActor.atespace !== identity.atespace || tag.sourceActor.name !== identity.name
-      || tag.status?.actorTemplateUid !== templateUid || snapshot?.actorTemplateUid !== templateUid
-      || (tag.status.sourceActorUid && tag.status.sourceActorUid !== identity.uid)
-      || snapshot.owner !== 2 || snapshot.fidelity !== 1) {
+      || tag.status?.actorTemplateUid !== templateUid || (tag.status.sourceActorUid && tag.status.sourceActorUid !== identity.uid)
+      || snapshot?.owner !== 2 || snapshot.fidelity !== 1
+      || (snapshot.actorTemplateUid && snapshot.actorTemplateUid !== templateUid)) {
       throw new Error("Private dependency cache Tag provenance changed");
     }
     if (snapshot.durableSnapshot?.state !== 2) return undefined;

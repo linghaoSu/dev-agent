@@ -22,7 +22,7 @@ function fixture() {
   const snapshot = { uuid: "snapshot", generation: 1, owner: 1, fidelity: 1, actorTemplateUid: templateUid,
     durableSnapshot: { state: 2 } };
   const tag = { metadata: { ...ref, uid: tagUid, version: "1" }, sourceActor: identity, scope: 1,
-    status: { actorTemplateUid: templateUid, sourceActorUid: identity.uid, snapshot: { ...snapshot, owner: 2 } } };
+    status: { actorTemplateUid: templateUid, sourceActorUid: identity.uid, snapshot: { ...snapshot, actorTemplateUid: "", owner: 2 } } };
   const source = { ...ref, uid: tagUid, cacheKey: "key" };
   const cache = {
     reserve: vi.fn().mockResolvedValue({ atespace: ref.atespace, tagName: ref.name, state: "preparing" }),

@@ -27,6 +27,7 @@ import type { NativeHoverProtocol } from "../../ports/review-view-hover.ts";
 import { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
 import { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
+import { createSubstrateHoverCacheSweep } from "./hover-cache-reaper.ts";
 import { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
 import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
@@ -237,7 +238,9 @@ export async function loadSubstrateRuntime(input: {
   try {
     const runs = new PrismaActorRunStore(input.db);
     const actors = new SubstrateActorService(runs, control);
-    const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError);
+    const cacheStore = new SubstrateHoverPreparedCache(input.db);
+    const cacheSweep = createSubstrateHoverCacheSweep(cacheStore, control, atespace, input.onCleanupError);
+    const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError, cacheSweep);
     if ((review?.allowMrFixPlan || review?.allowIssuePlan || review?.allowViewExplanation || review?.allowViewGeneration) && review.model.provider !== "codex-native-oauth") {
       throw new Error("Substrate plans and review view explanations require native Codex OAuth");
     }
@@ -300,7 +303,7 @@ export async function loadSubstrateRuntime(input: {
       project: viewHover.project, language: viewHover.language, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
       receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan: hoverPlan.plan,
       ...(goCacheNetwork && viewHover.durableGoCache && { preparedCache: {
-        publisher: new SubstrateHoverCachePublisher(new SubstrateHoverPreparedCache(input.db), control),
+        publisher: new SubstrateHoverCachePublisher(cacheStore, control), store: cacheStore,
         templateUid: hoverPlan.identity, imageDigest: viewHover.image.split("@sha256:")[1]!,
         preparerDigest: viewHover.durableGoCache.preparerDigest,
         networkDigest: createHash("sha256").update(JSON.stringify([goCacheNetwork.goProxy, goCacheNetwork.goSumDb])).digest("hex"),

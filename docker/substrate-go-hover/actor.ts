@@ -8,7 +8,7 @@ import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_
 import { prewarmGoSnapshots } from "./prewarm.ts";
 import { extractPreparedGoHover } from "./extract.ts";
 import { runHoverPrewarm } from "../substrate-review/hover-prewarm.ts";
-import { goDependencyDigest } from "./dependency-digest.ts";
+import { goDependencyDigest, type GoSnapshotModule } from "./dependency-digest.ts";
 import { materializeHoverSnapshots } from "../substrate-review/hover-snapshots.ts";
 
 const signal = AbortSignal.timeout(10 * 60_000);
@@ -26,6 +26,17 @@ async function goModuleAt(root: string, file: string) {
   }
 }
 
+async function changedGoModules(workspace: string, changed: { head: string[]; base: string[] }) {
+  const modules = new Map<string, GoSnapshotModule>();
+  for (const side of ["head", "base"] as const) {
+    for (const file of changed[side].filter(file => file.endsWith(".go"))) {
+      const path = await goModuleAt(join(workspace, side), file);
+      if (path !== undefined) modules.set(`${side}:${path}`, { side, path });
+    }
+  }
+  return [...modules.values()];
+}
+
 try {
   const value = await poll(() => request(`${origin}/internal/substrate/view-hover/input`, {
     signal, pending: [404], maxJsonBytes: VIEW_HOVER_INPUT_MAX_BYTES,
@@ -34,16 +45,10 @@ try {
   if (prewarm) {
     if (prewarm.language !== "go") throw new Error("Wrong native prewarm workload");
     const ready = await runHoverPrewarm(prewarm, origin, repositoryOrigin, signal, async (workspace, changed, deadline) => {
-      const modules = new Map<string, { side: "head" | "base"; path: string }>();
-      for (const side of ["head", "base"] as const) {
-        for (const file of changed[side].filter(file => file.endsWith(".go"))) {
-          const path = await goModuleAt(join(workspace, side), file);
-          if (path !== undefined) modules.set(`${side}:${path}`, { side, path });
-        }
-      }
-      if (modules.size === 0) return { status: "prewarmed", preparedRoots: 0 };
-      const dependencyDigest = cacheVolume ? await goDependencyDigest(workspace, [...modules.values()]) : undefined;
-      const prepared = await prewarmGoSnapshots({ ...prewarm, modules: [...modules.values()], timeoutMs: Math.floor(deadline - performance.now()) }, {
+      const modules = await changedGoModules(workspace, changed);
+      if (!modules.length) return { status: "prewarmed", preparedRoots: 0 };
+      const dependencyDigest = cacheVolume ? await goDependencyDigest(workspace, modules) : undefined;
+      const prepared = await prewarmGoSnapshots({ ...prewarm, modules, timeoutMs: Math.floor(deadline - performance.now()) }, {
         snapshotRoot: workspace, cache: cacheVolume ?? join(workspace, "go-cache"), scratchRoot: workspace, tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
         sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE,
       });
@@ -64,11 +69,17 @@ try {
     try {
       const work = async () => {
         const remaining = () => Math.floor(input.budgetMs - (performance.now() - start));
-        const config = { snapshotRoot: workspace, cache: join(workspace, "go-cache"), tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
+        const restored = input.preparedGoCache;
+        if (restored && !cacheVolume) throw new Error("Missing restored Go dependency volume");
+        const config = { snapshotRoot: workspace, cache: restored ? cacheVolume! : join(workspace, "go-cache"),
+          scratchRoot: workspace, offline: Boolean(restored), tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
           sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE };
-        const baseSha = input.targets.some(target => target.oldPath) ? input.baseSha : undefined;
-        await materializeHoverSnapshots({ headSha: input.headSha, baseSha, repositoryUrl: input.repositoryUrl },
-          repositoryOrigin, workspace, AbortSignal.any([signal, AbortSignal.timeout(input.budgetMs)]));
+        const baseSha = restored || input.targets.some(target => target.oldPath) ? input.baseSha : undefined;
+        const changed = await materializeHoverSnapshots({ headSha: input.headSha, baseSha, repositoryUrl: input.repositoryUrl,
+          startSha: restored?.startSha }, repositoryOrigin, workspace, AbortSignal.any([signal, AbortSignal.timeout(input.budgetMs)]));
+        if (restored && restored.dependencyDigest !== await goDependencyDigest(workspace, await changedGoModules(workspace, changed))) {
+          throw new Error("Restored Go dependency digest differs from the pinned snapshot");
+        }
         const modules = new Map<string, { side: "head" | "base"; path: string }>();
         for (const target of input.targets) {
           for (const [side, file] of [["head", target.path], ["base", target.oldPath]] as const) {
@@ -83,6 +94,7 @@ try {
         const prepared = await prewarmGoSnapshots({
           headSha: input.headSha, baseSha, modules: [...modules.values()], timeoutMs: remaining(),
         }, config);
+        if (restored && prepared.state !== "ready") throw new Error("Restored Go dependency cache is incomplete");
         const result = await extractPreparedGoHover({ ...input, baseSha, timeoutMs: remaining(),
           targets: input.targets.map(target => ({ ...target, oldPath: target.oldPath ?? undefined })) }, prepared, config);
         return { status: "ready", result };
