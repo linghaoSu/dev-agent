@@ -37,7 +37,7 @@ import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substra
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
 import { SubstrateViewHoverReceipts } from "../apps/server/src/runtime/substrate/view-hover-receipt.ts";
 import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
-import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { SubstrateReviewReceipts, substrateViewRoundRunId } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateViewDiffReceipts } from "../apps/server/src/runtime/substrate/view-diff-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
@@ -3515,3 +3515,64 @@ describePrisma("Substrate manual review-view explanation scope", () => {
     expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
   });
 });
+
+describePrisma("Substrate review-view generation rounds", () => {
+  it("keeps multiple immutable receipts under one live generation and isolates their signed results", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const project = { id: 15, pathWithNamespace: "sample/view" };
+    const mergeRequest = { iid: 18, sourceBranch: "topic", targetBranch: "main" };
+    const baseSha = "a".repeat(40), headSha = "b".repeat(40), reviewTaskId = "original-review";
+    const { view } = await tasks.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+      generation: 1, baseSha, startSha: baseSha, headSha, status: "GENERATING", reviewTaskId });
+    const task = await tasks.createTask({ project, mergeRequest, generation: 1, headSha, agent: "codex", trigger: "MR_REVIEW_VIEW",
+      payload: { reviewView: { viewId: view.id, reviewTaskId, coldStart: true } } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const input = { targetSha: headSha, baseSha, targetBranch: "main", repositoryUrl: "https://git.example.test/sample/view.git",
+      prompt: "Plan the view", outputKind: "view-round" as const, viewRound: { viewId: view.id, attempt: "plan", files: { "plan-manifest.json": "{}" } } };
+    const planId = substrateViewRoundRunId(task.id, "plan");
+    const groupId = substrateViewRoundRunId(task.id, "group-0");
+    await expect(receipts.stageInput(task.id, "owner", planId, input)).resolves.toBe(false);
+    await tasks.updateReviewView(view.id, { viewTaskId: task.id });
+    await expect(receipts.stageInput(task.id, "owner", groupId, input)).resolves.toBe(false);
+    await expect(receipts.stageInput(task.id, "owner", planId, { ...input, baseSha: headSha })).resolves.toBe(false);
+    await expect(receipts.stageInput(task.id, "owner", planId, input)).resolves.toBe(true);
+    await expect(receipts.stageInput(task.id, "owner", planId, { ...input, prompt: "Different plan" })).resolves.toBe(false);
+    const groupInput = { ...input, prompt: "Generate group zero", viewRound: { ...input.viewRound, attempt: "group-0" } };
+    await expect(receipts.stageInput(task.id, "owner", groupId, groupInput)).resolves.toBe(true);
+    await expect(receipts.stagedInput(task.id, "owner", planId)).resolves.toEqual(input);
+    await expect(receipts.stagedInput(task.id, "owner", groupId)).resolves.toEqual(groupInput);
+
+    const actor = { atespace: "ci", name: "view-plan", uid: randomUUID() };
+    await runs.reserve({ actor, runId: planId, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(planId, 0, { state: "starting", actorUid: actor.uid });
+    await expect(receipts.input(actor)).resolves.toEqual({ ...input, runId: planId, actorUid: actor.uid });
+    await expect(receipts.input(actor, groupId)).resolves.toBeUndefined();
+    const manager = generateKeyPairSync("ed25519");
+    const key = manager.publicKey.export({ format: "jwk" }).x!;
+    await expect(receipts.bindManagerKey(groupId, actor, key)).resolves.toBe("missing");
+    await expect(receipts.bindManagerKey(planId, actor, key)).resolves.toBe("accepted");
+    const result = { targetSha: headSha, status: "view-round-completed" as const, answer: "{\"groups\":[]}" };
+    const rawBody = Buffer.from(JSON.stringify(result));
+    const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${planId}\n${actor.uid}\n`);
+    const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]), manager.privateKey).toString("base64url");
+    const proof = { rawBody, signature };
+    await tasks.updateTask(task.id, { runClaimUntil: "2020-01-01T00:00:00Z" });
+    await expect(receipts.recordResult(planId, actor, result, proof)).resolves.toBe("missing");
+    await tasks.updateTask(task.id, { runOwner: "new-owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    await expect(receipts.stagedInput(task.id, "owner", planId)).resolves.toBeUndefined();
+    await expect(receipts.stagedInput(task.id, "new-owner", planId)).resolves.toEqual(input);
+    await expect(receipts.recordResult(groupId, actor, result, proof)).resolves.toBe("missing");
+    await expect(receipts.recordResult(planId, actor, result, proof)).resolves.toBe("accepted");
+    await expect(receipts.recordResult(planId, actor, result, proof)).resolves.toBe("accepted");
+    await expect(receipts.result(task.id, planId)).resolves.toEqual(result);
+    await expect(receipts.result(task.id, groupId)).resolves.toBeUndefined();
+    await tasks.updateReviewView(view.id, { status: "SUPERSEDED" });
+    await expect(receipts.stagedInput(task.id, "new-owner", groupId)).resolves.toBeUndefined();
+    await expect(receipts.recordResult(planId, actor, result, proof)).resolves.toBe("missing");
+  });
+});
+

@@ -10,15 +10,28 @@ export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const text = z.string().min(1).max(64 * 1024);
 const runnerRequestBytes = 1024 * 1024;
+const viewRoundAttempt = z.string().regex(/^[A-Za-z0-9_-]{1,50}$/);
+const viewRoundFilePath = /^(?:(?:diff-manifest|context|previous|plan-manifest)\.json|groups\/[A-Za-z0-9_-]{1,128}\/(?:diff-manifest|context)\.json)$/;
+
+export function substrateViewRoundRunId(taskId: string, attempt: string): string {
+  return `view-${createHash("sha256").update(JSON.stringify([taskId, viewRoundAttempt.parse(attempt)])).digest("hex")}`;
+}
 const reviewInput = z.object({
   targetSha: sha, baseSha: sha, targetBranch: z.string().min(1).max(255),
   skillPackages: reviewSkillPackages.optional(),
   prompt: z.string().min(1).max(runnerRequestBytes),
-  outputKind: z.enum(["view-explanation", "public-answer", "mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation", "approved-issue-implementation",
+  outputKind: z.enum(["view-round", "view-explanation", "public-answer", "mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation", "approved-issue-implementation",
     "direct-mr-implementation", "direct-issue-implementation"]).optional(),
   directActorId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   directNoteId: z.string().min(1).max(128).optional(),
   issueIid: z.number().int().positive().max(2147483647).optional(),
+  viewRound: z.object({
+    viewId: z.string().min(1).max(128),
+    attempt: viewRoundAttempt,
+    files: z.record(z.string().regex(viewRoundFilePath), z.string().max(512 * 1024)).refine(files =>
+      Object.keys(files).length <= 8 && Buffer.byteLength(JSON.stringify(files)) <= 768 * 1024,
+    "View round files exceed their count or byte budget"),
+  }).strict().optional(),
   viewExplanation: z.object({
     fromId: z.string().min(1).max(128),
     toId: z.string().min(1).max(128),
@@ -46,6 +59,8 @@ const reviewInput = z.object({
   ? viewExplanation !== undefined && viewExplanation.fromId !== viewExplanation.toId
     && Buffer.byteLength(viewExplanation.text) <= nativeViewExplanationInputBytes && baseSha === targetSha
   : viewExplanation === undefined, "Comparison explanation input must match the newer view")
+  .refine(({ outputKind, viewRound }) => (outputKind === "view-round") === (viewRound !== undefined),
+    "View generation input must identify a round")
   .refine(({ reviewMode, outputKind }) => !reviewMode || !outputKind, "Plans cannot use updated review mode")
   .refine(({ outputKind, issueIid, baseSha, targetSha }) =>
   outputKind === "issue-plan" || outputKind === "approved-issue-implementation" || outputKind === "direct-issue-implementation"
@@ -74,6 +89,9 @@ const reviewInput = z.object({
     } catch { return false; }
   }, "Invalid project reference input");
 
+const nativeUsage = z.object({ input_tokens: z.number().int().nonnegative(), cached_input_tokens: z.number().int().nonnegative(),
+  output_tokens: z.number().int().nonnegative() }).strict().optional();
+
 export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("completed"), review: z.object({
     changeSummary: text.optional(),
@@ -88,8 +106,11 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   }).strict() }).strict(),
   z.object({
     targetSha: sha, status: z.literal("explained"), explanation: z.string().trim().min(1).max(256 * 1024),
-    usage: z.object({ input_tokens: z.number().int().nonnegative(), cached_input_tokens: z.number().int().nonnegative(),
-      output_tokens: z.number().int().nonnegative() }).strict().optional(),
+    usage: nativeUsage,
+  }).strict(),
+  z.object({
+    targetSha: sha, status: z.literal("view-round-completed"),
+    answer: z.string().min(1).max(256 * 1024), usage: nativeUsage,
   }).strict(),
   z.object({ targetSha: sha, status: z.literal("answered"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("planned"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
@@ -205,9 +226,26 @@ const approvedReceiptMatches = Prisma.sql`
   AND (task.trigger <> 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' OR (${approvedIssueReceipt}))`;
 const candidateReceiptMatches = Prisma.sql`((${rebaseReceipt}) OR (${approvedMrReceipt}) OR (${approvedIssueReceipt}) OR (${directReceipt}))`;
 
+function viewRoundScope(task: Prisma.Sql, viewId: Prisma.Sql, baseSha: Prisma.Sql) {
+  return Prisma.sql`${task}.trigger = 'MR_REVIEW_VIEW'
+    AND ${task}."payloadJson"#>>'{reviewView,viewId}' = ${viewId}
+    AND EXISTS (
+      SELECT 1 FROM "ReviewView" AS generated_view
+      WHERE generated_view.id = ${viewId} AND generated_view."viewTaskId" = ${task}.id AND generated_view.status = 'GENERATING'
+        AND generated_view."reviewTaskId" = ${task}."payloadJson"#>>'{reviewView,reviewTaskId}'
+        AND generated_view."projectId" = ${task}."projectId" AND generated_view."mergeRequestIid" = ${task}."mergeRequestIid"
+        AND generated_view.generation = ${task}.generation AND generated_view."headSha" = ${task}."headSha"
+        AND generated_view."baseSha" = ${baseSha}
+    )`;
+}
+const savedViewRoundScope = viewRoundScope(Prisma.sql`task`, Prisma.sql`receipt.input#>>'{viewRound,viewId}'`,
+  Prisma.sql`receipt.input->>'baseSha'`);
+const receiptRunScope = Prisma.sql`(CASE WHEN receipt.input->>'outputKind' = 'view-round'
+  THEN ${savedViewRoundScope} ELSE task."substrateReviewRunId" = receipt."runId" END)`;
+
 function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
   return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
-    JOIN "Task" AS task ON task.id = receipt."taskId" AND task."substrateReviewRunId" = receipt."runId"
+    JOIN "Task" AS task ON task.id = receipt."taskId" AND ${receiptRunScope}
     JOIN "SubstrateActorRun" AS run ON run."runId" = receipt."runId"
       AND run."taskId" = task.id AND run."targetSha" = receipt."targetSha"
     WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
@@ -245,7 +283,8 @@ export class SubstrateReviewReceipts {
       ? Prisma.sql`task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`
       : Prisma.sql`(
         task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE')
-        OR (receipt.input->>'outputKind' = 'view-explanation' AND (${savedExplanationScope}))
+        OR receipt.input->>'outputKind' = 'view-round'
+        OR (receipt.input->>'outputKind' = 'view-explanation'  AND (${savedExplanationScope}))
         OR (task.trigger = 'SESSION_ASK' AND task."payloadJson"#>>'{axPublicMrQuestion,credentialId}' = task."payloadJson"#>>'{providerResolved,credentialId}')
         OR (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED') AND receipt.input->>'outputKind' = 'mr-fix-plan')
         OR (task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND receipt.input->>'outputKind' = 'issue-plan')
@@ -272,6 +311,8 @@ export class SubstrateReviewReceipts {
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
     const input = reviewInput.parse(value);
+    const round = input.viewRound;
+    if (round && runId !== substrateViewRoundRunId(taskId, round.attempt)) return Promise.resolve(false);
     const notice = input.changeNotice;
     const target = notice ? Prisma.sql`trigger = 'PROFILE_CHANGE_NOTICE' AND "projectDefaultBranch" = ${input.targetBranch}
       AND "projectId" = ${notice.projectId} AND "projectPath" = ${notice.projectPath}
@@ -328,6 +369,7 @@ export class SubstrateReviewReceipts {
                   AND artifact.generation = "Task".generation AND artifact."sourceBranch" = "Task"."sourceBranch"
                   AND artifact."targetBranch" = "Task"."targetBranch"
               )`
+          : round ? viewRoundScope(Prisma.sql`"Task"`, Prisma.sql`${round.viewId}`, Prisma.sql`${input.baseSha}`)
           : input.outputKind === "view-explanation"
             ? explanationScope(Prisma.sql`"Task"`, Prisma.sql`${input.viewExplanation!.fromId}`, Prisma.sql`${input.viewExplanation!.toId}`)
           : input.outputKind === "public-answer" ? Prisma.sql`trigger = 'SESSION_ASK' AND "payloadJson"->>'axPublicMrQuestionEvidenceHash' IS NOT NULL`
@@ -340,13 +382,13 @@ export class SubstrateReviewReceipts {
           AND status = 'RUNNING' AND "runOwner" = ${runOwner}
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND ${target}
-          AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)}) FOR UPDATE
+          ${round ? Prisma.empty : Prisma.sql`AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)})`} FOR UPDATE
       `);
       if (!task) return false;
       const existing = await tx.substrateReviewReceipt.findUnique({ where: { runId } });
       if (existing && (existing.taskId !== taskId || !isDeepStrictEqual(existing.input, input))) return false;
       if (!existing) await tx.substrateReviewReceipt.create({ data: { runId, taskId, input, targetSha: input.targetSha } });
-      await tx.task.update({ where: { id: taskId }, data: { substrateReviewRunId: runId } });
+      if (!round) await tx.task.update({ where: { id: taskId }, data: { substrateReviewRunId: runId } });
       return true;
     });
   }
@@ -365,7 +407,7 @@ export class SubstrateReviewReceipts {
   async stagedInput(taskId: string, runOwner: string, runId: string): Promise<SubstrateReviewInput | undefined> {
     const [row] = await this.db.$queryRaw<{ input: SubstrateReviewInput }[]>(Prisma.sql`
       SELECT receipt.input FROM "SubstrateReviewReceipt" AS receipt
-      JOIN "Task" AS task ON task.id = receipt."taskId" AND task."substrateReviewRunId" = receipt."runId"
+      JOIN "Task" AS task ON task.id = receipt."taskId" AND ${receiptRunScope}
       WHERE receipt."taskId" = ${taskId} AND receipt."runId" = ${runId} AND task."runOwner" = ${runOwner}
         AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
         AND (task.trigger = 'CI_REBASE') = COALESCE(receipt.input->>'outputKind' = 'rebase', FALSE)
@@ -397,7 +439,7 @@ export class SubstrateReviewReceipts {
       const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
         SELECT receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
-        AND (task.trigger NOT IN ('MR_REVIEW_VIEW_COMPARE', 'SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'CI_REBASE', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
+        AND (task.trigger NOT IN ('MR_REVIEW_VIEW', 'MR_REVIEW_VIEW_COMPARE', 'SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'CI_REBASE', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
           OR task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         FOR UPDATE OF task, run, receipt
       `);
@@ -407,6 +449,7 @@ export class SubstrateReviewReceipts {
         || row.outputKind === "direct-mr-implementation" || row.outputKind === "direct-issue-implementation"
         || row.outputKind === "approved-mr-implementation" || row.outputKind === "approved-issue-implementation"))) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
+      if (result.status !== "failed" && (result.status === "view-round-completed") !== (row.outputKind === "view-round")) return "conflict";
       if (result.status !== "failed" && (result.status === "explained") !== (row.outputKind === "view-explanation")) return "conflict";
       if (result.status !== "failed" && (result.status === "answered") !== (row.outputKind === "public-answer")) return "conflict";
       if (result.status !== "failed" && (result.status === "planned") !== (row.outputKind === "mr-fix-plan" || row.outputKind === "issue-plan")) return "conflict";

@@ -13,7 +13,7 @@ import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts"
 import { directWriteBinding, isNativeDirectMr } from "./direct-implementation.ts";
 import { nativeApprovalBinding } from "./approved-implementation.ts";
 import type { SubstrateGitCandidate } from "./git-candidate.ts";
-import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "./review-receipt.ts";
+import { substrateViewRoundRunId, type SubstrateReviewInput, type SubstrateReviewReceipts, type SubstrateReviewResult } from "./review-receipt.ts";
 
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
@@ -24,6 +24,7 @@ interface ReviewDispatchDependencies {
   allowIssuePlan?: boolean;
   allowApprovedMrImplementation?: boolean;
   allowApprovedIssueImplementation?: boolean;
+  allowViewGeneration?: boolean;
   allowViewExplanation?: boolean;
   allowUpdatedReview?: boolean;
   skillStore?: boolean;
@@ -32,12 +33,13 @@ interface ReviewDispatchDependencies {
   allowProjectChangeNotice?: boolean;
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject"> & Partial<Pick<GitLabClient, "getIssue" | "getBranchHeadSha">>;
-  actors: Pick<SubstrateActorService, "start">;
+  actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup">>;
   runs: Pick<ActorRunStore, "get">;
   receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result"> & Partial<Pick<SubstrateReviewReceipts, "gitCandidate">>;
   plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal): Promise<Omit<ActorRunPlan, "taskId" | "runId" | "targetSha">>;
 }
 
+type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
@@ -197,6 +199,74 @@ export class SubstrateReviewDispatcher {
       && supportedAgentTask
       && !task.containerId && !task.runnerExecution && (!payload?.providerRequest || question) && !reuse?.nativeResume
       && ((approvedMr || approvedIssue || rebase) ? !reuse?.previous?.sessionId : supportsTaskContext(task, reuse));
+  }
+
+  supportsViewGeneration(task: Task): boolean {
+    const payload = task.payload as Record<string, unknown> | undefined;
+    const source = task.mergeRequest?.sourceProject;
+    const reuse = runnerContextReuseFromPayload(task.payload);
+    return this.deps.allowViewGeneration === true && this.modelProvider === "codex-native-oauth"
+      && Boolean(this.deps.actors.cleanup && task.mergeRequest && task.headSha && sha.test(task.headSha))
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
+      && (!source || (source.id === task.project.id && source.pathWithNamespace === task.project.pathWithNamespace))
+      && task.agent === "codex" && task.trigger === "MR_REVIEW_VIEW"
+      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume;
+  }
+
+  async dispatchViewRound(task: Task, runOwner: string, baseSha: string, round: NonNullable<SubstrateReviewInput["viewRound"]>,
+    prompt: () => Promise<string>, assertClaim: () => Promise<unknown>, cancellation: AbortSignal): Promise<ViewRoundReceipt> {
+    const { actors, runs, receipts } = this.deps;
+    if (!task.headSha || !this.supportsViewGeneration(task) || !actors.cleanup) throw new Error("Task is outside native view generation");
+    const runId = substrateViewRoundRunId(task.id, round.attempt);
+    const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
+    await assertClaim();
+    let staged = await receipts.stagedInput(task.id, runOwner, runId);
+    if (!staged) {
+      const [{ targetBranch, baseSha: liveBase }, project] = await Promise.all([
+        this.verifyMergeRequest(task, signal), this.verifyProject(task, signal),
+      ]);
+      if (baseSha !== liveBase) throw new Error("Native view no longer matches the GitLab merge base");
+      const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
+      staged = { targetSha: task.headSha, baseSha, targetBranch, prompt: await prompt(), outputKind: "view-round",
+        viewRound: round, repositoryUrl: `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git` };
+      await assertClaim();
+      if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Native view round claim changed");
+    }
+    if (staged.outputKind !== "view-round" || staged.baseSha !== baseSha || !staged.viewRound
+      || staged.viewRound.viewId !== round.viewId || staged.viewRound.attempt !== round.attempt) throw new Error("Native view round changed its pinned input");
+    await this.verifyMergeRequest(task, signal, staged);
+    let plan: ActorRunPlan | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      await assertClaim();
+      if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Native view round lost its active claim");
+      const result = await receipts.result(task.id, runId);
+      if (result) {
+        if (result.targetSha !== staged.targetSha || (result.status !== "failed" && result.status !== "view-round-completed")) {
+          throw new Error("Invalid native view round result");
+        }
+        const release = await actors.cleanup(runId, signal);
+        if (!release || release.progress.state === "released") {
+          await this.verifyMergeRequest(task, signal, staged);
+          await assertClaim();
+          if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Native view round is no longer current");
+          return result;
+        }
+      } else {
+        const prior = await runs.get(runId);
+        if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") {
+          throw new Error("Native view Actor was released without a result");
+        }
+        if (prior?.progress.state !== "running") {
+          plan ??= { ...await this.deps.plan(task, prior, signal), taskId: task.id, runId, targetSha: staged.targetSha };
+          await assertClaim();
+          if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Native view round cannot start without an active claim");
+          try { await actors.start(plan, signal); }
+          catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
+        }
+      }
+      await delay(1000, undefined, { signal });
+    }
   }
 
   async resolveIssueHead(task: Task, signal: AbortSignal): Promise<{ targetBranch: string; targetSha: string }> {
