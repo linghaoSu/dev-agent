@@ -3468,6 +3468,18 @@ a.actor-badge:hover .actor-name {
   background: transparent;
 }
 
+.terminal-connection-status {
+  display: grid;
+  align-items: safe center;
+  flex: 1 1 208px;
+  min-width: 0;
+  block-size: 2lh;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
 .terminal-toolbar input,
 .terminal-toolbar textarea {
   min-width: 0;
