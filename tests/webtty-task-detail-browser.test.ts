@@ -119,6 +119,8 @@ const checkLayout = String.raw`
     const base = { agent: "codex", status: "COMPLETED", createdAt: "2026-12-03T00:00:00Z", project };
     const render = (id, trigger, payload, available = false) => {
       const task = { ...base, id, trigger, payload,
+        mergeRequest: { iid: 205, title: "fix(table): 修复空数据时的列宽抖动" },
+        ...(available ? { triggerActor: { username: "bob" } } : {}),
         ...(available ? { authSource: { actual: "default", model: "fixture-model", label: "fixture-credential", source: "group" } } : {}),
         promptComposition: { promptHash: id, blocks: [{ id: "task-statement", hash: "fixture-hash" }] },
       };
@@ -143,6 +145,15 @@ const checkLayout = String.raw`
           !facts().includes("fixture-model") || !facts().includes("fixture-credential") || !facts().includes("群组")) {
         throw new Error("Review shortcut displaced the tabs or hid the launch facts");
       }
+      const toolbar = fixture.querySelector(".detail-toolbar");
+      const actions = toolbar.querySelector(".detail-actions");
+      const tabs = fixture.querySelectorAll(".detail-tab");
+      if (toolbar.getBoundingClientRect().height !== 47 || actions.scrollWidth > actions.clientWidth ||
+          new Set([...tabs].map(tab => tab.getBoundingClientRect().top)).size !== 1 ||
+          !toolbar.querySelector(".task-target")?.textContent.includes("MR !205") ||
+          !toolbar.querySelector('a[href="/profile/1"]') || toolbar.querySelector('[aria-label="取消"]')) {
+        throw new Error("Task toolbar overflowed, exposed inactive actions or wrapped the tabs");
+      }
       await showTab("provenance");
       block().click();
       await waitFor(() => body()?.textContent.includes("fixture retained prompt"), "load the stored prompt block");
@@ -162,10 +173,11 @@ const checkLayout = String.raw`
     return result;
   }
   async function run() {
-    fixture.style.height = "720px";
+    fixture.style.height = "844px";
     renderTask("fixture");
     await waitFor(() => panel()?.id === "task-detail-panel-overview");
     const taskDetails = await exerciseTaskDetails();
+    fixture.style.height = "720px";
     renderTask("fixture");
     await paint();
     await showTab("terminal");

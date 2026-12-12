@@ -360,6 +360,9 @@ try {
   await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
   if (!document.querySelector(".tasks-body.mobile-detail-open")) throw new Error("A single-run target did not open its detail");
   await new Promise(resolve => requestAnimationFrame(resolve));
+  const toolbar = document.querySelector(".detail-toolbar");
+  if (!toolbar.querySelector('[aria-label="取消"]') || toolbar.querySelector(".rerun-agent-select") ||
+      !toolbar.querySelector(".task-mobile-return")) throw new Error("Running task lost cancel or showed rerun controls");
   const notice = () => document.querySelector(".topbar-notice")?.textContent;
   const refreshDetailPoll = () => document.dispatchEvent(new Event("visibilitychange"));
   detailUnavailable = true;

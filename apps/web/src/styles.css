@@ -2012,9 +2012,20 @@ a.token-top-ref:hover {
 @media (max-width: 800px) {
   .tasks-body:not(.mobile-detail-open) .detail-panel,
   .tasks-body.mobile-detail-open .queue-panel { display: none; }
-  .tasks-body.mobile-detail-open .task-mobile-return { display: inline-flex; justify-self: start; }
+  .tasks-body.mobile-detail-open .task-mobile-return {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    min-height: 36px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .tasks-body.mobile-detail-open .task-mobile-return:hover { color: var(--text); }
   .tasks-body .queue-panel { min-height: min(600px, 75vh); max-height: none; border-inline-end: 0; }
-  .task-mobile-return { margin: 8px 12px; }
 }
 
 .task-group {
@@ -2672,40 +2683,63 @@ a.actor-badge:hover .actor-name {
 .detail-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-  padding: 6px 20px;
+  gap: 0;
+  padding: 0 0 12px;
+  border: 0;
+}
+
+.detail-panel {
+  container: task-detail / size;
+  --detail-inset: var(--workspace-inset, 28px);
 }
 
 .detail-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  height: 47px;
+  padding-inline: var(--detail-inset);
+  border-block-end: 1px solid var(--border);
 }
 
-.detail-toolbar .task-target {
-  flex: 0 1 auto;
-  max-width: 40%;
+.detail-crumb {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-faint);
+}
+
+.detail-project, .detail-crumb .task-target {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-muted);
+  text-decoration: none;
+  font-size: 12px;
 }
+
+.detail-project { padding: 5px 8px; border-radius: var(--radius-sm); }
+.detail-project:hover { background: var(--surface-3); color: var(--text); }
+.detail-crumb svg, .detail-crumb .task-target { flex: none; max-width: 100%; }
+.detail-compact-project { display: none; }
 
 .detail-title {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: 12px;
   min-width: 0;
-  flex: 1;
+  padding: 17px var(--detail-inset) 9px;
 }
 
 .detail-title h2 {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 14.5px;
-  line-height: 1.4;
+  font-size: clamp(19px, 3.3cqi, 27px);
+  line-height: 1.27;
+  font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2731,7 +2765,10 @@ a.actor-badge:hover .actor-name {
 }
 
 .detail-title .status-chip {
-  flex: 0 0 auto;
+  flex: none;
+  padding: 0;
+  background: transparent;
+  font-size: 11px;
 }
 
 .detail-actions {
@@ -2751,42 +2788,92 @@ a.actor-badge:hover .actor-name {
 }
 
 .detail-actions .text-button,
-.detail-actions .danger-button {
-  padding: 4px 8px;
-  font-size: 12px;
+.detail-actions .danger-button,
+.detail-actions .rerun-agent-select {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
 }
 
-.detail-review-action {
-  text-decoration: none;
-}
-
-.detail-review-status {
-  color: var(--text-muted);
-}
+.detail-actions .rerun-agent-select { padding-inline-end: 24px; }
+.detail-review-action { text-decoration: none; }
+.detail-review-action .detail-review-status { display: none; }
 
 .detail-run-facts {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
-  column-gap: 10px;
+  display: flex;
+  gap: 5px 16px;
   margin: 0;
+  padding-inline: var(--detail-inset);
   font-size: 12px;
   line-height: 1.5;
   white-space: nowrap;
 }
 
-.detail-run-facts div { display: flex; gap: 4px; min-width: 0; }
-.detail-run-facts dt { color: var(--text-muted); }
+.detail-run-facts div { display: flex; gap: 5px; min-width: 0; }
+.detail-run-facts dt { color: var(--text-faint); }
 .detail-run-facts dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-/* Underlined tab rail, matching the design's ".tabs". */
 .detail-tabs {
   display: flex;
-  gap: 4px;
-  padding: 0 20px;
+  gap: 17px;
+  padding-inline: var(--detail-inset);
   border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
-  flex-wrap: wrap;
-  flex: 0 0 auto;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex: none;
+}
+.detail-tabs > .detail-tab {
+  flex: none;
+  margin: 0;
+  min-height: 31px;
+  padding: 0 1px;
+  font-size: 14px;
+}
+.detail-tabs > .detail-tab.active { border-color: var(--accent-strong); }
+
+@container task-detail (max-width: 620px) {
+  .detail-run-facts .detail-actor { display: none; }
+  .detail-actions .detail-review-action { width: 28px; padding: 0; justify-content: center; }
+  .detail-review-action > span { display: none; }
+  .detail-tabs { gap: 14px; }
+}
+@container task-detail (max-width: 510px) {
+  .detail-head, .detail-tabs { --detail-inset: 12px; }
+  .detail-head { padding-bottom: 11px; }
+  .detail-crumb .detail-project, .detail-crumb svg { display: none; }
+  .detail-title { padding-block: 13px 7px; }
+  .detail-title h2 {
+    font-size: 21px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    height: 2.54em;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .detail-run-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
+  .detail-run-facts div:nth-child(3) { grid-column: 1 / -1; }
+  .detail-compact-project { display: flex; margin: 4px var(--detail-inset) 0; }
+  .detail-compact-project .detail-project { padding: 0; font-size: 11px; color: var(--text-faint); }
+  .detail-actions .text-button, .detail-actions .danger-button, .detail-actions .rerun-agent-select { height: 36px; }
+  .detail-actions .detail-review-action { width: 36px; }
+}
+@container task-detail (max-width: 373px) {
+  .detail-toolbar { gap: 5px; }
+  .detail-actions .rerun-agent-select { width: 80px; min-width: 80px; }
+  .detail-actions button > span { display: none; }
+  .detail-tabs { gap: 10px; }
+}
+
+/* Leave room for the active panel when the available height is constrained. */
+@container task-detail (max-height: 500px) {
+  .detail-head { padding-bottom: 3px; }
+  .detail-toolbar { height: 37px; }
+  .detail-title { padding-block: 3px; }
+  .detail-title h2 { display: block; height: auto; font-size: 15px; white-space: nowrap; }
+  .detail-compact-project { display: none; }
+  .detail-run-facts { display: flex; }
+  .detail-actions .text-button, .detail-actions .danger-button, .detail-actions .rerun-agent-select { height: 28px; }
 }
 
 .detail-tab {
@@ -7028,10 +7115,6 @@ a.actor-badge:hover .actor-name {
     width: 100%;
   }
 
-  .detail-head { padding-inline: 12px; }
-  .detail-actions .rerun-agent-select { width: 74px; min-width: 74px; }
-  .detail-actions button > span,
-  .detail-review-action > span { display: none; }
   .prompt-block-content { margin-inline: 12px; }
   .prompt-block.openable { gap: 6px; padding-inline: 8px; }
 
