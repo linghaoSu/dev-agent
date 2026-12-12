@@ -24,6 +24,7 @@ shares neither storage nor API sessions with the application.
 | 23 | `shell/desktop-account` | Two open destinations for Alice. Compare only the upper right controls. |
 | 24–27 | `credentials/credentials-*` | Three personal credentials, two verified and one pending. Open the first row menu on narrow screens. |
 | 47–48, 50–51 | `skills/skills-*` | Open fe-review, its first skill file, the five bindings and the registration form. |
+| 47–48 | `skills/skills-file-narrow` | Keep the first-screen detail capture. Separately scroll both documents to the expanded vue-strict file and compare the design's text box without scaling. |
 | 52–54 | `usage/phase4-*` | Global December 1–7 and fe-agent December 4–10 on desktop, December 4–7 on narrow screens, in Shanghai. The earlier seven-day narrow capture has a different date range. |
 
 Capture at the actual screenshot dimensions with device scale 1. Standard

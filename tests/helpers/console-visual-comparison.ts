@@ -23,7 +23,7 @@ type Frame = {
   selector: string;
   text: string;
   click?: string;
-  scope?: "queue" | "account" | "dialog" | "inspector";
+  scope?: "queue" | "account" | "dialog" | "inspector" | "skill-file";
 };
 
 // Route and state recipe for each real console capture. Never compare an
@@ -55,6 +55,8 @@ const frames: Frame[] = [
       selector: "#skill-bindings", text: "vue-strict" },
     { name: "skills/skills-register-form-" + size, query: "page=skills&package=new", selector: "#skill-register-form", text: "来源" },
   ]),
+  { name: "skills/skills-file-narrow", query: skill, click: ".skill-example-list summary",
+    selector: ".skill-example-list details[open] pre", text: "首帧渲染和容器宽度变化", scope: "skill-file" },
   { name: "onboarding/connect-default-desktop", query: directory + "&connect=1", selector: "#connect[open]", text: "接入项目", scope: "dialog" },
 ];
 
@@ -173,6 +175,7 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
         });
       }
       await document.fonts.ready;
+      if (recipe.scope === "skill-file") document.querySelector(recipe.selector)?.scrollIntoView({ block: "center" });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const el = document.querySelector(recipe.selector);
       if (!el?.checkVisibility() || !el.textContent.includes(recipe.text)) return null;
@@ -184,7 +187,7 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
     const { data } = await call("Page.captureScreenshot", { format: "png", fromSurface: true, clip });
     const bounds = frame.scope === "queue" ? [0, 0, Math.min(width, geometry[0] + geometry[2]), height]
       : frame.scope === "account" ? [width - 360, 0, 360, 155]
-      : frame.scope === "dialog" ? geometry : [0, 0, width, height];
+      : frame.scope === "dialog" || frame.scope === "skill-file" ? geometry : [0, 0, width, height];
     const input = [data, current.toString("base64"), bounds, [width, height]];
     const { diff, ...metrics } = await evaluate(`(${compare.toString()})(...${JSON.stringify(input)})`);
     const slug = frame.name.replace("/", "-");
