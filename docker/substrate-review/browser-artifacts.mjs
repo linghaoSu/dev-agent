@@ -14,7 +14,17 @@ async function directory(path) {
 // path supplied in the timeline. Only the explicit shot command can attach PNG.
 export async function browserBundle(targetSha, root = "/run/ci-agent-browser-artifacts") {
   await directory(root);
-  const { sessions } = JSON.parse(await readSmall(root + "/manifest.json", 1024 * 1024));
+  // The supervisor creates a manifest only on first session use. A ready
+  // browser may never be used by this review, including when the model fails.
+  let manifest;
+  try {
+    manifest = await readSmall(root + "/manifest.json", 1024 * 1024);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    await directory(root);
+    return;
+  }
+  const { sessions } = JSON.parse(manifest);
   if (!Array.isArray(sessions) || !sessions.length || sessions.length > 20) throw invalid();
   const folder = await directory(root + "/sessions");
   const recent = [];

@@ -91,7 +91,7 @@ jobs:
           manager=$(docker create dev-agent-manager:browser-fixture)
           trap 'docker rm "$manager"' EXIT
           docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
-          for mode in accept reject timeout; do
+          for mode in unused model-failed accept reject timeout; do
             docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
               -v "$PWD/tests/substrate-browser-manager-smoke.mjs:/tmp/smoke.mjs:ro" \

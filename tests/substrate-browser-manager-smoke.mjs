@@ -33,13 +33,17 @@ const cli = async (...args) => (await promisify(execFile)("/usr/local/bin/ci-age
 })).stdout.trim();
 
 try {
-  // Real browser commands, including an automatic capture which must stay local.
-  await cli("start");
-  await cli("open", origin + "/private-page");
-  await cli("fill", "input", "private-field", "--shot");
-  assert.equal(await cli("text", "h1"), "Test card");
-  const shot = JSON.parse(await cli("shot", "private-label", "--selector", "h1"));
-  const expected = (await readFile(root + "/" + shot.screenshotPath)).toString("base64");
+  const unused = mode === "unused" || mode === "model-failed";
+  let expected;
+  if (!unused) {
+    // Real browser commands, including an automatic capture which must stay local.
+    await cli("start");
+    await cli("open", origin + "/private-page");
+    await cli("fill", "input", "private-field", "--shot");
+    assert.equal(await cli("text", "h1"), "Test card");
+    const shot = JSON.parse(await cli("shot", "private-label", "--selector", "h1"));
+    expected = (await readFile(root + "/" + shot.screenshotPath)).toString("base64");
+  }
   const path = review + "/internal/substrate/runs/" + runId;
   const runner = "http://127.0.0.1:8091";
   let key, receipt, first, terminal, calls = 0;
@@ -56,8 +60,12 @@ try {
       if (init.method === "GET") return Response.json(receipt);
       if (calls++ === 0 || mode === "timeout") return new Response(null, { status: 425 });
       const { prompt } = JSON.parse(init.body);
-      receipt = { runId, targetSha, state: "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
+      receipt = { runId, targetSha, state: "exited", exitCode: mode === "model-failed" ? 1 : 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
       await writeFile(output + "/result.json", JSON.stringify(receipt));
+      if (mode === "model-failed") {
+        await writeFile(output + "/stdout.jsonl", JSON.stringify({ type: "turn.failed" }), { mode: 0o600 });
+        return ok();
+      }
       await writeFile(output + "/answer/final.txt", JSON.stringify({ changeSummary: "Verified", comments: [] }));
       return ok();
     }
@@ -88,7 +96,11 @@ try {
     assert.deepEqual(order, ["result"]);
     assert.deepEqual(terminal, { targetSha, status: "failed", stage: "browser-start" });
   } else assert.equal(calls, 2); // 425 and a single successful start.
-  if (mode === "reject") {
+  if (unused) {
+    assert.deepEqual(order, ["result"]);
+    if (mode === "model-failed") assert.deepEqual(terminal, { targetSha, status: "failed", stage: "model", exitCode: 1 });
+    else assert.equal(terminal.status, "completed");
+  } else if (mode === "reject") {
     assert.deepEqual(order, ["browser-artifacts", "result"]);
     assert.deepEqual(terminal, { targetSha, status: "failed", stage: "browser-artifacts" });
   } else if (mode === "accept") {

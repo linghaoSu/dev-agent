@@ -27,6 +27,18 @@ describe("task-owned Playwright evidence handoff", () => {
   });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+  it("allows only a missing manifest under an existing trusted directory", async () => {
+    const manifest = join(root, "manifest.json");
+    await expect(browserBundle(sha, root)).rejects.toThrow(); // referenced session missing
+    await writeFile(manifest, "{");
+    await expect(browserBundle(sha, root)).rejects.toThrow();
+    await rm(manifest);
+    expect(await browserBundle(sha, root)).toBeUndefined();
+    await symlink("missing", manifest);
+    await expect(browserBundle(sha, root)).rejects.toThrow();
+    await expect(browserBundle(sha, join(root, "missing"))).rejects.toThrow();
+  });
+
   it("omits startup and never exports automatic captures or browser text", async () => {
     await timeline([{ ...ok, action: "start" }, { ...ok, action: "end" }]);
     expect(await browserBundle(sha, root)).toBeUndefined();
