@@ -30,10 +30,11 @@ const scenarios = [
   { area: "onboarding", name: "connect-forbidden-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-limit-narrow", route: "/projects", width: 390, height: 844 },
   ...["desktop", "narrow", "desktop-light", "narrow-light"].map(name => ({
-    area: "groups", name: "group-" + name, route: "/projects",
+    area: "groups", name: "group-" + name, route: "/settings/project",
     width: name.startsWith("desktop") ? 1440 : 390, height: name.startsWith("desktop") ? 900 : 844,
   })),
   { area: "groups", name: "group-edit", route: "/settings/project", width: 390, height: 844 },
+  { area: "groups", name: "group-navigation", route: "/projects", width: 1440, height: 900 },
 ] as const;
 
 const actor = {
@@ -217,10 +218,7 @@ const directoryFits = `(() => {
 })()`;
 
 const browserScript = String.raw`
-// Directory and child links intentionally replace the query. Preserve the
-// fixture identity and completed navigation steps across full document loads.
-const scenario = new URLSearchParams(location.search).get("visual") || sessionStorage.visualScenario;
-sessionStorage.visualScenario = scenario;
+const scenario = new URLSearchParams(location.search).get("visual");
 const find = (selector) => document.querySelector(selector);
 const byText = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
 async function waitFor(check, description) {
@@ -239,11 +237,15 @@ async function waitFor(check, description) {
       const ready = () => document.querySelectorAll(".group-setting-row").length >= 10
         && byText(".group-setting-row", "fe-review:vue-strict") && byText(".group-setting-row", "fe-claude")
         && byText(".group-setting-row", "Codex 默认模型") && find(".group-children");
-      if (scenario !== "group-edit" && !sessionStorage.groupStep) {
+      const go = (link) => {
+        if (link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, view: window }))) {
+          throw new Error("Group link did not navigate through the app router");
+        }
+      };
+      if (scenario === "group-navigation") {
         const folder = () => byText(".project-table-group button", "ndx / frontend-engineering");
         await waitFor(folder, "Directory did not render namespace");
-        sessionStorage.groupStep = "parent";
-        folder().parentElement.querySelector("a").click();
+        go(folder().parentElement.querySelector("a"));
       }
       const checkParent = async () => {
         await waitFor(ready, "Group details did not load");
@@ -254,8 +256,8 @@ async function waitFor(check, description) {
           throw new Error("Incorrect group scope, connection form or children");
         }
       };
+      await checkParent();
       if (scenario === "group-edit") {
-        await checkParent();
         const draft = () => find('[data-skill-slot="review"].skill-slot-focus select');
         await waitFor(() => draft()?.checkVisibility() && draft().value === "fe-review:ts-review",
           "Group skill link should focus and prefill a draft");
@@ -267,23 +269,15 @@ async function waitFor(check, description) {
         await waitFor(() => agent.value === "claude", "Agent draft not selected");
         find('[data-testid="run-preference-save"]').click();
         await waitFor(() => byText(".group-setting-row", "Claude Code 默认模型"), "Saved source was not refreshed");
-      } else {
-        if (sessionStorage.groupStep === "parent") {
-          await checkParent();
-          find(".group-inheritance summary").click();
-          if (find(".group-inheritance a")?.textContent !== "ndx") throw new Error("Missing ancestor");
-          sessionStorage.groupStep = "child";
-          byText(".group-children a", "vue-cli-plugins").click();
-        }
-        if (sessionStorage.groupStep === "child") {
-          await waitFor(() => find("#group-title")?.textContent === "vue-cli-plugins" &&
-            find('[data-testid="run-preference-save"]')?.disabled && find(".run-pref-note.err"),
-            "Restricted child group allowed writes");
-          if (find(".group-children") || byText(".group-setting-row", "fe-claude")) throw new Error("Stale group data");
-          sessionStorage.groupStep = "return";
-          history.back();
-        }
-        if (sessionStorage.groupStep !== "return") throw new Error("Group navigation did not finish");
+      } else if (scenario === "group-navigation") {
+        find(".group-inheritance summary").click();
+        if (find(".group-inheritance a")?.textContent !== "ndx") throw new Error("Missing ancestor");
+        go(byText(".group-children a", "vue-cli-plugins"));
+        await waitFor(() => find("#group-title")?.textContent === "vue-cli-plugins" &&
+          find('[data-testid="run-preference-save"]')?.disabled && find(".run-pref-note.err"),
+          "Restricted child group allowed writes");
+        if (find(".group-children") || byText(".group-setting-row", "fe-claude")) throw new Error("Stale group data");
+        history.back();
         await checkParent();
         if (find(".group-inheritance").open || find(".group-editor[open]")) throw new Error("Stale settings editor");
         document.activeElement?.blur();
@@ -389,7 +383,7 @@ async function waitFor(check, description) {
   } catch (error) {
     const state = {
       route: location.pathname, ready: document.readyState, mounted: Boolean(find("#root > *")),
-      groupStep: sessionStorage.groupStep, groupTitle: find("#group-title")?.textContent,
+      groupTitle: find("#group-title")?.textContent,
       directory: Boolean(find(".project-directory")), rows: document.querySelectorAll(".project-tree tbody th[scope=row]").length,
       dialog: Boolean(find("dialog[open]")), alert: Boolean(find('[role="alert"]')),
     };
@@ -416,9 +410,14 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
   let receive: ((value: unknown) => void) | undefined;
   let geometry: unknown;
   let activeScenario = "";
+  const groupRequests: string[] = [];
   let candidateReads = 0;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (activeScenario.startsWith("group-") &&
+        (request.headers["sec-fetch-dest"] === "document" || url.pathname.startsWith("/api/"))) {
+      groupRequests.push(url.pathname + url.search);
+    }
     if (url.pathname.startsWith("/api/")) {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -460,21 +459,22 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
     for (const { name, route, area, width, height } of scenarios) {
       geometry = undefined;
       activeScenario = name;
+      groupRequests.length = 0;
       candidateReads = 0;
       writes.length = 0;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-catalog-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
         ...consoleVisualChromeArgs, `--window-size=${width},${height}`, `--user-data-dir=${profile}`,
-        `${origin}${route}?visual=${name}` + (name === "group-edit"
-          ? `&scope=group%3A${encoded}&label=untrusted&slot=review&skill=fe-review%3Ats-review#skill-binding` : "")], { stdio: "ignore" });
+        `${origin}${route}?visual=${name}` + (route === "/settings/project" ? `&scope=group%3A${encoded}&label=untrusted` : "")
+          + (name === "group-edit" ? "&slot=review&skill=fe-review%3Ats-review#skill-binding" : "")], { stdio: "ignore" });
       const closed = once(child, "close");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const observed = await Promise.race([
           receipt,
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
+          new Promise(resolve => { timer = setTimeout(() => resolve({ error: "No receipt for " + name, requests: groupRequests.slice(-20) }), 30_000); }),
         ]);
         if (observed && typeof observed === "object" && "error" in observed) {
           await captureConsoleVisual(profile, origin, area, `${name}-failure.png`, undefined, { width, height }).catch(() => undefined);
