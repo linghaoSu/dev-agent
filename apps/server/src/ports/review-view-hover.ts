@@ -28,6 +28,7 @@ export type NativeHoverOutcome = { status: "ready"; result: unknown }
   | { status: "failed" | "workspace-dependencies-required" };
 
 export interface NativeHoverProtocol {
+  composeMixed(lanes: Readonly<Record<"go" | "vue" | "ts", NativeViewHoverPort>>): NativeViewHoverPort;
   parseInput(value: unknown, gitlabOrigin: string): SubstrateViewHoverInput | undefined;
   parseResult(value: unknown, input: SubstrateViewHoverInput): NativeHoverOutcome | undefined;
 }
@@ -66,7 +67,8 @@ export function parseSubstrateViewPrewarmInput(value: unknown, repositoryOrigin:
 }
 
 export interface NativeViewHoverPort {
-  readonly language?: "ts" | "go" | "vue";
+  readonly language?: "ts" | "go" | "vue" | "mixed";
+  supportsTargets?(targets: readonly NativeHoverTarget[]): boolean;
   runPrewarm?(context: import("./task-handler.ts").TaskExecutionContext,
     input: { baseSha: string; startSha: string; budgetMs: number }): Promise<SubstrateViewPrewarmResult>;
   supports(task: import("@ci-agent/shared").Task): boolean;

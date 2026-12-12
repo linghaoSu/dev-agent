@@ -127,7 +127,8 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
         await ctx.markExecuting();
         const result = await native.runPrewarm(ctx, { ...prewarmPayload, budgetMs });
         if (ctx.signal.aborted) return { endedElsewhere: true };
-        const log = result.cachePublished ? `${native.language === "vue" ? "Vue" : "Go"} 依赖缓存已保存（${result.preparedRoots} 处）`
+        const label = native.language === "mixed" ? "Go / Vue" : native.language === "vue" ? "Vue" : "Go";
+        const log = result.cachePublished && result.status === "prewarmed" ? `${label} 依赖缓存已保存（${result.preparedRoots} 处）`
           : result.status === "prewarmed" ? `包代理预热完成（${result.preparedRoots} 处）`
             : `包代理预热未全部完成（${result.preparedRoots} 处）`;
         return { status: "COMPLETED", log };
@@ -288,7 +289,8 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
       const supportsTargets = native?.language === "go" ? supportsGoHover
         : native?.language === "vue" ? supportsNativeVueWorkspace : supportsBundledTypescriptHover;
       if (native && inNativeScope) {
-        if (!supportsTargets(planHoverTargets(diff).targets)) {
+        const targets = planHoverTargets(diff).targets;
+        if (!(native.supportsTargets ? native.supportsTargets(targets) : supportsTargets(targets))) {
           return { status: "FAILED", reason: "当前原生类型模板不支持这些文件" };
         }
         const hover = reviewViewHoverConfig(config)!;
@@ -298,7 +300,7 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
             fullFileMaxLines: hover.fullFileMaxLines, budgetMs: Math.min(remainingMs, 300_000) });
           if (result.status !== "ready") throw new Error(result.status === "workspace-dependencies-required"
             ? "原生类型信息需要项目依赖" : "原生类型信息提取失败");
-          return native.language === "go" || native.language === "vue" ? result.result as ExtractorResult
+          return native.language === "go" || native.language === "vue" || native.language === "mixed" ? result.result as ExtractorResult
             : parseBundledHoverSnapshotResult(Buffer.from(JSON.stringify(result.result)), targets.some(target => target.oldPath !== null));
         } });
         if (ctx.signal.aborted) return { endedElsewhere: true };

@@ -3349,7 +3349,9 @@ describePrisma("native bundled TypeScript hover receipts", () => {
     const runs = new PrismaActorRunStore(db);
     const origin = "https://git.example.test";
     const receipts = new SubstrateViewHoverReceipts(db, origin, {
-      parseInput: parseSubstrateViewHoverInput, parseResult: parseSubstrateViewHoverResult,
+      parseInput: (value, origin) => parseSubstrateViewHoverInput(value, origin)
+        ?? parseSubstrateViewHoverInput(value, origin, supportsGoHover),
+      parseResult: parseSubstrateViewHoverResult,
     });
     const project = { id: 7, pathWithNamespace: "sample/project" };
     const mergeRequest = { iid: 9, sourceBranch: "feature", targetBranch: "main" };
@@ -3368,15 +3370,32 @@ describePrisma("native bundled TypeScript hover receipts", () => {
       repositoryUrl: origin + "/sample/project.git", targets: [
         { fileId: "file", path: "source.ts", oldPath: null, addedLines: [1], deletedLines: [], lines: [1] },
       ],
-    }, diff))!;
+    }, diff, "ts"))!;
+    const goInput = { baseSha, headSha, budgetMs: 1000, maxTokensPerFile: 400, fullFileMaxLines: 0,
+      repositoryUrl: origin + "/sample/project.git", targets: [
+        { fileId: "other-file", path: "source.go", oldPath: null, addedLines: [1], deletedLines: [], lines: [1] },
+      ],
+    };
+    const parallel = (await receipts.stage(claim, goInput, diff, "go"))!;
+    expect(parallel.runId).not.toBe(runId);
     const actor = { atespace: "ci", name: "view-hover-actor", uid: randomUUID() };
     await runs.reserve({ runId, taskId: task.id, actor, actorTemplate: { atespace: "ci", name: "view-hover" },
       planHash: "plan-hash", templateVersion: "v1", targetSha: headSha });
     await runs.compareAndSet(runId, 0, { actorUid: actor.uid, state: "running" });
-    expect(await receipts.input(actor)).toMatchObject({ runId, headSha, baseSha });
+    const goActor = { atespace: "ci", name: "view-hover-go-actor", uid: randomUUID() };
+    await runs.reserve({ runId: parallel.runId, taskId: task.id, actor: goActor, actorTemplate: { atespace: "ci", name: "view-hover-go" },
+      planHash: "go-plan-hash", templateVersion: "go-v1", targetSha: headSha });
+    await runs.compareAndSet(parallel.runId, 0, { actorUid: goActor.uid, state: "running" });
+    expect(await receipts.input(actor)).toMatchObject({ runId, headSha, baseSha, targets: [{ path: "source.ts" }] });
+    expect(await receipts.input(goActor)).toMatchObject({ runId: parallel.runId, headSha, baseSha, targets: [{ path: "source.go" }] });
     const result = { headSha, baseSha, status: "workspace-dependencies-required" };
     expect(await receipts.record({ ...actor, uid: randomUUID() }, runId, result)).toBe("missing");
     expect(await receipts.record(actor, runId, { ...result, baseSha: "c".repeat(40) })).toBe("invalid");
+    expect(await receipts.record(goActor, runId, result)).toBe("missing");
+    expect(await receipts.record(actor, parallel.runId, result)).toBe("missing");
+    const go = { go: { version: "go1.27.1" }, head: { files: { "source.go": { tokens: [] } }, diagnostics: [], unindexed: [] } };
+    expect(await receipts.record(goActor, parallel.runId, { ...result, status: "ready", result: go })).toBe("accepted");
+    expect(await receipts.read(claim, parallel.runId)).toEqual({ result: { status: "ready", result: go } });
     await tasks.updateReviewView(view.id, { viewTaskId: "newer-generator" });
     expect(await receipts.input(actor)).toBeUndefined();
     await tasks.updateReviewView(view.id, { viewTaskId: "view-generator", diff: { ...diff, truncated: true } });
@@ -3509,9 +3528,17 @@ describePrisma("Substrate early view dependency prewarm", () => {
     const input = { language: "go" as const, headSha, baseSha, startSha, budgetMs: 30_000, repositoryUrl: `${origin}/sample/prewarm.git` };
     await expect(receipts.stage({ ...claim, runOwner: "stale" }, input)).resolves.toBeUndefined();
     await expect(receipts.stage(claim, { ...input, startSha: baseSha })).resolves.toBeUndefined();
-    const saved = (await receipts.stage(claim, input))!;
+    const saved = (await receipts.stage(claim, input, "go"))!;
+    const vueWarm = (await receipts.stage(claim, { ...input, language: "vue" }, "vue"))!;
+    expect(vueWarm.runId).not.toBe(saved.runId);
+    await expect(receipts.stage(claim, { ...input, language: "vue" }, "go")).resolves.toBeUndefined();
     expect(saved).toMatchObject({ ...input, mode: "prewarm" });
-    await expect(receipts.stage(claim, { ...input, language: "vue" })).resolves.toBeUndefined();
+    await expect(receipts.stage(claim, { ...input, language: "vue" }, "go")).resolves.toBeUndefined();
+    const vueActor = { atespace: "ci", name: "warm-vue", uid: randomUUID() };
+    await runs.reserve({ actor: vueActor, runId: vueWarm.runId, taskId: task.id, targetSha: headSha, planHash: "test",
+      templateVersion: "test", actorTemplate: { atespace: "ci", name: "warm-vue-template" } });
+    await runs.compareAndSet(vueWarm.runId, 0, { state: "running", actorUid: vueActor.uid });
+    await expect(receipts.input(vueActor)).resolves.toEqual(vueWarm);
     const actor = { atespace: "ci", name: "warm", uid: randomUUID() };
     await runs.reserve({ actor, runId: saved.runId, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "warm-template" } });
@@ -3523,7 +3550,10 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await tasks.updateTask(task.id, { runOwner: "reclaimed", runClaimUntil: "2100-01-01T00:00:00Z" });
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("missing");
     const reclaimed = { ...claim, runOwner: "reclaimed" };
-    await expect(receipts.stage(reclaimed, { ...input, budgetMs: 20_000 })).resolves.toEqual(saved);
+    await expect(receipts.stage(reclaimed, { ...input, budgetMs: 20_000 }, "go")).resolves.toEqual(saved);
+    await expect(receipts.stage(reclaimed, { ...input, language: "vue" }, "vue")).resolves.toEqual(vueWarm);
+    await expect(receipts.record(vueActor, saved.runId, outcome)).resolves.toBe("missing");
+    await expect(receipts.record(vueActor, vueWarm.runId, { ...outcome, dependencyDigest: "0".repeat(64) })).resolves.toBe("accepted");
     await expect(receipts.record(actor, saved.runId, { ...outcome, startSha: baseSha })).resolves.toBe("invalid");
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");

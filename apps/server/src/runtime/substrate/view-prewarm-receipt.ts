@@ -6,6 +6,14 @@ import { parseSubstrateViewPrewarmInput, type SubstrateViewPrewarmInput, type Su
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 const taskKey = "substrateViewPrewarm";
+const partitionKeys = { go: "substrateViewPrewarmGo", vue: "substrateViewPrewarmVue" };
+export type PrewarmPartition = keyof typeof partitionKeys;
+
+export function prewarmLedgerRows(payload: Prisma.Sql) {
+  return Prisma.sql`(SELECT key, ${payload}->key AS value
+    FROM unnest(ARRAY[${Prisma.join([taskKey, ...Object.values(partitionKeys)])}]::text[]) AS keys(key)) AS prewarm`;
+}
+
 const scope = Prisma.sql`
   FROM "Task" AS task
   JOIN "Task" AS source ON source.id = task."payloadJson"#>>'{reviewViewHover,reviewTaskId}'
@@ -18,7 +26,8 @@ const scope = Prisma.sql`
 const live = Prisma.sql`task.trigger = 'MR_REVIEW_VIEW_HOVER' AND task.status = 'RUNNING'
   AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND lifecycle.status = 'OPEN'
   AND task."payloadJson"#>>'{reviewViewHover,viewId}' IS NULL`;
-const ledger = Prisma.sql`task."payloadJson"->${taskKey}::text`;
+const ledger = Prisma.sql`prewarm.value`;
+const prewarmRows = prewarmLedgerRows(Prisma.sql`task."payloadJson"`);
 const isBound = Prisma.sql`${ledger}->>'runOwner' = task."runOwner"
   AND ${ledger}#>>'{input,headSha}' = task."headSha"
   AND ${ledger}#>>'{input,baseSha}' = task."payloadJson"#>>'{reviewViewHover,prewarm,baseSha}'
@@ -29,10 +38,12 @@ type Db = Pick<PrismaClient, "$transaction" | "$queryRaw">;
 type Claim = { taskId: string; runOwner: string };
 type Ledger = { runOwner: string; input: SubstrateViewPrewarmInput; result?: SubstrateViewPrewarmResult; };
 
-const runIdFor = (taskId: string) => "view-prewarm-" + createHash("sha256").update(taskId).digest("hex").slice(0, 40);
+const runIdFor = (taskId: string, partition?: PrewarmPartition) => "view-prewarm-" + createHash("sha256")
+  .update(partition ? JSON.stringify([taskId, partition]) : taskId).digest("hex").slice(0, 40);
 
 function actorScope(actor: SubstrateActorIdentity) {
   return Prisma.sql`${scope}
+    CROSS JOIN LATERAL ${prewarmRows}
     JOIN "SubstrateActorRun" AS run ON run."runId" = ${ledger}#>>'{input,runId}'
       AND run."taskId" = task.id AND run."targetSha" = task."headSha"
     WHERE ${live} AND ${isBound} AND run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
@@ -42,12 +53,15 @@ function actorScope(actor: SubstrateActorIdentity) {
 export class SubstrateViewPrewarmReceipts {
   constructor(private readonly db: Db, private readonly repositoryOrigin: string) {}
 
-  stage(claim: Claim, value: Omit<SubstrateViewPrewarmInput, "runId" | "mode">): Promise<SubstrateViewPrewarmInput | undefined> {
-    const input = parseSubstrateViewPrewarmInput({ ...value, mode: "prewarm", runId: runIdFor(claim.taskId) }, this.repositoryOrigin);
+  stage(claim: Claim, value: Omit<SubstrateViewPrewarmInput, "runId" | "mode">,
+    partition?: PrewarmPartition): Promise<SubstrateViewPrewarmInput | undefined> {
+    if (partition && partition !== value.language) return Promise.resolve(undefined);
+    const key = partition ? partitionKeys[partition] : taskKey;
+    const input = parseSubstrateViewPrewarmInput({ ...value, mode: "prewarm", runId: runIdFor(claim.taskId, partition) }, this.repositoryOrigin);
     if (!input) return Promise.resolve(undefined);
     return this.db.$transaction(async tx => {
       const [row] = await tx.$queryRaw<{ ledger: Ledger | null }[]>(Prisma.sql`
-        SELECT ${ledger} AS ledger ${scope}
+        SELECT task."payloadJson"->${key}::text AS ledger ${scope}
         WHERE ${live} AND task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND task."headSha" = ${value.headSha}
           AND task."payloadJson"#>>'{reviewViewHover,prewarm,baseSha}' = ${value.baseSha}
           AND COALESCE(task."payloadJson"#>>'{reviewViewHover,prewarm,startSha}', task."payloadJson"#>>'{reviewViewHover,prewarm,baseSha}')
@@ -59,7 +73,7 @@ export class SubstrateViewPrewarmReceipts {
       if (previous && !isDeepStrictEqual(previous.input, { ...input, budgetMs: previous.input.budgetMs })) return undefined;
       const entry = { ...(previous ?? { input }), runOwner: claim.runOwner };
       await tx.$executeRaw(Prisma.sql`UPDATE "Task"
-        SET "payloadJson" = jsonb_set("payloadJson"::jsonb, ARRAY[${taskKey}::text], ${JSON.stringify(entry)}::jsonb)
+        SET "payloadJson" = jsonb_set("payloadJson"::jsonb, ARRAY[${key}::text], ${JSON.stringify(entry)}::jsonb)
         WHERE id = ${claim.taskId}`);
       return entry.input;
     });
@@ -81,8 +95,8 @@ export class SubstrateViewPrewarmReceipts {
       || (dependencyDigest !== undefined && (status !== "prewarmed" || preparedRoots === 0
         || typeof dependencyDigest !== "string" || !/^[a-f0-9]{64}$/.test(dependencyDigest)))) return Promise.resolve("invalid");
     return this.db.$transaction(async tx => {
-      const [row] = await tx.$queryRaw<{ taskId: string; ledger: Ledger }[]>(Prisma.sql`
-        SELECT task.id AS "taskId", ${ledger} AS ledger ${actorScope(actor)} AND run."runId" = ${runId}
+      const [row] = await tx.$queryRaw<{ taskId: string; key: string; ledger: Ledger }[]>(Prisma.sql`
+        SELECT task.id AS "taskId", prewarm.key, ${ledger} AS ledger ${actorScope(actor)} AND run."runId" = ${runId}
         FOR UPDATE OF task, lifecycle, run
       `);
       if (!row) return "missing";
@@ -91,7 +105,7 @@ export class SubstrateViewPrewarmReceipts {
       const result = { status, preparedRoots, ...(dependencyDigest && { dependencyDigest }) };
       if (row.ledger.result) return isDeepStrictEqual(row.ledger.result, result) ? "accepted" : "conflict";
       await tx.$executeRaw(Prisma.sql`UPDATE "Task"
-        SET "payloadJson" = jsonb_set("payloadJson"::jsonb, ARRAY[${taskKey}::text, 'result'], ${JSON.stringify(result)}::jsonb)
+        SET "payloadJson" = jsonb_set("payloadJson"::jsonb, ARRAY[${row.key}::text, 'result'], ${JSON.stringify(result)}::jsonb)
         WHERE id = ${row.taskId}`);
       return "accepted";
     });
@@ -99,7 +113,7 @@ export class SubstrateViewPrewarmReceipts {
 
   async read(claim: Claim, runId: string) {
     const [row] = await this.db.$queryRaw<{ result: SubstrateViewPrewarmResult | null }[]>(Prisma.sql`
-      SELECT ${ledger}->'result' AS result ${scope} WHERE ${live} AND ${isBound}
+      SELECT ${ledger}->'result' AS result ${scope} CROSS JOIN LATERAL ${prewarmRows} WHERE ${live} AND ${isBound}
         AND task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND ${ledger}#>>'{input,runId}' = ${runId}
     `);
     return row && { result: row.result };

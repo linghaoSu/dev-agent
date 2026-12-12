@@ -8,13 +8,14 @@ import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import type { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
 import { hoverPreparedCacheKey, type SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
-import type { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
+import type { HoverReceiptPartition, SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
 
 const retryable = new Set([4, 8, 10, 14]);
 
 interface DispatchDeps {
   project: { id: number; pathWithNamespace: string };
-  language?: "ts" | "go" | "vue";
+  language?: HoverReceiptPartition;
+  partition?: HoverReceiptPartition;
   gitlabBaseUrl: string;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read"> & Partial<Pick<SubstrateViewHoverReceipts, "preparedDependencyDigest">>;
@@ -64,7 +65,8 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     }
     const pathname = project.pathWithNamespace.split("/").map(encodeURIComponent).join("/");
     const repositoryUrl = `${this.deps.gitlabBaseUrl.replace(/\/$/, "")}/${pathname}.git`;
-    const staged = await prewarmReceipts.stage(claim, { ...input, language, repositoryUrl, headSha: task.headSha });
+    const staged = await prewarmReceipts.stage(claim, { ...input, language, repositoryUrl, headSha: task.headSha },
+      this.deps.partition ? language : undefined);
     if (!staged) throw new Error("Prewarm claim or source review changed");
     const { runId } = staged;
     let plan: ActorRunPlan | undefined;
@@ -120,7 +122,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     const pathname = project.pathWithNamespace.split("/").map(encodeURIComponent).join("/");
     const repositoryUrl = `${this.deps.gitlabBaseUrl.replace(/\/$/, "")}/${pathname}.git`;
     const staged = await receipts.stage(claim, { ...options, targets: [...targets], budgetMs,
-      repositoryUrl, headSha: diff.headSha, baseSha: diff.baseSha }, diff);
+      repositoryUrl, headSha: diff.headSha, baseSha: diff.baseSha }, diff, this.deps.partition);
     if (!staged) throw new Error("Hover claim or published diff changed");
     const { runId } = staged;
     let plan: ActorRunPlan | undefined;

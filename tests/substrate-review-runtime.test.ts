@@ -323,3 +323,16 @@ describe("Substrate comparison diff composition", () => {
     expect(createActorTemplate.mock.calls[0]?.[0].containers.map(container => container.name)).toEqual(["view-diff"]);
   });
 });
+
+describe("Substrate mixed hover composition", () => {
+  it("requires three distinct pinned specializations and an explicit Vue registry", () => {
+    const mixed = { goImage: pin("go", "a"), vueImage: pin("vue", "b"), vueRegistry: "https://packages.example.invalid" };
+    const viewHover = { project: review.project, viewHoverOrigin: "https://views.example.invalid", workerSelector: review.workerSelector,
+      resources: review.resources, image: pin("type", "c"), gitlabReadCredentialUri: review.gitlabCredentialUri, mixed };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, viewHover }).viewHover).toEqual(viewHover);
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, viewHover: { ...viewHover, language: "go" } })).toThrow();
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, viewHover: { ...viewHover,
+      mixed: { ...mixed, goImage: pin("no-separate-digest", "c") },
+    } })).toThrow();
+  });
+});
