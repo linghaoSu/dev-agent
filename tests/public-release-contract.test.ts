@@ -68,6 +68,7 @@ describe("public release workflow", () => {
     { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile", cliVersion: undefined },
     { component: "rebase-manager", recipe: "docker/substrate-rebase-manager.Dockerfile", cliVersion: undefined },
     { component: "view-diff", recipe: "docker/substrate-view-diff.Dockerfile", cliVersion: undefined },
+    { component: "view-hover", recipe: "docker/substrate-view-hover.Dockerfile", cliVersion: undefined },
     { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
     { component: "codex-playwright", recipe: "docker/substrate-codex-runner.Dockerfile", cliVersion: "0.174.0" },
     { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
