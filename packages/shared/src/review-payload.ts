@@ -72,6 +72,21 @@ export function reviewPayloadTextOf(text: string): string | undefined {
   return undefined;
 }
 
+/** Keep the original wire object for the Manager's strict finding and verdict checks. */
+export function finalReviewJson(answer: string): string | undefined {
+  const text = answer.trim();
+  const fence = /(?:^|\n)```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text);
+  if (fence) {
+    const candidate = fence[1]?.trim();
+    return candidate && parseReviewPayload(candidate) ? candidate : undefined;
+  }
+  if (!text.endsWith("}")) return undefined;
+  if (parseReviewPayload(text)) return text;
+  // Never recover an inner object from malformed JSON. A prose prefix is allowed.
+  if ((text.startsWith("{") || text.startsWith("[")) || (text.match(/{/g)?.length ?? 0) > 1024) return undefined;
+  return reviewPayloadTextOf(text);
+}
+
 /**
  * Reads a review payload that is either the whole message or the final JSON
  * object after a prose preface. Some agents explain their result first and
