@@ -9460,7 +9460,7 @@ a.actor-badge:hover .actor-name {
 }
 .skill-bind-entry > div > span { display: block; margin-bottom: 3px; color: var(--text-faint); font-size: 11px; }
 @media (max-width: 640px) {
-  .skill-bind-entry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .skill-bind-entry { grid-template-columns: minmax(0, 0.65fr) minmax(0, 1fr) minmax(0, 1fr); column-gap: 8px; }
   .skill-bind-scope { grid-column: 1 / -1; }
 }
 .skill-bind-foot { margin: 0; padding: 12px 20px; color: var(--text-faint); font-size: 12px; }
