@@ -28,6 +28,7 @@ export type NativeHoverOutcome = { status: "ready"; result: unknown }
   | { status: "failed" | "workspace-dependencies-required" };
 
 export interface NativeHoverProtocol {
+  composeMixed(lanes: Readonly<Record<"go" | "vue" | "ts", NativeViewHoverPort>>): NativeViewHoverPort;
   parseInput(value: unknown, gitlabOrigin: string): SubstrateViewHoverInput | undefined;
   parseResult(value: unknown, input: SubstrateViewHoverInput): NativeHoverOutcome | undefined;
 }

@@ -44,7 +44,7 @@ function actorScope(actor: SubstrateActorIdentity, joins = Prisma.empty) {
 }
 
 export class SubstrateViewHoverReceipts {
-  constructor(private readonly db: Db, private readonly gitlabOrigin: string, private readonly protocol: NativeHoverProtocol) {}
+  constructor(private readonly db: Db, private readonly gitlabOrigin: string, private readonly protocol: Pick<NativeHoverProtocol, "parseInput" | "parseResult">) {}
 
   stage(claim: Claim, value: Omit<SubstrateViewHoverInput, "runId">, diff: DiffSnapshot,
     partition?: HoverReceiptPartition): Promise<SubstrateViewHoverInput | undefined> {

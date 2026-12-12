@@ -4,7 +4,7 @@ import { reviewViewHoverLaneHandler } from "../apps/server/src/modules/review-vi
 import { planHoverTargets } from "../apps/server/src/modules/review-view/hover-index.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import type { DiffSnapshot } from "../packages/shared/src/index.ts";
-import { SubstrateMixedViewHover } from "../apps/server/src/runtime/substrate/view-hover-mixed.ts";
+import { SubstrateMixedViewHover } from "../apps/server/src/modules/review-view/view-hover-mixed.ts";
 import { SubstrateViewHoverDispatcher } from "../apps/server/src/runtime/substrate/view-hover-dispatch.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 

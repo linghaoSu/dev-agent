@@ -1,7 +1,7 @@
 import type { Task } from "@ci-agent/shared";
-import { parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "../../modules/review-view/hover-bundled.ts";
-import { mergeExtractorResults, type ExtractorResult } from "../../modules/review-view/hover-index.ts";
-import { supportsGoHover, supportsNativeVueWorkspace } from "../../modules/review-view/hover-workload-contract.ts";
+import { parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
+import { mergeExtractorResults, type ExtractorResult } from "./hover-index.ts";
+import { supportsGoHover, supportsNativeVueWorkspace } from "./hover-workload-contract.ts";
 import type { NativeHoverTarget, NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 
 type Lane = "go" | "vue" | "ts";

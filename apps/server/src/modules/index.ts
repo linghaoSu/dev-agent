@@ -67,7 +67,10 @@ import { isReviewViewQuestionReaderPost } from "./review-view/http/questions.ts"
 import { preemptStaleReviewViews } from "./review-view/task.ts";
 import { reviewViewConsoleHooks, type ReviewViewConsoleDeps } from "./review-view/console.ts";
 
+import { SubstrateMixedViewHover } from "./review-view/view-hover-mixed.ts";
+
 export const moduleNativeHoverProtocol: NativeHoverProtocol = {
+  composeMixed: lanes => new SubstrateMixedViewHover(lanes),
   parseInput: (value, origin) => parseSubstrateViewHoverInput(value, origin)
     ?? parseSubstrateViewHoverInput(value, origin, supportsGoHover)
     ?? parseSubstrateViewHoverInput(value, origin, supportsNativeVueWorkspace),
