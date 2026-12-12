@@ -647,6 +647,11 @@ describePrisma("Substrate review index receipts", () => {
     const input = (await receipts.stage(claim, value))!;
     expect(input).toMatchObject(value);
     expect(input.runId).not.toBe(task.id);
+    await expect(receipts.ownsActiveRun(claim, input)).resolves.toBe(true);
+    await expect(receipts.ownsActiveRun(claim, { ...input, headSha: previousHeadSha })).resolves.toBe(false);
+    await store.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
+    await expect(receipts.ownsActiveRun(claim, input)).resolves.toBe(false);
+    await store.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const actor = { atespace: "ci", name: "index-fixture", uid: randomUUID() };
     await actors.reserve({ actor, runId: input.runId, taskId: task.id, targetSha: headSha, planHash: "fixture", templateVersion: "fixture",
       actorTemplate: { atespace: "ci", name: "index-template" } });
@@ -661,7 +666,10 @@ describePrisma("Substrate review index receipts", () => {
     await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("missing");
     const reclaimed = { ...claim, runOwner: "second" };
     await expect(receipts.stage(reclaimed, value)).resolves.toEqual(input);
+    await expect(receipts.ownsActiveRun(claim, input)).resolves.toBe(false);
+    await expect(receipts.ownsActiveRun(reclaimed, input)).resolves.toBe(true);
     await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("accepted");
+    await expect(receipts.ownsActiveRun(reclaimed, input)).resolves.toBe(false);
     await expect(receipts.recordResult(actor, input.runId, result)).resolves.toBe("accepted");
     await expect(receipts.result(claim, input)).resolves.toBeUndefined();
     await expect(receipts.result(reclaimed, input)).resolves.toEqual(result);

@@ -153,7 +153,10 @@ describe("dependency scan lane handler", () => {
     const result = vi.fn(async () => start.mock.calls.length ? {
       targetSha: sha, status: "completed" as const, files: { "client.go": [{ spec: module + "/v1", name: "List", line: 3 }] },
     } : undefined);
-    const start = vi.fn(async () => {
+    const start = vi.fn(async (_plan, _signal, assertOwner: () => Promise<void>) => {
+      await assertOwner();
+      staged.mockResolvedValueOnce({ ...input, targetSha: "f".repeat(40) });
+      await expect(assertOwner()).rejects.toThrow("Go scan lost its task claim");
       throw new SubstrateControlError("ResumeActor", 14);
     });
     const getBranchHeadSha = vi.fn(async () => sha);
@@ -178,7 +181,7 @@ describe("dependency scan lane handler", () => {
     expect(getBranchHeadSha).toHaveBeenCalledWith(project.id, "main");
     expect(start).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ runId: "scan-1", taskId: task.id, targetSha: sha }),
-      expect.any(AbortSignal));
+      expect.any(AbortSignal), expect.any(Function));
     expect(stage).toHaveBeenCalledWith({ taskId: task.id, runOwner: expect.any(String) }, {
       targetSha: sha, repositoryUrl: input.repositoryUrl, modules: [module],
     });

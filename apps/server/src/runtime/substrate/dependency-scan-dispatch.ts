@@ -53,10 +53,14 @@ export class SubstrateDependencyScanDispatcher implements ProjectGoScanPort {
         const staged = await receipts.stage(claim, { targetSha, repositoryUrl, modules });
         if (!staged) throw new Error("Go scan task claim or staged inputs changed");
         const { runId } = staged;
+        const assertOwner = async () => {
+          const current = await receipts.staged(claim);
+          if (current?.runId !== runId || current.targetSha !== targetSha) throw new Error("Go scan lost its task claim");
+        };
         let plan: ActorRunPlan | undefined;
         for (;;) {
           signal.throwIfAborted();
-          if ((await receipts.staged(claim))?.runId !== runId) throw new Error("Go scan lost its task claim");
+          await assertOwner();
           const result = await receipts.result(claim, runId);
           if (result) return result.status === "completed" ? { files: result.files } : { error: "Go 符号扫描未完成" };
           const prior = await runs.get(runId);
@@ -65,8 +69,7 @@ export class SubstrateDependencyScanDispatcher implements ProjectGoScanPort {
           }
           if (prior?.progress.state !== "running") {
             plan ??= { ...await this.deps.plan(prior, signal), taskId: claim.taskId, runId, targetSha };
-            if ((await receipts.staged(claim))?.runId !== runId) throw new Error("Go scan lost its task claim");
-            try { await actors.start(plan, signal); }
+            try { await actors.start(plan, signal, assertOwner); }
             catch (error) { if (!(error instanceof SubstrateControlError) || !retryableControlErrors.has(error.code)) throw error; }
           }
           await delay(1000, undefined, { signal });
