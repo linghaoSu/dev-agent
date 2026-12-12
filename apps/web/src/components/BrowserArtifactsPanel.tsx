@@ -19,11 +19,16 @@ export function BrowserArtifactsPanel({
   const sessions = useMemo(() => groupSessions(operations), [operations]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(sessions.at(-1)?.id ?? null);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions.at(-1);
-  const operationKeys = activeSession?.operations.map(operationKey) ?? [];
-  const [selectedOperationKey, setSelectedOperationKey] = useState<string | null>(operationKeys.at(-1) ?? null);
-  const selected = activeSession?.operations.find((operation) => operationKey(operation) === selectedOperationKey)
-    ?? activeSession?.operations.at(-1);
-  const recordingUrl = activeSession?.operations.find((operation) => operation.videoUrl)?.videoUrl;
+  const sessionOperations = activeSession?.operations ?? [];
+  const recordingUrl = sessionOperations.find((operation) => operation.videoUrl)?.videoUrl;
+  // Native reviews provide wall-clock timestamps without a video time base.
+  // An action after a screenshot should not hide the image on first open.
+  const listOnly = !recordingUrl && !sessionOperations.some((operation) => typeof operation.videoTimeMs === "number");
+  const lastImage = listOnly ? sessionOperations.filter((operation) => operation.screenshotUrl).at(-1) : undefined;
+  const [selection, setSelection] = useState<string | null>(null);
+  const selected = sessionOperations.find((operation) => operationKey(operation) === selection)
+    ?? lastImage ?? sessionOperations.at(-1);
+  const selectedOperationKey = selected ? operationKey(selected) : null;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pendingVideoTimeRef = useRef<number | null>(null);
   const [videoDurationMs, setVideoDurationMs] = useState(0);
@@ -37,11 +42,8 @@ export function BrowserArtifactsPanel({
   }, [activeSession, activeSessionId, sessions]);
 
   useEffect(() => {
-    if (selectedOperationKey && operationKeys.includes(selectedOperationKey)) {
-      return;
-    }
-    setSelectedOperationKey(operationKeys.at(-1) ?? null);
-  }, [operationKeys, selectedOperationKey]);
+    if (selection !== selectedOperationKey) setSelection(selectedOperationKey);
+  }, [selection, selectedOperationKey]);
 
   useEffect(() => {
     setVideoError(false);
@@ -50,7 +52,7 @@ export function BrowserArtifactsPanel({
   }, [recordingUrl]);
 
   const seekToOperation = (operation: BrowserArtifactOperation | undefined) => {
-    setSelectedOperationKey(operation ? operationKey(operation) : null);
+    setSelection(operation ? operationKey(operation) : null);
     if (!recordingUrl || videoError || typeof operation?.videoTimeMs !== "number") {
       return;
     }
@@ -83,7 +85,7 @@ export function BrowserArtifactsPanel({
 
   const timelineDurationMs = Math.max(
     videoDurationMs,
-    ...(activeSession?.operations.map((operation) => operation.videoTimeMs ?? 0) ?? [0]),
+    ...sessionOperations.map((operation) => operation.videoTimeMs ?? 0),
     1,
   );
 
@@ -109,9 +111,8 @@ export function BrowserArtifactsPanel({
               className={session.id === activeSession?.id ? "selected" : ""}
               key={session.id}
               onClick={() => {
-                const latestOperation = session.operations.at(-1);
                 setActiveSessionId(session.id);
-                setSelectedOperationKey(latestOperation ? operationKey(latestOperation) : null);
+                setSelection(null);
               }}
               role="tab"
               type="button"
@@ -121,7 +122,7 @@ export function BrowserArtifactsPanel({
           ))}
         </div>
       ) : null}
-      {operations.length === 0 ? null : recordingUrl && !videoError ? (
+      {listOnly ? null : recordingUrl && !videoError ? (
         <video
           className="browser-recording"
           controls
@@ -135,9 +136,9 @@ export function BrowserArtifactsPanel({
       ) : (
         <div className="browser-recording-empty">尚无完整的视频录制。</div>
       )}
-      {operations.length === 0 ? null : (
+      {!listOnly && (
       <div className="browser-timeline" aria-label="Browser operation timeline">
-        {activeSession?.operations.map((operation) => {
+        {sessionOperations.map((operation) => {
           const left = `${Math.min(100, Math.max(0, ((operation.videoTimeMs ?? 0) / timelineDurationMs) * 100))}%`;
           return (
             <button
@@ -181,7 +182,7 @@ export function BrowserArtifactsPanel({
             </a>
           ) : null}
           <div className="browser-artifact-meta">
-            {selected.timestamp ? <time>{formatTime(selected.timestamp)}</time> : null}
+            {operationTime(selected.timestamp)}
             {typeof selected.videoTimeMs === "number" ? <span>{formatDuration(selected.videoTimeMs)}</span> : null}
             {selected.url ? <span title={selected.url}>{selected.url}</span> : null}
             {/* MR !84 review round 5: the row label prefers `action`, so a
@@ -194,16 +195,23 @@ export function BrowserArtifactsPanel({
         </div>
       ) : null}
       <div className="browser-artifact-list">
-        {activeSession?.operations.map((operation) => (
+        {sessionOperations.map((operation) => (
           <button
+            aria-pressed={operation === selected}
             className={operationKey(operation) === selectedOperationKey ? "selected" : ""}
             key={operationKey(operation)}
             onClick={() => seekToOperation(operation)}
             type="button"
           >
-            <strong>{operation.action ?? operation.status ?? "browser action"}</strong>
+            <strong>
+              {operation.action ?? operation.status ?? "browser action"}
+              {listOnly && operation.status === "failed" ? "（失败）" : null}
+            </strong>
             {operation.screenshotError ? <span title={operation.screenshotError}>screenshot failed</span> : null}
-            <span>{typeof operation.videoTimeMs === "number" ? formatDuration(operation.videoTimeMs) : operation.operationId}</span>
+            <span>
+              {listOnly ? operationTime(operation.timestamp, " · ") : null}
+              {typeof operation.videoTimeMs === "number" ? formatDuration(operation.videoTimeMs) : operation.operationId}
+            </span>
           </button>
         ))}
       </div>
@@ -240,6 +248,11 @@ export function TaskFact({ label, value, wide = false }: { label: string; value:
       <strong title={value}>{value}</strong>
     </div>
   );
+}
+
+function operationTime(value?: string, suffix = "") {
+  if (!value || !Number.isFinite(Date.parse(value))) return null;
+  return <><time dateTime={value}>{formatTime(value)}</time>{suffix}</>;
 }
 
 function groupSessions(operations: BrowserArtifactOperation[]): Array<{ id: string; operations: BrowserArtifactOperation[] }> {

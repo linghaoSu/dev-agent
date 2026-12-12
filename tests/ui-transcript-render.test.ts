@@ -869,6 +869,43 @@ describe("task transcript rendering", () => {
     expect(samplesRule).toContain("overflow-y: auto;");
   });
 
+  it("uses a timestamped action list and previews the latest available screenshot without a video clock", () => {
+    const html = renderToStaticMarkup(createElement(BrowserArtifactsPanel, {
+      browserArtifacts: {
+        available: true,
+        operations: [
+          { sessionId: "native", operationId: "1", timestamp: timestamp(1), action: "screenshot", screenshotUrl: "/old.png" },
+          { sessionId: "native", operationId: "2", timestamp: timestamp(2), action: "screenshot", screenshotUrl: "/latest.png" },
+          { sessionId: "native", operationId: "3", timestamp: timestamp(3), action: "click", status: "failed" },
+        ],
+      },
+    }));
+
+    expect(html).not.toContain("browser-timeline");
+    expect(html).not.toContain("browser-recording-empty");
+    expect(html).toContain('href="/latest.png"');
+    expect(html).not.toContain("/old.png");
+    const list = html.slice(html.indexOf('class="browser-artifact-list"'));
+    expect(list.match(/<button /g)).toHaveLength(3);
+    for (const index of [1, 2, 3]) expect(list).toContain(timestamp(index));
+    expect(list).toContain("click（失败）");
+  });
+
+  it("keeps the final action reachable when screenshots and timestamps are unavailable", () => {
+    const html = renderToStaticMarkup(createElement(BrowserArtifactsPanel, {
+      browserArtifacts: {
+        available: true,
+        operations: [
+          { sessionId: "native", operationId: "op-1", action: "open" },
+          { sessionId: "native", operationId: "op-2", action: "navigate" },
+        ],
+      },
+    }));
+    expect(html).toMatch(/<button [^>]*aria-pressed="true"[^>]*><strong>navigate<\/strong>/);
+    expect(html).toContain("op-2");
+    expect(html).not.toContain("browser-timeline");
+  });
+
   it("renders browser artifacts by operationId without download links", () => {
     const html = renderToStaticMarkup(createElement(BrowserArtifactsPanel, {
       browserArtifacts: {
@@ -882,6 +919,7 @@ describe("task transcript rendering", () => {
             screenshotUrl: "/api/tasks/task-1/browser-artifacts/file?path=sessions/session-1/screenshots/op_123_abcd.png",
             videoUrl: "/api/tasks/task-1/browser-artifacts/file?path=sessions/session-1/videos/session.mp4",
           },
+          { operationId: "op_124", sessionId: "session-1", action: "navigate", videoTimeMs: 2000 },
         ],
       },
     }));
@@ -890,6 +928,9 @@ describe("task transcript rendering", () => {
     expect(html).toContain("op_123_abcd");
     expect(html).toContain("<img");
     expect(html).toContain("<video");
+    expect(html).toContain("browser-timeline");
+    expect(html).toContain('style="left:75%"');
+    expect(html).toMatch(/<button [^>]*aria-pressed="true"[^>]*><strong>navigate<\/strong>/);
     expect(html).not.toContain("download");
   });
 });

@@ -529,7 +529,7 @@ describe("task log API presentation", () => {
       expect((await app.inject({ method: "GET", url: url.replace(task.id, "other") })).statusCode).toBe(404);
     } finally {
       await app.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 30_000);
 
