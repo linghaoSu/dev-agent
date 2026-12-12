@@ -67,6 +67,10 @@ describe("native early hover preparation", () => {
       nativeViewHover: { language: "go", runPrewarm, run, supports: () => true } });
     const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
     expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "包代理预热完成（2 处）" });
+    const bundled = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
+      nativeViewHover: { language: "ts", runPrewarm, run, supports: () => true } });
+    expect(await bundled.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "使用镜像内置 TypeScript，无需预热项目依赖" });
+    expect(runPrewarm).toHaveBeenCalledOnce();
     expect(runPrewarm).toHaveBeenCalledWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
     expect(run).not.toHaveBeenCalled();
     expect(snapshotWorkspace).not.toHaveBeenCalled();

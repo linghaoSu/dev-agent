@@ -122,7 +122,11 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
     try {
       const native = deps.nativeViewHover;
       const hover = reviewViewHoverConfig(config);
-      if (hover && native?.runPrewarm && (native.language === "go" || native.language === "vue") && native.supports(prewarmTask)) {
+      if (native?.supports(prewarmTask)) {
+        if (!native.language || native.language === "ts") {
+          return { status: "COMPLETED", log: "使用镜像内置 TypeScript，无需预热项目依赖" };
+        }
+        if (!hover || !native.runPrewarm) return { status: "FAILED", reason: "原生类型模板未配置依赖预热" };
         const budgetMs = Math.min(300_000, hover.installTimeoutMs);
         await ctx.markExecuting();
         const result = await native.runPrewarm(ctx, { ...prewarmPayload, budgetMs });
