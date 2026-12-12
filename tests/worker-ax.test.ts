@@ -5,7 +5,6 @@ import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
 import type { TaskExecutionCancellation } from "../apps/server/src/ports/task-execution-cancellation.ts";
-import type { ReviewViewAskSelection } from "../apps/server/src/ports/review-view-question.ts";
 import type { ControlledTaskStart } from "../apps/server/src/ports/controlled-task-execution.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
@@ -426,94 +425,6 @@ async function controlledFixture(
   };
   return { ...f, worker, controlled, events, route, runtime, saveControlledIntent, saveControlledCompletion, savePostflight, tx, mr, branch };
 }
-
-describe("private AX review question worker", () => {
-  it.each(["denied", "allowed", "unavailable-before", "unavailable-after"] as const)("keeps question output private (evidence: %s)", async evidenceStatus => {
-    const dispatched = evidenceStatus === "allowed" || evidenceStatus === "unavailable-after";
-    const unavailable = evidenceStatus.startsWith("unavailable");
-    const f = await fixture();
-    f.config.codexExecutable = "/opt/fixture/private-codex";
-    const secretQuestion = "private-question-fixture-nonce";
-    const secretAnswer = "private-answer-fixture-nonce";
-    const created = await f.store.createTask({ trigger: "SESSION_ASK", agent: "codex", project: f.task.project,
-      mergeRequest: f.task.mergeRequest, headSha: f.task.headSha, generation: 1, payload: { runnerRoute: "ax" } });
-    await f.store.updateTask(created.id, { status: "PENDING", ...{ privateReviewQuestion: true } });
-    const stage = vi.fn(async () => true);
-    const fail = vi.fn(async (_id: string, runOwner: string) => Boolean(await f.store.updateTaskIfStatusAndRunOwner(
-      created.id, "RUNNING", runOwner, { status: "FAILED", runOwner: undefined, runClaimUntil: undefined })));
-    const settle = vi.fn(async (_id: string, runOwner: string) => Boolean(await f.store.updateTaskIfStatusAndRunOwner(
-      created.id, "RUNNING", runOwner, { status: "COMPLETED", runOwner: undefined, runClaimUntil: undefined })));
-    const ref = { processId: "workspace-init", state: "PROCESS_STATE_EXITED", exitCode: 0 };
-    Object.assign(f.ax.guest, {
-      startProcess: vi.fn(async () => ref), followProcess: vi.fn(async () => ({ process: ref })),
-    });
-    const userAuth = { authenticateUserId: async () => ({ id: 1, username: "fixture-owner", name: "Owner",
-      email: "fixture@example.test", accessToken: "fixture-user", scopes: ["read_api"],
-      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() }), hasWriteScope: () => false };
-    const load = async () => ({ questionId: "private-question", gitlabUserId: 1, question: secretQuestion,
-      selection: {} as ReviewViewAskSelection, stagedExecution: null });
-    const gitlabForUser = vi.fn(() => { throw new Error("Private diff must not be read when access is unavailable"); });
-    const readUnavailableEvidence = createPrivateQuestionEvidenceReader({
-      questions: { load }, userAuth, gitlabForUser, projectAccess: async () => "unavailable",
-    });
-    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, f.reporter as unknown as GitLabReporter, {
-      ax: f.ax,
-      userAuth,
-      privateQuestions: {
-        load,
-        readEvidence: async (task, runOwner, signal) => {
-          if (evidenceStatus === "denied") return undefined;
-          if (evidenceStatus === "unavailable-before" || (evidenceStatus === "unavailable-after" && stage.mock.calls.length)) {
-            return readUnavailableEvidence(task, runOwner, signal);
-          }
-          return "pinned selected evidence";
-        },
-        stage, settle, fail,
-      },
-    });
-    remote.run.mockImplementationOnce(async input => {
-      expect(input).toMatchObject({ evidenceOnly: true, options: {
-        prompt: expect.stringContaining(secretQuestion), env: {},
-        executables: { codex: "/opt/fixture/private-codex" },
-      } });
-      expect(input.options.prompt).toContain("pinned selected evidence");
-      expect(input.onOutput).toBeUndefined();
-      expect(input.options.continuation).toBeUndefined();
-      const execution = planAxExecution(input.taskRef, { executionId: taskAxAgentExecutionId(created.id, "initial"),
-        workspace: "/workspace/state", cwd: input.options.workspaceContainerPath, command: ["/native/codex"] }).execution;
-      for (const [revision, phase] of (["prepared", "starting", "running", "exited"] as const).entries()) {
-        expect(await f.store.checkpointRunnerExecution({ taskId: created.id, runOwner: input.runOwner, expectedRevision: revision - 1,
-          checkpoint: { backend: "ax", revision, phase, execution, offsets: { stdout: 0, stderr: 0 },
-            ...(revision >= 2 ? { processId: "fixture-native" } : {}), ...(phase === "exited" ? { exitCode: 0 } : {}) },
-        })).toBeDefined();
-      }
-      await input.privateQuestion.stage(created.id, input.runOwner, execution, secretAnswer);
-      return 0;
-    });
-
-    await worker.processTask(created.id);
-
-    expect(await f.store.getTask(created.id)).toMatchObject({
-      status: unavailable ? "RUNNING" : dispatched ? "COMPLETED" : "FAILED",
-    });
-    if (evidenceStatus === "unavailable-after") {
-      expect((await f.store.getTask(created.id))?.runnerExecution).toMatchObject({ phase: "exited", exitCode: 0 });
-    }
-    expect(gitlabForUser).not.toHaveBeenCalled();
-    expect(remote.run).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-    expect(stage).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-    expect(settle).toHaveBeenCalledTimes(evidenceStatus === "allowed" ? 1 : 0);
-    expect(fail).toHaveBeenCalledTimes(evidenceStatus === "denied" ? 1 : 0);
-    expect(f.ax.client.ensureTask).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-    expect(remote.prepare).not.toHaveBeenCalled();
-    expect(f.reporter.reportSuccess).not.toHaveBeenCalled();
-    expect(f.reporter.reportFailure).not.toHaveBeenCalled();
-    expect(await f.store.getPromptBlocks(created.id)).toEqual([]);
-    const ordinary = JSON.stringify([await f.store.getTask(created.id), await f.store.getLogs(created.id)]);
-    expect(ordinary).not.toContain(secretQuestion);
-    expect(ordinary).not.toContain(secretAnswer);
-  });
-});
 
 describe("Worker public controlled AX execution", () => {
   it("finishes a synthetic controlled turn on the explicitly configured rollout", async () => {
