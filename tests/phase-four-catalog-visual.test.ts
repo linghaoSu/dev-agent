@@ -34,6 +34,8 @@ const scenarios = [
     width: name.startsWith("desktop") ? 1440 : 390, height: name.startsWith("desktop") ? 900 : 844,
   })),
   { area: "groups", name: "group-edit", route: "/settings/project", width: 390, height: 844 },
+  { area: "groups", name: "group-agent-desktop", route: "/settings/project", width: 1440, height: 900 },
+  { area: "groups", name: "group-model-desktop", route: "/settings/project", width: 1440, height: 900 },
   { area: "groups", name: "group-navigation", route: "/projects", width: 1440, height: 900 },
   { area: "groups", name: "group-navigation-narrow", route: "/projects", width: 390, height: 844 },
 ] as const;
@@ -74,6 +76,9 @@ const preferenceSource = { scopeKind: "system", scopeRef: null };
 const claude = { model: "retained-model", effort: "high" };
 const review = { skill: "fe-review:vue-strict" };
 function fixtureApi(url: URL, body: string, scenario: string): { status?: number; value: unknown } {
+  const modelScenario = scenario === "group-model-desktop";
+  const savedAgent = scenario === "group-edit" && writes.length > 0;
+  const own = { scopeKind: "group", scopeRef: group };
   if (scenario.startsWith("group-") && url.pathname.includes(encoded + "%2F")) {
     return { status: 403, value: { message: "需要该范围的 Developer 及以上权限", code: "forbidden" } };
   }
@@ -82,13 +87,18 @@ function fixtureApi(url: URL, body: string, scenario: string): { status?: number
     case "/api/runners": return { value: { runners: [], defaultAgent: "codex", readOnly: true } };
     case "/api/credentials": return { value: { credentials: [] } };
     case "/api/preferences/group/" + encoded: return { value: {
-      scopeKind: "group", scopeRef: group, defaultAgent: writes.length ? "claude" : null,
-      perAgent: { claude }, layeredPreferenceEffective: true, updatedByUserId: null, updatedAt: null,
+      ...own, defaultAgent: savedAgent ? "claude" : null,
+      perAgent: modelScenario ? { claude, codex: { model: writes.length ? null : "gpt-5", effort: "high" } } : { claude },
+      providerRoutedAgents: modelScenario ? ["opencode"] : [],
+      layeredPreferenceEffective: true, updatedByUserId: null, updatedAt: null,
     } };
     case "/api/preferences/effective": return { value: {
-      defaultAgent: writes.length ? { value: "claude", source: { scopeKind: "group", scopeRef: group } }
+      defaultAgent: savedAgent ? { value: "claude", source: own }
         : { value: "codex", source: preferenceSource },
-      perAgent: {}, chain: [preferenceSource], layeredPreferenceEffective: true,
+      perAgent: modelScenario ? { codex: {
+        model: writes.length ? { value: "gpt-5-mini", source: { scopeKind: "group", scopeRef: "ndx" } }
+          : { value: "gpt-5", source: own }, effort: { value: "high", source: own },
+      } } : {}, chain: [preferenceSource], layeredPreferenceEffective: true,
     } };
     case "/api/groups/" + encoded + "/review-auto-resolve":
     case "/api/groups/" + encoded + "/review-view": return { value: {
@@ -226,7 +236,7 @@ const groupFits = (edit: boolean) => `(() => {
   const area = ${edit} ? agent : heading;
   const rect = area?.getBoundingClientRect();
   return document.readyState === "complete" && heading?.textContent === "frontend-engineering"
-    && document.querySelectorAll(".group-setting-row").length >= 10
+    && [...document.querySelectorAll(".group-setting-row")].filter(row => row.checkVisibility()).length >= 10
     && area?.checkVisibility() && rect.width > 0 && rect.top >= 0 && rect.bottom <= innerHeight
     && topbar.scrollWidth <= topbar.clientWidth + 1 && (innerWidth !== 390 || topbar.offsetHeight <= 46)
     && (!${edit} || (agent.value === "claude" && slot?.value === "fe-review:ts-review"))
@@ -250,9 +260,10 @@ async function waitFor(check, description) {
       "The initial fixture document did not finish loading");
     if (scenario.startsWith("group-")) {
       const target = "ndx/frontend-engineering";
-      const ready = () => document.querySelectorAll(".group-setting-row").length >= 10
+      const mainRow = label => byText('[data-testid="run-preference"] > .group-editor > summary .group-setting-row', label);
+      const ready = () => [...document.querySelectorAll(".group-setting-row")].filter(row => row.checkVisibility()).length >= 10
         && byText(".group-setting-row", "fe-review:vue-strict") && byText(".group-setting-row", "fe-claude")
-        && byText(".group-setting-row", "Codex 默认模型") && find(".group-children");
+        && mainRow("Codex 默认模型")?.checkVisibility() && find(".group-children");
       const go = (link) => {
         if (link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, view: window }))) {
           throw new Error("Group link did not navigate through the app router");
@@ -278,20 +289,62 @@ async function waitFor(check, description) {
         const draft = () => find('[data-skill-slot="review"].skill-slot-focus select');
         await waitFor(() => draft()?.checkVisibility() && draft().value === "fe-review:ts-review",
           "Group skill link should focus and prefill a draft");
-        find('[data-testid="run-preference"]').closest("details").querySelector("summary").click();
+        mainRow("默认 Agent").closest("summary").click();
+        await waitFor(() => find('[data-testid="run-preference-default-agent"]'), "Agent editor did not open");
         const agent = find('[data-testid="run-preference-default-agent"]');
         if (!agent.checkVisibility() || agent.disabled) throw new Error("Preferences unavailable");
         agent.value = "claude";
         agent.dispatchEvent(new Event("change", { bubbles: true }));
         await waitFor(() => agent.value === "claude", "Agent draft not selected");
         find('[data-testid="run-preference-save"]').click();
-        await waitFor(() => byText(".group-setting-row", "Claude Code 默认模型"), "Saved source was not refreshed");
+        await waitFor(() => mainRow("Claude Code 默认模型")?.checkVisibility(), "Saved source was not refreshed");
+      } else if (scenario === "group-agent-desktop" || scenario === "group-model-desktop") {
+        const open = async (label, selector) => {
+          const summary = [...document.querySelectorAll(".group-setting-row")].find(el =>
+            el.firstElementChild.textContent === label && el.checkVisibility()).closest("summary");
+          summary.click();
+          await waitFor(() => summary.nextElementSibling?.querySelector(selector)?.checkVisibility(), "No inline " + label);
+          const editor = summary.parentElement;
+          if (document.querySelectorAll(".group-editor[open]").length !== 1 ||
+            editor.querySelectorAll("summary .group-setting-row, input, select, [role=radiogroup]").length !== 2 ||
+            editor.querySelector(".run-pref-card")) throw new Error("Shared editor opened for " + label);
+          return editor.querySelector(selector);
+        };
+        const agentSelector = '[data-testid="run-preference-default-agent"]';
+        const modelSelector = '[data-testid="run-preference-model-codex"]';
+        const select = await open("默认 Agent", agentSelector);
+        if (scenario === "group-model-desktop") {
+          select.value = "claude";
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+          const model = await open("Codex 默认模型", modelSelector);
+          if (model.value !== "gpt-5") throw new Error("Missing saved model");
+          find('[data-testid="run-preference-clear"]').click();
+          byText(".group-preference-actions button", "取消").click();
+          await waitFor(() => !find(modelSelector), "Cancel kept the model editor open");
+          if ((await open("默认 Agent", agentSelector)).value !== "") throw new Error("Leaked unsaved Agent");
+          if ((await open("Codex 默认模型", modelSelector)).value !== "gpt-5") throw new Error("Cancel lost saved model");
+          find('[data-testid="run-preference-clear"]').click();
+          await waitFor(() => !find('[data-testid="run-preference-save"]').disabled, "Clear is not saveable");
+          find('[data-testid="run-preference-save"]').click();
+          await waitFor(() => mainRow("Codex 默认模型")?.textContent.includes("来源为群组 ndx"), "Missing inherited model");
+          await open("审查视图", '[role="radiogroup"][aria-label="审查视图"]');
+          const timing = await open("审查视图生成时机", '[role="radiogroup"][aria-label="生成时机"]');
+          if (!timing.querySelector("button:disabled")) throw new Error("Timing was editable while disabled");
+          await open("评审讨论自动 resolve", '[role="radiogroup"]');
+          find(".group-preference-more summary").click();
+          if ((await open("Codex 推理强度", '[data-testid="run-preference-effort-codex"]')).value !== "high")
+            throw new Error("Unrelated reasoning effort not retained");
+          const routed = await open("opencode 默认模型", '[data-testid="run-preference-model-opencode"]');
+          if (!routed.disabled || find('[data-testid="run-preference-save"]')) throw new Error("Provider model editable");
+          find(".group-preference-more summary").click();
+          if ((await open("Codex 默认模型", modelSelector)).value !== "") throw new Error("Inherited value became explicit");
+        }
       } else if (navigate) {
         find(".group-inheritance summary").click();
         if (find(".group-inheritance a")?.textContent !== "ndx") throw new Error("Missing ancestor");
         go(byText(".group-children a", "vue-cli-plugins"));
         await waitFor(() => find("#group-title")?.textContent === "vue-cli-plugins" &&
-          find('[data-testid="run-preference-save"]')?.disabled && find(".run-pref-note.err"),
+          find(".run-pref-note.err") && !find('[data-testid="run-preference"] :is(input, select, button):enabled'),
           "Restricted child group allowed writes");
         if (find(".group-children") || byText(".group-setting-row", "fe-claude")) throw new Error("Stale group data");
         history.back();
@@ -512,8 +565,11 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
         });
         if (name.startsWith("connect-default-")) expect(candidateReads).toBe(0);
         if (name.startsWith("group-")) expect(writes).toEqual(name === "group-edit" ? [{
-          method: "PUT", path: "/api/preferences/group/" + encoded,
-          data: { defaultAgent: "claude", perAgent: { codex: null, claude, opencode: null } },
+          method: "PATCH", path: "/api/preferences/group/" + encoded,
+          data: { field: "defaultAgent", value: "claude" },
+        }] : name === "group-model-desktop" ? [{
+          method: "PATCH", path: "/api/preferences/group/" + encoded,
+          data: { field: "model", agent: "codex", value: null },
         }] : []);
         if (name.includes("search")) {
           expect(geometry).toBeTruthy();

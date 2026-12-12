@@ -58,6 +58,7 @@ export function ReviewAutoResolveSettingSection(
   );
   const card = (
     <ReviewAutoResolveScopeCard
+      inline={props.scope === "group"}
       feedback={state.feedback}
       loadError={state.loadError}
       loadState={state.loadState}
@@ -68,14 +69,18 @@ export function ReviewAutoResolveSettingSection(
       settings={state.settings}
     />
   );
-  if (props.scope !== "group" || !state.settings) return card;
+  if (props.scope !== "group") return card;
+  if (!state.settings) return state.loadState === "error"
+    ? <LoadErrorRow loadError={state.loadError} onRetry={state.retry} />
+    : <p role="status">正在读取自动 resolve 设置…</p>;
   const { effective } = state.settings;
-  return <GroupEditor rows={[{ label: "评审讨论自动 resolve", value: effective.enabled ? "开启" : "关闭",
+  return <GroupEditor field="review-auto-resolve" rows={[{ label: "评审讨论自动 resolve", value: effective.enabled ? "开启" : "关闭",
     source: reviewViewSourceText(effective, self) }]}>{card}</GroupEditor>;
 }
 
 /** Stateless so the states can be rendered in tests without a server. */
 export function ReviewAutoResolveScopeCard({
+  inline,
   settings,
   self,
   loadState,
@@ -85,6 +90,7 @@ export function ReviewAutoResolveScopeCard({
   onChange,
   onRetry,
 }: {
+  inline?: boolean;
   settings: GroupReviewAutoResolveSettings | ProjectReviewAutoResolveSettings | null;
   self: { groupPath?: string; projectId?: number };
   loadState: ReviewViewLoadState;
@@ -97,10 +103,10 @@ export function ReviewAutoResolveScopeCard({
   const isProject = self.projectId !== undefined;
   return (
     <section className="settings-section" data-testid="review-auto-resolve-setting">
-      <div className="settings-label">
+      {!inline && <div className="settings-label">
         <h3>评审讨论自动 resolve</h3>
         <p>按「系统 → group → 项目」三级设置，取最近一层的显式选择；「继承」沿用上一层。</p>
-      </div>
+      </div>}
       <div className="settings-card review-view-setting-card">
         <div className="pref-row">
           <div className="pref-label">

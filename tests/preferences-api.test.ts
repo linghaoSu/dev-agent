@@ -450,6 +450,65 @@ describe("preference API — system dual read", () => {
   });
 });
 
+describe("group preference single-field edits", () => {
+  const url = "/api/preferences/group/fe%2Fteam";
+
+  it("merges only the chosen field, audits the result and clears just that override", async () => {
+    const { app, store, groupAccessLevel } = await preferenceApp({ groupAccess: () => 30 });
+    await store.upsertRunPreference({ scopeKind: "group", scopeRef: "fe/team" }, {
+      perAgent: { codex: { effort: "high" }, claude: { model: "retained" } },
+    });
+    const patch = (payload: object) => app.inject({ method: "PATCH", url, payload });
+    const first = await patch({ field: "defaultAgent", value: "claude" });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ defaultAgent: "claude", scopeRef: "fe/team", updatedByUserId: ALICE });
+    const second = await patch({ agent: "codex", field: "model", value: " gpt-5 " });
+    expect(second.json().perAgent.codex).toEqual({ model: "gpt-5", effort: "high" });
+    const third = await patch({ agent: "codex", field: "model", value: null });
+    expect(third.json()).toMatchObject({
+      defaultAgent: "claude", perAgent: { codex: { model: null, effort: "high" }, claude: { model: "retained" } },
+    });
+    expect((await patch({ field: "defaultAgent", value: null })).json().defaultAgent).toBeNull();
+    expect(groupAccessLevel).toHaveBeenCalledWith(expect.objectContaining({ id: ALICE }), "fe/team");
+    expect(await store.getRunPreference({ scopeKind: "group", scopeRef: "fe" })).toBeUndefined();
+    const events = await store.listAuditEvents({});
+    expect(events).toHaveLength(4);
+    expect(events).toContainEqual(expect.objectContaining({
+      action: "preference_update", projectId: 0, result: expect.stringContaining("group:fe/team:agent=claude:models=codex=gpt-5/high"),
+    }));
+  });
+
+  it("rejects ambiguous or malformed edits, and exposes no project or system PATCH", async () => {
+    const { app, store } = await preferenceApp({ groupAccess: () => 40, projectAccess: () => 40 });
+    for (const payload of [
+      { field: "defaultAgent" }, { field: "defaultAgent", value: "nope" },
+      { field: "defaultAgent", value: null, agent: "codex" },
+      { field: "model", value: "m", agent: "codex", scopeRef: "fe" },
+      { field: "model", value: "m", agent: "codex", effort: "high" },
+      { field: "model", value: "m", agent: "unknown" }, { field: "id", agent: "claude", value: "x" },
+      { field: "effort", agent: "codex", value: "invalid" }, { field: "model", agent: "opencode", value: "invalid model" },
+    ]) expect((await app.inject({ method: "PATCH", url, payload })).statusCode).toBe(400);
+    for (const scope of ["project/7", "system"]) {
+      const result = await app.inject({ method: "PATCH", url: "/api/preferences/" + scope, payload: { field: "defaultAgent", value: null } });
+      expect(result.statusCode).toBe(404);
+    }
+    expect(await store.listAuditEvents({})).toHaveLength(0);
+    expect(await store.getRunPreference({ scopeKind: "group", scopeRef: "fe/team" })).toBeUndefined();
+  });
+
+  it.each<[Options, number]>([
+    [{ user: null }, 401], [{ enabled: false }, 503],
+    [{ user: { scopes: ["read_api"] }, groupAccess: () => 40 }, 403],
+    [{ groupAccess: () => 20 }, 403], [{ groupAccess: () => "unavailable" }, 503],
+  ])("checks OAuth and the requested group before writing (%j)", async (options, status) => {
+    const { app, store } = await preferenceApp(options);
+    const result = await app.inject({ method: "PATCH", url, payload: { field: "defaultAgent", value: "codex" } });
+    expect(result.statusCode).toBe(status);
+    expect(await store.listAuditEvents({})).toHaveLength(0);
+    expect(await store.getRunPreference({ scopeKind: "group", scopeRef: "fe/team" })).toBeUndefined();
+  });
+});
+
 describe("preference API — validation and audit", () => {
   it.each([
     { payload: { nope: 1 }, hint: "nope" },
@@ -722,6 +781,18 @@ describe("scoped preference credential routes", () => {
       // Never disclose the parent credential's owner, id or encrypted material.
       expect(JSON.stringify(read.json())).not.toContain("credentialId");
     } finally { await app.close(); }
+  });
+
+  it("refuses group model changes after the credential starts routing it but still allows variants", async () => {
+    const { app, bind } = await routedApp();
+    const url = "/api/preferences/group/fe%2Fteam";
+    await bind("group", "fe");
+    const patch = (field: string, value: string | null) => app.inject({ method: "PATCH", url, payload: { agent: "opencode", field, value } });
+    expect((await patch("model", "acme/foo")).statusCode).toBe(400);
+    expect((await patch("model", null)).statusCode).toBe(400);
+    expect((await patch("effort", "high")).json()).toMatchObject({
+      providerRoutedAgents: ["opencode"], perAgent: { opencode: { model: null, effort: "high" } },
+    });
   });
 
   it.each(["project", "group"] as const)("refreshes %s routes across native override, unbind and mapping edits", async (scope) => {

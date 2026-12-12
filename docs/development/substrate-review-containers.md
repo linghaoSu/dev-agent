@@ -22,3 +22,7 @@ On the first dispatch, a Codex assigned, manual or updated review using the Play
 Before submitting a final result, the Manager can send a single bundle to `PUT /internal/substrate/runs/:runId/browser-artifacts`. Sign the exact JSON bytes as for a result, with the separate domain `ci-agent.substrate.review.browser-artifacts.v1`. The server checks the current Actor, epoch, pinned SHA, active claim and registered key before decoding a screenshot. It rechecks the claim and identity under lock before publishing files. A repeat of the same bundle during that run returns 204. A conflicting bundle returns 409. Storage errors return 507. The request limit is 1.5 MiB and the separate result limit stays at 512 KiB.
 
 The version 1 bundle contains `targetSha` and up to 32 operations with an action, UTC timestamp and status. Only the last successful explicit screenshot carries a PNG, at most 1 MiB. The existing project Reporter routes serve the timeline and image. Manager failures use the fixed stages `browser-start` and `browser-artifacts`.
+
+### 冷镜像启动
+
+首次拉取、解包和恢复发生在同一次 `ResumeActor` 调用中。默认单次调用上限为 5 分钟，其余控制面请求仍为 30 秒。显式设置的 RPC 限时、上层任务超时、取消和关闭信号仍然生效。转发层须保留 gRPC 截止时间、取消和响应状态，避免更短的空闲超时中断正在等待的启动请求。超过限时后仅按已有逻辑复核租约、Actor UID、版本及分配，再决定是否对同一实例恢复一次。

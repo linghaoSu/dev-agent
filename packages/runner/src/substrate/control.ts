@@ -148,6 +148,7 @@ export class SubstrateControlClient {
   private readonly client: grpc.Client;
   private readonly service = loadSubstrateControlServiceDefinition();
   private readonly timeoutMs: number;
+  private readonly shutdown = new AbortController();
 
   constructor(private readonly options: SubstrateControlOptions) {
     this.timeoutMs = options.rpcTimeoutMs ?? 30_000;
@@ -168,7 +169,10 @@ export class SubstrateControlClient {
     this.client = new Control(options.address, credentials, channelOptions);
   }
 
-  close(): void { this.client.close(); }
+  close(): void {
+    this.shutdown.abort();
+    this.client.close();
+  }
 
   createActorTemplate(template: SubstrateActorTemplateSpec, signal?: AbortSignal): Promise<SubstrateActorTemplate> {
     return this.call("CreateActorTemplate", { actorTemplate: { ...template, metadata: objectRef(template.metadata) } }, signal);
@@ -239,7 +243,10 @@ export class SubstrateControlClient {
 
   /** ResumeActor uses a name-only reference. Never recreate a deleted Actor under the same name. */
   resumeActor(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateResumeResult> {
-    return this.call("ResumeActor", { actor: objectRef(ref) }, signal);
+    // A cold v1.0.1 Restore waits for image pulls and unpacking. Respect any
+    // caller-specified RPC limit and the task's (possibly shorter) lifetime.
+    const scope = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
+    return this.call("ResumeActor", { actor: objectRef(ref) }, scope, this.options.rpcTimeoutMs ?? 300_000);
   }
 
   /** The allocated actor name may never be reused. Suspend uses only the reference on the native wire. */
@@ -349,7 +356,7 @@ export class SubstrateControlClient {
     }
   }
 
-  private async call<T>(method: string, request: unknown, signal?: AbortSignal): Promise<T> {
+  private async call<T>(method: string, request: unknown, signal?: AbortSignal, timeoutMs = this.timeoutMs): Promise<T> {
     signal?.throwIfAborted();
     const metadata = new grpc.Metadata();
     if (this.options.tokenFile) {
@@ -360,7 +367,7 @@ export class SubstrateControlClient {
       metadata.set("authorization", `Bearer ${token}`);
     }
     try {
-      return await unaryRpc<T>(this.client, this.service[method]!, request, { timeoutMs: this.timeoutMs, metadata, signal });
+      return await unaryRpc<T>(this.client, this.service[method]!, request, { timeoutMs, metadata, signal });
     } catch (error) {
       signal?.throwIfAborted();
       const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "number"

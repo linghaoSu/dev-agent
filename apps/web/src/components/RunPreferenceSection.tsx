@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
@@ -14,6 +14,7 @@ import {
   savePreference,
   type AgentName,
   type EffectivePreferenceView,
+  type GroupPreferencePatch,
   type OpencodeCatalogModel,
   type PreferenceDraft,
   type PreferenceScope,
@@ -196,7 +197,7 @@ function isOauthMissing(error: unknown): boolean {
 }
 
 function isForbidden(error: unknown): boolean {
-  return error instanceof CodedApiError && error.code === "forbidden";
+  return error instanceof CodedApiError && (error.code === "forbidden" || error.code === "write_scope_required");
 }
 
 /** What the first read left behind, as one value the effect can apply as-is. */
@@ -239,10 +240,8 @@ export function preferenceDraftFromLoad(result: PreferenceLoadResult): Preferenc
 /**
  * The 「运行偏好」 block, shared by project, group and system scopes.
  *
- * One parameterised component rather than four copies: the layout is identical
- * across the design's project / group / system pages, and multiple
- * copies of a form whose PUT replaces the whole scope would drift apart in ways
- * that silently clear each other's fields.
+ * Project and system saves replace the form. Each group row instead submits
+ * just its own field, including an explicit null to restore inheritance.
  */
 export function RunPreferenceSection({
   scope,
@@ -302,13 +301,15 @@ export function RunPreferenceSection({
       ? { groupPath: scope.ref }
       : {};
   const effectiveKey = JSON.stringify(effectiveQuery);
+  const effectiveRead = useRef(0);
 
   const loadEffective = useCallback(() => {
     // A failed effective read only hides the source chips: it is auxiliary
     // information and must not take the form down with it.
+    const read = ++effectiveRead.current;
     void fetchEffectivePreference(JSON.parse(effectiveKey) as { projectId?: string; groupPath?: string })
-      .then(setEffective)
-      .catch(() => setEffective(null));
+      .catch(() => null)
+      .then(next => { if (read === effectiveRead.current) setEffective(next); });
   }, [effectiveKey]);
 
   useEffect(() => {
@@ -346,11 +347,14 @@ export function RunPreferenceSection({
   const oauthMissing = loadError !== null && view === null && scope.kind !== "system"
     && loadError === preferenceErrorMessage(new CodedApiError(503, "", "oauth_required"));
   const locked = Boolean(readOnly) || oauthMissing || refusal !== null;
-  const save = () => {
-    if (saving || loadState !== "ready") return;
+  const save = (patch?: GroupPreferencePatch) => {
+    if (saving || locked || loadState !== "ready" || (scope.kind === "group" && !patch)) return;
     setSaving(true);
     setFeedback(null);
-    void savePreference(scope, preferenceBodyFromDraft(draft, scope.kind))
+    const request = scope.kind === "group" && patch
+      ? savePreference(scope, patch)
+      : savePreference(scope, preferenceBodyFromDraft(draft, scope.kind));
+    void request
       .then((next) => {
         setView(next);
         setDraft(preferenceDraftFromView(next));
@@ -372,7 +376,85 @@ export function RunPreferenceSection({
       .finally(() => setSaving(false));
   };
 
-  const form = (
+  if (scope.kind === "group") {
+    if (!view) return <div className="run-pref-note" data-testid="run-preference">
+      <span className={loadError ? "run-pref-note err" : ""} role={loadError ? "alert" : "status"}>{loadError ?? LOADING_TEXT}</span>
+      {retryable && <button type="button" className="btn" onClick={() => setRetryToken(token => token + 1)}>重试</button>}
+    </div>;
+    const current = effective?.groupPathMissing && effective.layeredPreferenceEffective ? null : effective;
+    const active = current?.defaultAgent.value;
+    const source = (from: PreferenceSource) => from.scopeKind === "group" && from.scopeRef === scope.ref
+      ? "来源为本群组" : "来源为" + sourceLabel(from);
+    const disabled = locked || saving;
+    const reset = () => { setDraft(preferenceDraftFromView(view)); setFeedback(null); };
+    const row = (summary: GroupRow, patch: GroupPreferencePatch) => {
+      const agent = "agent" in patch ? patch.agent : null;
+      const routed = Boolean(agent && view.providerRoutedAgents?.includes(agent));
+      const fixed = routed && patch.field === "model";
+      const key = agent ? agent + "." + patch.field : patch.field;
+      const saved = patch.field === "defaultAgent" ? view.defaultAgent : view.perAgent?.[patch.agent]?.[patch.field];
+      const update = (value: string) => {
+        if (patch.field === "defaultAgent") setDraft({ ...draft, defaultAgent: value as AgentName | "" });
+        else setDraft({ ...draft, perAgent: { ...draft.perAgent,
+          [patch.agent]: { ...draft.perAgent[patch.agent], [patch.field]: value } } });
+        setFeedback(null);
+      };
+      return <GroupEditor key={key} field={key} onSelect={() => saving ? false : reset()} rows={[summary]}>{close =>
+        <div className="group-preference-field">
+          {patch.field === "defaultAgent" ? (
+            <select aria-label="默认 Agent" className="agent-select" data-testid="run-preference-default-agent"
+              disabled={disabled} value={draft.defaultAgent} onChange={event => update(event.currentTarget.value)}>
+              <option value="">沿用上层</option>
+              {PREFERENCE_AGENTS.map(name => <option key={name} value={name}>{labelForAgent(name)}</option>)}
+            </select>
+          ) : (
+            <AgentPreferenceRow agent={patch.agent} inlineField={patch.field} providerRouted={routed}
+              disabled={disabled} draft={draft.perAgent[patch.agent]} effortOptions={effortOptionsFor(patch.agent, effortCatalog)}
+              layeredOff={!view.layeredPreferenceEffective} modelRequired={false} onChange={next => update(next[patch.field])}
+              saved={{ model: view.perAgent?.[patch.agent]?.model ?? "", effort: view.perAgent?.[patch.agent]?.effort ?? "" }}
+              scopeKind="group" scopeRef={scope.ref}
+              {...(patch.agent === "opencode" && opencodeCatalog ? { modelSuggestions: opencodeCatalog } : {})}
+              {...(current?.perAgent[patch.agent] ? { effective: current.perAgent[patch.agent]! } : {})} />
+          )}
+          <div className="group-preference-actions">
+            {!fixed && <button className="text-button" type="button" disabled={disabled || !patch.value}
+              data-testid="run-preference-clear" onClick={() => update("")}>清除本项</button>}
+            <button className="btn" type="button" disabled={saving} onClick={() => { reset(); close(); }}>取消</button>
+            {!fixed && <button className="btn btn-primary" type="button" data-testid="run-preference-save"
+              disabled={disabled || (saved ?? null) === patch.value} onClick={() => save(patch)}>{saving ? "保存中…" : "保存"}</button>}
+          </div>
+          {saved && !patch.value && <small>保存后沿用上层设置</small>}
+          {(refusal || feedback) && <span role={refusal || feedback?.tone === "err" ? "alert" : "status"}
+            className={refusal || feedback?.tone === "err" ? "run-pref-note err" : "run-pref-note"}>{refusal ?? feedback?.text}</span>}
+        </div>}
+      </GroupEditor>;
+    };
+    const agentRow = (agent: AgentName, field: "model" | "effort") => {
+      const resolved = current?.perAgent[agent]?.[field];
+      const mapped = field === "model" && view.providerRoutedAgents?.includes(agent);
+      const label = field === "model" ? "模型" : AGENT_EFFORT_LABEL[agent];
+      return row({ label: labelForAgent(agent) + " " + (field === "model" ? "默认模型" : label),
+        value: mapped ? "由凭证路由指定" : !current ? "生效值未确认" : resolved?.value ?? "使用默认" + label,
+        source: mapped ? "来源为凭证绑定的模型映射" : resolved?.value ? source(resolved.source)
+          : !current ? "展开查看已保存的设置" : "未指定" + label,
+      }, { agent, field, value: draft.perAgent[agent][field].trim() || null });
+    };
+    return <div data-testid="run-preference">
+      {row({ label: "默认 Agent", value: active ? labelForAgent(active) : "无法确认生效偏好",
+        source: !view.layeredPreferenceEffective ? "未启用分层偏好，仅使用系统设置"
+          : active && current ? source(current.defaultAgent.source) : "展开查看已保存的设置",
+      }, { field: "defaultAgent", value: draft.defaultAgent || null })}
+      {active && agentRow(active, "model")}
+      <details className="group-preference-more">
+        <summary>其他模型与推理设置</summary>
+        {PREFERENCE_AGENTS.map(agent => <div key={agent}>
+          {active !== agent && agentRow(agent, "model")}
+          {agentRow(agent, "effort")}
+        </div>)}
+      </details>
+    </div>;
+  }
+  return (
     <RunPreferenceForm
       busy={saving}
       draft={draft}
@@ -394,7 +476,7 @@ export function RunPreferenceSection({
         setFeedback(null);
       }}
       onDraft={setDraft}
-      onSave={save}
+      onSave={() => save()}
       scopeKind={scope.kind}
       scopeLabel={scopeLabel}
       view={view}
@@ -405,22 +487,6 @@ export function RunPreferenceSection({
       {...(defaultAgentState !== undefined ? { defaultAgentState } : {})}
     />
   );
-  if (scope.kind !== "group" || !view) return form;
-  const agent = effective?.groupPathMissing && effective.layeredPreferenceEffective
-    ? undefined : effective?.defaultAgent.value;
-  const source = (from: PreferenceSource) => from.scopeKind === "group" && from.scopeRef === scope.ref
-    ? "来源为本群组" : "来源为" + sourceLabel(from);
-  const rows: GroupRow[] = [{
-    label: "默认 Agent", value: agent ? labelForAgent(agent) : "无法确认生效偏好",
-    source: !view.layeredPreferenceEffective ? "未启用分层偏好，仅使用系统设置"
-      : agent && effective ? source(effective.defaultAgent.source) : "展开查看已保存的设置",
-  }];
-  if (agent) {
-    const model = effective?.perAgent[agent]?.model;
-    rows.push({ label: labelForAgent(agent) + " 默认模型", value: model?.value ?? "使用默认模型",
-      source: model?.value ? source(model.source) : "未指定模型" });
-  }
-  return <GroupEditor rows={rows}>{form}</GroupEditor>;
 }
 
 /**
@@ -634,6 +700,7 @@ function effortOptionsFor(
 
 function AgentPreferenceRow({
   agent,
+  inlineField,
   providerRouted,
   disabled,
   draft,
@@ -649,6 +716,7 @@ function AgentPreferenceRow({
   valueSource,
 }: {
   agent: AgentName;
+  inlineField?: "model" | "effort";
   providerRouted: boolean;
   disabled: boolean;
   draft: { model: string; effort: string };
@@ -702,13 +770,13 @@ function AgentPreferenceRow({
     : inheritOptionLabel(modelSource, scopeKind);
 
   return (
-    <div className="pref-row run-pref-row run-pref-agent">
-      <div className="pref-label">
+    <div className={inlineField ? "group-agent-field" : "pref-row run-pref-row run-pref-agent"}>
+      {!inlineField && <div className="pref-label">
         <strong>{labelForAgent(agent)}</strong>
         <span>模型 / {effortLabel}</span>
-      </div>
+      </div>}
       <div className="run-pref-agent-fields">
-        <div className="run-pref-field">
+        {inlineField !== "effort" && <div className="run-pref-field">
           <div className="run-pref-control-line">
             <input
               aria-label={`${labelForAgent(agent)} 模型`}
@@ -720,9 +788,10 @@ function AgentPreferenceRow({
               onChange={(event) => onChange({ ...draft, model: event.currentTarget.value })}
               placeholder={providerRouted ? "由凭证路由的模型映射决定" : modelPlaceholder}
               required={modelRequired}
-              value={draft.model}
+              value={inlineField && providerRouted ? "" : draft.model}
             />
-            <FieldSourceChip scopeKind={scopeKind} source={modelSource} testId={`run-preference-effective-${agent}-model`} />
+            {!(inlineField && providerRouted) &&
+              <FieldSourceChip scopeKind={scopeKind} source={modelSource} testId={`run-preference-effective-${agent}-model`} />}
           </div>
           {listId ? (
             <datalist id={listId}>
@@ -734,8 +803,8 @@ function AgentPreferenceRow({
           {modelRequired && !draft.model.trim()
             ? <span className="run-pref-effective err">{OPENCODE_MODEL_REQUIRED_TEXT}</span>
             : null}
-        </div>
-        <div className="run-pref-field">
+        </div>}
+        {inlineField !== "model" && <div className="run-pref-field">
           <div className="run-pref-control-line">
             {options ? (
               <select
@@ -769,7 +838,7 @@ function AgentPreferenceRow({
           {options === undefined
             ? <span className="run-pref-effective">当前模型的档位未知，可手动输入 variant；请确认上游支持该值</span>
             : null}
-        </div>
+        </div>}
       </div>
     </div>
   );

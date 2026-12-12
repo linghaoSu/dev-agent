@@ -324,3 +324,83 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
     expect(await client.getActor(ref)).toBeUndefined();
   });
 });
+
+describe("Substrate cold ResumeActor", () => {
+  function latch() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  let server: grpc.Server;
+  let client: SubstrateControlClient;
+  let address: string;
+  let started: ReturnType<typeof latch>;
+  let cancelled: ReturnType<typeof latch>;
+  let finish: () => void;
+  let budgets: number[];
+
+  beforeEach(async () => {
+    started = latch();
+    cancelled = latch();
+    budgets = [];
+    server = new grpc.Server();
+    server.addService(loadSubstrateControlServiceDefinition(), {
+      GetActor(call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) {
+        budgets.push(Number(call.getDeadline()) - Date.now());
+        done(null, actor);
+      },
+      ResumeActor(call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) {
+        budgets.push(Number(call.getDeadline()) - Date.now());
+        call.once("cancelled", () => cancelled.resolve());
+        finish = () => done(null, { actor, resumed: true });
+        started.resolve();
+      },
+    });
+    const port = await new Promise<number>((resolve, reject) => {
+      server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, port) => {
+        if (error) reject(error);
+        else resolve(port);
+      });
+    });
+    address = `127.0.0.1:${port}`;
+    client = new SubstrateControlClient({ address, insecure: true });
+  });
+
+  afterEach(() => {
+    client?.close();
+    server?.forceShutdown();
+  });
+
+  it("gives only ResumeActor enough time for a cold image, with no duplicate RPC", async () => {
+    await client.getActor(ref);
+    const resumed = client.resumeActor(ref);
+    await started.promise;
+    // Check the actual gRPC wire deadline without delaying every CI run for minutes.
+    expect(budgets[0]).toBeGreaterThan(0);
+    expect(budgets[0]).toBeLessThanOrEqual(31_000);
+    expect(budgets[1]).toBeGreaterThan(290_000);
+    expect(budgets[1]).toBeLessThanOrEqual(301_000);
+    finish();
+    await expect(resumed).resolves.toMatchObject({ actor, resumed: true });
+    expect(budgets).toHaveLength(2);
+  });
+
+  it("keeps a caller-supplied deadline even during a cold restore", async () => {
+    client.close();
+    client = new SubstrateControlClient({ address, insecure: true, rpcTimeoutMs: 1000 });
+    await expect(client.resumeActor(ref)).rejects.toMatchObject({ code: grpc.status.DEADLINE_EXCEEDED });
+    await cancelled.promise;
+    expect(budgets).toHaveLength(1);
+  });
+
+  it.each(["task", "shutdown"])("cancels an in-flight restore on %s without waiting for the RPC budget", async reason => {
+    const stop = new AbortController();
+    const resumed = client.resumeActor(ref, stop.signal);
+    await started.promise;
+    if (reason === "task") stop.abort();
+    else client.close();
+    await expect(resumed).rejects.toMatchObject({ name: "AbortError" });
+    await cancelled.promise;
+    expect(budgets).toHaveLength(1);
+  });
+});

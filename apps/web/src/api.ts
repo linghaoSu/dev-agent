@@ -2159,6 +2159,10 @@ export interface PreferenceBody {
   perAgent: Partial<Record<AgentName, PreferenceChoice | null>>;
 }
 
+export type GroupPreferencePatch =
+  | { field: "defaultAgent"; value: AgentName | null }
+  | { agent: AgentName; field: "model" | "effort"; value: string | null };
+
 /** One agent's row in the form, before it is turned into the wire shape. */
 export interface PreferenceDraftChoice {
   model: string;
@@ -2189,9 +2193,11 @@ export async function fetchPreference(scope: PreferenceScope): Promise<Preferenc
   return response.json() as Promise<PreferenceView>;
 }
 
-export async function savePreference(scope: PreferenceScope, body: PreferenceBody): Promise<PreferenceView> {
+export function savePreference(scope: PreferenceScope, body: PreferenceBody): Promise<PreferenceView>;
+export function savePreference(scope: Extract<PreferenceScope, { kind: "group" }>, body: GroupPreferencePatch): Promise<PreferenceView>;
+export async function savePreference(scope: PreferenceScope, body: PreferenceBody | GroupPreferencePatch): Promise<PreferenceView> {
   const response = await fetch(preferencePath(scope), {
-    method: "PUT",
+    method: "field" in body ? "PATCH" : "PUT",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),

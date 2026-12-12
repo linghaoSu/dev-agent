@@ -303,7 +303,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     };
   };
 
-  const scopedProviderRoutes = async (target: PreferenceTarget, user: AuthenticatedGitLabUser) => {
+  const scopedProviderRoutes = async (target: PreferenceTarget, user: AuthenticatedGitLabUser): Promise<Pick<PreferenceView, "providerRoutedAgents">> => {
     const scopeKind = target.scope.scopeKind;
     if (scopeKind !== "project" && scopeKind !== "group") return {};
     if (!deps.resolveScopeCredential) return {};
@@ -337,10 +337,17 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     user: AuthenticatedGitLabUser,
     target: PreferenceTarget,
   ): Promise<PreferenceView> => {
-    const replacement = parseBody(request.body);
+    const partial = request.method === "PATCH";
+    if (partial && !hasWriteScope(user)) {
+      throw new PreferenceRouteError(403, "需要 GitLab 写权限才能修改运行偏好", "write_scope_required");
+    }
+    const update = partial ? parseGroupField(request.body) : toPatch(parseBody(request.body));
     const routes = await scopedProviderRoutes(target, user);
-    const record = await upsert(store, target.scope, replacement, user.id);
-    await audit(deps, request, user, target, replacement);
+    if (partial && routes.providerRoutedAgents?.some(agent => update.perAgent?.[agent]?.model !== undefined)) {
+      throw new PreferenceRouteError(400, "此模型由凭证路由指定，请在凭证绑定中修改", "invalid_request");
+    }
+    const record = await store.upsertRunPreference(target.scope, update, user.id);
+    await audit(deps, request, user, target, record);
     return { ...toView(target, record, preferenceFlags()), ...routes };
   };
 
@@ -436,11 +443,14 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
         const routes = await scopedProviderRoutes(target, user);
         return { ...toView(target, await store.getRunPreference(target.scope), preferenceFlags()), ...routes };
       }));
-    fastify.put(prefix, async (request, reply) =>
-      guard(reply, async () => {
+    fastify.route({
+      method: scopeKind === "group" ? ["PUT", "PATCH"] : "PUT",
+      url: prefix,
+      handler: async (request, reply) => guard(reply, async () => {
         const { user, target } = await resolveTarget(request, scopeKind);
         return writeScoped(request, user, target);
-      }));
+      }),
+    });
   }
 
   fastify.get("/api/preferences/system", async (request, reply) =>
@@ -621,13 +631,24 @@ function toPatch(replacement: ReplacementPatch): RunPreferencePatch {
   return { defaultAgent: replacement.defaultAgent, perAgent };
 }
 
-async function upsert(
-  store: PreferenceRoutesDeps["store"],
-  scope: RunPreferenceScope,
-  replacement: ReplacementPatch,
-  updatedByUserId: number,
-): Promise<RunPreferenceRecord> {
-  return store.upsertRunPreference(scope, toPatch(replacement), updatedByUserId);
+// Validate as for PUT, then project just the requested leaf. In the store an
+// absent field preserves its current value, while null restores inheritance.
+function parseGroupField(raw: unknown): RunPreferencePatch {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new PreferenceRouteError(400, "请求体必须是对象", "invalid_request");
+  }
+  const { agent, field, value } = raw as Record<string, unknown>;
+  if (value === undefined || Object.keys(raw).some(key => !["field", "agent", "value"].includes(key))) {
+    throw new PreferenceRouteError(400, "一次只能修改一项，null 表示沿用父级", "invalid_request");
+  }
+  if (field === "defaultAgent" && agent === undefined) {
+    return { defaultAgent: parseBody({ defaultAgent: value }).defaultAgent };
+  }
+  if (isAgentName(agent) && (field === "model" || field === "effort")) {
+    const choice = parseBody({ perAgent: { [agent]: { [field]: value } } }).perAgent[agent];
+    return { perAgent: { [agent]: { [field]: choice?.[field] ?? null } } };
+  }
+  throw new PreferenceRouteError(400, "未知的运行偏好字段", "invalid_request");
 }
 
 function toView(
@@ -655,14 +676,14 @@ async function audit(
   request: FastifyRequest,
   user: AuthenticatedGitLabUser | undefined,
   target: PreferenceTarget,
-  replacement: ReplacementPatch,
+  replacement: RunPreferencePatch,
 ): Promise<void> {
   // AuditEvent has no detail column, so the scope and the new values are packed
   // into `result`, same as the credential binding routes.
   const scope = target.scopeRef === null ? "system" : `${target.scope.scopeKind}:${target.scopeRef}`;
   const models = AGENT_NAMES
     .map((agent) => {
-      const choice = replacement.perAgent[agent];
+      const choice = replacement.perAgent?.[agent];
       return choice ? `${agent}=${choice.model ?? "-"}/${choice.effort ?? "-"}` : undefined;
     })
     .filter((entry): entry is string => entry !== undefined)
