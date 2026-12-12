@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError, searchSkills, type SkillSearchHit } from "../../api.ts";
 import { EmptyPanel } from "../../components/EmptyPanel.tsx";
-import { skillOwnerLabel } from "./model.ts";
+import { skillOwnerLabel, skillPackagePath } from "./model.ts";
 
 interface HitGroup {
   packageName: string;
@@ -115,7 +115,7 @@ export function DiscoverTab({
                     <div className="skill-discover-head">
                       <Package aria-hidden="true" size={13} />
                       {inList ? (
-                        <Link className="skill-pkg-name" to={`/skills/${encodeURIComponent(group.packageName)}`}>{group.packageName}</Link>
+                        <Link className="skill-pkg-name" to={skillPackagePath(group.packageName)}>{group.packageName}</Link>
                       ) : <code className="skill-pkg-name-static">{group.packageName}</code>}
                       <span className={`skill-owner ${group.first.scope}`}>{skillOwnerLabel(group.first)}</span>
                       <span className="skill-toolbar-spacer" />

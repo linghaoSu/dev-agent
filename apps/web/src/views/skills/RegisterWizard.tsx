@@ -13,6 +13,7 @@ import {
   type SkillPackageScope,
   type SkillSourceInspection,
 } from "../../api.ts";
+import { skillPackagePath } from "./model.ts";
 import { PackageActionDialog, type PackageActionTarget } from "./PackageActionDialog.tsx";
 
 type Kind = "git" | "npm";
@@ -201,7 +202,7 @@ export function RegisterWizard({ canAdmin, onUnauthorized, onRegistered }: {
         navigate("/skills", { replace: true, state: { notice: `已登记 marketplace ${created.marketplace.name}：${created.sources.map((source) => source.name).join("、")}` } });
       } else {
         onRegistered(created.name);
-        navigate(`/skills/${encodeURIComponent(created.name)}`, { replace: true });
+        navigate(skillPackagePath(created.name), { replace: true });
       }
     } catch (caught) {
       fail(caught);
@@ -367,7 +368,7 @@ export function RegisterWizard({ canAdmin, onUnauthorized, onRegistered }: {
             <div className="notice warning skill-wizard-notice">
               <AlertTriangle aria-hidden="true" size={15} />
               <span>
-                这个 marketplace 已经以当前归属登记过（如 <Link to={`/skills/${encodeURIComponent(inspection.marketplace.registeredAs)}`}>{inspection.marketplace.registeredAs}</Link>），请在列表中同步或改分支；在上面换个归属（例如登记给 group）可以再登记一份。
+                这个 marketplace 已经以当前归属登记过（如 <Link to={skillPackagePath(inspection.marketplace.registeredAs)}>{inspection.marketplace.registeredAs}</Link>），请在列表中同步或改分支；在上面换个归属（例如登记给 group）可以再登记一份。
               </span>
             </div>
           ) : null}
