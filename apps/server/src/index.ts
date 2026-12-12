@@ -1,6 +1,7 @@
 import { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { createDockerMrWorkspaceFence } from "./runtime/docker/mr-workspace-fence.ts";
 import { GitLabClient } from "@ci-agent/gitlab";
+import { registerStatusNoteDrain } from "./status-note.ts";
 import { createServerApp } from "./app.ts";
 import { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
 import { startDockerLiveQuestionOwnerRecovery } from "./runtime/docker/live-question-recovery.ts";
@@ -510,6 +511,7 @@ let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
 if (substrateRuntime) {
+  if (substrateRuntime.dispatcher) registerStatusNoteDrain(app, store);
   if (substrateRuntime.requiresWorkerShutdown) {
     app.addHook("preClose", async () => { await worker.shutdown(); });
   }
