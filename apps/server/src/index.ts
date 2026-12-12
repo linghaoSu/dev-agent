@@ -561,12 +561,33 @@ await startServer({
       "startup reconciliation is still running; HTTP listener is not up yet",
     );
   },
+  isClosing: () => substrateClosing,
   startQueue: () => {
-    if (substrateClosing) return;
     queue.start({ processTask: (taskId) => worker.processTask(taskId),
       processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
   },
-  listen: async () => { if (!substrateClosing) await app.listen({ host: "0.0.0.0", port: config.port }); },
+  listen: async () => { await app.listen({ host: "0.0.0.0", port: config.port }); },
+  afterListen: () => {
+    sessions.startExpirySweep(app.log);
+    stopSessionExpirySweep = () => sessions.stopExpirySweep();
+    // Replays webhooks parked after Serializable conflicts outlasted the retry
+    // policy (docs/operations/webhook-inbox.md). Only after listen: a replay runs
+    // the same dispatcher as a live delivery, GitLab writes included.
+    app.webhookInbox.start();
+    // 崩溃残留的任务级代理令牌目录：启动期清一次即可，运行期由 processTask 的 finally
+    // 负责。不新建定时器。
+    void sweepProxyTokenDirs(config)
+      .then((removed) => {
+        if (removed > 0) app.log.info({ removed }, "Swept orphaned proxy token dirs");
+      })
+      .catch((error: unknown) => app.log.error(error, "Proxy token dir sweep failed"));
+    // docs/design/review-view-design.md §18.8.3 / §18.8.5: the review view's start-up cleanup — historical hover
+    // indexes, then pending rows whose run the restart lost. Unawaited, after listen, same place as before.
+    startModuleStartupCleanup({
+      reviewView: { store, config, logger: app.log },
+      ports: modulePorts,
+    });
+  },
   onError: async (error) => {
     await app.webhookInbox.stop().catch(() => undefined);
     await substrateRuntime?.close().catch(() => undefined);
@@ -584,25 +605,6 @@ await startServer({
     await queue.close();
     process.exit(1);
   },
-});
-if (!substrateClosing) sessions.startExpirySweep(app.log);
-stopSessionExpirySweep = () => sessions.stopExpirySweep();
-// Replays webhooks parked after Serializable conflicts outlasted the retry
-// policy (docs/operations/webhook-inbox.md). Only after listen: a replay runs
-// the same dispatcher as a live delivery, GitLab writes included.
-app.webhookInbox.start();
-// 崩溃残留的任务级代理令牌目录：启动期清一次即可，运行期由 processTask 的 finally
-// 负责。不新建定时器。
-void sweepProxyTokenDirs(config)
-  .then((removed) => {
-    if (removed > 0) app.log.info({ removed }, "Swept orphaned proxy token dirs");
-  })
-  .catch((error: unknown) => app.log.error(error, "Proxy token dir sweep failed"));
-// §18.8.3 / §18.8.5 (review-view-design): the review view's start-up cleanup — historical hover
-// indexes, then pending rows whose run the restart lost. Unawaited, after listen, same place as before.
-startModuleStartupCleanup({
-  reviewView: { store, config, logger: app.log },
-  ports: modulePorts,
 });
 // Retention runs only after the listener is up. Deleting expired workspaces
 // is unbounded disk work (each carries a node_modules tree); done inside
