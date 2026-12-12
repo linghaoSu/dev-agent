@@ -180,7 +180,7 @@ export interface ServerAppDependencies {
   /**
    * The credential delivery (credential-delivery.ts, consolidation-plan-2026-11「1.6 的 MR 拆分」C4): the proxy's
    * token check and every revocation in the app go through it. index.ts hands in the one it built over the same
-   * `proxyTaskTokens` (also given to the AX backend and the sessions, C3); when absent, one is built over `proxyTaskTokens`.
+   * `proxyTaskTokens` (also used by sessions, C3); when absent, one is built over `proxyTaskTokens`.
    */
   credentialDelivery?: CredentialDelivery;
   codexGatewayHistory?: Pick<CodexGatewayHistory, "homeForTask" | "removeCredential">;
@@ -514,7 +514,7 @@ export async function createServerApp({
     credentialContainers,
     interactiveLogin,
     proxyTokens: credentialDelivery,
-    ...(codexGatewayHistory && config.runnerBackend !== "ax" ? {
+    ...(codexGatewayHistory ? {
       removeCodexGatewayHistory: (id) => codexGatewayHistory.removeCredential(id),
     } : {}),
     ...(credentialCache ? { credentialCache } : {}),

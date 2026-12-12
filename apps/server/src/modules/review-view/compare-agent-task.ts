@@ -52,7 +52,6 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
     kind: "agent",
     triggers: ["MR_REVIEW_VIEW_COMPARE"],
     // Phase 2 2.3-8: supported on AX too, in the task's own sandbox on a commits workspace (2.3-5c); a cold start on both backends.
-    backendSupport: () => ({ status: "supported" }),
     // review-view-design §17.2: a comparison runs in a snapshot of its own, holding no MR lease.
     workspace: "snapshot",
     // Its failure takes the platform's whole failure path (cancel / supersede / closed lifecycle, status note), as before;

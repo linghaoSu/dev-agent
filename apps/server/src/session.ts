@@ -634,7 +634,7 @@ export class SessionManager {
    * Copilot route whose every call will 503. Constructed per call so a
    * disconnect done by the API process against the shared dir is observed.
    */
-  private providerInput(task: Task, proxyToken?: SessionProxyToken, credentialId?: string) {
+  private providerInput(proxyToken?: SessionProxyToken, credentialId?: string) {
     return {
       ...providerConfigInput(
         this.config,
@@ -654,7 +654,7 @@ export class SessionManager {
       ...(proxyToken ? { proxyTokenDeliveryCapability: proxyToken.delivery } : {}),
       loadCustomProvider: (credentialId: string) =>
         loadCustomProvider(this.store, credentialId, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey)),
-      proxyBaseUrl: runnerCallbackBaseUrl(this.config, task),
+      proxyBaseUrl: runnerCallbackBaseUrl(this.config),
     };
   }
 
@@ -822,7 +822,7 @@ export class SessionManager {
    */
   private providerLaunchFor(task: Task, credential: SessionCredentialResolution, proxyToken?: SessionProxyToken) {
     const outcome = credential.outcome;
-    const input = this.providerInput(task, proxyToken, outcome.kind === "allowed" ? outcome.resolution.credentialId : undefined);
+    const input = this.providerInput(proxyToken, outcome.kind === "allowed" ? outcome.resolution.credentialId : undefined);
     const launch = outcome.kind === "allowed"
       ? providerLaunchForResolved(
         input,

@@ -102,7 +102,6 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
     triggers: ["MR_REVIEW_VIEW"],
     // Phase 2 2.3-8: supported on AX too. The agent runs in the task's own sandbox on a commits workspace (2.3-5c) and resumes the
     // review's session read from the review's sandbox (2.3-6b); a cold start says why on the view page (2.3-7).
-    backendSupport: () => ({ status: "supported" }),
     // review-view-design §17.2: a view runs in a snapshot of its own, holding no MR lease.
     workspace: "snapshot",
     // Its failure takes the platform's whole failure path (cancel / supersede / closed lifecycle, status note), as before;

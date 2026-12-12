@@ -22,7 +22,6 @@ export function dependencyScanLaneHandler(deps: DependencyScanLaneDeps): LaneTas
     triggers: ["PROFILE_DEPENDENCY_SCAN"],
     // Phase 2 2.0: a lane task, manifest and downstream symbols scans alike: it runs in the server (the symbols scan through the
     // container port), never in a task's sandbox, so where the task is routed does not matter; the server keeps its Docker runtime.
-    backendSupport: () => ({ status: "supported" }),
     lane: "background",
     // Straight to EXECUTING, as before: the scan has no preparation step of its own.
     claimPhase: "EXECUTING",

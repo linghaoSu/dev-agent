@@ -522,8 +522,7 @@ describe("Worker", () => {
         triggers: ["PROFILE_HARVEST"],
         workspace: "platform",
         reportsToGitLab: false,
-        backendSupport: () => ({ status: "supported" }),
-        precheck: async () => { calls.push("precheck"); return options.precheck ?? {}; },
+            precheck: async () => { calls.push("precheck"); return options.precheck ?? {}; },
         afterStandDown: async (_task, status) => { calls.push(`afterStandDown:${status}`); },
         beforePrepare: async (ctx) => { calls.push(`beforePrepare:${ctx.task.status}`); },
         prepare: async (ctx) => {

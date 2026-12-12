@@ -147,7 +147,7 @@ async function setup(options: {
   });
   const queued = await enqueueProfileHarvest(
     { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined,
-      projectSnapshot: options.native ? { config: workerConfig, substrateChangeNoticeProject: project,
+      projectSnapshot: options.native ? { substrateChangeNoticeProject: project,
         gitlab: { getProject: gitlab.getProject, getBranchHeadSha: async () => targetSha } } : undefined }), config: { defaultAgent: "codex" } },
     { state: { projectId: PROJECT_ID, ...(options.modelOverride ? { modelOverride: options.modelOverride } : {}) }, now: new Date() },
   );
