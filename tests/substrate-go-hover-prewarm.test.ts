@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { extractPreparedGoHover } from "../docker/substrate-go-hover/extract.ts";
 import { goPrewarmEnvironment, prewarmGoSnapshots } from "../docker/substrate-go-hover/prewarm.ts";
 
 describe("native Go dependency preparation", () => {
@@ -30,11 +31,34 @@ describe("native Go dependency preparation", () => {
           { dir: second, goVersion: "go1.27.0", downloadError: "server message and request URL" },
         ] };
       });
-      expect(await prewarmGoSnapshots(input, config, command)).toEqual({
+      const prepared = await prewarmGoSnapshots(input, config, command);
+      expect(prepared).toEqual({
         state: "partial", headSha: input.headSha, baseSha: input.baseSha, toolchain: "go1.27.1",
         modules: [{ side: "head", path: "components/api", state: "ready", toolchain: "go1.27.1", vendored: true },
           { side: "base", path: ".", state: "dependencies-incomplete", toolchain: "go1.27.0" }],
       });
+      await writeFile(join(first, "entry.go"), "package api\n");
+      await writeFile(join(second, "previous.go"), "package api\n");
+      const hover = { headSha: input.headSha, baseSha: input.baseSha, timeoutMs: 6000, maxTokensPerFile: 100, fullFileMaxLines: 0,
+        targets: [{ path: "components/api/entry.go", oldPath: "previous.go", lines: [2], addedLines: [2], deletedLines: [1] }] };
+      const extract = vi.fn(async (request: string, binDir: string, goVersion: string, env: NodeJS.ProcessEnv, timeout: number) => {
+        expect(JSON.parse(await readFile(request, "utf8"))).toMatchObject({
+          head: { dir: join(root, "head"), files: [{ path: "components/api/entry.go", lines: [2], added: [2] }], dependenciesIncomplete: false },
+          base: { dir: join(root, "base"), files: [{ path: "previous.go", as: "components/api/entry.go", lines: [1] }],
+            dependenciesIncomplete: true },
+        });
+        expect(binDir).toBe(join(config.cache, "bin"));
+        expect(goVersion).toBe("go1.27.1");
+        expect(env).toMatchObject({ GOPROXY: "off", GOVCS: "*:off", GOMODCACHE: join(config.cache, "mod"), GOTOOLCHAIN: goVersion });
+        expect(timeout).toBe(6000);
+        return JSON.stringify({ go: { version: goVersion }, head: { files: {}, diagnostics: [], unindexed: [] }, base: { diagnostics: [], failed: [] } });
+      });
+      expect(await extractPreparedGoHover(hover, prepared, config, extract)).toMatchObject({
+        go: { version: "go1.27.1" }, head: { unindexed: [] }, base: { failed: [] },
+      });
+      await expect(extractPreparedGoHover({ ...hover, headSha: "c".repeat(40) }, prepared, config, extract))
+        .rejects.toThrow("Invalid prepared native Go extraction request");
+      expect(extract).toHaveBeenCalledTimes(1);
       await symlink(second, join(root, "head", "other"));
       await expect(prewarmGoSnapshots({ ...input, modules: [{ side: "head", path: "other" }] }, config, command))
         .rejects.toThrow("outside its pinned snapshot");

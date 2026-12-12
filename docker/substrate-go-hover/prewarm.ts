@@ -1,14 +1,11 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { pathToFileURL } from "node:url";
 
 const exec = promisify(execFile);
 const sha = /^[0-9a-f]{40}$/;
 const toolchain = /^go1\.\d{1,3}(?:\.\d{1,3}|(?:beta|rc)\d{1,3})?$/;
-const paths = { snapshots: "/run/ci-agent-go-snapshots", cache: "/run/ci-agent-go-cache", tools: "/opt/ci-agent-goindex" };
 
 interface GoPreparedModule {
   side: "head" | "base";
@@ -18,7 +15,7 @@ interface GoPreparedModule {
   vendored?: true;
 }
 
-interface GoPrewarmResult {
+export interface GoPrewarmResult {
   state: "ready" | "partial";
   headSha: string;
   baseSha?: string;
@@ -26,7 +23,7 @@ interface GoPrewarmResult {
   modules: GoPreparedModule[];
 }
 
-interface Config {
+export interface Config {
   snapshotRoot: string;
   cache: string;
   tools: string;
@@ -139,31 +136,4 @@ export async function prewarmGoSnapshots(value: unknown, config: Config, command
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
-}
-
-async function main(inputFile: string | undefined) {
-  if (!inputFile) throw new Error("Native Go preparation ledger is required");
-  const fd = await open(inputFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  let value: unknown;
-  try {
-    const info = await fd.stat();
-    if (!info.isFile() || info.size > 64 * 1024) throw new Error("Invalid native Go preparation ledger");
-    // Bound the read even if a concurrent writer grows the file between stat and read.
-    const bytes = Buffer.alloc(64 * 1024 + 1);
-    const { bytesRead } = await fd.read(bytes);
-    if (bytesRead > 64 * 1024) throw new Error("Invalid native Go preparation ledger");
-    value = JSON.parse(bytes.subarray(0, bytesRead).toString("utf8")) as unknown;
-  } finally { await fd.close(); }
-  const result = await prewarmGoSnapshots(value, {
-    snapshotRoot: paths.snapshots, cache: paths.cache, tools: paths.tools, proxy: process.env.CI_AGENT_GO_PROXY ?? "",
-    sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE,
-  });
-  process.stdout.write(`${JSON.stringify(result)}\n`);
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  await main(process.argv[2]).catch(() => {
-    process.stderr.write("Native Go dependency preparation failed\n");
-    process.exitCode = 1;
-  });
 }
