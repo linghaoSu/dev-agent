@@ -259,7 +259,17 @@ export async function loadSubstrateRuntime(input: {
     return {
       dispatcher,
       workers: connection.tokenFile && input.store
-        ? workerPoolSource(atespace, connection.tokenFile, input.db, control, input.store) : undefined,
+        ? workerPoolSource(atespace, connection.tokenFile, input.db, control, input.store, {
+          review, session: interactive && review, reviewIndex: index && review,
+          playwright: review?.playwright && review, claude: review?.claude && review,
+          rebase: review?.rebaseManagerImage ? review : undefined,
+          mrImplementation: review?.approvedMrImplementation && review,
+          issueImplementation: review?.approvedIssueImplementation && review,
+          changeNotice: review?.changeNotice && review,
+          dependencyScan, dependencyIndex: dependencyScan?.index && {
+            workerSelector: dependencyScan.workerSelector, resources: dependencyScan.index.resources,
+          }, viewDiff,
+        }) : undefined,
       changeNoticeProject: review?.changeNotice ? review.project : undefined,
       interactive,
       dependencyGoScan,
