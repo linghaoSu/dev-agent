@@ -91,7 +91,8 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
   if (options.language === "vue" && !options.vueRegistry) throw new Error("Native Vue hover requires an explicit package registry");
   const { template, templateVersion, rules } = buildViewHoverActorTemplate({
     atespace, ...options, repositoryOrigin: gitlab.origin,
-    ...(options.language === "go" ? { goNetwork, durableGoCache: Boolean(options.durableGoCache) } : {}),
+    goNetwork: options.language === "go" ? goNetwork : undefined,
+    durableGoCache: Boolean(options.durableGoCache),
     vueRegistry: options.language === "vue" ? options.vueRegistry : undefined,
   });
   return {
