@@ -5,8 +5,7 @@ import { ProjectCredentialRows } from "../../components/CredentialBindingsSectio
 import { ProjectConnectSection } from "../../components/ProjectConnectSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
-import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
-import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
+import { ProjectReviewRows } from "../../components/ProjectReviewRows.tsx";
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
 import { TargetPicker } from "../../components/TargetPicker.tsx";
@@ -17,6 +16,7 @@ import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function ProjectSettingsPage() {
   const { gitlabUserId, overview, runnersRefreshToken, skillRegistryEnabled, onUnauthorized } = useSettingsContext();
+  const [picked, setPicked] = useState<CredentialTargetItem | null>(null);
   const [repoSummary, setRepoSummary] = useState("");
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -53,6 +53,7 @@ export function ProjectSettingsPage() {
               bindingCountChange={bindingCountChange}
               value={target}
               onChange={(_, item) => {
+                setPicked(item);
                 if (target?.kind === item.kind && target.ref === item.ref) return;
                 const next = new URLSearchParams(searchParams);
                 next.set("scope", `${item.kind}:${item.ref}`);
@@ -82,31 +83,15 @@ export function ProjectSettingsPage() {
             scope={{ kind: "project", ref: target.ref }}
             scopeLabel={targetItem.label}
             {...(onUnauthorized ? { onUnauthorized } : {})}
-          />
+          >
+            <ProjectReviewRows projectId={target.ref}
+              {...(picked?.kind === "project" && picked.ref === target.ref ? { projectPath: picked.label } : {})}
+              {...(onUnauthorized ? { onUnauthorized } : {})} />
+          </RunPreferenceSection>
         ) : null}
 
         {target?.kind === "project" ? <ProjectPromptSettingSection key={target.ref} projectId={target.ref} /> : null}
 
-        {/* Same scope as the blocks above: the group / project layers of §14.8. */}
-        {target && targetItem && target.kind === "project" ? (
-          <ReviewViewSettingSection
-            key={`review-view:project:${target.ref}`}
-            projectId={target.ref}
-            projectPath={targetItem.label}
-            scope="project"
-            {...(onUnauthorized ? { onUnauthorized } : {})}
-          />
-        ) : null}
-        {/* Auto-resolve of the bot's review threads, same layers. */}
-        {target && targetItem && target.kind === "project" ? (
-          <ReviewAutoResolveSettingSection
-            key={`review-auto-resolve:project:${target.ref}`}
-            projectId={target.ref}
-            projectPath={targetItem.label}
-            scope="project"
-            {...(onUnauthorized ? { onUnauthorized } : {})}
-          />
-        ) : null}
         {/* §18.2 ignore rules, same layers. */}
         {target && targetItem ? (
           <ReviewViewIgnoreRulesSection

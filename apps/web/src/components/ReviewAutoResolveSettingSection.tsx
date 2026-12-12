@@ -19,6 +19,9 @@ import {
   SCOPE_MODE_OPTIONS,
   SYSTEM_MODE_OPTIONS,
   useReviewViewSettings,
+  unresolvedInheritance,
+  UNKNOWN_EFFECTIVE,
+  UNKNOWN_PARENT,
   type Feedback,
   type ReviewViewLoadState,
 } from "./ReviewViewSettingSection.tsx";
@@ -52,14 +55,14 @@ export function ReviewAutoResolveSettingSection(
   const state = useReviewViewSettings<GroupReviewAutoResolveSettings | ProjectReviewAutoResolveSettings, ReviewViewScopeMode>(
     () => fetchReviewAutoResolveSettings(scope),
     (mode) => saveReviewAutoResolveSettings(scope, mode),
-    (next) => `已保存 · ${reviewViewEffectiveText(next.effective, self)} · ${SCOPE_HINT}`,
+    (next) => `已保存 · ${unresolvedInheritance(next) ? UNKNOWN_EFFECTIVE : reviewViewEffectiveText(next.effective, self)} · ${SCOPE_HINT}`,
     [reviewViewScopeLoadKey(props)],
     props.onUnauthorized,
   );
   const card = (
     <ReviewAutoResolveScopeCard
-      inline={props.scope === "group"}
-      feedback={state.feedback}
+      inline
+      feedback={props.scope === "project" ? null : state.feedback}
       loadError={state.loadError}
       loadState={state.loadState}
       onChange={state.choose}
@@ -69,13 +72,21 @@ export function ReviewAutoResolveSettingSection(
       settings={state.settings}
     />
   );
-  if (props.scope !== "group") return card;
   if (!state.settings) return state.loadState === "error"
     ? <LoadErrorRow loadError={state.loadError} onRetry={state.retry} />
     : <p role="status">正在读取自动 resolve 设置…</p>;
   const { effective } = state.settings;
-  return <GroupEditor field="review-auto-resolve" rows={[{ label: "评审讨论自动 resolve", value: effective.enabled ? "开启" : "关闭",
-    source: reviewViewSourceText(effective, self) }]}>{card}</GroupEditor>;
+  const unknown = unresolvedInheritance(state.settings);
+  return <>
+    <GroupEditor field="review-auto-resolve" rows={[{ label: "评审讨论自动 resolve",
+      value: unknown ? UNKNOWN_EFFECTIVE : effective.enabled ? "开启" : "关闭",
+      source: unknown ? UNKNOWN_PARENT : reviewViewSourceText(effective, self),
+    }]}>{close => <>
+      {card}
+      {props.scope === "project" && <button type="button" className="btn" disabled={state.saving} onClick={close}>收起本项</button>}
+    </>}</GroupEditor>
+    {props.scope === "project" && <FeedbackLine feedback={state.feedback} />}
+  </>;
 }
 
 /** Stateless so the states can be rendered in tests without a server. */
@@ -124,8 +135,8 @@ export function ReviewAutoResolveScopeCard({
         {settings ? (
           <div className="pref-row review-view-effective" data-testid="review-auto-resolve-effective">
             <div className="pref-label">
-              <strong>{reviewViewEffectiveText(settings.effective, self)}</strong>
-              <span>{reviewViewInheritText(settings.inherited)}。{SCOPE_HINT}</span>
+              <strong>{unresolvedInheritance(settings) ? UNKNOWN_EFFECTIVE : reviewViewEffectiveText(settings.effective, self)}</strong>
+              <span>{settings.scope === "project" && settings.groupPathMissing ? UNKNOWN_PARENT : reviewViewInheritText(settings.inherited)}。{SCOPE_HINT}</span>
             </div>
           </div>
         ) : null}
@@ -142,7 +153,7 @@ export function ReviewAutoResolveScopeCard({
         ) : null}
         {settings && "groupPathMissing" in settings && settings.groupPathMissing ? (
           <div className="pref-row">
-            <InlineNotice tone="warning">没有项目路径，无法读取所属 group 的设置，「继承」按系统设置显示。</InlineNotice>
+            <InlineNotice tone="warning">没有项目路径，无法读取所属 group 的设置。继承值待确认。</InlineNotice>
           </div>
         ) : null}
         <FeedbackLine feedback={feedback} />

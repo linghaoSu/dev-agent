@@ -27,6 +27,15 @@ const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
 const since = "2026-10-25T00:00:00.000Z";
+const reviewSettingsWrites = [];
+const projectMode = { scope: "project", projectId: 123, mode: "inherit", lock: null,
+  effective: { enabled: true, source: { layer: "group", groupPath: "sample/moved" } },
+  inherited: { enabled: true, source: { layer: "group", groupPath: "sample/moved" } },
+};
+const reviewSettings = { ...projectMode, timing: "immediate",
+  effectiveTiming: { timing: "immediate", source: { layer: "project", projectId: 123 } },
+  inheritedTiming: { timing: "on_open", source: { layer: "system" } },
+};
 const fieldWrites = [];
 const credentialWrites = [];
 const projectPreference = {
@@ -90,6 +99,25 @@ window.fetch = (input, options) => {
         boundByUserId: index ? 7 : 42, method: "apikey", boundAt: since,
       })),
     }));
+  }
+  if (url.pathname === "/api/projects/123/review-view/usage")
+    return Promise.resolve(Response.json({ view: { taskCount: 0 } }));
+  if (url.pathname === "/api/projects/123/review-auto-resolve") {
+    if (options?.method === "PUT") {
+      reviewSettingsWrites.push([url.pathname, JSON.parse(options.body)]);
+      return Promise.resolve(Response.json({ code: "forbidden" }, { status: 403 }));
+    }
+    return Promise.resolve(Response.json(projectMode));
+  }
+  if (url.pathname === "/api/projects/123/review-view" || url.pathname === "/api/projects/123/review-view/timing") {
+    if (options?.method === "PUT") {
+      const body = JSON.parse(options.body);
+      reviewSettingsWrites.push([url.pathname, body]);
+      reviewSettings.timing = body.timing;
+      reviewSettings.effectiveTiming = body.timing === "inherit" ? reviewSettings.inheritedTiming :
+        { timing: body.timing, source: { layer: "project", projectId: 123 } };
+    }
+    return Promise.resolve(Response.json(reviewSettings));
   }
   if (url.pathname === "/api/preferences/project/123") {
     if (options?.method && options.method !== "GET") {
@@ -475,12 +503,40 @@ try {
     editor("save").click();
     const status = path === "/profile/123/settings" ? "已保存 · 下一次任务启动生效" : "已保存，分层偏好暂未生效";
     await waitFor(() => panel().querySelector('[role="status"]')?.textContent.includes(status), "Missing " + status);
+    const review = () => document.querySelector('[aria-label="项目评审设置"]');
+    const reviewRow = label => [...review().querySelectorAll("summary")].find(item => item.querySelector("span > span")?.textContent === label);
+    const selectedMode = () => review().querySelector('[role="radio"][aria-checked="true"]');
+    await waitFor(() => review()?.querySelectorAll("summary").length === 3, "Not all project review settings loaded");
+    if (review().querySelector("button[role=radio]") || !reviewRow("审查视图").textContent.includes("sample/moved"))
+      throw new Error("Review settings missing source or initially open");
+    reviewRow("审查视图").click();
+    await waitFor(() => selectedMode() && !editor("effort-codex") && review().querySelector('[data-testid="review-view-usage"]'), "Missing review mode and 30-day stats");
+    if (selectedMode() !== document.activeElement || review().querySelectorAll("[role=radiogroup]").length !== 1)
+      throw new Error("Review switch did not receive independent focus");
+    const timing = reviewRow("审查视图生成时机");
+    timing.click();
+    await waitFor(() => review().querySelector("[data-testid=review-view-timing]") && !review().querySelector("[data-testid=review-view-usage]"),
+      "Overlapping switch and timing editors");
+    const choice = path === "/profile/123/settings" ? "inherit" : "immediate";
+    review().querySelector('[data-mode="' + choice + '"]').click();
+    await waitFor(() => selectedMode()?.dataset.mode === choice && !selectedMode().disabled &&
+      timing.textContent.includes(choice === "inherit" ? "系统设置" : "本项目设置"), "Timing did not reflect the server result");
+    timing.parentElement.querySelector(":scope > button").click();
+    await waitFor(() => !selectedMode() && document.activeElement === timing, "Timing focus not restored");
+    reviewRow("评审讨论自动 resolve").click();
+    await waitFor(() => selectedMode(), "Missing auto-resolve editor");
+    review().querySelector("[data-mode=off]").click();
+    await waitFor(() => review().textContent.includes("你没有修改这一层设置的权限"), "Denied write was not reported");
+    if (selectedMode()?.dataset.mode !== "inherit") throw new Error("Denied setting changed");
     if (path === "/profile/123/settings") {
       const previous = panel();
       document.querySelector('a[href^="/settings/project?scope=project"]').click();
       await waitFor(() => !previous.isConnected, "Profile editor survived project navigation");
     }
   }
+  if (JSON.stringify(reviewSettingsWrites) !== JSON.stringify(["inherit", "immediate"].flatMap(timing => [
+    ["/api/projects/123/review-view/timing", { timing }], ["/api/projects/123/review-auto-resolve", { mode: "off" }],
+  ]))) throw new Error("Project sent unrelated review settings");
   if (JSON.stringify(fieldWrites) !== JSON.stringify([null, "high"].map(value =>
     ["PATCH", { agent: "codex", field: "effort", value }]))) throw new Error("Project sent an unrelated preference");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({

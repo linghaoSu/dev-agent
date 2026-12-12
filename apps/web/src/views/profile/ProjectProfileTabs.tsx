@@ -4,9 +4,8 @@ import { Link } from "react-router-dom";
 import type { ProjectProfileView } from "@ci-agent/shared";
 import { fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
 import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge, ProjectConnectPicker } from "../../components/ProjectConnectSection.tsx";
-import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
+import { ProjectReviewRows } from "../../components/ProjectReviewRows.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
-import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
 import { ProjectCredentialRows } from "../../components/CredentialBindingsSection.tsx";
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { ProjectUsageOverview, TokenUsageRangeView } from "../TokenUsageDashboardView.tsx";
@@ -27,10 +26,10 @@ export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId }: {
         refreshToken={revision}
         projectCredentials={agent => <ProjectCredentialRows projectId={projectId} defaultAgent={agent}
           {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
-          onChanged={() => { setRevision(value => value + 1); onSaved(); }} />} />
+          onChanged={() => { setRevision(value => value + 1); onSaved(); }} />}>
+        <ProjectReviewRows projectId={projectId} projectPath={profile.projectPath} />
+      </RunPreferenceSection>
       <ProjectPromptSettingSection key={projectId} projectId={projectId} />
-      <ReviewViewSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />
-      <ReviewAutoResolveSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />
       <Link to={`/settings/project?${query}`}>管理忽略规则和技能绑定</Link>
     </>
   );

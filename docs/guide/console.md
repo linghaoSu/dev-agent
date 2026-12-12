@@ -192,6 +192,8 @@ With GitLab project authorization, Review View, generation timing and automatic 
 
 Project run preferences use the current GitLab project path, even when a saved link still names its former group. Check the path above the preference rows before saving. If the parent group’s settings are unavailable to you, the inherited source is shown as unknown. If GitLab cannot verify the project, changes are blocked until verification succeeds.
 
+Under **评审设置**, expand Review View, generation timing or automatic discussion resolution. Each choice saves immediately, including **继承**. **收起本项** returns focus to the row. Expand Review View for the project’s 30-day usage. A missing project path leaves inherited values unconfirmed.
+
 Both project settings pages show the default Agent’s project credential under **凭证**. Use **各 Agent 的凭证** to open one Runner at a time. A selection saves immediately. **收起本项** returns focus to the row. An unbound project row tells you nothing about credentials at higher levels. Unbinding requires confirmation.
 
 First choose a project or group under "Scope".
