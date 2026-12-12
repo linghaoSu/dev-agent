@@ -95,6 +95,7 @@ An incremental re-review falls back to full review when a changed JSON file is o
 
 - `--scope diff` (default) looks only at the MR diff; `--scope full` looks at the full repository context.
 - Integration verification: if the runner environment or the Issue / MR description contains a non-empty parameter matching the deployment's `INTEGRATION_PARAM_PREFIXES`, the review automatically requires integration verification. `--integration` forces it on, `--no-integration` forces it off; the two cannot be written together. With no such parameters and no option, the agent decides based on risk.
+- On Substrate, only Codex reviews using a Playwright template include browser commands. Installing a skill package alone does not attach a browser.
 - Stack-specific validation — driving a browser, visual regression against design files — only happens when the review slot of your project or group is bound to a skill that provides it. Without one, the agent validates with static review and the project's own tests.
 - Review focus (optional): text after the options (it may span several lines) becomes the focus of this review. The agent examines it first and in depth, and still reports other real problems in the diff. Without it, the review is the usual full review. Options must come before the focus: once the focus starts, a later `--scope` is just text. To start the focus with text beginning with `--`, write a standalone `--` first.
 - Rerunning this review from the console keeps its focus.
@@ -141,7 +142,7 @@ An incremental re-review falls back to full review when a changed JSON file is o
 
 Rebases the source branch onto the target branch, resolves conflicts, and pushes. No plan approval needed. Only `--no-inherit-context` and `--agent` are accepted; any other content is an error. The author of existing commits is preserved, while commits newly created or rewritten in this run use the current task identity.
 
-On deployments using the native Substrate rebase manager, use a same-project MR with a linear source history. A dedicated Git process rebases against the pinned target. The server uses your GitLab authorization to update the source only if both branches still match. A merge commit in the source-only history, a rebase conflict, or a moved branch stops publication. Resolve conflicts on your branch before retrying.
+On deployments using the native Substrate rebase manager, use a same-project MR with a linear source history. A dedicated Git process rebases against the pinned target. The server uses your GitLab authorization to update the source only if both branches still match. If Git encounters conflicts, Codex reproduces the rebase in a separate checkout and proposes replacements for the conflicting text. The Git process checks each original commit, file, blob and conflict before accepting replacements. A merge commit in the source-only history, an unresolved or ambiguous conflict, or a moved branch stops publication. Resolve remaining conflicts on your branch before retrying.
 
 On AX, sign in with a GitLab account that can push to the source branch. Dev Agent records the target commit when it accepts the command. It publishes the rebase only while the source and target revisions still match. If either branch moves before publication, run the command again against the updated branches.
 

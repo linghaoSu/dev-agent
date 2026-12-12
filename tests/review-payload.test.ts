@@ -1,3 +1,4 @@
+import { finalReviewJson } from "../packages/shared/src/review-payload.ts";
 import { describe, expect, it } from "vitest";
 
 import { createRequire } from "node:module";
@@ -158,5 +159,19 @@ describe("review rendering is scoped to review tasks", () => {
     expect(html).toContain("限制明细高度");
     expect(html).toContain("未提出评审意见");
     expect(html).not.toContain("changeSummary");
+  });
+});
+
+describe("native review final JSON", () => {
+  const wire = '{"changeSummary":"已检查","comments":[],"resolvedDiscussions":[{"discussionId":"one","evidence":"已处理"}]}';
+  it.each([wire, "简短说明\n" + wire, "简短说明\n```json\n" + wire + "\n```", "```\n" + wire + "\n```"])(
+    "keeps only the terminal wire object and preserves updated verdicts", text => {
+      expect(finalReviewJson(text)).toBe(wire);
+    });
+  it.each(["仅自然语言", wire + "\n尾注", '{"comments":"invalid"}', "{}", '{"broken":' + wire, '{"unrelated":[]}'])(
+    "rejects missing, partial or unrelated payloads", text => expect(finalReviewJson(text)).toBeUndefined());
+  it("does not discard malformed findings before strict manager validation", () => {
+    const partial = '{"comments":[{"title":"可用"},{}]}';
+    expect(finalReviewJson("说明\n" + partial)).toBe(partial);
   });
 });

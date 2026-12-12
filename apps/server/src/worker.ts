@@ -323,7 +323,7 @@ export interface WorkerPreparationDependencies {
    */
   axRollout?: WorkerAxRuntime;
   substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
-    "skillStore" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
+    "skillStore" | "usesPlaywright" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
     | "requiresInitialReview" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
@@ -1448,12 +1448,12 @@ export class Worker {
     const identity = rebase ? resolveTaskGitIdentity(task, {
       name: this.config.agentGitUserName, email: this.config.agentGitUserEmail,
     }) : undefined;
-    const gateway = rebase ? undefined : substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
+    const gateway = substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
     const needsCredential = gateway === "codex-native-oauth" || gateway === "claude-apikey";
     if (needsCredential) {
       task = await this.pinSubstrateReviewModel(task, runOwner, gateway, selected);
       prepared.executionTask = task;
-    } else if (!rebase && (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task))) {
+    } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
     }
     if (prepared.viewExplanation && state.persistRedactor.redact(prepared.viewExplanation.text) !== prepared.viewExplanation.text) {
@@ -1496,9 +1496,12 @@ export class Worker {
         });
       }
       if (rebase) return "Rebase the frozen source onto the frozen target using Git.";
-      const resolved = await this.refreshSkills(task);
+      // Change notices use the signed project input only, as in the ordinary workspace path.
+      const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
+      if (notice) await this.store.setSkills(task.id, []);
+      const resolved = notice ? undefined : await this.refreshSkills(task);
       skillPackages = resolved?.packages ?? [];
-      if ((skillPackages.length && (!substrateReview?.skillStore || prepared.projectReferenceInput))
+      if ((skillPackages.length && !substrateReview?.skillStore)
         || this.unavailableRoleSkills.has(task.id) || hasIntegrationEnvironment) {
         throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
       }
@@ -1512,6 +1515,7 @@ export class Worker {
       const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
         incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
+        playwrightBrowser: substrateReview?.usesPlaywright?.(task) ?? false,
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
@@ -1534,6 +1538,14 @@ export class Worker {
       const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
       return readReviewSkillPackages(skillPackages);
     }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation);
+    if (result.status === "failed" && rebase) {
+      switch (result.exitCode) {
+        case 70: throw new Error("无法安全 rebase: 源分支包含合并提交，请先整理为线性历史。");
+        case 71: throw new Error("无法安全 rebase: 无法确认冲突解决方案，请在源分支手动处理后重试。");
+        case 72: throw new Error("无法安全 rebase: 重放后的提交数量不匹配，已停止发布。");
+        default: throw new Error("无法安全 rebase: 未生成可验证的候选提交，请检查源分支和目标分支后重试。");
+      }
+    }
     if (result.status === "failed") return result.exitCode ?? 1;
     const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
     if (isNativePlan) {

@@ -81,7 +81,9 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
   const plainTemplate = { atespace, ...plain, reviewOrigin };
   const baseTemplate = buildReviewActorTemplate(plainTemplate);
-  const rebase = review.rebaseManagerImage && buildRebaseActorTemplate(plainTemplate, review.rebaseManagerImage);
+  if (review.rebaseManagerImage && (!review.skillCheckoutImage || review.model.provider !== "codex-native-oauth")) {
+    throw new Error("Native rebase requires a pinned dual-ref checkout and scoped Codex gateway");
+  }
   if (playwright && images.codex.split("@")[1] === playwright.codexImage.split("@")[1]) {
     throw new Error("Substrate Playwright requires a separately pinned Codex image with the browser client");
   }
@@ -97,16 +99,12 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     buildReviewActorTemplate({ ...plainTemplate,
       modelGateway: { model: "claude", claudeImage: review.claude.image } });
   }
+  const usesPlaywright = (task: Task | undefined) => Boolean(browser && task?.agent === "codex" &&
+    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW"));
   return {
     gitlabOrigin,
+    usesPlaywright,
     plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
-      if (task?.trigger === "CI_REBASE") {
-        if (!rebase || (prior && prior.templateVersion !== rebase.templateVersion)) {
-          throw new Error("Native rebase requires its original trusted template");
-        }
-        await ensureActorTemplate(control, rebase.template, signal);
-        return { atespace, actorTemplate: rebase.template.metadata, templateVersion: rebase.templateVersion, rules };
-      }
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
@@ -115,6 +113,20 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       if (gateway && (saved?.gateway !== gateway || !saved.model || !saved.credentialId)) {
         throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
+      }
+      if (task?.trigger === "CI_REBASE") {
+        if (!review.rebaseManagerImage || !review.skillCheckoutImage || gateway !== "codex-native-oauth" || !saved?.model) {
+          throw new Error("Native rebase requires a configured resolver");
+        }
+        const rebase = buildRebaseActorTemplate({ ...plainTemplate, skillStore: true,
+          images: { ...images, checkout: review.skillCheckoutImage },
+          modelGateway: { model: saved.model, effort: saved.modelEffort },
+        }, review.rebaseManagerImage);
+        if (prior && prior.templateVersion !== rebase.templateVersion) {
+          throw new Error("Native rebase requires its original trusted template");
+        }
+        await ensureActorTemplate(control, rebase.template, signal);
+        return { atespace, actorTemplate: rebase.template.metadata, templateVersion: rebase.templateVersion, rules };
       }
       const mrWrite = task && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task));
       const issueWrite = task && (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION");
@@ -125,9 +137,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error("Substrate approved implementation is outside its configured Codex project");
       }
       const projectNotice = task?.trigger === "PROFILE_CHANGE_NOTICE" ? review.changeNotice : undefined;
-      const browserForTask = task?.agent === "codex" &&
-        (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW")
-        ? browser : undefined;
+      const browserForTask = usesPlaywright(task) ? browser : undefined;
       const templateInput = browserForTask ?? plainTemplate;
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
       const selectedImages = approvedImplementation?.images ?? templateInput.images;

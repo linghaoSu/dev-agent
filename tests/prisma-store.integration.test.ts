@@ -713,9 +713,12 @@ describePrisma("Substrate rebase candidate receipts", () => {
     const receipts = new SubstrateReviewReceipts(db);
     const targetSha = "a".repeat(40), baseSha = "b".repeat(40);
     const project = { id: 1, pathWithNamespace: "sample/project" };
+    const credential = await tasks.createCredential({ agent: "codex", method: "oauth", label: "rebase-fixture",
+      ownerGitlabUserId: 1, ownerUsername: "tester" });
     const task = await tasks.createTask({ trigger: "CI_REBASE", agent: "codex", project, headSha: targetSha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      payload: { ciRebase: { targetProjectId: project.id, targetHeadSha: baseSha } } });
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", model: "fixture", credentialId: credential.id },
+        ciRebase: { targetProjectId: project.id, targetHeadSha: baseSha } } });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const input = { targetSha, baseSha, targetBranch: "main", prompt: "Produce a local rebase candidate",
       repositoryUrl: "https://git.example.test/sample/project.git", outputKind: "rebase" as const, sourceBranch: "topic",
@@ -740,12 +743,15 @@ describePrisma("Substrate rebase candidate receipts", () => {
     };
     expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("unverified");
     expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    expect(await receipts.modelBinding(actor, project)).toMatchObject({ taskId: task.id, model: "fixture", credentialId: credential.id });
+    expect(await receipts.modelBinding(actor, project, "claude-apikey")).toBeUndefined();
     expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate, "result"))).toBe("unverified");
     expect(await receipts.recordGitCandidate(runId, { ...actor, uid: randomUUID() }, candidate, proof(candidate))).toBe("missing");
     const corrupt = { ...candidate, bundle: Buffer.from("other bytes").toString("base64url") };
     expect(await receipts.recordGitCandidate(runId, actor, corrupt, proof(corrupt))).toBe("invalid");
     expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("accepted");
     expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("accepted");
+    expect(await receipts.modelBinding(actor, project)).toBeUndefined();
     const replacement = { ...candidate, candidateTree: "e".repeat(40) };
     expect(await receipts.recordGitCandidate(runId, actor, replacement, proof(replacement))).toBe("conflict");
     expect(await receipts.gitCandidate(task.id, "elsewhere", runId)).toBeUndefined();
