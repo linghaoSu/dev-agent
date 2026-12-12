@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { load as readYaml } from "js-yaml";
+import { hasPnpmConfigDependencies } from "../../packages/shared/src/pnpm-workspace.ts";
 
 const exec = promisify(execFile);
 const imagePnpm = "/opt/ci-agent-hover/node_modules/.bin/pnpm";
@@ -58,8 +58,7 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
       const lockfile = await readConfig(join(directory, "pnpm-lock.yaml"), 16 * 1024 * 1024);
       if (lockfile !== undefined) {
         const workspace = await readConfig(join(directory, "pnpm-workspace.yaml"), 128 * 1024);
-        const configuration = workspace === undefined ? undefined : readYaml(workspace) as { configDependencies?: unknown } | undefined;
-        if (configuration?.configDependencies !== undefined) {
+        if (workspace !== undefined && hasPnpmConfigDependencies(workspace)) {
           throw new Error("Native Vue preparation does not load package-manager config dependencies");
         }
         if (!await readConfig(join(directory, "package.json"), 128 * 1024)) throw new Error("Native Vue pnpm workspace needs a package manifest");
