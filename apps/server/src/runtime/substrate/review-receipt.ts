@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { reviewSkillPackages } from "./review-skills.ts";
 import { isManagerPublicKey, verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
 
 export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -10,6 +11,7 @@ const text = z.string().min(1).max(64 * 1024);
 const runnerRequestBytes = 1024 * 1024;
 const reviewInput = z.object({
   targetSha: sha, baseSha: sha, targetBranch: z.string().min(1).max(255),
+  skillPackages: reviewSkillPackages.optional(),
   prompt: z.string().min(1).max(runnerRequestBytes),
   outputKind: z.enum(["mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation", "approved-issue-implementation"]).optional(),
   issueIid: z.number().int().positive().max(2147483647).optional(),

@@ -316,7 +316,7 @@ export interface WorkerPreparationDependencies {
    * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
    */
   axRollout?: WorkerAxRuntime;
-  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice" | "requiresPlan" | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher, "skillStore" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "requiresUpdatedReview" | "buildCodeIndexes" | "requiresProjectChangeNotice" | "requiresPlan" | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -1414,10 +1414,12 @@ export class Worker {
     }
     const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
     const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
+    let skillPackages: ResolvedTaskSkills["packages"] = [];
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       const resolved = await this.refreshSkills(task);
-      if (resolved?.packages.length || resolved?.roleSkill || this.unavailableRoleSkills.has(task.id)
-        || Object.keys(this.config.integrationParams ?? {}).length) {
+      skillPackages = resolved?.packages ?? [];
+      if ((skillPackages.length && (!substrateReview?.skillStore || prepared.projectReferenceInput))
+        || this.unavailableRoleSkills.has(task.id) || hasIntegrationEnvironment) {
         throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
       }
       const approved = approvedMr || approvedIssue ? await loadSubstrateApprovedImplementation(this.store, task.id, runOwner) : undefined;
@@ -1428,11 +1430,12 @@ export class Worker {
       const updated = task.trigger === "MR_UPDATED_REVIEW";
       const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, undefined, true) : undefined;
       const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
-      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
+      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
         incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
+        roleSkillText: this.roleSkillTexts.get(task.id),
         nativeApprovedPlanMarkdown: approved?.markdown,
       });
       if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
@@ -1442,7 +1445,11 @@ export class Worker {
       const current = await this.ensureTaskRunnableForRunner(task, runOwner);
       if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
       return current;
-    }, signal, prepared.projectReferenceInput);
+    }, signal, prepared.projectReferenceInput, async () => {
+      if (!skillPackages.length) return undefined;
+      const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
+      return readReviewSkillPackages(skillPackages);
+    });
     if (result.status === "failed") return result.exitCode ?? 1;
     const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
     if (isNativePlan) {

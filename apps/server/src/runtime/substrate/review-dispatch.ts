@@ -20,6 +20,7 @@ interface ReviewDispatchDependencies {
   allowApprovedMrImplementation?: boolean;
   allowApprovedIssueImplementation?: boolean;
   allowUpdatedReview?: boolean;
+  skillStore?: boolean;
   buildCodeIndexes?: SubstrateReviewIndexDispatcher["build"];
   allowProjectChangeNotice?: boolean;
   gitlabOrigin: string;
@@ -85,6 +86,7 @@ export class SubstratePlanPrerequisiteError extends Error {
 export class SubstrateReviewDispatcher {
   constructor(private readonly deps: ReviewDispatchDependencies) {}
 
+  get skillStore() { return this.deps.skillStore === true; }
   get modelProvider() { return this.deps.modelProvider; }
   get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
 
@@ -176,7 +178,8 @@ export class SubstrateReviewDispatcher {
   }
 
   async dispatch(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
-    cancellation: AbortSignal, projectInput?: ProjectReferenceInput): Promise<SubstrateReviewResult
+    cancellation: AbortSignal, projectInput?: ProjectReferenceInput,
+    readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>): Promise<SubstrateReviewResult
       | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
     if (!this.supports(task) || !task.headSha) throw new Error("Task is outside the Substrate review trial");
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
@@ -206,7 +209,10 @@ export class SubstrateReviewDispatcher {
       const project = profileProject ?? issueTarget?.project ?? await this.verifyProject(task, signal);
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
-      staged = { baseSha: approvedMr ? task.headSha : gitlabBase, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
+      const promptText = await prompt();
+      const skillPackages = await readSkills?.();
+      staged = { baseSha: approvedMr ? task.headSha : gitlabBase, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: promptText,
+        ...(skillPackages ? { skillPackages } : {}),
         ...(writesCandidate ? { approvedPlan: nativeApprovalBinding(task) } : {}),
         ...(approvedMr ? { sourceBranch: task.mergeRequest!.sourceBranch } : {}),
         ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}),
@@ -216,6 +222,7 @@ export class SubstrateReviewDispatcher {
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
+    if (staged.skillPackages && (!this.skillStore || notice)) throw new Error("Substrate checkout cannot deliver pinned skills");
     if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
     if (notice) {
       if (staged.workspaceKind !== "project-reference" || staged.targetBranch !== profileProject?.default_branch

@@ -114,12 +114,15 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW")
         ? browser : undefined;
       const templateInput = browserForTask ?? plainTemplate;
+      const skillCheckout = !projectNotice && review.skillCheckoutImage;
+      const selectedImages = approvedImplementation?.images ?? templateInput.images;
       const { template, templateVersion } = gateway && saved?.model
         ? buildReviewActorTemplate({ ...templateInput,
           modelGateway: { model: saved.model, effort: saved.modelEffort,
             ...(gateway === "claude-apikey" ? { claudeImage: review.claude!.image } : {}),
           },
-          ...(approvedImplementation ? { images: approvedImplementation.images } : {}),
+          ...(skillCheckout ? { skillStore: true, images: { ...selectedImages, checkout: skillCheckout } }
+            : { images: selectedImages }),
           ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
@@ -183,6 +186,7 @@ export async function loadSubstrateRuntime(input: {
       allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
       allowApprovedIssueImplementation: review.approvedIssueImplementation !== undefined,
       allowUpdatedReview: review.allowUpdatedReview,
+      skillStore: Boolean(review.skillCheckoutImage && review.model.provider === "codex-native-oauth"),
       buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
       allowProjectChangeNotice: review.changeNotice !== undefined,
       claudeEnabled: Boolean(review.claude),
