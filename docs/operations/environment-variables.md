@@ -298,6 +298,16 @@ Mismatched selectors return zero. Missing labels, stale or inconsistent data and
 inactive Workers yield null. The raw `available.actors` counter describes only the
 object limit. CPU and memory can run out first.
 
+For multiple WorkerPools in the same namespace, retain the top-level `pool`
+summary and add a `pools` array. Each entry supplies the native `name`, `uid`,
+`desired` and `ready` counts. Every Worker must provide `pool` with the exact
+name of its pool. Pool names and UIDs, Worker UIDs and Pod UIDs must be unique
+within their respective lists. Keep the summary UID stable across observations.
+The summary name is only a display label. The application compares each Actor
+assignment to the native pool, shared namespace, Worker name and Pod UID before
+showing it. Changing either the summary UID or member UID invalidates stop keys.
+Single-pool observations can continue to omit both `pools` and each Worker's `pool`.
+
 Managers with Reporter access can see linked project tasks. Developer access
 is required to submit the exact observed `stopKey` as JSON to
 `POST /api/system/substrate/worker-pool/stop`. A changed binding returns 409.

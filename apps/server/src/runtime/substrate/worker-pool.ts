@@ -12,12 +12,18 @@ import type { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
 
 const count = z.number().int().safe().nonnegative();
 const name = z.string().min(1).max(253);
+// Native WorkerPool names are DNS names. A display label spanning several
+// pools cannot stand in for a native name, even if the membership is absent.
+const poolName = name.regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/);
 const resources = z.object({ cpuMillicores: count, memoryBytes: count, actors: count });
 const observation = z.object({
   atespace: name, observedAt: z.string().datetime(),
   pool: z.object({ name, namespace: name, uid: z.string().uuid(), desiredReplicas: count, readyReplicas: count }),
+  pools: z.array(z.object({
+    name: poolName, uid: z.string().uuid(), namespace: name.optional(), desired: count, ready: count,
+  })).min(1).max(256).optional(),
   workers: z.array(z.object({
-    name, uid: z.string().uuid(), podUid: z.string().uuid(), node: name,
+    name, uid: z.string().uuid(), podUid: z.string().uuid(), node: name, pool: poolName.optional(),
     state: z.enum(["WORKER_STATE_ACTIVE", "WORKER_STATE_DRAINING", "WORKER_STATE_UNAVAILABLE"]),
     capacity: resources, allocated: resources, labels: z.record(z.string(), z.string()).optional(),
     reserved: resources.optional(),
@@ -25,6 +31,22 @@ const observation = z.object({
 });
 
 export type WorkerObservation = z.infer<typeof observation>;
+
+function poolMembership({ pool, pools, workers }: WorkerObservation) {
+  if (!pools) {
+    poolName.parse(pool.name);
+    if (workers.some(worker => worker.pool !== undefined)) throw new Error("Incomplete WorkerPool observation");
+    return;
+  }
+  const members = new Map(pools.map(member => [member.name, member.uid]));
+  if (members.size !== pools.length || new Set(members.values()).size !== pools.length
+    || pools.some(member => member.namespace !== undefined && member.namespace !== pool.namespace)
+    || workers.some(worker => !worker.pool || !members.has(worker.pool))) {
+    throw new Error("Invalid WorkerPool membership");
+  }
+  return members;
+}
+
 type Run = { state: string; runId: string; actorName: string; actorUid: string | null; taskId: string; sessionId: string | null;
   templateName: string; templateSpace: string; revision: number; createdAt: Date };
 
@@ -115,9 +137,12 @@ export type WorkerStopAction = { taskId: string; projectId: number; claim: strin
 export async function workerPoolView(source: Inputs, canRead: (projectId: number) => Promise<boolean>,
   observe?: (key: string, action: WorkerStopAction) => void) {
   const snapshot = observation.parse(await source.read());
-  if (snapshot.atespace !== source.atespace || new Set(snapshot.workers.map(item => item.podUid)).size !== snapshot.workers.length) {
+  if (snapshot.atespace !== source.atespace ||
+    new Set(snapshot.workers.map(item => item.podUid)).size !== snapshot.workers.length ||
+    new Set(snapshot.workers.map(item => item.uid)).size !== snapshot.workers.length) {
     throw new Error("Invalid Worker scope");
   }
+  const members = poolMembership(snapshot);
   const age = Date.now() - Date.parse(snapshot.observedAt);
   const stale = age > 120_000 || age < -5_000;
   const runs = stale ? [] : await source.runs();
@@ -130,7 +155,8 @@ export async function workerPoolView(source: Inputs, canRead: (projectId: number
     if (!current) return;
     const { actor, assignment } = current;
     const worker = snapshot.workers.find(item => item.name === assignment.worker?.name && item.podUid === assignment.workerPodUid);
-    if (!worker || snapshot.pool.name !== assignment.workerPool || snapshot.pool.namespace !== assignment.workerNamespace) return;
+    if (!worker || (worker.pool ?? snapshot.pool.name) !== assignment.workerPool ||
+      snapshot.pool.namespace !== assignment.workerNamespace) return;
     const template = await source.control.getActorTemplate(actor.actorTemplate, signal);
     const limits = template?.resources?.limits;
     const session = run.sessionId && await source.store.getSession(run.taskId);
@@ -144,7 +170,8 @@ export async function workerPoolView(source: Inputs, canRead: (projectId: number
     // never-suspended Actor has generation zero, including after a clean revert.
     const canStop = run.state === "running" && actor.status.state === 2 && count.safeParse(actor.status.lastAssignedGeneration).success &&
       (run.sessionId ? !!action.session : task.status === "RUNNING" && !!task.runOwner && run.runId === task.id);
-    const stopKey = canStop ? createHash("sha256").update(JSON.stringify([snapshot.pool.uid, worker.uid, worker.podUid,
+    const member = members ? [assignment.workerNamespace, assignment.workerPool, members.get(assignment.workerPool)] : [];
+    const stopKey = canStop ? createHash("sha256").update(JSON.stringify([snapshot.pool.uid, ...member, worker.uid, worker.podUid,
       actor.metadata.uid, actor.status.lastAssignedGeneration, run.revision, run.runId, action])).digest("hex") : undefined;
     if (stopKey) observe?.(stopKey, action);
     return { stopKey, workerUid: worker.uid, actorUid: actor.metadata.uid, runId: run.runId, revision: run.revision,
@@ -160,7 +187,7 @@ export async function workerPoolView(source: Inputs, canRead: (projectId: number
     for (const row of await Promise.all(runs.slice(i, i + 8).map(inspect))) if (row) assignments.push(row);
   }
   return { observedAt: snapshot.observedAt, stale, pool: snapshot.pool, workers: snapshot.workers.map(worker => {
-    const { labels, ...publicWorker } = worker;
+    const { labels, pool: _pool, ...publicWorker } = worker;
     const { capacity, allocated, reserved } = worker;
     const remaining = (key: keyof typeof capacity) => Math.max(0, capacity[key] - allocated[key] - (reserved?.[key] ?? 0));
     const linked = assignments.filter(row => row.workerUid === worker.uid);
