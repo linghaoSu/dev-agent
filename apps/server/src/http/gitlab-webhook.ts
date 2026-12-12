@@ -24,7 +24,7 @@ import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } from "../status-note.ts
 import type { FastifyInstance } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
-import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
+import { gitLabRetryDelay, gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
 import { commentMatchesCurrentDiff, createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
 import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
@@ -198,31 +198,57 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
     const head = lifecycle?.lastReviewedSha;
     const deliveredHead = headShaFromMergeRequestPayload(payload);
     const noteId = gitLabWebhookNoteId(payload);
-    if ((!native && (!head || lifecycle?.status !== "OPEN")) || !gitlabClient?.getMergeRequest || !gitlabClient.getProjectMemberAccessLevel || !noteId) return;
+    const report = (stage: string, error?: unknown): undefined => {
+      if (native) fastify.log.warn({ projectId, mergeRequestIid, noteId, stage,
+        ...(error ? { category: gitLabRetryErrorCategory(error) } : {}) }, "Native review head verification");
+    };
+    if (!native && (!head || lifecycle?.status !== "OPEN")) return;
+    if (!gitlabClient?.getMergeRequest || !gitlabClient.getProjectMemberAccessLevel || !noteId) return report("missing_input");
     const release = tryAdmitUnsignedReviewNote();
-    if (!release) return;
+    if (!release) return report("rate_limited");
+    const started = performance.now();
+    // Surface read errors for this call only. A valid response with mismatched proof is final.
+    const onReadError = (error: unknown): never => { throw error; };
+    let stage = "note";
     try {
-      const proof = await verifyUnsignedSessionNote({
-        payload: { ...payload, object_attributes: { ...payload.object_attributes, id: noteId } },
-        gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig,
-      });
-      if (!proof || proof.note.author?.username !== payload.user?.username) return;
-      const [details, access] = await Promise.all([
-        gitlabClient.getMergeRequest(projectId, mergeRequestIid),
-        gitlabClient.getProjectMemberAccessLevel(projectId, proof.authorId),
-      ]);
-      if (details.state !== "opened" || details.iid !== mergeRequestIid || details.project_id !== projectId || !(access > 0)) return;
-      const currentHead = headShaFromMergeRequestDetails(details);
-      const eligible = native || (lifecycle?.headSha === head && currentHead === head);
-      if (eligible && currentHead && /^[a-f0-9]{40}$/.test(currentHead) &&
-          (deliveredHead === undefined || deliveredHead === currentHead) &&
-          await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, details, currentHead, proof.createdAt)) {
-        return { head: currentHead };
+      for (let attempt = 0; ; attempt++) {
+        try {
+          stage = "note";
+          const proof = await verifyUnsignedSessionNote({
+            payload: { ...payload, object_attributes: { ...payload.object_attributes, id: noteId } },
+            gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig, onReadError,
+          });
+          if (!proof || proof.note.author?.username !== payload.user?.username) return report("note_mismatch");
+          stage = "target_and_membership";
+          const [details, access] = await Promise.all([
+            gitlabClient.getMergeRequest(projectId, mergeRequestIid),
+            gitlabClient.getProjectMemberAccessLevel(projectId, proof.authorId),
+          ]);
+          if (details.state !== "opened" || details.iid !== mergeRequestIid || details.project_id !== projectId || !(access > 0)) {
+            return report("target_or_membership_mismatch");
+          }
+          const currentHead = headShaFromMergeRequestDetails(details);
+          const eligible = native || (lifecycle?.headSha === head && currentHead === head);
+          if (!eligible || !currentHead || !/^[a-f0-9]{40}$/.test(currentHead)
+            || (deliveredHead !== undefined && deliveredHead !== currentHead)) {
+            report("head_mismatch");
+            return {};
+          }
+          stage = "diff";
+          if (!await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid, onReadError }, details, currentHead, proof.createdAt)) {
+            report("diff_or_time_mismatch");
+            return {};
+          }
+          return { head: currentHead };
+        } catch (error) {
+          const unseen = stage === "note" && error instanceof GitLabRequestError && error.statusCode === 404;
+          const retry = native && attempt === 0 && performance.now() - started < 1500
+            && (unseen || gitLabRetryDelay(error, 0, [300]) === 300);
+          report(retry ? stage + "_retry" : stage + "_failed", error);
+          if (!retry) return;
+          await new Promise(resolve => setTimeout(resolve, 300));
+        }
       }
-      // A canonical note can identify its old task even after it can no longer start a repeat review.
-      return {};
-    } catch {
-      // An unverified note stays on the ordinary command path without permission to repeat this head.
     } finally {
       release();
     }
@@ -755,6 +781,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         && nativeReviewScope?.({ trigger, project, mergeRequest, agent: launchAgent, payload: taskPayload });
       const reviewHead = requireNativeHead && webhookAuthenticated ? authenticatedReviewHead : unsignedReviewHead;
       if (requireNativeHead && !reviewHead) {
+        fastify.log.warn({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+          webhookAuthenticated, nativeUnsignedReview, agent, launchAgent }, "Native review head unavailable");
         return commandReply.code(422).send({ status: "review_skipped", reason: "native_review_head_unavailable" });
       }
       const taskInput: CreateTaskInput = {
