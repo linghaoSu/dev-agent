@@ -106,7 +106,7 @@ import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreference
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
 import { mkdir, readFile } from "node:fs/promises";
-import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
+import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
@@ -2840,7 +2840,7 @@ export class Worker {
     }
     if (admitted.agentHandler) await this.settleAgentTask(admitted.agentHandler, task, runOwner);
     try {
-      if (state.substrateRecovery) await drainAxStatusNoteWork(this.store, task.id);
+      if (state.substrateRecovery) await drainStatusNoteWork(this.store, task.id);
     } finally {
       const watchStopped = state.stopRunnerCancellationWatch?.();
       const heartbeatStopped = stopClaimHeartbeat();

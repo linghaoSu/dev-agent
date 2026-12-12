@@ -5,7 +5,7 @@ import { queueSubstratePublicMrQuestion } from "../apps/server/src/http/substrat
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { matchesPublicMrQuestionCommand } from "../apps/server/src/review-question/public-task.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
-import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, enableAxStatusNoteDrain, ensurePublicQuestionStatusNote } from "../apps/server/src/status-note.ts";
+import { claimQueuedStatusNoteCreation, drainStatusNoteWork, enableStatusNoteDrain, ensurePublicQuestionStatusNote } from "../apps/server/src/status-note.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 type Request = Parameters<typeof queueSubstratePublicMrQuestion>[0];
@@ -110,7 +110,7 @@ describe("Substrate public MR question admission", () => {
   it("reserves one original status note and reuses it for the answer across webhook replays", async () => {
     const f = await fixture();
     const { store } = f.request;
-    enableAxStatusNoteDrain(store);
+    enableStatusNoteDrain(store);
     const createMergeRequestNote = vi.fn(async () => ({ id: 101 }));
     const updateMergeRequestNote = vi.fn(async () => {});
     const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
@@ -119,7 +119,7 @@ describe("Substrate public MR question admission", () => {
     expect(queued.status).toBe("queued");
     const taskId = String(queued.taskId);
     expect(await queueSubstratePublicMrQuestion(request)).toEqual(queued);
-    await drainAxStatusNoteWork(store, taskId);
+    await drainStatusNoteWork(store, taskId);
     expect((await store.getTask(taskId))?.statusNoteId).toBe("101");
     expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
     const task = await store.updateTask(taskId, { status: "COMPLETED" });
@@ -210,7 +210,7 @@ describe("Substrate public MR question admission", () => {
   it("recovers a failed first enqueue by resubmitting the same pending task", async () => {
     const f = await fixture();
     const { store } = f.request;
-    enableAxStatusNoteDrain(store);
+    enableStatusNoteDrain(store);
     const reportQueued = vi.fn(async () => "101");
     const request = { ...f.request, statusReporter: { reportQueued } };
     f.enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
@@ -220,7 +220,7 @@ describe("Substrate public MR question admission", () => {
     expect(await store.getTask(taskId)).toMatchObject({ status: "PENDING", statusNoteState: undefined });
     expect(reportQueued).not.toHaveBeenCalled();
     await expect(queueSubstratePublicMrQuestion(request)).resolves.toEqual({ status: "queued", taskId });
-    await drainAxStatusNoteWork(store, taskId);
+    await drainStatusNoteWork(store, taskId);
     expect(await store.getTask(taskId)).toMatchObject({ statusNoteId: "101" });
     expect(f.enqueue.mock.calls).toEqual([[taskId], [taskId]]);
     await store.updateTask(taskId, { status: "COMPLETED" });
@@ -232,14 +232,14 @@ describe("Substrate public MR question admission", () => {
   it("retries a definite queued-note rejection once and updates only its confirmed ID", async () => {
     const f = await fixture();
     const { store } = f.request;
-    enableAxStatusNoteDrain(store);
+    enableStatusNoteDrain(store);
     const createMergeRequestNote = vi.fn(async () => ({ id: 101 }))
       .mockRejectedValueOnce(new GitLabRequestError(429, "rate limited"));
     const updateMergeRequestNote = vi.fn(async () => {});
     const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
     const queued = await queueSubstratePublicMrQuestion({ ...f.request, statusReporter: reporter });
     const taskId = String(queued.taskId);
-    await drainAxStatusNoteWork(store, taskId);
+    await drainStatusNoteWork(store, taskId);
     expect(await store.getTask(taskId)).toMatchObject({ statusNoteState: "RETRYABLE" });
     const task = await store.updateTask(taskId, {
       status: "COMPLETED", reportStatus: "SENDING", reportAttempts: 0,
@@ -262,14 +262,14 @@ describe("Substrate public MR question admission", () => {
   it("never creates another note after an ambiguous POST or falls back to a failure note", async () => {
     const f = await fixture();
     const { store } = f.request;
-    enableAxStatusNoteDrain(store);
+    enableStatusNoteDrain(store);
     const createMergeRequestNote = vi.fn(async () => ({ id: 101 }))
       .mockRejectedValueOnce(new GitLabRequestError(503, "upstream timed out"));
     const updateMergeRequestNote = vi.fn(async () => {});
     const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
     const queued = await queueSubstratePublicMrQuestion({ ...f.request, statusReporter: reporter });
     const taskId = String(queued.taskId);
-    await drainAxStatusNoteWork(store, taskId);
+    await drainStatusNoteWork(store, taskId);
     expect(await store.getTask(taskId)).toMatchObject({ statusNoteState: "FAILED" });
     const task = await store.updateTask(taskId, { status: "COMPLETED" });
     await expect(ensurePublicQuestionStatusNote(task, store, reporter)).rejects.toThrow("status note was not confirmed");
