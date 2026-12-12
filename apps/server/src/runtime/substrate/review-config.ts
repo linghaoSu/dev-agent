@@ -97,7 +97,9 @@ const viewDiffOptions = dependencyScanOptions.pick({
   project: true, workerSelector: true, resources: true, image: true, gitlabReadCredentialUri: true,
 }).extend({ viewDiffOrigin: z.string() });
 export type SubstrateViewDiffOptions = z.infer<typeof viewDiffOptions>;
-const viewHoverOptions = viewDiffOptions.omit({ viewDiffOrigin: true }).extend({ viewHoverOrigin: z.string() });
+const viewHoverOptions = viewDiffOptions.omit({ viewDiffOrigin: true }).extend({
+  viewHoverOrigin: z.string(), language: z.enum(["ts", "go"]).optional(),
+});
 export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
 
 export function parseSubstrateDeploymentConfig(value: unknown) {

@@ -32,6 +32,7 @@ export interface NativeHoverProtocol {
 }
 
 export interface NativeViewHoverPort {
+  readonly language?: "ts" | "go";
   supports(task: import("@ci-agent/shared").Task): boolean;
   run(context: import("./task-handler.ts").TaskExecutionContext, input: {
     diff: import("@ci-agent/shared").DiffSnapshot;

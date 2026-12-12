@@ -12,14 +12,13 @@ export function runnerFailureStage(saved, terminal) {
     && saved.error === "candidate_unavailable" && terminal.error === saved.error ? "candidate" : "process";
 }
 
-export function actorOrigin() {
-  const configured = process.env.CI_AGENT_REVIEW_ORIGIN;
+export function actorOrigin(configured = process.env.CI_AGENT_REVIEW_ORIGIN) {
   const url = URL.parse(configured ?? "");
   if (!url || url.protocol !== "https:" || configured !== url.origin) throw new Error("Invalid review origin");
   return url.origin;
 }
 
-export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [], allowedStatus }) {
+export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [], allowedStatus, maxJsonBytes }) {
   let response;
   try {
     response = await fetch(url, {
@@ -36,7 +35,17 @@ export async function request(url, { signal, token = actorToken, method = "GET",
   if ([429, 502, 503, 504, ...pending].includes(response.status)) return undefined;
   if (codeOnly && response.status === allowedStatus) return response.status;
   if (!response.ok) throw new Error(`Request failed with HTTP ${response.status}`);
-  return codeOnly ? response.status : response.json();
+  if (codeOnly) return response.status;
+  if (maxJsonBytes === undefined) return response.json();
+  if (!response.body) throw new Error("Missing JSON response");
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    if (length > maxJsonBytes) throw new Error("JSON response exceeds size limit");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks, length).toString("utf8"));
 }
 
 export async function poll(check, signal) {
@@ -64,6 +73,10 @@ export async function discoverReview(origin, signal) {
 }
 
 export async function readSmall(file, limit) {
+  return (await readSmallBytes(file, limit)).toString("utf8");
+}
+
+export async function readSmallBytes(file, limit) {
   const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await fd.stat();
@@ -71,7 +84,7 @@ export async function readSmall(file, limit) {
     const bytes = Buffer.alloc(info.size + 1);
     const { bytesRead } = await fd.read(bytes);
     if (bytesRead !== info.size) throw new Error("Actor handoff file changed during read");
-    return bytes.subarray(0, bytesRead).toString("utf8");
+    return bytes.subarray(0, bytesRead);
   } finally { await fd.close(); }
 }
 
