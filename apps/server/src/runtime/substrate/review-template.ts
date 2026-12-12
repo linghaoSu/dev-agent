@@ -141,16 +141,13 @@ export function buildRebaseActorTemplate(input: ReviewActorTemplateInput, image:
   if (!imagePattern.test(image) || Object.values(input.images).some(ref => ref.split("@")[1] === image.split("@")[1])) {
     throw new Error("Trusted rebase requires a dedicated digest-pinned image");
   }
-  const { template } = buildReviewActorTemplate(input);
-  const manager = template.containers.find(container => container.name === "management")!;
-  const selected = [mounts.manager, mounts.trust];
-  const isolated = {
-    ...template, metadata: { atespace: input.atespace, name: "" },
-    volumes: (template.volumes ?? []).filter(volume => selected.some(mount => mount.name === volume.name)),
-    containers: [{ ...manager, image, volumeMounts: selected }],
-  };
-  const templateVersion = createHash("sha256").update(actorTemplateComparisonKey(isolated)).digest("hex").slice(0, 40);
-  return { template: { ...isolated, metadata: { atespace: input.atespace, name: `ci-rebase-${templateVersion}` } }, templateVersion };
+  if (!input.modelGateway || input.modelGateway.claudeImage || input.playwright || input.projectReferenceOrigin) {
+    throw new Error("Native rebase requires an isolated Codex workspace");
+  }
+  const { template, templateVersion } = buildReviewActorTemplate({
+    ...input, images: { ...input.images, manager: image },
+  });
+  return { template: { ...template, metadata: { atespace: input.atespace, name: `ci-rebase-${templateVersion}` } }, templateVersion };
 }
 
 /** Compare known immutable fields after native response defaults are populated. */

@@ -104,13 +104,17 @@ describe("Substrate review ActorTemplate", () => {
 
 it("isolates the trusted rebase producer from all coding and preview workloads", () => {
   const image = pinned("rebase", "e");
-  const { template } = buildRebaseActorTemplate(input, image);
+  const { template } = buildRebaseActorTemplate({ ...input, modelGateway: { model: "fixture" } }, image);
   const create = loadSubstrateControlServiceDefinition().CreateActorTemplate!;
   const wire = create.requestDeserialize(create.requestSerialize({ actorTemplate: template })) as { actorTemplate: SubstrateActorTemplateSpec };
   expect(matchesReviewActorTemplate(wire.actorTemplate, template)).toBe(true);
-  expect(template.containers).toHaveLength(1);
-  expect(template.containers[0]).toMatchObject({ name: "management", image });
-  expect(template.volumes.map(volume => volume.name).sort()).toEqual(["manager-key", "trust"]);
-  expect(template.containers[0]?.volumeMounts.map(volume => volume.name).sort()).toEqual(["manager-key", "trust"]);
+  expect(template.containers).toHaveLength(3);
+  const manager = template.containers.find(c => c.name === "management")!;
+  expect(manager.image).toBe(image);
+  expect(manager.volumeMounts.map(m => m.name)).not.toContain("workspace");
+  for (const c of template.containers.filter(c => c.name !== "management")) {
+    expect(c.volumeMounts.map(m => m.name)).not.toContain("manager-key");
+  }
+  expect(() => buildRebaseActorTemplate(input, image)).toThrow("isolated Codex");
   expect(() => buildRebaseActorTemplate(input, input.images.manager)).toThrow("dedicated");
 });
