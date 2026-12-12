@@ -512,9 +512,6 @@ let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
 if (substrateRuntime) {
   if (substrateRuntime.dispatcher) registerStatusNoteDrain(app, store);
-  if (substrateRuntime.requiresWorkerShutdown) {
-    app.addHook("preClose", async () => { await worker.shutdown(); });
-  }
   app.addHook("onClose", async () => {
     await Promise.allSettled([substrateRuntime.close(), stopProcessReclaim?.()]);
   });
@@ -531,14 +528,18 @@ if (substrateRuntime) {
     substrateClosing = true;
     const deadline = setTimeout(() => process.exit(1), SUBSTRATE_SHUTDOWN_DEADLINE_MS);
     deadline.unref();
-    void app.close().then(() => {
+    // Do not depend on another Fastify plugin's preClose callback ordering.
+    // The Worker must settle its own lease before the runtime and DB can close.
+    const drain = substrateRuntime.requiresWorkerShutdown ? worker.shutdown() : Promise.resolve();
+    void drain.finally(async () => { await app.close(); }).then(() => {
       clearTimeout(deadline);
       process.exit(0);
     }, (error: unknown) => {
       const message = error instanceof Error ? error.message : "";
       const stage = message.startsWith("Worker drain") ? "worker"
         : message.startsWith("GitLab status note drain") ? "status-note" : "server";
-      app.log.error({ stage }, "Native shutdown failed");
+      const code = error instanceof Error && "code" in error && typeof error.code === "string" && /^(?:ERR_|FST_ERR_|AVV_ERR_)[A-Z_]{1,50}$/.test(error.code) ? error.code : undefined;
+      app.log.error({ stage, code }, "Native shutdown failed");
       process.exit(1);
     });
   };
