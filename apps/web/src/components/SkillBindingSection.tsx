@@ -19,6 +19,7 @@ import {
   type SlotTextLintView,
   type SlotValueView,
 } from "../api.ts";
+import { skillPackagePath } from "../views/skills/model.ts";
 import { SlotPromptPreview } from "./SlotPromptPreview.tsx";
 import { SlotPromptRules } from "./SlotPromptRules.tsx";
 import { GroupEditor } from "./GroupEditor.tsx";
@@ -469,7 +470,7 @@ export function SkillBindingSection({
                     <option value={TEXT}>自定义文本…</option>
                   </select>
                   {isSkillDraft(current) ? (
-                    <Link className="skill-package-link" data-testid={`skill-binding-${slot.id}-package`} to={`/skills/${encodeURIComponent(current.slice(0, current.indexOf(":")))}`}>
+                    <Link className="skill-package-link" data-testid={`skill-binding-${slot.id}-package`} to={skillPackagePath(current.slice(0, current.indexOf(":")))}>
                       查看包
                     </Link>
                   ) : null}
@@ -624,7 +625,7 @@ export function SkillBindingSection({
               {view.extraSkills.map((ref) => (
                 <span className="run-pref-state" data-testid={`skill-binding-extra-detail-${ref.skill}`} key={`detail-${ref.skill}`}>
                   {`${ref.skill}：${skillDescription(packages, ref.skill) ?? "（说明不可用）"}`}
-                  {" "}<Link to={`/skills/${encodeURIComponent(ref.skill.slice(0, ref.skill.indexOf(":")))}`}>查看包</Link>
+                  {" "}<Link to={skillPackagePath(ref.skill.slice(0, ref.skill.indexOf(":")))}>查看包</Link>
                   {siblingNote(packages, ref.skill) ? <><br />{siblingNote(packages, ref.skill)}</> : null}
                 </span>
               ))}

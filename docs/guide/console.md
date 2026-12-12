@@ -112,6 +112,8 @@ All plans waiting for `/plan approve`: Issue implementation plans and MR fix pla
 
 ## Skill packages
 
+Open `/skills/new` to register a package. A package named `new` has its own detail page at `/skills/package/new`. Other packages keep their existing links.
+
 When you switch projects or groups from a skill binding link, the address changes to the selected scope and clears the old slot. Use browser Back to restore the original scope and slot.
 
 Shown by default (hidden when the deployment sets `SKILL_REGISTRY_ENABLED=0`). A skill package is a git repository or npm package with `skills/<name>/SKILL.md` files; once bound to a project it gives the agent its review / fix / plan methodology (for example frontend browser validation and design comparison). The page has three tabs: 技能包 (packages), 发现 (discover) and 已删除 (deleted; shown only when you manage a deleted package).

@@ -7,6 +7,7 @@ import {
   needsAttention,
   packageState,
   settingsLink,
+  skillPackagePath,
   sourceFieldValue,
   sourcePatch,
 } from "../apps/web/src/views/skills/model.ts";
@@ -449,6 +450,8 @@ describe("skill packages redesign (brief §4–§10)", () => {
   });
 
   it("routes /skills/* to the list, the wizard and one package", () => {
+    expect(skillPackagePath("new")).toBe("/skills/package/new");
+    expect(skillPackagePath("package")).toBe("/skills/package");
     expect(appSource).toContain('path="/skills/*"');
     expect(viewSource).toContain('<Route path="new" element={<RegisterWizard');
     expect(viewSource).toContain('<Route path=":name" element={<PackageDetailPage');

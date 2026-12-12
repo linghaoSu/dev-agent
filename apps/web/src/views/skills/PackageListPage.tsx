@@ -28,6 +28,7 @@ import {
   reservationProgress,
   reservedUntil,
   skillOwnerLabel,
+  skillPackagePath,
   versionRule,
   dateTimeFormatter,
   type OwnerFilter,
@@ -229,7 +230,7 @@ export function PackageListPage({
     const failed = Boolean(item.lastError) && !syncing.has(item.name);
     return (
       <li className={item.status === "delisted" ? "skill-pkg-row is-delisted" : "skill-pkg-row"} data-testid="skill-package-row" key={item.name}>
-        <Link className="skill-pkg-name" to={`/skills/${encodeURIComponent(item.name)}`}
+        <Link className="skill-pkg-name" to={skillPackagePath(item.name)}
           aria-labelledby={`skill-title-${item.name}`} draggable={false}
           {...catalogLink(`package:${item.name}`)}>
           <div className="skill-pkg-main">
@@ -282,7 +283,7 @@ export function PackageListPage({
         </Link>
         <div className="skill-pkg-bindings">
           {(item.referenceCount ?? 0) > 0
-            ? <Link {...catalogLink(`bindings:${item.name}`)} to={`/skills/${encodeURIComponent(item.name)}?tab=bindings`}>{item.referenceCount} 处</Link>
+            ? <Link {...catalogLink(`bindings:${item.name}`)} to={`${skillPackagePath(item.name)}?tab=bindings`}>{item.referenceCount} 处</Link>
             : <span className="muted">—</span>}
         </div>
         <div className="skill-pkg-actions">
@@ -365,7 +366,7 @@ export function PackageListPage({
         ) : (
           <div className="skill-mkt-collapsed" id={bodyId}>
             {members.map((item) => <Link className="as-alias" key={item.name} {...catalogLink(`package:${item.name}`)}
-              to={`/skills/${encodeURIComponent(item.name)}`}>{item.name}</Link>)}
+              to={skillPackagePath(item.name)}>{item.name}</Link>)}
           </div>
         )}
       </li>
@@ -497,7 +498,7 @@ export function PackageListPage({
                         : item.status === "delisted"
                           ? ` 已被管理员下架，仍被 ${item.referenceCount ?? 0} 处绑定，那些槽位现在使用通用方法`
                           : ` 有新版本 ${item.currentSha ? shortVersion(item.currentSha) : ""}，${item.outdatedPinCount} 处还锁定在旧版本`}
-                      <Link {...catalogLink(`attention:${item.name}`)} to={`/skills/${encodeURIComponent(item.name)}${item.lastError ? "" : "?tab=bindings"}`}>
+                      <Link {...catalogLink(`attention:${item.name}`)} to={`${skillPackagePath(item.name)}${item.lastError ? "" : "?tab=bindings"}`}>
                         {item.lastError ? "查看错误" : item.status === "delisted" ? "去换绑" : "去升级"}
                       </Link>
                     </li>

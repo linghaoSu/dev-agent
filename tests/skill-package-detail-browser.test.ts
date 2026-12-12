@@ -31,7 +31,7 @@ const source = {
   skills: [{ name: "small-review", path: "skills/r/SKILL.md", description: "Inspect changed lines." }],
   referenceCount: 3, outdatedPinCount: 1,
 };
-const created = { ...source, name: "new-helper", description: "Another project", outdatedPinCount: 0 };
+const created = { ...source, name: "new", referenceCount: 1, description: "Another project", outdatedPinCount: 0 };
 let registered = false;
 let delayList = false;
 let releaseList;
@@ -49,10 +49,13 @@ window.fetch = (input, options) => {
   }));
   if (url.pathname === endpoint + "/sources/" + created.name) return Promise.resolve(Response.json(created));
   if (url.pathname === endpoint + "/sources/" + created.name + "/references")
-    return Promise.resolve(Response.json({ references: [], hiddenCount: 0 }));
+    return Promise.resolve(Response.json({ references: [{
+      scopeKind: "project", scopeRef: "43", projectPath: "sample/other",
+      slots: [{ role: "review", skill: "new:small-review" }], extraSkills: [],
+    }], hiddenCount: 0 }));
   if (url.pathname === endpoint + "/sources") {
     if (options?.method === "POST") {
-      registered = true;
+      registered = JSON.parse(options.body).name === created.name;
       return Promise.resolve(Response.json(created));
     }
     if (url.searchParams.has("deleted")) return Promise.resolve(Response.json({ sources: [] }));
@@ -173,16 +176,27 @@ try {
   await waitFor(filtered, "Failed to restore local filter");
   register().click();
   await waitFor(() => document.querySelector(".skill-register-source input"), "Missing registration source");
-  setValue(document.querySelector(".skill-register-source input"), "https://example.com/group/new-helper.git");
+  setValue(document.querySelector(".skill-register-source input"), "https://example.com/group/new.git");
   await waitFor(() => !find("button", "检查来源").disabled, "Source input did not update");
   find("button", "检查来源").click();
   await waitFor(() => find("button", "下一步：确认")?.disabled === false, "Could not inspect source");
   find("button", "下一步：确认").click();
   await waitFor(() => find(".skill-wizard-foot button", "登记"), "No confirmation step");
   find(".skill-wizard-foot button", "登记").click();
-  await waitFor(() => location.pathname === "/skills/new-helper" && find(".skill-detail-facts", "当前版本"), "New package did not open");
+  await waitFor(() => location.pathname === "/skills/package/new" && find(".skill-detail-facts", "当前版本"), "New package did not open");
   history.back();
   await waitFor(() => defaults() && document.activeElement === find(".skill-pkg-name", created.name), "Success did not clear old filters and focus the new package");
+
+  const newRow = () => find(".skill-pkg-name", created.name);
+  newRow().click();
+  await waitFor(() => location.pathname === "/skills/package/new" && skill(), "Package name opened registration");
+  backToList();
+  await waitFor(newRow, "Missing package after returning from detail");
+  newRow().closest(".skill-pkg-row").querySelector(".skill-pkg-bindings a").click();
+  await waitFor(() => location.pathname === "/skills/package/new" && find(".skill-bind-entry", "sample/other"),
+    "The binding count did not open the new package's bindings");
+  backToList();
+  await waitFor(() => defaults() && row(), "No catalog after viewing bindings");
 
   await applyFilters();
   row().click();

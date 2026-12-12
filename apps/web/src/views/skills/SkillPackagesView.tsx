@@ -28,12 +28,14 @@ function SkillRoutes({ userId, canAdmin, onUnauthorized }: SkillPackagesProps) {
   const registered = (name?: string) => remember(name
     ? { owner: "all", text: "", attentionOnly: false, target: `package:${name}` }
     : undefined);
+  const detailProps = { canAdmin, onUnauthorized, userId };
   return (
     <Routes>
       <Route index element={<PackageListPage canAdmin={canAdmin} onUnauthorized={onUnauthorized} userId={userId}
         catalog={catalog} remember={remember} />} />
       <Route path="new" element={<RegisterWizard canAdmin={canAdmin} onUnauthorized={onUnauthorized} onRegistered={registered} />} />
-      <Route path=":name" element={<PackageDetailPage canAdmin={canAdmin} onUnauthorized={onUnauthorized} userId={userId} />} />
+      <Route path="package/:name" element={<PackageDetailPage {...detailProps} />} />
+      <Route path=":name" element={<PackageDetailPage {...detailProps} />} />
     </Routes>
   );
 }

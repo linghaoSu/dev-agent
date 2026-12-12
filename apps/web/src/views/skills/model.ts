@@ -14,6 +14,11 @@ import {
   type SkillPackageScope,
 } from "../../api.ts";
 
+/** "new" is both a valid package name and the registration route. */
+export function skillPackagePath(name: string): string {
+  return name === "new" ? "/skills/package/new" : `/skills/${encodeURIComponent(name)}`;
+}
+
 /** Who a package belongs to, as the list, search results and binding picker show it. */
 export function skillOwnerLabel(item: { scope: SkillPackageScope; owner: string; ownerGroupPath: string | null }): string {
   if (item.scope === "global") return "全局";
