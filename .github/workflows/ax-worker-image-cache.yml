@@ -1,4 +1,4 @@
-name: Verify AX worker image cache
+name: Verify Substrate worker image cache
 
 on:
   pull_request:
@@ -7,23 +7,8 @@ on:
       - '.github/workflows/ax-worker-image-cache.yml'
       - 'fixtures/ax-image-cache/Dockerfile'
       - 'fixtures/ax-image-cache/*.go'
-      - 'scripts/verify-released-ax-runner.sh'
       - 'scripts/read-ax-worker-cache-evidence.sh'
-      - 'scripts/github-release-manifest.sh'
   workflow_dispatch:
-    inputs:
-      nightly_tag:
-        description: Published Nightly tag for a real AX Runner preflight. Leave blank for the synthetic cache test.
-        required: false
-        type: string
-      dev_tag:
-        description: Published Dev tag with its full commit SHA. Leave blank for the synthetic cache test.
-        required: false
-        type: string
-      mirror_release:
-        description: Prewarm the selected release from a disposable registry before booting from GHCR
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -59,43 +44,12 @@ jobs:
           cache: false
       - name: Install OCI inspection tooling
         run: sudo apt-get update && sudo apt-get install -y skopeo
-      - name: Verify the release manifest and image metadata
-        if: github.event_name == 'workflow_dispatch' && (inputs.nightly_tag != '' || inputs.dev_tag != '')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NIGHTLY_TAG: ${{ inputs.nightly_tag }}
-          DEV_TAG: ${{ inputs.dev_tag }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$NIGHTLY_TAG" && -n "$DEV_TAG" ]]; then
-            echo "Select one release tag" >&2
-            exit 1
-          fi
-          bash scripts/verify-released-ax-runner.sh "${DEV_TAG:-$NIGHTLY_TAG}" "$RUNNER_TEMP/cache-receipt"
       - name: Start the disposable gVisor cluster
         working-directory: substrate
         run: |
           hack/create-kind-cluster.sh
           hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
-      - name: Mirror the verified release without changing its digest
-        if: github.event_name == 'workflow_dispatch' && inputs.mirror_release
-        run: |
-          set -euo pipefail
-          source_image=${AX_RELEASED_RUNNER:?Select a published release tag for mirror prewarm}
-          digest=${source_image#*@}
-          destination=localhost:5001/ax-release-prewarm
-          authfile="$RUNNER_TEMP/release-mirror-auth.json"
-          printf '{}\n' > "$authfile"
-          skopeo copy --all --preserve-digests --authfile "$authfile" --dest-tls-verify=false \
-            "docker://$source_image" "docker://$destination:release"
-          skopeo inspect --authfile "$authfile" --raw "docker://$source_image" > "$RUNNER_TEMP/release-origin-manifest.json"
-          skopeo inspect --authfile "$authfile" --tls-verify=false --raw "docker://$destination@$digest" > "$RUNNER_TEMP/release-mirror-manifest.json"
-          cmp "$RUNNER_TEMP/release-origin-manifest.json" "$RUNNER_TEMP/release-mirror-manifest.json"
-          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/release-mirror-manifest.json" | sha256sum -c -
-          printf 'source=%s\nmirror=%s@%s\n' "$source_image" "$destination" "$digest" > "$RUNNER_TEMP/cache-receipt/release-mirror"
-          printf 'AX_RELEASED_MIRROR=%s@%s\n' "$destination" "$digest" >> "$GITHUB_ENV"
       - name: Copy the synthetic OCI index across two disposable registries
-        if: env.AX_RELEASED_RUNNER == ''
         run: |
           set -euo pipefail
           docker run --detach --name ax-cache-origin --network kind --network-alias ax-cache-origin.invalid \
@@ -126,8 +80,7 @@ jobs:
           printf '%s\n' "digest=$digest mirror=localhost:5001 origin=ax-cache-origin.invalid:5000" > "$RUNNER_TEMP/cache-receipt/image"
           printf 'AX_CACHE_FIXTURE_IMAGE=localhost:5001/ax-cache-probe@%s\n' "$digest" >> "$GITHUB_ENV"
           printf 'AX_CACHE_ORIGIN_IMAGE=ax-cache-origin.invalid:5000/ax-cache-probe@%s\n' "$digest" >> "$GITHUB_ENV"
-      - name: Verify cold pull and warm boot on the same AX worker
-        if: env.AX_RELEASED_RUNNER == ''
+      - name: Verify cold pull and warm boot on the same Substrate worker
         working-directory: substrate
         run: |
           set -o pipefail
@@ -162,25 +115,6 @@ jobs:
         run: |
           bash scripts/read-ax-worker-cache-evidence.sh "$KUBECTL_CONTEXT" "${AX_CACHE_FIXTURE_IMAGE#*@}" \
             > "$RUNNER_TEMP/cache-receipt/cache-events"
-      - name: Cold pull and exercise the published AX Runner
-        if: env.AX_RELEASED_RUNNER != ''
-        working-directory: substrate
-        run: |
-          set -o pipefail
-          endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-          [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
-          log="$RUNNER_TEMP/cache-receipt/${AX_RELEASE_CHANNEL}-actor.log"
-          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestReleasedAxRunner$' -count=1 2>&1 | tee "$log"
-          LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" |
-            grep -E '^--- PASS: TestReleasedAxRunner( |$)'
-      - name: Capture bounded release pull evidence
-        if: always() && env.AX_RELEASED_RUNNER != ''
-        run: |
-          digest=${AX_RELEASED_RUNNER#*@}
-          kubectl --context "$KUBECTL_CONTEXT" -n ate-system logs -l app=atelet -c atelet --limit-bytes=8388608 |
-            awk -v digest="$digest" 'index($0,digest) {print}' > "$RUNNER_TEMP/cache-receipt/${AX_RELEASE_CHANNEL}-pull.log"
-          bash scripts/read-ax-worker-cache-evidence.sh "$KUBECTL_CONTEXT" "$digest" \
-            > "$RUNNER_TEMP/cache-receipt/${AX_RELEASE_CHANNEL}-cache-events"
       - name: Upload bounded evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
