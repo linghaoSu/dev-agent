@@ -236,4 +236,6 @@ The optional private `review.changeNotice` object selects verified checkout and 
 
 The profile ActorTemplate sets `CI_AGENT_CODEX_PROJECT_REFERENCE` for its Coding Runner and `CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN` for its read-only checkout. The configured GitLab origin supplies the latter.
 
-An optional `viewDiff` object enables deterministic comparison diffs for one exact `project` (`id` and `pathWithNamespace`). Set `viewDiffOrigin`, a digest-pinned `image`, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`) and a project-scoped `gitlabReadCredentialUri`. Set `SUBSTRATE_ACTOR_JWT_ISSUER` for authenticated inputs and results.
+### Substrate review view comparison
+
+An optional `viewDiff` object enables on-demand comparison of saved revisions for one exact `project` (`id` and `pathWithNamespace`). Set `viewDiffOrigin`, the verified `view-diff` image digest, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`), and `gitlabReadCredentialUri` for a project-scoped GitLab `read_repository` credential. The HTTPS `viewDiffOrigin` must use a different hostname from GitLab. Set `SUBSTRATE_ACTOR_JWT_ISSUER` for authenticated inputs and results.

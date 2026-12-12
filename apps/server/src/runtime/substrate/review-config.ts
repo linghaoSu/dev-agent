@@ -76,7 +76,6 @@ const viewDiffOptions = dependencyScanOptions.pick({
 }).extend({ viewDiffOrigin: z.string() });
 export type SubstrateViewDiffOptions = z.infer<typeof viewDiffOptions>;
 
-
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
   const { review, session, dependencyScan, viewDiff, ...cleanup } = value as Record<string, unknown>;
