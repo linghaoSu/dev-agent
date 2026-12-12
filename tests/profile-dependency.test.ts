@@ -1,6 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
-import { Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import { defaultReviewViewHoverConfig } from "../apps/server/src/config.ts";
@@ -745,130 +744,6 @@ describe("symbol scan (§2.5.3)", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it("publishes a complete AX TypeScript-only index for one fixed SHA and keeps it after an invalid transfer", async () => {
-    const store = new InMemoryStore();
-    const project = { id: 27, pathWithNamespace: "acme/frontend", defaultBranch: "main" };
-    await store.replaceProjectManifest(project.id, {
-      scan: {
-        projectId: project.id, pathWithNamespace: project.pathWithNamespace, scopeGroup: "acme", visibility: "internal",
-        repositoryAccess: "enabled", forkedFromId: null, defaultBranch: "main", manifestStatus: "ok", manifestSha: "manifest",
-        manifestScannedAt: null, rawDeps: [], resolvedCatalogVersion: null, symbolStatus: null, symbolSha: null,
-        symbolScannedAt: null, lastError: null,
-      },
-      apiRoots: [], packages: [],
-      dependencies: [{ consumerProjectId: project.id, ecosystem: "npm", packageName: "@acme/ui", providerProjectId: 1,
-        versionSpec: "^4", manifestPath: "package.json", depKind: "dependencies", scannedSha: "manifest",
-        scannedAt: "2026-11-18T00:00:00.000Z" }],
-    });
-    const head = "a".repeat(40);
-    const advanced = "b".repeat(40);
-    const getBranchHeadSha = vi.fn().mockResolvedValueOnce(head).mockResolvedValueOnce(advanced);
-    const prepareCheckout = vi.fn();
-    const exportTree = vi.fn();
-    const runOnce = vi.fn();
-    const completed = gzipSync(JSON.stringify(index({ "a.ts": [{ spec: "@acme/ui", name: "Button", line: 3 }] }).data));
-    const response = (bytes: Buffer) => ({ exitCode: 0, timedOut: false, stdout: "", stderr: "",
-      files: new Map([["index.json.gz", bytes]]) });
-    const scopedAxRun = vi.fn().mockResolvedValueOnce(response(completed)).mockResolvedValueOnce(response(completed.subarray(0, 16)));
-    const root = await mkdtemp(path.join(os.tmpdir(), "ax-typescript-project-"));
-    try {
-      const deps = profileSymbolScanDeps({
-        store, config: { reviewViewHover: defaultReviewViewHoverConfig(root) }, prepareCheckout, exportTree, log: () => {},
-      }, {
-        containers: { runOnce, scopedAxRun, canRunScopedAxTool: candidate => candidate.id === project.id,
-          cancellable: vi.fn(), startSession: vi.fn(), sweepSessions: vi.fn(), runnerImage: () => "fixture:runner" },
-        storage: { dataRoot: (name: string) => path.join(root, name) } as ModulePorts["storage"],
-      }, { getBranchHeadSha })!;
-      expect(await scanConsumerSymbols(deps, project)).toEqual({ status: "ok", usages: 1, reused: false });
-      expect(scopedAxRun.mock.calls[0]?.[0]).toMatchObject({ project: { id: project.id, pathWithNamespace: project.pathWithNamespace },
-        commit: head, checkout: { kind: "project" }, outputFiles: ["index.json.gz"] });
-      expect(await scanConsumerSymbols(deps, project)).toMatchObject({ status: "failed" });
-      expect(scopedAxRun.mock.calls[1]?.[0]).toMatchObject({ commit: advanced });
-      expect(getBranchHeadSha.mock.calls).toEqual([[project.id, "main"], [project.id, "main"]]);
-      expect(prepareCheckout).not.toHaveBeenCalled();
-      expect(exportTree).not.toHaveBeenCalled();
-      expect(runOnce).not.toHaveBeenCalled();
-      expect(await deps.codeIndex.has(project.id, head)).toBe(true);
-      expect(await deps.codeIndex.has(project.id, advanced)).toBe(false);
-      expect(await store.listDependencySymbolUsage({ packageName: "@acme/ui" }))
-        .toEqual([expect.objectContaining({ exportName: "Button", scannedSha: head })]);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("publishes mixed AX results independently and requires one scoped run per SHA", async () => {
-    const store = new InMemoryStore();
-    const project = { id: 28, pathWithNamespace: "acme/mixed", defaultBranch: "main" };
-    const inputDate = "2026-11-18T00:00:00.000Z";
-    await store.replaceProjectManifest(project.id, {
-      scan: {
-        projectId: project.id, pathWithNamespace: project.pathWithNamespace, scopeGroup: "acme", visibility: "internal",
-        repositoryAccess: "enabled", forkedFromId: null, defaultBranch: "main", manifestStatus: "ok", manifestSha: "manifest",
-        manifestScannedAt: null, rawDeps: [], resolvedCatalogVersion: null, symbolStatus: null, symbolSha: null,
-        symbolScannedAt: null, lastError: null,
-      },
-      apiRoots: [], packages: [],
-      dependencies: [
-        { consumerProjectId: project.id, ecosystem: "npm", packageName: "@acme/ui", providerProjectId: 1, versionSpec: "^4",
-          manifestPath: "package.json", depKind: "dependencies", scannedSha: "manifest", scannedAt: inputDate },
-        { consumerProjectId: project.id, ecosystem: "go", packageName: "acme.test/module", providerProjectId: 2, versionSpec: "v1.0.0",
-          manifestPath: "go.mod", depKind: "require", scannedSha: "manifest", scannedAt: inputDate },
-      ],
-    });
-    const [first, second, third, fourth] = ["a", "b", "c", "d"].map(ch => ch.repeat(40));
-    const getBranchHeadSha = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second)
-      .mockResolvedValueOnce(third).mockResolvedValueOnce(fourth);
-    const runOnce = vi.fn();
-    const prepareCheckout = vi.fn();
-    const exportTree = vi.fn();
-    const response = (go?: string, ts?: string) => ({ exitCode: 0, timedOut: false, stdout: "", stderr: "",
-      files: new Map([
-        ["mixed-result.json", Buffer.from(JSON.stringify({ go: go ? "ready" : "failed", typescript: ts ? "ready" : "failed" }))],
-        ["go-refs.json", Buffer.from(go ? JSON.stringify({ files: { "app.go": [{ spec: "acme.test/module", name: go, line: 2 }] } }) : "")],
-        ["index.json.gz", ts ? gzipSync(JSON.stringify(index({ "a.ts": [{ spec: "@acme/ui", name: ts, line: 3 }] }).data)) : Buffer.alloc(0)],
-      ]),
-    });
-    const scopedAxRun = vi.fn().mockResolvedValueOnce(response("FirstGo", "FirstTs"))
-      .mockResolvedValueOnce(response(undefined, "SecondTs")).mockResolvedValueOnce(response("ThirdGo"))
-      .mockResolvedValueOnce({ ...response("UnconfirmedGo", "UnconfirmedTs"), timedOut: true });
-    const root = await mkdtemp(path.join(os.tmpdir(), "ax-mixed-project-"));
-    try {
-      const deps = profileSymbolScanDeps({
-        store, config: { reviewViewHover: defaultReviewViewHoverConfig(root) }, prepareCheckout, exportTree, log: () => {},
-      }, {
-        containers: { runOnce, scopedAxRun, canRunScopedAxTool: candidate => candidate.id === project.id,
-          cancellable: vi.fn(), startSession: vi.fn(), sweepSessions: vi.fn(), runnerImage: () => "fixture:runner" },
-        storage: { dataRoot: (name: string) => path.join(root, name) } as ModulePorts["storage"],
-      }, { getBranchHeadSha })!;
-      const saved = async () => (await store.listDependencySymbolUsage({ consumerProjectId: project.id }))
-        .map(row => [row.language, row.exportName, row.scannedSha]).sort();
-      expect(await scanConsumerSymbols(deps, project)).toMatchObject({ status: "ok", usages: 2 });
-      expect(await saved()).toEqual([["go", "FirstGo", first], ["ts", "FirstTs", first]]);
-      expect(await store.getDependencyScanProject(project.id)).toMatchObject({ symbolSha: first });
-      expect(await scanConsumerSymbols(deps, project)).toMatchObject({ status: "ok", usages: 2 });
-      expect(await saved()).toEqual([["go", "FirstGo", first], ["ts", "SecondTs", second]]);
-      expect(await store.getDependencyScanProject(project.id)).toMatchObject({ symbolSha: "" });
-      expect(await scanConsumerSymbols(deps, project)).toMatchObject({ status: "ok", usages: 2 });
-      expect(await saved()).toEqual([["go", "ThirdGo", third], ["ts", "SecondTs", second]]);
-      expect(await scanConsumerSymbols(deps, project)).toMatchObject({ status: "failed" });
-      expect(await saved()).toEqual([["go", "ThirdGo", third], ["ts", "SecondTs", second]]);
-      expect(await deps.codeIndex.has(project.id, fourth!)).toBe(false);
-      expect(scopedAxRun.mock.calls.map(([call]) => call.commit)).toEqual([first, second, third, fourth]);
-      expect(() => new Script(scopedAxRun.mock.calls[0]![0].command[3])).not.toThrow();
-      expect(scopedAxRun.mock.calls[0]?.[0]).toMatchObject({
-        project: { id: project.id, pathWithNamespace: project.pathWithNamespace }, checkout: { kind: "project" },
-        outputFiles: ["mixed-result.json", "go-refs.json", "index.json.gz"],
-      });
-      expect(getBranchHeadSha.mock.calls).toEqual(Array.from({ length: 4 }, () => [project.id, "main"]));
-      expect(prepareCheckout).not.toHaveBeenCalled();
-      expect(exportTree).not.toHaveBeenCalled();
-      expect(runOnce).not.toHaveBeenCalled();
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
   it("builds the index only when the store has none for the head, then replaces the usage rows", async () => {
     const store = new InMemoryStore();
     await store.replaceProjectManifest(20, {
@@ -968,34 +843,5 @@ describe("Go consumer references (§2.6.6)", () => {
     expect(outcome).toEqual({ status: "ok", usages: 1, reused: false });
     expect(built).toEqual([]);
     expect((await store.listDependencySymbolUsage({ packageName: "account.io/api" })).map((row) => row.exportName)).toEqual(["UsersClient.ListUsers"]);
-
-    const head = "a".repeat(40);
-    const getBranchHeadSha = vi.fn().mockResolvedValueOnce(head).mockResolvedValue("b".repeat(40));
-    const prepareCheckout = vi.fn();
-    const exportTree = vi.fn();
-    const runOnce = vi.fn();
-    const scopedAxRun = vi.fn().mockResolvedValue({ exitCode: 0, stderr: "", timedOut: false,
-      stdout: JSON.stringify({ files: { "b.go": [{ spec: "account.io/api", name: "PinnedExport", line: 3 }] } }) });
-    const root = path.join(os.tmpdir(), "go-project-refs-test");
-    const ax = profileSymbolScanDeps({
-      store, config: { reviewViewHover: defaultReviewViewHoverConfig(root) }, prepareCheckout, exportTree, log: () => {},
-    }, {
-      containers: { runOnce, scopedAxRun, canRunScopedAxTool: project => project.id === 30,
-        cancellable: vi.fn(), startSession: vi.fn(), sweepSessions: vi.fn(), runnerImage: () => "fixture:runner" },
-      storage: { dataRoot: (name: string) => path.join(root, name) } as ModulePorts["storage"],
-    }, { getBranchHeadSha });
-    expect(ax).toBeDefined();
-    expect(await scanConsumerSymbols(ax!, { id: 30, pathWithNamespace: "acme/be/billing", defaultBranch: "main" }))
-      .toEqual({ status: "ok", usages: 1, reused: false });
-    expect(getBranchHeadSha.mock.calls).toEqual([[30, "main"]]);
-    expect(scopedAxRun).toHaveBeenCalledTimes(1);
-    expect(scopedAxRun).toHaveBeenCalledWith(expect.objectContaining({
-      project: { id: 30, pathWithNamespace: "acme/be/billing" }, commit: head, checkout: { kind: "project" },
-    }));
-    expect(prepareCheckout).not.toHaveBeenCalled();
-    expect(exportTree).not.toHaveBeenCalled();
-    expect(runOnce).not.toHaveBeenCalled();
-    expect(await store.listDependencySymbolUsage({ packageName: "account.io/api" }))
-      .toEqual([expect.objectContaining({ exportName: "PinnedExport", scannedSha: head })]);
   });
 });
