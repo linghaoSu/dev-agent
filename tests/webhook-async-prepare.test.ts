@@ -77,8 +77,12 @@ describe("first unsigned native slash review", () => {
       const { taskId } = response.json<{ taskId: string }>();
       expect(getMergeRequestNote).toHaveBeenCalledWith(123, 45, 417);
       expect(await store.getTask(taskId)).toMatchObject({ headSha: head, trigger: "SLASH_REVIEW" });
-      expect((await post()).json().taskId).toBe(taskId);
-      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+      // A redelivery may repair a missed enqueue while PENDING. Both attempts use the same BullMQ job ID.
+      expect((await post()).json()).toMatchObject({ taskId, deduped: true });
+      expect(vi.mocked(queue.enqueue).mock.calls.map(([id]) => id)).toEqual([taskId, taskId]);
+      await store.updateTask(taskId, { status: "COMPLETED" });
+      expect((await post()).json()).toMatchObject({ status: "completed", taskId, deduped: true });
+      expect(queue.enqueue).toHaveBeenCalledTimes(2);
     } finally { await app.close(); }
   });
 });
