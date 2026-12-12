@@ -1,3 +1,5 @@
+import { REVIEW_VIEW_PAYLOAD_KEY, type ReviewViewRoundMarker, type ReviewViewTaskPayload } from "../../ports/review-view-payload.ts";
+export { REVIEW_VIEW_PAYLOAD_KEY, reviewViewRoundOf, reviewViewTaskPayloadOf, type ReviewViewRoundMarker, type ReviewViewTaskPayload } from "../../ports/review-view-payload.ts";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -48,8 +50,6 @@ export type ReviewViewTaskStore = Pick<TaskQueueStore, "getTask" | "updateTask" 
 
 const execFileAsync = promisify(execFileCallback);
 
-/** Task payload key of an `MR_REVIEW_VIEW` task. */
-export const REVIEW_VIEW_PAYLOAD_KEY = "reviewView";
 /** Payload key on the REVIEW task naming the view its status note links to: a kernel constant since 1.2 M8d-4, re-exported here. */
 export { REVIEW_TASK_VIEW_ID_KEY };
 
@@ -63,52 +63,9 @@ export const REVIEW_VIEW_SOURCE_TRIGGERS: ReadonlySet<TriggerType> = REVIEW_TRIG
  */
 export const REVIEW_VIEW_ENQUEUE_GRACE_MS = 10 * 60_000;
 
-export interface ReviewViewTaskPayload {
-  viewId: string;
-  reviewTaskId: string;
-  /** Regenerate (§4.2) never resumes the review session. */
-  coldStart: boolean;
-  /** §20.3: what started this run; absent on tasks from before tracking (read as `immediate`). */
-  generationTrigger?: ReviewViewGenerationTrigger;
-}
-
 export function isReviewViewTask(task: Pick<Task, "trigger">): boolean {
   return task.trigger === "MR_REVIEW_VIEW";
 }
-
-export function reviewViewTaskPayloadOf(payload: unknown): ReviewViewTaskPayload | undefined {
-  if (!isRecord(payload) || !isRecord(payload[REVIEW_VIEW_PAYLOAD_KEY])) {
-    return undefined;
-  }
-  const raw = payload[REVIEW_VIEW_PAYLOAD_KEY];
-  const viewId = raw["viewId"];
-  const reviewTaskId = raw["reviewTaskId"];
-  if (typeof viewId !== "string" || !viewId || typeof reviewTaskId !== "string" || !reviewTaskId) {
-    return undefined;
-  }
-  const trigger = raw["generationTrigger"];
-  return {
-    viewId,
-    reviewTaskId,
-    coldStart: raw["coldStart"] === true,
-    ...(trigger === "immediate" || trigger === "open" || trigger === "regenerate" ? { generationTrigger: trigger } : {}),
-  };
-}
-
-/**
- * §13.2: which round of a batched run a prompt is built for. Set only on the
- * in-memory copy of the task handed to the prompt builder, never stored.
- */
-export type ReviewViewRoundMarker =
-  | { kind: "plan" }
-  /**
-   * §17.2: `inputDir` is the round's own input directory, relative to the
-   * workspace; `session` says whether the round continues a fork of the
-   * planning conversation or starts fresh.
-   */
-  | { kind: "group"; index: number; total: number; inputDir?: string; session?: "fork" | "cold" }
-  /** §15.3.2: the automatic comparison round, after the view answer was accepted. */
-  | { kind: "compare" };
 
 export function withReviewViewRound<T extends Pick<Task, "payload">>(task: T, round: ReviewViewRoundMarker): T {
   const payload = isRecord(task.payload) ? task.payload : {};
@@ -131,31 +88,6 @@ export function reviewViewLayoutOf(payload: unknown): ReviewLayout {
     ? payload[REVIEW_VIEW_PAYLOAD_KEY]["layout"]
     : undefined;
   return layout === "diff" ? "diff" : "units";
-}
-
-export function reviewViewRoundOf(payload: unknown): ReviewViewRoundMarker | undefined {
-  const round = isRecord(payload) && isRecord(payload[REVIEW_VIEW_PAYLOAD_KEY])
-    ? payload[REVIEW_VIEW_PAYLOAD_KEY]["round"]
-    : undefined;
-  if (!isRecord(round)) {
-    return undefined;
-  }
-  if (round["kind"] === "plan") {
-    return { kind: "plan" };
-  }
-  if (round["kind"] === "compare") {
-    return { kind: "compare" };
-  }
-  const { index, total, inputDir, session } = round;
-  return round["kind"] === "group" && typeof index === "number" && typeof total === "number"
-    ? {
-      kind: "group",
-      index,
-      total,
-      ...(typeof inputDir === "string" && inputDir ? { inputDir } : {}),
-      ...(session === "fork" || session === "cold" ? { session } : {}),
-    }
-    : undefined;
 }
 
 export function reviewViewIdOfReviewTask(task: Pick<Task, "payload">): string | undefined {

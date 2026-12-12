@@ -31,6 +31,8 @@ import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./por
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
+import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
+import { reviewViewTaskPayloadOf } from "./ports/review-view-payload.ts";
 import { captureNativeViewExplanation } from "./runtime/substrate/view-explanation-input.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";
@@ -323,7 +325,7 @@ export interface WorkerPreparationDependencies {
    */
   axRollout?: WorkerAxRuntime;
   substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
-    "skillStore" | "usesPlaywright" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
+    "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
     | "requiresInitialReview" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
@@ -628,6 +630,7 @@ interface PreparedRun {
   projectInputPath?: string;
   projectReferenceInput?: ProjectReferenceInput;
   viewExplanation?: ReturnType<ReturnType<typeof captureNativeViewExplanation>["read"]>;
+  nativeViewInputs?: ReturnType<typeof nativeViewInputFiles>;
 }
 
 /** A read-only authorization check may be retried without launching or writing anything. */
@@ -954,7 +957,7 @@ export class Worker {
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview;
     const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
-      && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
+      && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || (agentHandler.runAgent && nativeReview?.supportsViewGeneration?.(task)) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
       ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
@@ -1332,15 +1335,19 @@ export class Worker {
     let projectInputPath: string | undefined;
     const nativeViewComparison = Boolean(admitted.substrateReview && runnableTask.trigger === "MR_REVIEW_VIEW_COMPARE");
     const viewExplanation = nativeViewComparison ? captureNativeViewExplanation(runnableTask.headSha!) : undefined;
-    if (viewExplanation && !agentHandler) throw new Error("Native comparison requires its ordinary agent task handler");
+    const nativeViewInputs = admitted.substrateReview && runnableTask.trigger === "MR_REVIEW_VIEW" ? nativeViewInputFiles() : undefined;
+    if ((viewExplanation && !agentHandler) || (nativeViewInputs && !agentHandler?.runAgent)) {
+      throw new Error("Native view execution requires its ordinary agent task handler");
+    }
     if (agentHandler) {
       const ctx = this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal,
-        viewExplanation?.inputs ?? this.runAgentInputs(admitted, state));
+        nativeViewInputs?.writer ?? viewExplanation?.inputs ?? this.runAgentInputs(admitted, state));
       let nativeEvidencePath: string | undefined;
-      if (nativeViewComparison) {
+      if (nativeViewComparison || nativeViewInputs) {
         const workspace = this.preparation.workspaceProvider;
         if (!workspace?.prepareVerifiedViewEvidence || !runnableTask.headSha) throw new Error("Native comparison evidence is unavailable");
-        const evidence = await workspace.prepareVerifiedViewEvidence(runnableTask.project, runnableTask.headSha, ctx.signal);
+        const shas = nativeViewInputs ? await agentHandler.snapshotShas?.(runnableTask, this.preparation.taskHandlers!.ports) : undefined;
+        const evidence = await workspace.prepareVerifiedViewEvidence(runnableTask.project, runnableTask.headSha, ctx.signal, shas);
         state.moduleRelease = evidence.release;
         nativeEvidencePath = evidence.workspacePath;
         await this.ensureTaskStillRunning(runnableTask.id, "Native comparison evidence lost its claim", runOwner);
@@ -1420,6 +1427,7 @@ export class Worker {
       ...(agentHandler ? { moduleState } : {}),
       ...(projectInputPath ? { projectInputPath } : {}),
       ...(viewExplanation ? { viewExplanation: viewExplanation.read() } : {}),
+      ...(nativeViewInputs ? { nativeViewInputs } : {}),
       ...(projectReferenceInput ? { projectReferenceInput } : {}),
     };
   }
@@ -1456,6 +1464,7 @@ export class Worker {
     } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
     }
+    if (prepared.nativeViewInputs) return this.executeSubstrateViewGeneration(task, state, admitted, prepared, signal);
     if (prepared.viewExplanation && state.persistRedactor.redact(prepared.viewExplanation.text) !== prepared.viewExplanation.text) {
       throw new Error("Native comparison input contains credentials");
     }
@@ -1697,6 +1706,78 @@ export class Worker {
       }, signal);
     await this.store.addLog(task.id, "gitlab", `Draft merge request created: !${draft.iid}${draft.webUrl ? ` ${draft.webUrl}` : ""}`);
     return draft;
+  }
+
+  private async executeSubstrateViewGeneration(task: Task, state: TaskRunState, admitted: AdmittedTask,
+    prepared: PreparedRun, signal: AbortSignal): Promise<number> {
+    const { runOwner, agentHandler, substrateReview, credentialScopeOutcome } = admitted;
+    const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
+    const input = prepared.nativeViewInputs!;
+    const payload = reviewViewTaskPayloadOf(task.payload);
+    const view = payload && await this.store.getReviewView(payload.viewId);
+    if (!view || view.viewTaskId !== task.id || !agentHandler?.runAgent || !substrateReview?.dispatchViewRound
+      || substrateReview.modelProvider !== "codex-native-oauth") throw new Error("Native view generation scope changed");
+
+    const resolved = await this.refreshSkills(task);
+    if ((resolved?.packages.length && !substrateReview.skillStore) || this.unavailableRoleSkills.has(task.id)
+      || Object.keys(this.config.integrationParams ?? {}).length) {
+      throw new Error("Substrate view generation cannot supply this task's skills or integration environment");
+    }
+    const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
+    const contributions = await this.reviewPromptContext(task);
+    const projectProfile = contributions.find(item => item.slot === "conventions")?.text;
+    const assertClaim = async () => {
+      signal.throwIfAborted();
+      const current = await this.ensureTaskRunnableForRunner(task, runOwner);
+      await this.assertCredentialResolutionStillUsable(task, selected);
+      return current;
+    };
+    const rounds = nativeViewRoundRunner({
+      task: () => task, signal,
+      dispatch: (taskView, attempt, roundSignal) => {
+        const files = input.files(taskView);
+        const serialized = JSON.stringify(files);
+        if (state.persistRedactor.redact(serialized) !== serialized) throw new Error("Native view inputs contain credentials");
+        return substrateReview.dispatchViewRound!(taskView, runOwner, view.baseSha, { viewId: view.id, attempt, files }, async () => {
+          const { prompt, composition, blockTexts } = buildPromptWithComposition(taskView, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
+            projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile,
+            upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
+            upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
+            viewGenerationInputPath: nativeViewInputsPath, roleSkillText: this.roleSkillTexts.get(task.id),
+          });
+          if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Native view prompt contains credentials");
+          await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
+          return prompt;
+        }, assertClaim, roundSignal, async () => {
+          if (!resolved?.packages.length) return undefined;
+          const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
+          return readReviewSkillPackages(resolved.packages);
+        });
+      },
+      publish: async (logs, tokenPhase) => {
+        await assertClaim();
+        const previous = new Set((await this.store.getLogs(task.id)).filter(log => log.stream === "stdout").map(log => log.message));
+        if (!logs.some(log => !previous.has(log.message))) return;
+        if (tokenPhase) state.recordRunnerLog("system", tokenUsagePhaseLog(tokenPhase));
+        for (const log of logs) if (!previous.has(log.message)) state.recordRunnerLog(log.stream, log.message);
+        if (tokenPhase) state.recordRunnerLog("system", tokenUsagePhaseLog(undefined));
+        await state.drainRunnerLogs();
+      },
+      beginRound: async heading => {
+        await state.drainRunnerLogs();
+        state.recordRunnerLog("system", heading);
+        await state.drainRunnerLogs();
+        await assertClaim();
+      },
+      record: message => state.recordRunnerLog("system", message),
+      log: async message => { state.recordRunnerLog("system", message); await state.drainRunnerLogs(); },
+      drain: state.drainRunnerLogs,
+      stopIfCancelled: async () => { await assertClaim(); },
+    });
+    const result = await agentHandler.runAgent(
+      this.agentTaskContext(task, runOwner, signal, input.writer), prepared.moduleState, rounds, this.preparation.taskHandlers!.ports);
+    prepared.moduleState = result.state;
+    return result.exitCode;
   }
 
   private async readAuthorizedDirectMrSource(task: Task, token: string, signal?: AbortSignal) {

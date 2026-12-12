@@ -214,7 +214,8 @@ export class SubstrateReviewDispatcher {
   }
 
   async dispatchViewRound(task: Task, runOwner: string, baseSha: string, round: NonNullable<SubstrateReviewInput["viewRound"]>,
-    prompt: () => Promise<string>, assertClaim: () => Promise<unknown>, cancellation: AbortSignal): Promise<ViewRoundReceipt> {
+    prompt: () => Promise<string>, assertClaim: () => Promise<unknown>, cancellation: AbortSignal,
+    readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>): Promise<ViewRoundReceipt> {
     const { actors, runs, receipts } = this.deps;
     if (!task.headSha || !this.supportsViewGeneration(task) || !actors.cleanup) throw new Error("Task is outside native view generation");
     const runId = substrateViewRoundRunId(task.id, round.attempt);
@@ -227,11 +228,14 @@ export class SubstrateReviewDispatcher {
       ]);
       if (baseSha !== liveBase) throw new Error("Native view no longer matches the GitLab merge base");
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
+      const skillPackages = await readSkills?.();
       staged = { targetSha: task.headSha, baseSha, targetBranch, prompt: await prompt(), outputKind: "view-round",
+        ...(skillPackages ? { skillPackages } : {}),
         viewRound: round, repositoryUrl: `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git` };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Native view round claim changed");
     }
+    if (staged.skillPackages && !this.skillStore) throw new Error("Substrate view checkout cannot deliver pinned skills");
     if (staged.outputKind !== "view-round" || staged.baseSha !== baseSha || !staged.viewRound
       || staged.viewRound.viewId !== round.viewId || staged.viewRound.attempt !== round.attempt) throw new Error("Native view round changed its pinned input");
     await this.verifyMergeRequest(task, signal, staged);

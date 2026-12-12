@@ -469,10 +469,11 @@ export class WorkspaceProvider {
   }
 
   /** The server verifies model explanations against the fixed newer view head in a private bare repository. */
-  async prepareVerifiedViewEvidence(project: ProjectRef, headSha: string, signal: AbortSignal) {
+  async prepareVerifiedViewEvidence(project: ProjectRef, headSha: string, signal: AbortSignal, extraShas: readonly string[] = []) {
     const origin = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
     const url = URL.parse(origin);
-    if (!/^[a-f0-9]{40}$/.test(headSha) || url?.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    const validSha = /^[a-f0-9]{40}$/;
+    if (!validSha.test(headSha) || extraShas.some(sha => !validSha.test(sha)) || url?.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
       throw new Error("Native view evidence requires a fixed SHA and HTTPS GitLab project");
     }
     const workspacePath = await mkdtemp(path.join(tmpdir(), "ci-native-view-evidence-"));
@@ -482,13 +483,25 @@ export class WorkspaceProvider {
     try {
       signal.throwIfAborted();
       await runGit(["init", "--bare", "--template=", "--object-format=sha1"], workspacePath, local);
-      await runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+      const fetchSha = (sha: string) => runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
         "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-        "fetch", "--no-tags", "--recurse-submodules=no", "--", origin, headSha], workspacePath, network);
+        "fetch", "--no-tags", "--recurse-submodules=no", "--", origin, sha], workspacePath, network);
+      await fetchSha(headSha);
       signal.throwIfAborted();
       if ((await runGit(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], workspacePath, local)).trim() !== headSha) {
         throw new Error("GitLab returned different native view evidence");
       }
+      for (const sha of new Set(extraShas)) {
+        signal.throwIfAborted();
+        const commit = () => runGit(["rev-parse", "--verify", `${sha}^{commit}`], workspacePath, local)
+          .then(value => value.trim() === sha, () => false);
+        if (await commit()) continue;
+        // Missing historical views already use their existing no-lineage fallback.
+        await fetchSha(sha).catch(() => undefined);
+        if (!await commit()) continue;
+        await runGit(["update-ref", `refs/ci-agent/view/${sha}`, sha], workspacePath, local);
+      }
+      signal.throwIfAborted();
       return { workspacePath, release };
     } catch (error) {
       await release();
