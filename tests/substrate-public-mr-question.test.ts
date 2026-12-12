@@ -1,14 +1,14 @@
 import { GitLabRequestError } from "../packages/gitlab/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 
-import { queueAxPublicMrQuestion } from "../apps/server/src/http/ax-public-mr-question.ts";
+import { queueSubstratePublicMrQuestion } from "../apps/server/src/http/substrate-public-mr-question.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { matchesAxPublicMrQuestionCommand } from "../apps/server/src/review-question/public-task.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, enableAxStatusNoteDrain, ensurePublicQuestionStatusNote } from "../apps/server/src/status-note.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
-type Request = Parameters<typeof queueAxPublicMrQuestion>[0];
+type Request = Parameters<typeof queueSubstratePublicMrQuestion>[0];
 const headSha = "a".repeat(40);
 
 async function fixture(gateway = false) {
@@ -51,30 +51,30 @@ async function fixture(gateway = false) {
   return { request, enqueue, preflight, note, getMergeRequestNote, createMergeRequestNote, source };
 }
 
-describe("AX public MR question admission", () => {
+describe("Substrate public MR question admission", () => {
   it("pins a native public question to the published review and its owner without a fallback route", async () => {
     const f = await fixture(true);
-    const request = { ...f.request, nativeQuestion: true };
-    const queued = await queueAxPublicMrQuestion(request);
+    const request = f.request;
+    const queued = await queueSubstratePublicMrQuestion(request);
     expect(queued.status).toBe("queued");
     const task = await request.store.getTask(String(queued.taskId));
     expect(task?.payload).toMatchObject({ runnerSubstrateReview: true, providerRequest: { credentialId: "owner-oauth" },
       axPublicMrQuestion: { reviewTaskId: f.source.id, gitlabUserId: 9 } });
     expect(task?.payload).not.toHaveProperty("runnerRoute");
-    expect(await queueAxPublicMrQuestion(request)).toEqual(queued);
+    expect(await queueSubstratePublicMrQuestion(request)).toEqual(queued);
   });
 
-  it("keeps an open AX terminal private from the owner's public comment", async () => {
+  it("keeps an open Substrate terminal private from the owner's public comment", async () => {
     const f = await fixture();
     const { store } = f.request;
     const ownerId = f.note.author.id;
-    await store.updateTask(f.source.id, { payload: { ...(f.source.payload as Record<string, unknown>), runnerRoute: "ax" } });
+    await store.updateTask(f.source.id, { payload: { ...(f.source.payload as Record<string, unknown>), runnerSubstrateReview: true } });
     await store.addLog(f.source.id, "stdout", "private-terminal-turn");
     const opened = await store.createSession(f.source.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
     const bound = await store.bindSessionUser(f.source.id, ownerId, f.source.triggerActor!.username);
     expect(bound).toMatchObject({ id: opened.id, status: "OPEN", gitlabUserId: ownerId });
 
-    await expect(queueAxPublicMrQuestion(f.request)).resolves.toEqual({ status: "ask_skipped", reason: "ax_session_active" });
+    await expect(queueSubstratePublicMrQuestion(f.request)).resolves.toEqual({ status: "ask_skipped", reason: "session_active" });
     expect(f.preflight).not.toHaveBeenCalled();
     expect(f.enqueue).not.toHaveBeenCalled();
     expect(f.createMergeRequestNote).toHaveBeenCalledOnce();
@@ -87,7 +87,7 @@ describe("AX public MR question admission", () => {
     expect(await store.getSession(f.source.id)).toEqual(bound);
 
     await store.closeSession(f.source.id, opened.id, ownerId);
-    const queued = await queueAxPublicMrQuestion(f.request);
+    const queued = await queueSubstratePublicMrQuestion(f.request);
     expect(queued.status).toBe("queued");
     expect((await store.getTask(String(queued.taskId)))?.payload).toMatchObject({
       axPublicMrQuestion: { reviewTaskId: f.source.id, gitlabUserId: ownerId },
@@ -99,11 +99,11 @@ describe("AX public MR question admission", () => {
     const f = await fixture();
     const readAccess = vi.mocked(f.request.userAuth.projectAccessLevel);
     readAccess.mockResolvedValueOnce("unavailable").mockResolvedValueOnce(0);
-    await expect(queueAxPublicMrQuestion(f.request)).rejects.toMatchObject({ statusCode: 503 });
+    await expect(queueSubstratePublicMrQuestion(f.request)).rejects.toMatchObject({ statusCode: 503 });
     expect(f.createMergeRequestNote).not.toHaveBeenCalled();
-    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ reason: "gitlab_login_required" });
+    await expect(queueSubstratePublicMrQuestion(f.request)).resolves.toMatchObject({ reason: "gitlab_login_required" });
     expect(f.enqueue).not.toHaveBeenCalled();
-    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
+    await expect(queueSubstratePublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
     expect(f.enqueue).toHaveBeenCalledOnce();
   });
 
@@ -115,16 +115,16 @@ describe("AX public MR question admission", () => {
     const updateMergeRequestNote = vi.fn(async () => {});
     const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
     const request = { ...f.request, statusReporter: reporter };
-    const queued = await queueAxPublicMrQuestion(request);
+    const queued = await queueSubstratePublicMrQuestion(request);
     expect(queued.status).toBe("queued");
     const taskId = String(queued.taskId);
-    expect(await queueAxPublicMrQuestion(request)).toEqual(queued);
+    expect(await queueSubstratePublicMrQuestion(request)).toEqual(queued);
     await drainAxStatusNoteWork(store, taskId);
     expect((await store.getTask(taskId))?.statusNoteId).toBe("101");
     expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
     const task = await store.updateTask(taskId, { status: "COMPLETED" });
     await reporter.reportSuccess(task, [JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "A synthetic answer" } })]);
-    expect(await queueAxPublicMrQuestion(request)).toEqual(queued);
+    expect(await queueSubstratePublicMrQuestion(request)).toEqual(queued);
     expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
     // The pending replay resubmits the same queue ID; neither replay creates an extra note.
     expect(f.enqueue.mock.calls).toEqual([[taskId], [taskId]]);
@@ -137,7 +137,7 @@ describe("AX public MR question admission", () => {
   it.each(["legacy", "private", "docker"])("keeps %s questions outside queued status-note creation", async kind => {
     const f = await fixture();
     const { store } = f.request;
-    const queued = await queueAxPublicMrQuestion(f.request);
+    const queued = await queueSubstratePublicMrQuestion(f.request);
     const taskId = String(queued.taskId);
     const task = await store.getTask(taskId);
     expect(task).toBeDefined();
@@ -147,7 +147,7 @@ describe("AX public MR question admission", () => {
     } else {
       const payload = { ...(task!.payload as Record<string, unknown>) };
       if (kind === "legacy") delete payload.axPublicMrQuestion;
-      else payload.runnerRoute = "docker";
+      else { delete payload.runnerSubstrateReview; payload.runnerRoute = "docker"; }
       await store.updateTask(taskId, { payload });
     }
     expect(await claimQueuedStatusNoteCreation(taskId, store, { reportQueued: vi.fn() })).toBeUndefined();
@@ -155,13 +155,13 @@ describe("AX public MR question admission", () => {
 
   it.each([false, true])("pins verified author, public source, exact revision and credential across replays (gateway: %s)", async gateway => {
     const f = await fixture(gateway);
-    const first = await queueAxPublicMrQuestion(f.request);
+    const first = await queueSubstratePublicMrQuestion(f.request);
     expect(first.status).toBe("queued");
-    const replay = await queueAxPublicMrQuestion(f.request);
+    const replay = await queueSubstratePublicMrQuestion(f.request);
     expect(replay).toEqual(first);
     expect(f.enqueue.mock.calls).toEqual([[first.taskId], [first.taskId]]);
     const task = await f.request.store.getTask(String(first.taskId));
-    expect(task).toMatchObject({ agent: "codex", generation: 1, headSha, payload: { runnerRoute: "ax", axPublicMrQuestion: {
+    expect(task).toMatchObject({ agent: "codex", generation: 1, headSha, payload: { runnerSubstrateReview: true, axPublicMrQuestion: {
       reviewTaskId: f.source.id, credentialId: "owner-oauth", gitlabUserId: 9, noteId: 292,
     }, providerPreResolved: { credentialId: "owner-oauth", method: "oauth" } } });
     expect(task?.payload).not.toHaveProperty("runnerContextReuse");
@@ -181,7 +181,7 @@ describe("AX public MR question admission", () => {
       author: { id: 5 }, system: false, internal: false, body: "Review contained findings but none were published.",
     } : f.note);
 
-    const queued = await queueAxPublicMrQuestion(f.request);
+    const queued = await queueSubstratePublicMrQuestion(f.request);
     expect(queued.status).toBe("queued");
     expect((await store.getTask(String(queued.taskId)))?.payload).toMatchObject({
       axPublicMrQuestion: { reviewTaskId: older.id },
@@ -200,7 +200,7 @@ describe("AX public MR question admission", () => {
       reportableHeadSha: headSha, publishedReviewDiscussions: [{ findingIndex: 0, discussionId: "second-public",
         noteUrl: "/merge_requests/8#note_18" }] });
 
-    const queued = await queueAxPublicMrQuestion(f.request);
+    const queued = await queueSubstratePublicMrQuestion(f.request);
     expect(queued.status).toBe("queued");
     expect((await store.getTask(String(queued.taskId)))?.payload).toMatchObject({
       axPublicMrQuestion: { reviewTaskId: own.id, credentialId: "owner-oauth", gitlabUserId: 9 },
@@ -214,17 +214,17 @@ describe("AX public MR question admission", () => {
     const reportQueued = vi.fn(async () => "101");
     const request = { ...f.request, statusReporter: { reportQueued } };
     f.enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
-    await expect(queueAxPublicMrQuestion(request)).rejects.toThrow("queue unavailable");
+    await expect(queueSubstratePublicMrQuestion(request)).rejects.toThrow("queue unavailable");
     const [attempt] = f.enqueue.mock.calls;
     const taskId = attempt![0];
     expect(await store.getTask(taskId)).toMatchObject({ status: "PENDING", statusNoteState: undefined });
     expect(reportQueued).not.toHaveBeenCalled();
-    await expect(queueAxPublicMrQuestion(request)).resolves.toEqual({ status: "queued", taskId });
+    await expect(queueSubstratePublicMrQuestion(request)).resolves.toEqual({ status: "queued", taskId });
     await drainAxStatusNoteWork(store, taskId);
     expect(await store.getTask(taskId)).toMatchObject({ statusNoteId: "101" });
     expect(f.enqueue.mock.calls).toEqual([[taskId], [taskId]]);
     await store.updateTask(taskId, { status: "COMPLETED" });
-    await expect(queueAxPublicMrQuestion(request)).resolves.toEqual({ status: "queued", taskId });
+    await expect(queueSubstratePublicMrQuestion(request)).resolves.toEqual({ status: "queued", taskId });
     expect(f.enqueue).toHaveBeenCalledTimes(2);
     expect(reportQueued).toHaveBeenCalledOnce();
   });
@@ -237,7 +237,7 @@ describe("AX public MR question admission", () => {
       .mockRejectedValueOnce(new GitLabRequestError(429, "rate limited"));
     const updateMergeRequestNote = vi.fn(async () => {});
     const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
-    const queued = await queueAxPublicMrQuestion({ ...f.request, statusReporter: reporter });
+    const queued = await queueSubstratePublicMrQuestion({ ...f.request, statusReporter: reporter });
     const taskId = String(queued.taskId);
     await drainAxStatusNoteWork(store, taskId);
     expect(await store.getTask(taskId)).toMatchObject({ statusNoteState: "RETRYABLE" });
@@ -267,7 +267,7 @@ describe("AX public MR question admission", () => {
       .mockRejectedValueOnce(new GitLabRequestError(503, "upstream timed out"));
     const updateMergeRequestNote = vi.fn(async () => {});
     const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
-    const queued = await queueAxPublicMrQuestion({ ...f.request, statusReporter: reporter });
+    const queued = await queueSubstratePublicMrQuestion({ ...f.request, statusReporter: reporter });
     const taskId = String(queued.taskId);
     await drainAxStatusNoteWork(store, taskId);
     expect(await store.getTask(taskId)).toMatchObject({ statusNoteState: "FAILED" });
@@ -281,7 +281,7 @@ describe("AX public MR question admission", () => {
   it("rejects a generic rerun of the note-scoped public task", async () => {
     const f = await fixture();
     const { config, store, queue } = f.request;
-    const first = await queueAxPublicMrQuestion(f.request);
+    const first = await queueSubstratePublicMrQuestion(f.request);
     const task = await store.updateTask(String(first.taskId), { status: "COMPLETED" });
     const rerun = await rerunTask({ sourceTask: task, config, store, queue, moduleRerunnable: () => true });
     expect(rerun.statusCode).toBe(400);
@@ -292,11 +292,11 @@ describe("AX public MR question admission", () => {
 
   it("cannot enqueue unsigned, mismatched or private notes", async () => {
     const f = await fixture();
-    expect((await queueAxPublicMrQuestion({ ...f.request, webhookAuthenticated: false })).reason).toBe("gitlab_webhook_auth_required");
+    expect((await queueSubstratePublicMrQuestion({ ...f.request, webhookAuthenticated: false })).reason).toBe("gitlab_webhook_auth_required");
     f.getMergeRequestNote.mockResolvedValueOnce({ ...f.note, author: { id: 15 } });
-    expect((await queueAxPublicMrQuestion(f.request)).reason).toBe("public_note_unverified");
+    expect((await queueSubstratePublicMrQuestion(f.request)).reason).toBe("public_note_unverified");
     f.getMergeRequestNote.mockResolvedValueOnce({ ...f.note, internal: true });
-    expect((await queueAxPublicMrQuestion(f.request)).reason).toBe("public_note_unverified");
+    expect((await queueSubstratePublicMrQuestion(f.request)).reason).toBe("public_note_unverified");
     expect(f.preflight).not.toHaveBeenCalled();
     expect(f.enqueue).not.toHaveBeenCalled();
   });
@@ -307,9 +307,9 @@ describe("AX public MR question admission", () => {
       config: { ...f.request.config, webhookSecret: undefined } };
     const unavailable = new GitLabRequestError(503, "fixture temporarily unavailable");
     f.getMergeRequestNote.mockRejectedValueOnce(unavailable);
-    await expect(queueAxPublicMrQuestion(request)).rejects.toBe(unavailable);
+    await expect(queueSubstratePublicMrQuestion(request)).rejects.toBe(unavailable);
     f.getMergeRequestNote.mockRejectedValueOnce(new GitLabRequestError(404, "fixture note removed"));
-    await expect(queueAxPublicMrQuestion(request)).resolves.toMatchObject({ reason: "public_note_unverified" });
+    await expect(queueSubstratePublicMrQuestion(request)).resolves.toMatchObject({ reason: "public_note_unverified" });
     expect(f.enqueue).not.toHaveBeenCalled();
   });
 
@@ -318,18 +318,18 @@ describe("AX public MR question admission", () => {
     const message = "x".repeat(4_001);
     const body = `/ask ${message}`;
     f.getMergeRequestNote.mockResolvedValueOnce({ ...f.note, body });
-    await expect(queueAxPublicMrQuestion({ ...f.request, command: { kind: "ask", message },
+    await expect(queueSubstratePublicMrQuestion({ ...f.request, command: { kind: "ask", message },
       payload: { ...f.request.payload, object_attributes: { id: f.note.id, note: body } },
     })).resolves.toMatchObject({ reason: "question_too_long" });
     expect(f.enqueue).not.toHaveBeenCalled();
     await f.request.store.updateTask(f.source.id, { status: "COMPLETED_WITH_POLICY_VIOLATION" });
-    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
+    await expect(queueSubstratePublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
   });
 
   it("queues the ordinary public question when task control is available for other tasks", async () => {
     const f = await fixture();
     const config = { ...f.request.config, taskControl: { codexModel: "fixture-model" } };
-    await expect(queueAxPublicMrQuestion({ ...f.request, config })).resolves.toMatchObject({ status: "queued" });
+    await expect(queueSubstratePublicMrQuestion({ ...f.request, config })).resolves.toMatchObject({ status: "queued" });
     expect(f.enqueue).toHaveBeenCalledOnce();
   });
 

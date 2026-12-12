@@ -27,7 +27,7 @@ import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { gitLabRetryDelay, gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
 import { commentMatchesCurrentDiff, createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
-import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
+import { queueSubstratePublicMrQuestion } from "./substrate-public-mr-question.ts";
 import { bindCanonicalDockerLiveQuestion } from "./docker-live-question-note.ts";
 import { readDockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
@@ -674,13 +674,13 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           }
           if (verified) verifiedDockerAskNoteId = noteId;
         }
-        if (nativeQuestion || route === "ax") {
+        if (nativeQuestion) {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedAxMrSession();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
-            return commandReply.send(await queueAxPublicMrQuestion({
-              nativeQuestion, payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
-              launchGate, queue, statusReporter, sessions,
+            return commandReply.send(await queueSubstratePublicMrQuestion({
+              payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
+              launchGate, queue, statusReporter,
             }));
           } finally {
             release?.();
