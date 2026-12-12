@@ -79,6 +79,8 @@ To clear it once and stop inheriting from then on: `/clear-context` (everything)
 
 ### `/review`
 
+For projects and agents explicitly configured for native Substrate review, a new assignment or review command requires a verified MR commit. If the commit is missing or the execution context is unsupported, the task fails before starting a Docker workspace.
+
 An incremental re-review falls back to full review when a changed JSON file is outside the code index. This lets the review examine callers that load the JSON.
 
 ```text

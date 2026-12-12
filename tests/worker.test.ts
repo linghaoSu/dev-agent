@@ -2584,6 +2584,37 @@ describe("Worker", () => {
     }
   });
 
+  it.each(["SLASH_REVIEW", "MR_ASSIGNED_REVIEW"] as const)(
+    "refuses a native %s without a fixed head before Docker selection", async trigger => {
+      const store = new InMemoryStore();
+      const task = await store.createTask({
+        ...createStatusInput(), trigger, command: undefined,
+        mergeRequest: { iid: 29, title: "Check title", sourceBranch: "feature", targetBranch: "main" },
+      });
+      const start = vi.fn();
+      const substrateReview = new SubstrateReviewDispatcher({
+        project: task.project, modelProvider: "codex-native-oauth", gitlabOrigin: "https://gitlab.example",
+        gitlab: { getProject: vi.fn(), getMergeRequest: vi.fn() },
+        receipts: { stagedInput: async () => undefined, stageInput: vi.fn(), result: async () => undefined },
+        plan: vi.fn(), actors: { start }, runs: { get: async () => undefined },
+      });
+      expect(substrateReview.requiresInitialReview({ ...task, project: { ...task.project, id: task.project.id + 1 } })).toBe(false);
+      const prepareMergeRequest = vi.fn();
+      const executePrompt = vi.fn();
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner, undefined, {
+        substrateReview,
+        workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+      });
+      await worker.processTask(task.id);
+      expect(await store.getTask(task.id)).toMatchObject({
+        status: "FAILED", errorMessage: "Native Substrate review requires a verified MR head SHA",
+      });
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     { mode: "provider", payload: { providerRequest: { provider: "custom" } },
       error: "Native Substrate plan requires its selected Codex OAuth provider", native: true },
