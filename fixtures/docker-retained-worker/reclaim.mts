@@ -226,13 +226,13 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>, tim
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function verifyNativeShutdown() {
+async function verifyNativeShutdown(git: Awaited<ReturnType<typeof startIssueGitLab>>) {
   assert(workerImage && /^dev-agent-retained-server:[a-f0-9]{40}$/.test(workerImage));
   const { task } = await store.reserveMergeRequestReviewTask({
     trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
-    project: { id: 27, pathWithNamespace: "synthetic/shutdown", defaultBranch: "main" },
-    mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main", title: "Synthetic shutdown" },
-    triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: {}, headSha: "a".repeat(40),
+    project: { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" },
+    mergeRequest: { iid: 27, sourceBranch: "feature", targetBranch: "main", title: "Synthetic shutdown" },
+    triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: {}, headSha: git.head,
   });
   const now = new Date().toISOString();
   assert(await store.claimProcessTask({ taskId: task.id, now, runOwner: "expired", workerPhase: "PREPARING",
@@ -240,7 +240,7 @@ async function verifyNativeShutdown() {
   const adapter = resolve("fixtures/docker-retained-worker/detach-runtime.mjs");
   const id = docker("run", "--detach", "--network", "host", "-e", "DATABASE_URL",
     "-e", "CREDENTIALS_ROOT=/tmp/fixture-creds", "-e", "CREDENTIALS_ROOT_HOST=/tmp/fixture-creds",
-    "-e", "WORKSPACE_ROOT=/tmp/workspaces", "-e", "GITLAB_URL=http://127.0.0.1:19998",
+    "-e", "WORKSPACE_ROOT=/tmp/workspaces", "-e", "GITLAB_URL=" + git.origin, "-e", "GITLAB_FE_PR_TOKEN=synthetic-retained-token",
     "-e", "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=/fixture", "-e", "PORT=19997",
     "-v", adapter + ":/app/apps/server/src/runtime/substrate/review-runtime.ts:ro", workerImage);
   try {
@@ -257,7 +257,10 @@ async function verifyNativeShutdown() {
     assert.equal(docker("exec", id, "readlink", "/proc/1/cwd"), "/app/apps/server");
     assert.equal(docker("exec", id, "cat", "/proc/1/cmdline").split("\0").slice(1, 4).join(" "), "--import tsx src/index.ts");
     docker("kill", "--signal=TERM", id);
-    assert.equal(execFileSync("docker", ["wait", id], { encoding: "utf8", timeout: 35_000 }).trim(), "0");
+    // The GitLab fixture must keep serving status notes while the application drains.
+    const waiter = spawn("docker", ["wait", id], { timeout: 35_000, stdio: "ignore" });
+    assert.equal((await once(waiter, "exit"))[0], 0);
+    assert.equal(docker("inspect", "-f", "{{.State.ExitCode}}", id), "0");
     const released = await store.getTask(task.id);
     assert.equal(released?.status, "RUNNING");
     assert.equal(released?.runOwner, undefined);
@@ -633,7 +636,14 @@ try {
   const [root, origin, image, taskId, mode] = process.argv.slice(2);
   if (root && origin && image && taskId && mode) await runWorker(root, origin, image, taskId, mode);
   else {
-    await verifyNativeShutdown();
+    const root = await mkdtemp(join(tmpdir(), "native-shutdown-"));
+    const git = await startIssueGitLab(root, true, 27);
+    try {
+      await verifyNativeShutdown(git);
+    } finally {
+      await git.close();
+      await rm(root, { recursive: true, force: true });
+    }
     await scenario("complete");
     await scenario("caller-loss");
     await scenario("stream-loss");
