@@ -1,0 +1,99 @@
+import { open } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
+import type { ActorIdentity, Task } from "@ci-agent/shared";
+import { planHash } from "../../plan-artifacts.ts";
+import type { IssuePlanArtifact, MergeRequestPlanArtifact, TaskStore } from "../../store.ts";
+import { approvedPlanPayload } from "../../worker-support/issue-plan.ts";
+import { requireApprovedIssuePlanArtifact } from "../../worker-support/issue-plan-text-source.ts";
+import { isRecord } from "../../worker-support/misc.ts";
+
+type ApprovedStore = Pick<TaskStore, "getTask" | "getIssuePlanArtifact" | "getMergeRequestPlanArtifact" | "getMergeRequestLifecycle">;
+type Artifact = MergeRequestPlanArtifact | IssuePlanArtifact;
+type ApprovedTask = Task & { approvalActor: ActorIdentity; runOwner: string; headSha: string };
+
+const maxPlanBytes = 256 * 1024;
+const sha = /^[a-f0-9]{40}$/;
+
+export interface SubstrateApprovedImplementation {
+  kind: "merge-request" | "issue";
+  task: ApprovedTask;
+  artifact: Artifact;
+  markdown: string;
+}
+
+/** Load the actual source approved for this Task. Reuse the same guard before publishing its candidate. */
+export async function loadSubstrateApprovedImplementation(
+  store: ApprovedStore, taskId: string, owner: string, knownPublishedHead?: string, expected?: NativeApprovalBinding,
+): Promise<SubstrateApprovedImplementation> {
+  const task = await store.getTask(taskId);
+  if (!task || task.status !== "RUNNING" || task.runOwner !== owner || !task.headSha || !sha.test(task.headSha)
+    || !task.approvalActor?.gitlabUserId || !(Date.parse(task.runClaimUntil ?? "") > Date.now())) {
+    throw new Error("Native implementation requires the current approved task claim and fixed Git head");
+  }
+  const approved = nativeApprovalBinding(task);
+  if (expected && !isDeepStrictEqual(approved, expected)) {
+    throw new Error("Native implementation no longer has the authorization bound to the candidate");
+  }
+  let artifact: Artifact;
+  let kind: SubstrateApprovedImplementation["kind"];
+
+  if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && task.mergeRequest) {
+    kind = "merge-request";
+    const saved = await store.getMergeRequestPlanArtifact(approved.artifactId);
+    const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+    if (!saved || saved.projectId !== task.project.id || saved.mergeRequestIid !== task.mergeRequest.iid
+      || saved.headSha !== task.headSha || saved.generation !== (task.generation ?? 1)
+      || saved.sourceBranch !== task.mergeRequest.sourceBranch || saved.targetBranch !== task.mergeRequest.targetBranch
+      || lifecycle?.status !== "OPEN" || lifecycle.generation !== saved.generation
+      || (lifecycle.headSha !== saved.headSha && (!knownPublishedHead || lifecycle.headSha !== knownPublishedHead))) {
+      throw new Error("Approved MR plan no longer matches the original merge request");
+    }
+    artifact = saved;
+  } else if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.issue && !task.mergeRequest) {
+    kind = "issue";
+    artifact = await requireApprovedIssuePlanArtifact(store, task);
+  } else {
+    throw new Error("Native implementation requires a separately approved plan task");
+  }
+
+  if (artifact.approvalStatus !== "APPROVED" || artifact.implementationTaskId !== task.id
+    || artifact.approvalActor?.gitlabUserId !== approved.approverUserId || artifact.approvalNoteId !== approved.approvalNoteId
+    || artifact.id !== approved.artifactId || artifact.planHash !== approved.planHash || !artifact.approvedAt) {
+    throw new Error("Approved plan does not belong to the task and approving GitLab user");
+  }
+  const markdown = await readApprovedArchive(artifact.sourcePath).catch(() => undefined);
+  if (!markdown) throw new Error("Approved plan source is unavailable or exceeds the native prompt size");
+  if (planHash(markdown) !== artifact.planHash) {
+    throw new Error("Approved plan source does not match the approved hash");
+  }
+  return { kind, task: { ...task, approvalActor: task.approvalActor, runOwner: owner, headSha: task.headSha }, artifact, markdown };
+}
+
+/** Server-side receipt pin, sourced only from the captured GitLab approval. */
+export function nativeApprovalBinding(task: Task) {
+  const pin = approvedPlanPayload(task);
+  const payload = isRecord(task.payload) && isRecord(task.payload["approvedPlan"]) ? task.payload["approvedPlan"] : undefined;
+  const approvalNoteId = payload?.["approvalNoteId"];
+  const approverUserId = task.approvalActor?.gitlabUserId;
+  if (typeof approvalNoteId !== "string" || !approvalNoteId || typeof approverUserId !== "number"
+    || !Number.isSafeInteger(approverUserId) || approverUserId <= 0) {
+    throw new Error("Native implementation requires its recorded GitLab approval note and numeric user ID");
+  }
+  return { ...pin, approvalNoteId, approverUserId };
+}
+
+export type NativeApprovalBinding = ReturnType<typeof nativeApprovalBinding>;
+
+async function readApprovedArchive(path: string): Promise<string | undefined> {
+  const source = await open(path, "r");
+  try {
+    const info = await source.stat();
+    if (!info.isFile() || !info.size || info.size > maxPlanBytes) return undefined;
+    const buffer = Buffer.alloc(info.size + 1);
+    const { bytesRead } = await source.read(buffer);
+    if (bytesRead !== info.size) return undefined;
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await source.close();
+  }
+}
