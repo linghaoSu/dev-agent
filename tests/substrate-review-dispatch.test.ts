@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { extractPlanOutput } from "../apps/server/src/plan-artifacts.ts";
 import { reviewTranscriptOutcome } from "../apps/server/src/reporter.ts";
 import { SubstrateReviewDispatcher, substrateAssistantLog, substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
-import type { SubstrateReviewInput, SubstrateReviewResult } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 
 const head = "a".repeat(40);
 const base = "b".repeat(40);
@@ -17,13 +17,13 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
     return true;
   });
-  const receipts = { stageInput, stagedInput: vi.fn(async () => staged), result: vi.fn(async (): Promise<SubstrateReviewResult | undefined> => approval) };
+  const receipts = { stageInput, gitCandidate: vi.fn<SubstrateReviewReceipts["gitCandidate"]>(), stagedInput: vi.fn(async () => staged), result: vi.fn(async (): Promise<SubstrateReviewResult | undefined> => approval) };
   const gitlab = {
     getMergeRequest: vi.fn(async () => liveMr),
     getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" })),
@@ -106,6 +106,38 @@ describe("opt-in native Substrate review dispatcher", () => {
   });
 });
 
+
+describe("native approved MR dispatch", () => {
+  it("stages the exact approval for a direct MR and retrieves only its live signed candidate", async () => {
+    const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth" });
+    const approvedPlan = { artifactId: "approved-record", planHash: "f".repeat(64), approvalNoteId: "42" };
+    const approved = { ...task, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", generation: 1,
+      mergeRequest: { ...task.mergeRequest!, sourceBranch: "topic" }, approvalActor: { gitlabUserId: 77, username: "approver" },
+      payload: { approvedPlan } } as Task;
+    const direct = { ...liveMr, source_branch: "topic", target_project_id: project.id };
+    gitlab.getMergeRequest.mockResolvedValue(direct);
+    expect(fixture().dispatcher.supports(approved)).toBe(false);
+    expect(dispatcher.requiresApprovedMrImplementation(approved)).toBe(true);
+    expect(dispatcher.supports({ ...approved, approvalActor: undefined })).toBe(false);
+    expect(dispatcher.supports({ ...approved, project: { ...project, id: 77 } })).toBe(false);
+    const candidate = { targetSha: head, baseSha: head, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+      bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) };
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    const dispatch = () => dispatcher.dispatch(approved, "owner", prompt, async () => undefined, new AbortController().signal);
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(receipts.stageInput).toHaveBeenCalledWith(approved.id, "owner", approved.id, expect.objectContaining({
+      outputKind: "approved-mr-implementation", targetSha: head, baseSha: head, sourceBranch: "topic",
+      approvedPlan: { ...approvedPlan, approverUserId: 77 },
+    }));
+    gitlab.getMergeRequest.mockResolvedValue({ ...direct, sha: candidate.candidateSha,
+      diff_refs: { ...direct.diff_refs, head_sha: candidate.candidateSha } });
+    gitlab.getMergeRequest.mockClear();
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(gitlab.getMergeRequest).not.toHaveBeenCalled();
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
+});
 
 describe("native initial MR repair plan", () => {
   const initial = { ...task, trigger: "MR_FIX_PLAN" } as const;

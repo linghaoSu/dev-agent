@@ -23,6 +23,9 @@ const reviewOptions = z.object({
   gitlabCredentialUri: z.string(),
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
+  approvedMrImplementation: z.object({
+    images: z.object({ codex: pinnedImage, checkout: pinnedImage, manager: pinnedImage }).strict(),
+  }).strict().optional(),
   allowUpdatedReview: z.boolean().optional(),
   indexImage: z.string().optional(),
   changeNotice: z.object({ checkoutImage: pinnedImage, managerImage: pinnedImage }).strict().optional(),
@@ -75,6 +78,9 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
   const { review, session, dependencyScan, ...cleanup } = value as Record<string, unknown>;
   const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
+  if (selectedReview?.approvedMrImplementation && selectedReview.model.provider !== "codex-native-oauth") {
+    throw new Error("Substrate approved MR implementation requires the configured Codex OAuth review project");
+  }
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate Session requires the configured Codex OAuth review project");
