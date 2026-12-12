@@ -479,6 +479,7 @@ export interface BrowserArtifactOperation {
 
 export interface ApprovalItem {
   id: string;
+  canReview?: boolean;
   needsYourReview?: boolean;
   type: "issue" | "merge_request";
   approvalStatus: "PENDING";
@@ -510,6 +511,18 @@ export interface ApprovalItem {
     planArchiveUrl: string;
     gitlabTargetUrl?: string;
   };
+}
+
+export interface GitLabAuthorizationWait {
+  taskId: string;
+  waitingSince?: string;
+  project: Pick<Task["project"], "id" | "pathWithNamespace">;
+  title?: string;
+}
+
+export interface ApprovalList {
+  approvals: ApprovalItem[];
+  authorizationWaits?: GitLabAuthorizationWait[];
 }
 
 export type ReviewScope = "diff" | "full";
@@ -1378,13 +1391,12 @@ export async function fetchRunners(): Promise<RunnerStatusResponse> {
   return response.json() as Promise<RunnerStatusResponse>;
 }
 
-export async function fetchApprovals(): Promise<ApprovalItem[]> {
+export async function fetchApprovals(): Promise<ApprovalList> {
   const response = await fetch("/api/approvals", { credentials: "same-origin" });
   if (!response.ok) {
     throw new ApiError(response.status, await errorMessage(response, "Failed to load approvals"));
   }
-  const data = (await response.json()) as { approvals: ApprovalItem[] };
-  return data.approvals;
+  return response.json() as Promise<ApprovalList>;
 }
 
 export async function archiveApproval(artifactId: string): Promise<void> {
@@ -2471,6 +2483,20 @@ export async function fetchSkillPackages(scope?: SkillBindingScope): Promise<Ski
   return data.sources;
 }
 
+export interface SkillBindingAttention {
+  scope: SkillBindingScope;
+  label: string;
+  slot: string;
+  skill: string;
+  version: string;
+  mine: boolean;
+}
+
+export async function fetchSkillBindingAttention(projectId?: number): Promise<{ items: SkillBindingAttention[]; truncated: boolean }> {
+  const query = projectId === undefined ? "" : `?projectId=${projectId}`;
+  return skillRequest(`/api/skills/v1/binding-attention${query}`, {}, "无法读取技能版本待处理事项");
+}
+
 export async function searchSkills(query: string): Promise<SkillSearchHit[]> {
   const params = `q=${encodeURIComponent(query)}`;
   const data = await skillRequest<{ hits?: SkillSearchHit[] }>(`/api/skills/v1/search?${params}`, {}, "技能搜索失败");
@@ -3175,7 +3201,7 @@ export const restoreProfileFilteredFinding = (projectId: string | number, taskId
 
 // ---- Project profile phase 3: dependencies, change notices (project-profile-design §2.5.11; views/profile/ProfileDependencies.tsx) ----
 
-import type { ChangeNoticeItem, ChangeNoticeRecord, ConnectedProject, IntegratedProjectDetail, IntegratedProjectsView, ProjectDependencyOverview } from "@ci-agent/shared";
+import type { ChangeNoticeItem, ChangeNoticeRecord, ConnectedProject, IntegratedProjectDetail, IntegratedProjectsView, ProfileAttentionView, ProjectDependencyOverview } from "@ci-agent/shared";
 
 export const fetchProfileDependencies = (projectId: string | number) =>
   profileJson<ProjectDependencyOverview>(`${profileBase(projectId)}/dependencies`, "无法读取依赖关系");
@@ -3204,6 +3230,9 @@ export interface ProfileNoticesView {
   generatable: Array<{ mergeRequestIid: number; computedAt: string; changes: number }>;
   canEdit: boolean;
 }
+
+export const fetchProfileAttention = (projectId?: number) =>
+  profileJson<ProfileAttentionView>(`/api/profile/attention${projectId === undefined ? "" : `?projectId=${projectId}`}`, "无法读取项目待处理事项");
 
 export const fetchProfileNotices = (projectId: string | number) =>
   profileJson<ProfileNoticesView>(`${profileBase(projectId)}/notices`, "无法读取变更须知");

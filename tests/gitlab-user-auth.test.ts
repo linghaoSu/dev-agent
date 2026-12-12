@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEnforceServerAppWithoutCredentials } from "./helpers/enforce-app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { projectProfileScope } from "../apps/server/src/project-profile.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { GitLabUserCredential } from "../apps/server/src/store.ts";
 import { encrypt } from "../apps/server/src/token-cipher.ts";
@@ -707,6 +708,11 @@ describe("GitLab OAuth user boundary", () => {
         });
       }
       if (url.endsWith("/api/v4/user")) return Response.json({ id: 42, username: "alice" });
+      if (new URL(url).pathname === "/api/v4/projects") {
+        expect(new URL(url).searchParams.get("min_access_level")).toBe("40");
+        return Response.json([...accessLevels].filter(([, level]) => level >= 40)
+          .map(([id]) => ({ id, path_with_namespace: `group/project-${id}` })));
+      }
       const projectId = Number(url.match(/\/api\/v4\/projects\/(\d+)$/)?.[1]) ||
         Number(url.match(/\/api\/v4\/projects\/group%2Fproject-(\d+)$/)?.[1]);
       if (projectId) {
@@ -875,6 +881,77 @@ describe("GitLab OAuth user boundary", () => {
         headers: { cookie: sessionCookie, origin: config().publicBaseUrl },
       });
       expect(developerSession.statusCode).toBe(403);
+
+      const addPendingPlan = async (projectId: number, iid: number, actorId: number) => {
+        const task = await store.createTask({
+          trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", payload: {},
+          project: { id: projectId, pathWithNamespace: `group/project-${projectId}` },
+          issue: { iid, title: `Plan ${iid}`, state: "opened" },
+          triggerActor: { gitlabUserId: actorId, username: `user-${actorId}` },
+        });
+        return store.createIssuePlanArtifact({ taskId: task.id, projectId, issueIid: iid,
+          planHash: `plan-${iid}`, sourcePath: `/tmp/plan-${iid}.md`, sourceTokenHash: `hash-${iid}`,
+          publicSourceUrl: `https://ci-agent.example/web/plans/${iid}/source.md`,
+          plannotatorUrl: `https://plannotator.example/a/plan-${iid}` });
+      };
+      const ownPlan = await addPendingPlan(123, 1, 42);
+      const anotherPlan = await addPendingPlan(123, 2, 73);
+      const reporterPlan = await addPendingPlan(789, 3, 42);
+      const addWait = async (projectId: number, suffix: string, actorId: number) => {
+        const task = await store.createTask(taskInput(projectId, suffix));
+        await store.updateTask(task.id, { awaitingActorOauthUserId: actorId, awaitingActorOauthSince: task.createdAt });
+        return task.id;
+      };
+      const ownedWait = await addWait(123, "needs-own-authorization", 42);
+      await addWait(123, "needs-someone-else", 73);
+      await addWait(789, "cannot-write-this-project", 42);
+      const genericBlock = await store.createTask(taskInput(123, "generic-model-block"));
+      await store.updateTask(genericBlock.id, { status: "BLOCKED_AUTH" });
+      const attention = (await app.inject({ method: "GET", url: "/api/approvals", headers: { cookie: sessionCookie } })).json();
+      const approval = (id: string) => attention.approvals.find((item: { id: string }) => item.id === id);
+      expect(approval(ownPlan.id)).toMatchObject({ canReview: true, needsYourReview: true });
+      expect(approval(anotherPlan.id)).toMatchObject({ canReview: true });
+      expect(approval(anotherPlan.id).needsYourReview).toBeUndefined();
+      expect(approval(reporterPlan.id).canReview).toBeUndefined();
+      expect(attention.authorizationWaits.map((item: { taskId: string }) => item.taskId)).toEqual([ownedWait]);
+
+      const candidate = (projectId: number, title: string, username: string) => store.createProfileRule(projectProfileScope(projectId), {
+        title, body: title, category: "style", strength: "avoid", pathGlobs: [], languages: [],
+        triggers: ["review"], examples: {}, pinned: false, status: "candidate", origin: "manual", createdBy: { username },
+      });
+      const draft = async (projectId: number, packageName: string, editor: number) => {
+        const notice = await store.saveChangeNoticeDraft({
+          providerProjectId: projectId, mergeRequestIid: 15, packageName, goModule: null,
+          exportChangeSetId: null, taskId: null, version: null, summary: "Ready to review",
+          items: [], impact: { projects: 1, references: 1 },
+        });
+        await store.updateChangeNotice(notice.id, "draft", { editedByUserId: editor });
+        return notice;
+      };
+      accessLevels.set(123, 40);
+      const myCandidate = await candidate(123, "Own candidate", "alice");
+      const sharedCandidate = await candidate(123, "Shared candidate", "bob");
+      await candidate(456, "Hidden candidate", "alice");
+      const ownDraft = await draft(123, "fixture-own", 42);
+      await draft(789, "fixture-reporter", 42);
+      const readProfileAttention = async (query = "") => {
+        const response = await app.inject({ method: "GET", url: `/api/profile/attention${query}`, headers: { cookie: sessionCookie } });
+        expect(response.statusCode).toBe(200);
+        return response.json();
+      };
+      const profileAttention = await readProfileAttention();
+      expect(profileAttention.candidates).toHaveLength(2);
+      expect(profileAttention.candidates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ seq: myCandidate.seq, mine: true, updatedAt: myCandidate.updatedAt, project: { id: 123, path: "group/project-123" } }),
+        expect.objectContaining({ seq: sharedCandidate.seq, mine: false }),
+      ]));
+      expect(profileAttention.drafts).toEqual([expect.objectContaining({ id: ownDraft.id, mine: true, version: ownDraft.version })]);
+      const beforeProjectAttention = fetcher.mock.calls.length;
+      expect(await readProfileAttention("?projectId=789")).toEqual({ candidates: [], drafts: [], truncated: false });
+      const requestedProjects = fetcher.mock.calls.slice(beforeProjectAttention)
+        .map(([input]) => new URL(String(input)).pathname)
+        .filter((pathname) => pathname.startsWith("/api/v4/projects"));
+      expect(requestedProjects).toEqual(["/api/v4/projects/789"]);
 
       accessLevels.set(123, 0);
       const revoked = await app.inject({

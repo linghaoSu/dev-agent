@@ -442,7 +442,7 @@ export async function createServerApp({
     resolveSystemCredentialRoute, systemCredentialRoutes, verifyCredentialById, runNativeProbe,
   });
 
-  registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
+  registerApprovalRoutes(fastify, { config, store, userAuth, plannotatorProxy, hasProjectAccess, taskApiOptions });
 
   registerTaskDetailRoutes(fastify, {
     config, store, sessions,
@@ -475,6 +475,7 @@ export async function createServerApp({
       store,
       config,
       userAuth,
+      gitlabUserClientFactory,
       projectPath: async (user, projectId) => (await gitlabUserClientFactory(user.accessToken).getProject(projectId)).path_with_namespace,
       ...(skillStore ? { skillStore } : {}),
     });

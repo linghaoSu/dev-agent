@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, ChevronRight, CircleAlert, CircleDashed, CircleX, Clock3, SearchX } from "lucide-react";
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { ReviewViewStatus, Task } from "@ci-agent/shared";
 
 import { formatTimestamp, relativeTime } from "./shared.ts";
@@ -44,6 +44,7 @@ export function TaskTable({
   loadingMore = false,
   loadMoreFailed = false,
   matchingCount,
+  preface,
   rowsByKey,
   selectedId,
   selectedRowTaskId,
@@ -65,6 +66,7 @@ export function TaskTable({
   loadMoreFailed?: boolean;
   /** Matching tasks across the whole queue, for the load-more hint. */
   matchingCount?: number;
+  preface?: ReactNode;
   rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
   selectedId: string | null;
   /** The row the selection resolves to — a review-view task highlights its review. */
@@ -98,6 +100,13 @@ export function TaskTable({
   }, [hasMore, loadMoreFailed, loadingMore, onLoadMore]);
 
   const activeRowId = selectedRowTaskId ?? selectedId;
+  const hasPreface = preface !== undefined;
+  useLayoutEffect(() => {
+    const list = scrollRef.current;
+    if (!hasPreface || !list || list.scrollTop === 0) return;
+    programmaticScrollRef.current = true;
+    list.scrollTop = 0;
+  }, [hasPreface]);
 
   // A deep-linked task can sit in a group far down the list (or one appended
   // for it), so bring its row into view once it renders — once per selection,
@@ -118,6 +127,12 @@ export function TaskTable({
 
   return (
     <div aria-busy={state === "loading" || loadingMore} aria-label="Tasks" className="task-table" onScroll={onScroll} ref={scrollRef}>
+      {hasPreface || (state === "ready" && groups.length > 0) ? (
+        <div aria-hidden="true" className="queue-caption queue-object-grid">
+          <span>任务对象</span><span>标识</span><span>运行</span><span>最近活动</span>
+        </div>
+      ) : null}
+      {preface}
       {state === "loading" ? (
         <>
           <p className="queue-loading-label" role="status">正在加载任务队列…</p>
@@ -155,9 +170,6 @@ export function TaskTable({
         />
       ) : (
         <>
-          <div aria-hidden="true" className="queue-caption queue-object-grid">
-            <span>任务对象</span><span>标识</span><span>运行</span><span>最近活动</span>
-          </div>
           {groups.map((group) => (
             <GroupBlock
               activeRowId={activeRowId}
