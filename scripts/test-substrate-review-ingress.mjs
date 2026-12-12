@@ -91,6 +91,15 @@ http {
   assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024) })).status, 204);
   assert.equal(received.at(-1)?.bodyBytes, 10 * 1024 * 1024);
   assert.equal((await call(indexInput)).status, 401);
+  const scanInput = "/internal/substrate/scans/input";
+  assert.equal((await call(scanInput, { headers })).status, 204);
+  assert.equal((await call(scanInput)).status, 401);
+  for (const resource of ["index", "result"]) {
+    const url = "/internal/substrate/scans/scan-" + "a".repeat(40) + "/" + resource;
+    assert.equal((await call(url, { method: "PUT", headers, body: "a".repeat(9 * 1024 * 1024) })).status, 204);
+    assert.equal((await call(url, { method: "PUT", headers, body: "a".repeat(9 * 1024 * 1024 + 1) })).status, 413);
+    assert.equal((await call(url, { headers })).status, 404);
+  }
   assert.equal((await call(viewDiffInput, { headers })).status, 204);
   assert.deepEqual(received.at(-1), { url: viewDiffInput, method: "GET", authorization, bodyBytes: 0 });
   assert.equal((await call(viewDiffResult, { method: "PUT", headers, body: "a".repeat(viewDiffBodyLimit) })).status, 204);
