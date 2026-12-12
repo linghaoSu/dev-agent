@@ -46,7 +46,11 @@ async function preferenceApp(options: Options = {}) {
     ...(options.user ?? {}),
   } as AuthenticatedGitLabUser;
   const enabled = options.enabled ?? true;
-  const projectAccessLevel = vi.fn(async () => options.projectAccess?.() ?? 0);
+  const projectAccessWithPath = vi.fn(async () => {
+    try {
+      return { level: options.projectAccess?.() ?? 0, path: options.projectPath ? await options.projectPath() : "fe/team/project-7" };
+    } catch { return { level: "unavailable" as const }; }
+  });
   const groupAccessLevel = vi.fn(async () => options.groupAccess?.() ?? 0);
   const selected: { agent: AgentName | undefined } = { agent: undefined };
   const set = vi.fn(async (agent: AgentName) => {
@@ -87,15 +91,14 @@ async function preferenceApp(options: Options = {}) {
       agentAuthManagerUsers: options.managers ?? ["alice"],
       defaultAgent: "codex",
     },
-    userAuth: { enabled, projectAccessLevel, groupAccessLevel } as never,
+    userAuth: { enabled, projectAccessWithPath, groupAccessLevel } as never,
     ...(options.withDefaultAgentSelection === false ? {} : { defaultAgentSelection }),
     providerInput: providerInput as never,
     systemOpencodeModelMapped: async () => options.systemOpencodeModelMapped ?? false,
     ...(options.resolveScopeCredential ? { resolveScopeCredential: options.resolveScopeCredential } : {}),
-    projectPath: options.projectPath ?? (async () => "fe/team/project-7"),
   });
   await app.ready();
-  return { app, store, defaultAgentSelection, set, reset, projectAccessLevel, groupAccessLevel, providerInput };
+  return { app, store, defaultAgentSelection, set, reset, projectAccessWithPath, groupAccessLevel, providerInput };
 }
 
 async function providerDir(models?: Record<string, unknown>): Promise<string> {
@@ -628,7 +631,7 @@ describe("preference API — effective view", () => {
     await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { perAgent: { codex: { model: "p" } } });
     await store.upsertRunPreference({ scopeKind: "group", scopeRef: "fe/alpha" }, { perAgent: { codex: { effort: "high" } } });
     await store.upsertRunPreference({ scopeKind: "user", scopeRef: String(ALICE) }, { defaultAgent: "claude" });
-    const { app } = await preferenceApp({ store, projectAccess: () => 40, groupAccess: () => 40 });
+    const { app } = await preferenceApp({ store, projectAccess: () => 40, groupAccess: () => 40, projectPath: async () => "fe/alpha/project-7" });
 
     const view = (await app.inject({
       method: "GET",
@@ -659,6 +662,48 @@ describe("preference API — effective view", () => {
     const view = (await app.inject({ method: "GET", url: "/api/preferences/effective" })).json();
     expect(view.defaultAgent).toEqual({ value: "codex", source: { scopeKind: "default", scopeRef: null } });
     expect(view.perAgent).toEqual({});
+  });
+
+  it("checks the current project parent on every read, even when another readable group was supplied", async () => {
+    let path = "fe/one/sub/project";
+    const { app, store, groupAccessLevel, projectAccessWithPath } = await preferenceApp({
+      projectAccess: () => 40, projectPath: async () => path, groupAccess: () => 30,
+    });
+    await store.upsertRunPreference({ scopeKind: "group", scopeRef: "fe/one" }, { defaultAgent: "claude" });
+    await store.upsertRunPreference({ scopeKind: "group", scopeRef: "fe/two" }, { defaultAgent: "opencode" });
+    const url = "/api/preferences/effective?projectId=7";
+    const first = (await app.inject({ method: "GET", url })).json();
+    expect(first.defaultAgent).toMatchObject({ value: "claude", source: { scopeRef: "fe/one" } });
+    expect(projectAccessWithPath).toHaveBeenCalledWith(expect.objectContaining({ id: ALICE }), "7");
+    expect(groupAccessLevel).toHaveBeenCalledWith(expect.objectContaining({ id: ALICE }), "fe/one/sub");
+    path = "fe/two/project";
+    expect((await app.inject({ method: "GET", url: url + "&groupPath=fe%2Fone%2Fsub" })).statusCode).toBe(403);
+    expect(groupAccessLevel).toHaveBeenCalledTimes(1);
+    expect((await app.inject({ method: "GET", url })).json().defaultAgent.value).toBe("opencode");
+    expect((await app.inject({ method: "GET", url: "/api/preferences/project/7" })).json().projectPath).toBe(path);
+  });
+
+  it.each([20, "unavailable"] as const)("omits the parent when GitLab group access is %s", async level => {
+    const { app, store } = await preferenceApp({ projectAccess: () => 30, groupAccess: () => level });
+    await store.upsertRunPreference({ scopeKind: "group", scopeRef: "fe/team" }, { defaultAgent: "claude" });
+    const url = "/api/preferences/effective?projectId=7";
+    expect((await app.inject({ method: "GET", url })).json()).toMatchObject({
+      groupPathMissing: true, defaultAgent: { value: "codex" },
+    });
+    const explicit = await app.inject({ method: "GET", url: url + "&groupPath=fe%2Fteam" });
+    expect(explicit.statusCode).toBe(level === 20 ? 403 : 503);
+  });
+
+  it("never clears a saved value when the project path cannot be confirmed", async () => {
+    const { app, store } = await preferenceApp({ projectAccess: () => 40, projectPath: async () => "" });
+    const scope = { scopeKind: "project", scopeRef: "7" } as const;
+    await store.upsertRunPreference(scope, { defaultAgent: "claude" });
+    const result = await app.inject({
+      method: "PATCH", url: "/api/preferences/project/7", payload: { field: "defaultAgent", value: null },
+    });
+    expect(result.statusCode).toBe(503);
+    expect((await store.getRunPreference(scope))?.defaultAgent).toBe("claude");
+    expect(await store.listAuditEvents({})).toEqual([]);
   });
 
   it("flags a project lookup that could not include the group layer", async () => {

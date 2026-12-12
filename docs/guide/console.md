@@ -188,7 +188,7 @@ Maintainers can set a **Project prompt** (全局 Prompt) under the project's Set
 
 In the project’s **设置** tab or in **项目设置** after selecting a project, expand one row under **运行偏好**. **其他模型与推理设置** lists the other model and reasoning choices. **保存** updates only the selected project field. **清除本项** followed by **保存** restores inheritance for that field. Switching rows discards your draft. You need Developer access or higher and GitLab write authorization to save.
 
-Run preferences show the parent group supplying an inherited Agent, model, or effort. When a project maintainer cannot read the group preferences, the form shows that the inherited source is unknown.
+Project run preferences use the current GitLab project path, even when a saved link still names its former group. Check the path above the preference rows before saving. If the parent group’s settings are unavailable to you, the inherited source is shown as unknown. If GitLab cannot verify the project, changes are blocked until verification succeeds.
 
 First choose a project or group under "Scope".
 

@@ -7,7 +7,7 @@ import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge, ProjectConnectP
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
-import { parentGroupPath, RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
+import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { ProjectUsageOverview, TokenUsageRangeView } from "../TokenUsageDashboardView.tsx";
 
 import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
@@ -19,8 +19,7 @@ export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectPr
   const query = new URLSearchParams({ scope: `project:${projectId}`, label });
   return (
     <>
-      <RunPreferenceSection scope={{ kind: "project", ref: projectId }} scopeLabel={label}
-        groupPath={parentGroupPath(profile.projectPath)} onSaved={onSaved} />
+      <RunPreferenceSection scope={{ kind: "project", ref: projectId }} scopeLabel={label} onSaved={onSaved} />
       <ProjectPromptSettingSection key={projectId} projectId={projectId} />
       <ReviewViewSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />
       <ReviewAutoResolveSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />

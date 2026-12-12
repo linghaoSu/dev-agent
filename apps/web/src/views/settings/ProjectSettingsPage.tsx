@@ -7,7 +7,7 @@ import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreR
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
-import { RunPreferenceSection, parentGroupPath } from "../../components/RunPreferenceSection.tsx";
+import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
 import { TargetPicker } from "../../components/TargetPicker.tsx";
 import type { CredentialTargetItem } from "../../api.ts";
@@ -95,11 +95,6 @@ export function ProjectSettingsPage() {
             scope={{ kind: "project", ref: target.ref }}
             scopeLabel={targetItem.label}
             {...(onUnauthorized ? { onUnauthorized } : {})}
-            {...(parentGroupPath(targetItem.label) !== undefined
-              // A project's label IS its `path_with_namespace`, so its parent
-              // group path is derivable without a second request.
-              ? { groupPath: parentGroupPath(targetItem.label)! }
-              : {})}
           />
         ) : null}
 

@@ -292,6 +292,21 @@ export class GitLabUserAuth {
     }
   }
 
+  async projectAccessWithPath(
+    user: AuthenticatedGitLabUser,
+    projectId: string,
+  ): Promise<{ level: number | "unavailable"; path?: string }> {
+    try {
+      const { project, level } = await this.userClient(user).getProjectWithAccessLevel(projectId, user.id);
+      const path = project.path_with_namespace;
+      if (String(project.id) !== projectId || typeof path !== "string" || !path.includes("/")
+        || path.split("/").some(segment => !segment.trim())) return { level: "unavailable" };
+      return { level, path };
+    } catch (error) {
+      return { level: accessLevelFromError(error) };
+    }
+  }
+
   async groupAccessLevel(
     user: AuthenticatedGitLabUser,
     groupPath: string,

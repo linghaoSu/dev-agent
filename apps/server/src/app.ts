@@ -544,7 +544,6 @@ export async function createServerApp({
     ...(defaultAgentSelection ? { defaultAgentSelection } : {}),
     providerInput: () => providerConfigInput(config),
     ...(launchGate?.resolveScopeCredential ? { resolveScopeCredential: launchGate.resolveScopeCredential } : {}),
-    projectPath: async (user, projectId) => (await gitlabUserClientFactory(user.accessToken).getProject(projectId)).path_with_namespace,
     systemOpencodeModelMapped: async () => {
       const route = (await systemCredentialRoutes()).opencode;
       return Boolean(route && isCustomProviderMethod(route.method) && route.model);
