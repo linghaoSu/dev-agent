@@ -47,12 +47,25 @@ export async function materializeHoverSnapshots(input: { repositoryUrl: string; 
     await verify(commit);
     const snapshot = join(directory, side);
     await mkdir(snapshot, { mode: 0o700 });
+    const diagnostic = process.env.CI_AGENT_TEST_HOVER_ARCHIVE_PIPE;
     const src = spawn("git", [...gitArgs, "--git-dir", archiveRepo, "archive", "--format=tar", commit], {
-      env, signal, stdio: ["ignore", "pipe", "ignore"],
+      env, signal, stdio: ["ignore", "pipe", diagnostic ? "pipe" : "ignore"],
     });
-    const sink = spawn("tar", ["-x", "-f", "-", "-C", snapshot, "--no-same-owner", "--no-same-permissions"], {
-      env, signal, stdio: ["pipe", "ignore", "ignore"],
+    const sink = spawn("tar", ["-x", "-f", "-", "-C", snapshot, "--no-same-owner", "--no-same-permissions",
+      ...(diagnostic === "drain" ? ["--ignore-zeros"] : [])], {
+      env, signal, stdio: ["pipe", "ignore", diagnostic ? "pipe" : "ignore"],
     });
+    const events: string[] = [];
+    const stderr = { git: 0, tar: 0 };
+    if (diagnostic) {
+      src.stderr?.on("data", (chunk: Buffer) => { stderr.git += chunk.length; });
+      sink.stderr?.on("data", (chunk: Buffer) => { stderr.tar += chunk.length; });
+      src.stdout!.on("end", () => events.push("git.stdout:end"));
+      src.on("exit", (code, name) => events.push(`git:exit:${code ?? name}`));
+      sink.on("exit", (code, name) => events.push(`tar:exit:${code ?? name}`));
+      sink.stdin!.on("finish", () => events.push("tar.stdin:finish"));
+      sink.stdin!.on("close", () => events.push(`tar.stdin:close:finished=${sink.stdin!.writableFinished}`));
+    }
     let bytes = 0;
     const measured = new Transform({
       transform(chunk, _encoding, callback) {
@@ -60,16 +73,34 @@ export async function materializeHoverSnapshots(input: { repositoryUrl: string; 
         if (bytes > archiveLimit) callback(new Error("Pinned hover snapshot exceeds its archive budget"));
         else callback(null, chunk);
       },
+      ...(diagnostic === "hold" || diagnostic === "drain" ? { flush(callback: (error?: Error) => void) {
+        const release = () => {
+          clearTimeout(timer);
+          sink.stdin!.off("close", release);
+          events.push("producer:end-released");
+          callback();
+        };
+        const timer = setTimeout(release, 500);
+        sink.stdin!.once("close", release);
+      } } : {}),
     });
     const exit = (child: typeof src | typeof sink) => new Promise<void>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", code => code === 0 ? resolve() : reject(new Error("Could not materialize pinned hover snapshot")));
     });
+    const children = [exit(src), exit(sink)];
     try {
-      await Promise.all([pipeline(src.stdout, measured, sink.stdin, { signal }), exit(src), exit(sink)]);
+      await Promise.all([pipeline(src.stdout!, measured, sink.stdin!, { signal }), ...children]);
+    } catch (error) {
+      events.push("pipeline:error:" + (error as NodeJS.ErrnoException).code);
+      throw error;
     } finally {
       if (src.exitCode === null) src.kill();
       if (sink.exitCode === null) sink.kill();
+      if (diagnostic) {
+        await Promise.allSettled(children);
+        console.error(JSON.stringify({ diagnostic, bytes, stderr, events }));
+      }
     }
     await removeSnapshotLinks(snapshot, signal);
   }

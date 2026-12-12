@@ -48,18 +48,29 @@ it("fetches a pinned Vue snapshot over TLS using the Actor's mounted CA and the 
         resources: { cpuMillicores: 1000, memoryBytes: 1024 ** 3 }, image: "registry.example.test/vue@sha256:" + "a".repeat(64),
         viewHoverOrigin: "https://views.example.test", gitlabReadCredentialUri: "ate-secret://ci/connector/gitlab-read",
         vueRegistry: "https://packages.example.test" };
-      for (const durableVueCache of [false, true]) {
+      const baselineFailures: unknown[] = [];
+      for (const [durableVueCache, diagnostic] of [[false, "observe"], [true, "observe"], [false, "hold"], [false, "drain"]] as const) {
         const { template, rules } = buildViewHoverActorTemplate({ ...options, durableVueCache });
         const env = template.containers[0]!.env!;
         expect(env).toContainEqual({ name: "SSL_CERT_FILE", value: "/run/ci-agent-trust/roots.pem" });
         expect(rules.at(-1)).toEqual({ https: { hostnames: ["packages.example.test"], ports: { numbers: [443] } } });
         for (const entry of env) vi.stubEnv(entry.name, entry.value.replace("/run/ci-agent-trust/", root + "/"));
-        const dir = join(root, String(durableVueCache));
+        vi.stubEnv("CI_AGENT_TEST_HOVER_ARCHIVE_PIPE", diagnostic);
+        const dir = join(root, `${durableVueCache}-${diagnostic}`);
         await mkdir(dir);
-        await materializeHoverSnapshots({ repositoryUrl: repositoryOrigin + "/demo.git", headSha },
+        const materialized = materializeHoverSnapshots({ repositoryUrl: repositoryOrigin + "/demo.git", headSha },
           repositoryOrigin, dir, AbortSignal.timeout(10_000));
-        expect(await readFile(join(dir, "head", "Title.vue"), "utf8")).toBe("<template />");
+        try {
+          if (diagnostic === "hold") await expect(materialized).rejects.toHaveProperty("code", "ERR_STREAM_PREMATURE_CLOSE");
+          else await materialized;
+          expect(await readFile(join(dir, "head", "Title.vue"), "utf8")).toBe("<template />");
+        } catch (error) {
+          // Run both diagnostic controls even if an untouched HTTPS path reproduces the race.
+          if (diagnostic !== "observe") throw error;
+          baselineFailures.push(error);
+        }
       }
+      if (baselineFailures.length) throw baselineFailures[0];
     } finally {
       server.close();
     }
