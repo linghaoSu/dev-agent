@@ -19,7 +19,7 @@ import {
   type SystemReviewViewSettings,
 } from "../api.ts";
 import { formatTokenCount } from "./shared.ts";
-import { GroupEditor, type GroupRow } from "./GroupEditor.tsx";
+import { GroupEditor } from "./GroupEditor.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 /**
@@ -414,31 +414,36 @@ export function ReviewViewSettingSection(
     };
   }, [projectId]);
 
-  const card = (
+  const [lastChange, setLastChange] = useState<"mode" | "timing">("mode");
+  const card = (inline?: "mode" | "timing") => (
     <ReviewViewScopeCard
-      feedback={state.feedback}
+      {...(inline ? { inline } : {})}
+      feedback={!inline || lastChange === inline ? state.feedback : null}
       loadError={state.loadError}
       loadState={state.loadState}
-      onChange={state.choose}
+      onChange={mode => { setLastChange("mode"); state.choose(mode); }}
       onRetry={state.retry}
-      onTimingChange={state.chooseTiming}
+      onTimingChange={timing => { setLastChange("timing"); state.chooseTiming(timing); }}
       saving={state.saving}
       self={self}
       settings={state.settings}
       {...(props.scope === "project" ? { usage: { summary: usage, failed: usageFailed } } : {})}
     />
   );
-  if (!props.compact || !state.settings) return card;
-  const { effective, effectiveTiming } = state.settings;
-  const rows: GroupRow[] = [{ label: "审查视图", value: effective.enabled ? "开启" : "关闭",
-    source: reviewViewSourceText(effective, self) }];
-  if (effectiveTiming) rows.push({ label: "审查视图生成时机", value: TIMING_LABEL[effectiveTiming.timing],
-    source: reviewViewTimingSourceText(effectiveTiming, self) });
-  return <GroupEditor rows={rows}>{card}</GroupEditor>;
+  if (!props.compact || !state.settings) return card();
+  const { effective, effectiveTiming, timing } = state.settings;
+  return <>
+    <GroupEditor field="review-view" rows={[{ label: "审查视图", value: effective.enabled ? "开启" : "关闭",
+      source: reviewViewSourceText(effective, self) }]}>{card("mode")}</GroupEditor>
+    {timing && <GroupEditor field="review-timing" rows={[{ label: "审查视图生成时机",
+      value: effectiveTiming ? TIMING_LABEL[effectiveTiming.timing] : "生效值未确认",
+      ...(effectiveTiming ? { source: reviewViewTimingSourceText(effectiveTiming, self) } : {}) }]}>{card("timing")}</GroupEditor>}
+  </>;
 }
 
 /** Stateless so the states can be rendered in tests without a server. */
 export function ReviewViewScopeCard({
+  inline,
   settings,
   self,
   usage,
@@ -450,6 +455,7 @@ export function ReviewViewScopeCard({
   onTimingChange,
   onRetry,
 }: {
+  inline?: "mode" | "timing";
   settings: GroupReviewViewSettings | ProjectReviewViewSettings | null;
   self: { groupPath?: string; projectId?: number };
   /** Project only. */
@@ -468,16 +474,16 @@ export function ReviewViewScopeCard({
   const timingDisabledText = reviewViewTimingDisabledText(settings);
   return (
     <section className="settings-section" data-testid="review-view-setting">
-      <div className="settings-label">
+      {!inline && <div className="settings-label">
         <h3>审查视图</h3>
         <p>
           {isProject
             ? "按「系统 → group → 项目」三级设置，取最近一层的显式选择。项目设为「继承」时沿用所属 group，再往上是系统设置。"
             : "按「系统 → group → 项目」三级设置。子 group 和项目设为「继承」时沿用这里的选择。"}
         </p>
-      </div>
+      </div>}
       <div className="settings-card review-view-setting-card">
-        <div className="pref-row">
+        {inline !== "timing" && <div className="pref-row">
           <div className="pref-label">
             <strong>{isProject ? "本项目" : "本 group"}</strong>
             <span>{REVIEW_VIEW_SWITCH_HINT}</span>
@@ -489,8 +495,8 @@ export function ReviewViewScopeCard({
             options={SCOPE_MODE_OPTIONS}
             value={settings?.mode ?? null}
           />
-        </div>
-        {settings ? (
+        </div>}
+        {inline !== "timing" && settings ? (
           <div className="pref-row review-view-effective" data-testid="review-view-effective">
             <div className="pref-label">
               <strong>{reviewViewEffectiveText(settings.effective, self)}</strong>
@@ -498,7 +504,7 @@ export function ReviewViewScopeCard({
             </div>
           </div>
         ) : null}
-        {settings?.timing && onTimingChange ? (
+        {inline !== "mode" && settings?.timing && onTimingChange ? (
           <>
             <div className="pref-row" data-testid="review-view-timing">
               <div className="pref-label">

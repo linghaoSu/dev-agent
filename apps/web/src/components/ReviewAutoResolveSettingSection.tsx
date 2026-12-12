@@ -70,7 +70,7 @@ export function ReviewAutoResolveSettingSection(
   );
   if (props.scope !== "group" || !state.settings) return card;
   const { effective } = state.settings;
-  return <GroupEditor rows={[{ label: "评审讨论自动 resolve", value: effective.enabled ? "开启" : "关闭",
+  return <GroupEditor field="review-auto-resolve" rows={[{ label: "评审讨论自动 resolve", value: effective.enabled ? "开启" : "关闭",
     source: reviewViewSourceText(effective, self) }]}>{card}</GroupEditor>;
 }
 

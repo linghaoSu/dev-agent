@@ -5136,6 +5136,15 @@ a.actor-badge:hover .actor-name {
 .group-editor[open] > summary svg { transform: rotate(180deg); }
 .group-editor > summary:hover { background: var(--surface-2); }
 .group-editor > .settings-section, .group-editor > .settings-card { min-width: 0; padding: 12px 0 18px; }
+.group-preference-more > summary { padding: 6px 0 10px; color: var(--text-muted); font-size: 12px; }
+.group-preference-field {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  padding: 4px 0 16px; padding-inline-start: clamp(0px, calc(100% - 560px), 24%);
+}
+.group-preference-field > .agent-select, .group-agent-field { flex: 1 1 220px; min-width: 0; }
+.group-preference-actions { display: flex; gap: 10px; align-items: center; }
+.group-preference-field > :is(small, .run-pref-note) { flex-basis: 100%; }
+.group-editor .review-view-setting-card:only-child { grid-column: 1 / -1; }
 .group-children a { display: flex; width: fit-content; align-items: center; gap: 6px; min-height: 30px; }
 @media (max-width: 900px) {
   .group-settings { gap: 16px; }
