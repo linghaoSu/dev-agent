@@ -32,9 +32,9 @@ type codegraphReceipt struct {
 	ArtifactParsed bool `json:"artifactParsed"`
 }
 
-func TestAXNativeCodeGraph(t *testing.T) {
-	image := os.Getenv("AX_CODEGRAPH_FIXTURE_IMAGE")
-	if e2e.KubeContext != "kind-ax-codegraph" || !regexp.MustCompile(`^localhost:5001/ax-codegraph@sha256:[a-f0-9]{64}$`).MatchString(image) {
+func TestSubstrateNativeCodeGraph(t *testing.T) {
+	image := os.Getenv("SUBSTRATE_CODEGRAPH_FIXTURE_IMAGE")
+	if e2e.KubeContext != "kind-substrate-codegraph" || !regexp.MustCompile(`^localhost:5001/substrate-codegraph@sha256:[a-f0-9]{64}$`).MatchString(image) {
 		t.Fatal("requires disposable Kind and the immutable CodeGraph fixture")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
@@ -198,7 +198,7 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			t.Fatalf("%s proof did not bind the same source revision and tool: %+v", mode, agent)
 		}
 		if mode == "opencode" && !agent.ArtifactParsed {
-			t.Fatal("OpenCode's completed AX execution did not produce the expected parsed review artifact")
+			t.Fatal("OpenCode's completed Actor execution did not produce the expected parsed review artifact")
 		}
 	}
 	verifyAgent("opencode", openCodeRef)
@@ -206,7 +206,7 @@ func TestAXNativeCodeGraph(t *testing.T) {
 	claudeRef, _, _ := startActor("claude")
 	verifyAgent("claude", claudeRef)
 	removeActor(claudeRef)
-	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore opencode=verified opencode_artifact=parsed claude=verified discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
+	t.Logf("substrate-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore opencode=verified opencode_artifact=parsed claude=verified discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
 		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), on.Discovered)
 }
 

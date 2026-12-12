@@ -258,77 +258,6 @@ async function probeCodeGraphMcp(workspace, home) {
   }
 }
 
-async function testLaunch(launch) {
-  const { mode, workspace, files, execution } = launch;
-  const { git, sha } = await checkout(workspace);
-  const receipt = { mode, sha, requests: 0, advertised: false, sourceProof: false };
-  wire.set(mode, receipt);
-  for (const file of files) {
-    await mkdir(path.dirname(file.path), { recursive: true, mode: 0o700 });
-    await writeFile(file.path, Buffer.from(file.content, "base64"), { mode: 0o600 });
-  }
-  try {
-    const result = await exec("node", [
-      "/opt/ci-agent/ax-execute.mjs", execution.requestPath, execution.directory, execution.requestHash,
-    ], { cwd: workspace, timeout: 75_000, maxBuffer: 1024 * 1024 });
-    receipt.called = isSecondaryAgent(mode) ? receipt.sourceProof : observedCodeGraphCall(result.stdout);
-    const exit = JSON.parse(await readFile(path.join(execution.directory, "result.json"), "utf8"));
-    assert.equal(exit.requestHash, execution.requestHash);
-    assert.equal(exit.exitCode, 0);
-    assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
-    assert.match(result.stderr, /codegraph init completed/);
-    if (isSecondaryAgent(mode)) {
-      if (mode === "claude") await assertClaudeSettings(path.join(execution.directory, "private"));
-      if (mode === "opencode") {
-        assertOpenCodeReviewArtifact(await readFile(path.join(execution.directory, "stdout.log"), "utf8"));
-        receipt.artifactParsed = true;
-      }
-      assert.equal(receipt.advertised, true);
-      assert.equal(receipt.sourceProof, true);
-      assert.equal(receipt.requests, 2);
-      return { ...receipt, exitCode: exit.exitCode };
-    }
-    if (mode.startsWith("configured-")) {
-      const home = path.join(execution.directory, "private");
-      const config = await readFile(path.join(home, ".codex/config.toml"), "utf8");
-      const expected = mode === "configured-grace" ? /^mcp_optional_startup_grace_ms\s*=\s*25$/m
-        : /^\[mcp_servers\.fixture_extra\]$/m;
-      assert.match(config, expected);
-      const decision = await exec("node", ["/opt/ci-agent/ax-native-codegraph-config.mjs", "codex"], {
-        cwd: workspace, env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex") },
-        timeout: 6_000,
-      });
-      assert.equal(decision.stdout, "");
-      receipt.preserved = true;
-    }
-    assert.equal(receipt.advertised, mode === "enabled");
-    assert.equal(receipt.called, mode === "enabled");
-    assert.equal(receipt.sourceProof, mode === "enabled");
-    assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
-    return { ...receipt, exitCode: exit.exitCode };
-  } catch (error) {
-    if (isSecondaryAgent(mode)) {
-      const stderr = await readFile(path.join(execution.directory, "stderr.log"), "utf8").catch(() => "");
-      const diagnostics = stderr.split("\n").filter(line => /error|mcp|codegraph|model/i.test(line))
-        .slice(-5).join("\n").replaceAll(key, "[fixture-key]").slice(-1200);
-      throw new Error(`AX ${mode}: requests=${receipt.requests}; ${receipt.failure ?? error.code ?? error.message}; ${diagnostics}`);
-    }
-    const config = await readFile(path.join(execution.directory, "private/.codex/config.toml"), "utf8").catch(() => "");
-    const mcpSection = config.includes("[mcp_servers.codegraph]");
-    const setup = await readFile(path.join(execution.directory, "stdout.log"), "utf8").catch(() => "");
-    const diagnostic = setup.split("\n").filter(line => /mcp|codegraph|warning|error/i.test(line)).slice(-5).join("\n").slice(-900);
-    const home = path.join(execution.directory, "private");
-    const mcp = await exec("codex", ["mcp", "get", "codegraph", "--json"], {
-      cwd: workspace, env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex") }, timeout: 5000,
-    }).then(({ stdout }) => stdout.trim().slice(0, 300), ({ stderr }) => String(stderr).slice(0, 180));
-    const stdio = await probeCodeGraphMcp(workspace, home);
-    throw new Error(`${mode}: stdio=${stdio}; ${receipt.failure ?? error.message}; configured=${mcpSection}; mcp=${mcp}; ${String(error.stderr ?? "").split("\n").filter(line => /mcp|codegraph/i.test(line)).slice(-14).join("\n").slice(-2400)}; events=${diagnostic}`);
-  } finally {
-    await rm(execution.directory, { recursive: true, force: true });
-    await rm(workspace, { recursive: true, force: true });
-  }
-}
-
 function observedCodeGraphCall(stdout) {
   return stdout.split("\n").some(line => {
     try {
@@ -349,7 +278,7 @@ async function assertClaudeSettings(home) {
   assert.equal(settings.env.CODEGRAPH_FIXTURE_SETTINGS, "preserved");
 }
 
-async function testDockerLaunch(launch) {
+async function testLaunch(launch) {
   const { mode, workspace, dockerCommand, prompt } = launch;
   const { git, sha } = await checkout(workspace);
   const receipt = { mode, sha, requests: 0, advertised: false, sourceProof: false };
@@ -359,7 +288,7 @@ async function testDockerLaunch(launch) {
   const promptFile = path.join(home, "prompt.txt");
   await mkdir(codexHome, { recursive: true, mode: 0o700 });
   await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: key }), { mode: 0o600 });
-  if (isSecondaryAgent(mode)) {
+  if (launch.configPath) {
     const configPath = path.join(home, launch.configPath);
     await mkdir(path.dirname(configPath), { recursive: true });
     await writeFile(configPath, launch.config);
@@ -374,7 +303,7 @@ async function testDockerLaunch(launch) {
         XDG_DATA_HOME: path.join(home, ".local/share"), XDG_CACHE_HOME: path.join(home, ".cache"),
         ...(mode === "claude" ? { CLAUDE_CONFIG_DIR: path.join(home, ".claude") } : {}),
         CI_AGENT_RUNNER_AGENT: isSecondaryAgent(mode) ? mode : "codex", RTK_INIT_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "1",
-        CODEGRAPH_INSTALL_ENABLED: mode === "disabled" ? "0" : "1", CODEGRAPH_TELEMETRY: "0" },
+        CODEGRAPH_INSTALL_ENABLED: mode === "enabled" || isSecondaryAgent(mode) ? "1" : "0", CODEGRAPH_TELEMETRY: "0" },
     });
     assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
     if (isSecondaryAgent(mode)) {
@@ -383,13 +312,21 @@ async function testDockerLaunch(launch) {
       assert.equal(receipt.advertised, true);
       assert.equal(receipt.sourceProof, true);
       assert.equal(receipt.requests, 2);
-      return sha;
+      return { ...receipt, called: receipt.sourceProof, artifactParsed: mode === "opencode", exitCode: 0 };
+    }
+    if (launch.configPath) {
+      assert.equal(await readFile(path.join(home, launch.configPath), "utf8"), launch.config);
+      const decision = await exec("node", ["/opt/ci-agent/ax-native-codegraph-config.mjs", "codex"], {
+        cwd: workspace, env: { ...process.env, HOME: home, CODEX_HOME: codexHome }, timeout: 6_000,
+      });
+      assert.equal(decision.stdout, "");
+      receipt.preserved = true;
     }
     assert.equal(receipt.advertised, mode === "enabled");
     assert.equal(observedCodeGraphCall(stdout), mode === "enabled");
     assert.equal(receipt.sourceProof, mode === "enabled");
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
-    return sha;
+    return { ...receipt, called: observedCodeGraphCall(stdout), exitCode: 0 };
   } catch (error) {
     if (isSecondaryAgent(mode)) throw new Error(`Docker ${mode}: ${receipt.failure ?? error.message.replaceAll(key, "[fixture-key]")}`);
     const config = await readFile(path.join(codexHome, "config.toml"), "utf8").catch(() => "");
@@ -408,10 +345,10 @@ async function testDockerLaunch(launch) {
 if (process.argv[2] === "--docker") {
   try {
     const [enabled, disabled] = launches;
-    const sha = await testDockerLaunch(enabled);
-    assert.equal(await testDockerLaunch(disabled), sha);
+    const { sha } = await testLaunch(enabled);
+    assert.equal((await testLaunch(disabled)).sha, sha);
     for (const launch of launches.filter(launch => isSecondaryAgent(launch.mode))) {
-      assert.equal(await testDockerLaunch(launch), sha);
+      assert.equal((await testLaunch(launch)).sha, sha);
     }
     process.stdout.write(`${sha}\n`);
   } finally {
