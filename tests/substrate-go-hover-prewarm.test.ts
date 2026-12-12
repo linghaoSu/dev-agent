@@ -77,3 +77,27 @@ describe("native Go dependency preparation", () => {
     }
   });
 });
+
+describe("native Go hover transport", () => {
+  it("uses exact GitLab object pins and accepts the existing Go hover result", async () => {
+    const { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsGoHover } =
+      await import("../apps/server/src/modules/review-view/hover-workload-contract.ts");
+    const source = { runId: "go-view", repositoryUrl: "https://git.example.test/group/project.git",
+      headSha: "a".repeat(40), baseSha: "b".repeat(40), budgetMs: 30_000, maxTokensPerFile: 5000, fullFileMaxLines: 400,
+      targets: [{ fileId: "f1", path: "main.go", oldPath: "old.go", lines: [5], addedLines: [5], deletedLines: [2] }] };
+    const origin = "https://git.example.test";
+    expect(parseSubstrateViewHoverInput(source, origin)).toBeUndefined();
+    expect(parseSubstrateViewHoverInput({ ...source, repositoryUrl: "https://example.test/group/project.git" }, origin, supportsGoHover))
+      .toBeUndefined();
+    const accepted = parseSubstrateViewHoverInput(source, origin, supportsGoHover)!;
+    expect(accepted).toEqual(source);
+    const result = { status: "ready", headSha: source.headSha, baseSha: source.baseSha,
+      result: { go: { version: "go1.27.1" }, head: { files: { "main.go": { tokens: [] } }, diagnostics: [], unindexed: [] },
+        base: { diagnostics: [], failed: [] } } };
+    expect(parseSubstrateViewHoverResult(result, accepted)).toEqual({ status: "ready", result: result.result });
+    expect(parseSubstrateViewHoverResult({ ...result, baseSha: "c".repeat(40) }, accepted)).toBeUndefined();
+    expect(parseSubstrateViewHoverResult({ ...result, result: { ...result.result, head: {
+      ...result.result.head, files: { "other.go": { tokens: [] } },
+    } } }, accepted)).toBeUndefined();
+  });
+});
