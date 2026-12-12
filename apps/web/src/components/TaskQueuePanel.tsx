@@ -1,4 +1,4 @@
-import { Crosshair, X } from "lucide-react";
+import { Crosshair, Star, X } from "lucide-react";
 import { useId, useState } from "react";
 
 import type { ApprovalItem } from "../api.ts";
@@ -81,13 +81,13 @@ export function TaskQueuePanel({
           <button aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
             onClick={() => setAttentionOpen((open) => !open)} type="button">待我处理 <strong>{attention.length}</strong></button>
         </div>
-        {projectScope ? <div className="segmented" role="group" aria-label="任务项目范围">
+        {projectScope ? <div className="segmented queue-scope" role="group" aria-label="任务项目范围">
           <button aria-pressed={projectScope.starredOnly} className={projectScope.starredOnly ? "selected" : ""}
-            onClick={() => projectScope.change(true)} type="button">星标项目</button>
+            onClick={() => projectScope.change(true)} type="button"><Star aria-hidden="true" size={13} />星标项目</button>
           <button aria-pressed={!projectScope.starredOnly} className={!projectScope.starredOnly ? "selected" : ""}
             onClick={() => { if (projectScope.starredOnly) projectScope.change(false); }} type="button">全部项目</button>
         </div> : null}
-        <div className="segmented" role="group" aria-label="任务状态筛选">
+        <div className="segmented queue-filters" role="group" aria-label="任务状态筛选">
           {FILTER_ORDER.map((item) => (
             <button aria-pressed={filter === item} className={filter === item ? "selected" : ""}
               key={item} onClick={() => onFilterChange(item)} type="button">

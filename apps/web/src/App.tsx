@@ -1,4 +1,4 @@
-import { Activity, Bell, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
+import { Activity, Bell, Ellipsis, ExternalLink, FolderGit2, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
@@ -583,6 +583,12 @@ export function App() {
 
   const visibleNav = navItems.filter((item) =>
     (item.to !== "/skills" || auth.skillRegistryEnabled));
+  // Queue groups already have the viewer's access checks and activity order.
+  const recentProjects: Task["project"][] = [];
+  for (const { project } of queue.groups) {
+    if (project.id > 0 && !recentProjects.some((item) => item.id === project.id)) recentProjects.push(project);
+    if (recentProjects.length === 3) break;
+  }
   const renderNavItem = (item: typeof navItems[number]) => (
     <NavLink
       aria-current={item.to === "/projects" && activeView === "profile" ? "page" : undefined}
@@ -651,15 +657,26 @@ export function App() {
             ) : null}
           </div>
         </nav>
+        {recentProjects.length > 0 && (
+          <nav aria-label="最近项目" className="recent-projects">
+            <h2>最近项目</h2>
+            {recentProjects.map(({ id, pathWithNamespace }) => (
+              <Link className="nav-item" key={id} title={pathWithNamespace} to={`/profile/${id}`}>
+                <FolderGit2 aria-hidden="true" size={15} />
+                <span>{pathWithNamespace.split("/").at(-1)}</span>
+              </Link>
+            ))}
+          </nav>
+        )}
       </aside>
 
       <section className="workspace">
         <header className="topbar">
           <div className="topbar-copy">
-            <h1>{activeCopy.title}</h1>
+            <h1 title={instanceCrumb(auth.user)}>{activeCopy.title}</h1>
             {activeView === "settings"
               ? <Link className="settings-return" to={settingsReturn}>返回</Link>
-              : <p>{instanceCrumb(auth.user)}</p>}
+              : null}
           </div>
           <div className="topbar-actions">
             <a
