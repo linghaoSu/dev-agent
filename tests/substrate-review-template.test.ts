@@ -111,9 +111,9 @@ it("isolates the trusted rebase producer from all coding and preview workloads",
   expect(template.containers).toHaveLength(3);
   const manager = template.containers.find(c => c.name === "management")!;
   expect(manager.image).toBe(image);
-  expect(manager.volumeMounts.map(m => m.name)).not.toContain("workspace");
+  expect(manager.volumeMounts!.map(m => m.name)).not.toContain("workspace");
   for (const c of template.containers.filter(c => c.name !== "management")) {
-    expect(c.volumeMounts.map(m => m.name)).not.toContain("manager-key");
+    expect(c.volumeMounts!.map(m => m.name)).not.toContain("manager-key");
   }
   expect(() => buildRebaseActorTemplate(input, image)).toThrow("isolated Codex");
   expect(() => buildRebaseActorTemplate(input, input.images.manager)).toThrow("dedicated");
