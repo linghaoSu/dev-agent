@@ -27,7 +27,7 @@ async function fixture<T>(run: (state: {
   replaceApprovalDuringCommit(): void;
   create: ReturnType<typeof vi.fn>;
   push: ReturnType<typeof vi.fn>;
-}) => Promise<T>) {
+}) => Promise<T>, direct = false) {
   const root = await mkdtemp(join(tmpdir(), "native-approved-mr-pub-"));
   try {
     const store = new InMemoryStore();
@@ -38,10 +38,13 @@ async function fixture<T>(run: (state: {
     const artifact = await store.createMergeRequestPlanArtifact({ taskId: prior.id, projectId: project.id, mergeRequestIid: mr.iid,
       headSha: baseSha, generation: 1, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch, sourcePath, planHash: planHash(plan),
       sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/source", plannotatorUrl: "https://example.test/annotation" });
-    const task = await store.createTask({ project, mergeRequest: mr, agent: "codex", trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION",
+    const task = direct ? await store.createTask({ project, mergeRequest: mr, agent: "codex", trigger: "SLASH_FIX",
+      command: { kind: "fix", noPlan: true, instruction: "fix" }, triggerActor: approvalActor, approvalActor,
+      headSha: baseSha, generation: 1, payload: payloadWithSubstrateReview({ noPlan: { headSha: baseSha, generation: 1, noteId: "50" } }) })
+      : await store.createTask({ project, mergeRequest: mr, agent: "codex", trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION",
       headSha: baseSha, generation: 1, approvalActor,
       payload: payloadWithSubstrateReview({ approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" } }) });
-    await store.approveMergeRequestPlanArtifact({ artifactId: artifact.id, implementationTaskId: task.id,
+    if (!direct) await store.approveMergeRequestPlanArtifact({ artifactId: artifact.id, implementationTaskId: task.id,
       approvalActor, approvedByUsername: approvalActor.username, approvalNoteId: "42" });
     await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     let remote = baseSha;
@@ -109,4 +112,13 @@ describe("native approved MR publication", () => {
       expect(push).not.toHaveBeenCalled();
     });
   });
+});
+
+it("reconciles a direct fix using its GitLab command without an approved artifact", async () => {
+  await fixture(async ({ publish, push, makeUnconfirmed }) => {
+    makeUnconfirmed();
+    await expect(publish()).rejects.toThrow("pending GitLab reconciliation");
+    await expect(publish()).resolves.toEqual({ headSha: commit });
+    expect(push).toHaveBeenCalledTimes(1);
+  }, true);
 });

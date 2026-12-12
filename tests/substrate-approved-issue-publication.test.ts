@@ -32,7 +32,7 @@ async function fixture<T>(run: (state: {
   push: ReturnType<typeof vi.fn>;
   createDraft: ReturnType<typeof vi.fn>;
   reviewers: ReturnType<typeof vi.fn>;
-}) => Promise<T>) {
+}) => Promise<T>, direct = false) {
   const root = await mkdtemp(join(tmpdir(), "native-approved-issue-pub-"));
   try {
     const store = new InMemoryStore();
@@ -46,10 +46,13 @@ async function fixture<T>(run: (state: {
       sourcePath, planHash: planHash(plan), sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan",
       plannotatorUrl: "https://example.test/annotation" });
     const approvedPlan = { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" };
-    const task = await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+    const task = direct ? await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_PLANNED_IMPLEMENTATION",
+      headSha: baseSha, triggerActor: actor, payload: payloadWithSubstrateReview({ substrateIssueBranch: "main",
+        issueAutomation: { intent: "implementation", labels: ["copilot/planned"] } }) })
+      : await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
       headSha: baseSha, approvalActor: actor,
       payload: payloadWithSubstrateReview({ substrateIssueBranch: "main", approvedPlan }) });
-    await store.approveIssuePlanArtifact({ artifactId: artifact.id, implementationTaskId: task.id,
+    if (!direct) await store.approveIssuePlanArtifact({ artifactId: artifact.id, implementationTaskId: task.id,
       approvalActor: actor, approvedByUsername: actor.username, approvalNoteId: "42" });
     await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     let target = baseSha, source: string | undefined, published: typeof draft | undefined;
@@ -124,4 +127,14 @@ describe("native approved Issue draft publication", () => {
       expect(createDraft).not.toHaveBeenCalled();
     });
   });
+});
+
+it("publishes the planned label implementation without recording an approval", async () => {
+  await fixture(async ({ publish, push, createDraft, readArtifact }) => {
+    await expect(publish()).resolves.toEqual(draft);
+    await expect(publish()).resolves.toEqual(draft);
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(createDraft).toHaveBeenCalledTimes(1);
+    expect((await readArtifact())?.draftMergeRequestIid).toBeFalsy();
+  }, true);
 });
