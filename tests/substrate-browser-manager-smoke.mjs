@@ -1,0 +1,105 @@
+// GitHub Actions: isolated runner network, pinned Chromium and Manager files
+// copied from their release images. The coding agent and HTTP peers are fixtures.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
+import { startPlaywrightTaskSupervisor } from "/opt/ci-agent/playwright-task-supervisor.mjs";
+
+const root = "/run/ci-agent-browser-artifacts";
+const output = "/run/ci-agent-output";
+const origin = "https://preview.example.test";
+const { mode } = process.env;
+const review = "https://review.example.test";
+process.env.CI_AGENT_REVIEW_ORIGIN = review;
+const runId = randomUUID(), actorUid = randomUUID(), targetSha = "a".repeat(40);
+const input = {
+  runId, actorUid, targetSha, baseSha: "b".repeat(40), targetBranch: "main",
+  prompt: "Review", repositoryUrl: "https://git.example.test/team/repo.git",
+  supportsFailureStage: true, browserArtifactsVersion: 1,
+};
+const checkout = "/run/ci-agent-checkout";
+for (const dir of [checkout, root, output + "/answer", "/run/ci-agent-manager"]) await mkdir(dir, { recursive: true });
+await writeFile(checkout + "/checkout.json", JSON.stringify({ ...input, state: "ready" }));
+const session = await startPlaywrightTaskSupervisor(undefined, {
+  taskId: runId, artifactRoot: root, signal: new AbortController().signal, recordVideo: false,
+  permittedOrigins: [origin], chromiumSandbox: false,
+  configureContext: context => context.route("**/*", route => new URL(route.request().url()).origin === origin
+    ? route.fulfill({ contentType: "text/html", body: "<h1>Test card</h1><input>" }) : route.abort()),
+});
+const cli = async (...args) => (await promisify(execFile)("/usr/local/bin/ci-agent-playwright", args, {
+  env: { ...process.env, ...session.env }, timeout: 30_000,
+})).stdout.trim();
+
+try {
+  // Real browser commands, including an automatic capture which must stay local.
+  await cli("start");
+  await cli("open", origin + "/private-page");
+  await cli("fill", "input", "private-field", "--shot");
+  assert.equal(await cli("text", "h1"), "Test card");
+  const shot = JSON.parse(await cli("shot", "private-label", "--selector", "h1"));
+  const expected = (await readFile(root + "/" + shot.screenshotPath)).toString("base64");
+  const path = review + "/internal/substrate/runs/" + runId;
+  const runner = "http://127.0.0.1:8091";
+  let key, receipt, first, terminal, calls = 0;
+  const order = [];
+  const ok = () => new Response(null, { status: 204 });
+  globalThis.fetch = async (url, init) => {
+    if (url === review + "/internal/substrate/run/input") return Response.json(input);
+    if (url === path + "/manager-key") {
+      key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: JSON.parse(init.body).publicKey }, format: "jwk" });
+      return ok();
+    }
+    if (url === runner + "/healthz" || init.method === "DELETE") return ok();
+    if (url === runner + "/runs/" + runId) {
+      if (init.method === "GET") return Response.json(receipt);
+      if (calls++ === 0 || mode === "timeout") return new Response(null, { status: 425 });
+      const { prompt } = JSON.parse(init.body);
+      receipt = { runId, targetSha, state: "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
+      await writeFile(output + "/result.json", JSON.stringify(receipt));
+      await writeFile(output + "/answer/final.txt", JSON.stringify({ changeSummary: "Verified", comments: [] }));
+      return ok();
+    }
+    const kind = url.slice(path.length + 1);
+    const signature = init.headers["x-dev-agent-manager-signature"];
+    const domain = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actorUid}\n`);
+    const signed = Buffer.concat([domain, createHash("sha256").update(init.body).digest()]);
+    if (init.method !== "PUT" || !verify(null, signed, key, Buffer.from(signature, "base64url"))) {
+      return new Response(null, { status: 403 });
+    }
+    order.push(kind);
+    if (url === path + "/result") {
+      terminal = JSON.parse(init.body);
+      return ok();
+    }
+    if (url !== path + "/browser-artifacts") return new Response(null, { status: 400 });
+    if (mode === "reject") return new Response(null, { status: 409 });
+    if (!first) {
+      first = { signature, body: init.body };
+      return new Response(null, { status: 404 });
+    }
+    if (first.signature !== signature || first.body !== init.body) return new Response(null, { status: 409 });
+    return ok();
+  };
+  await import("/opt/review/manager.mjs");
+  if (mode === "timeout") {
+    assert.equal(receipt, undefined);
+    assert.deepEqual(order, ["result"]);
+    assert.deepEqual(terminal, { targetSha, status: "failed", stage: "browser-start" });
+  } else assert.equal(calls, 2); // 425 and a single successful start.
+  if (mode === "reject") {
+    assert.deepEqual(order, ["browser-artifacts", "result"]);
+    assert.deepEqual(terminal, { targetSha, status: "failed", stage: "browser-artifacts" });
+  } else if (mode === "accept") {
+    assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "result"]);
+    assert.equal(terminal.status, "completed");
+    assert.doesNotMatch(first.body, /private-|preview\.example|screenshotPath|operationId/);
+    const ops = JSON.parse(first.body).operations;
+    assert.deepEqual(ops.map(o => o.action), ["open", "fill", "text", "screenshot"]);
+    assert.ok(ops.at(-1).pngBase64 === expected);
+    process.stdout.write(first.body);
+  }
+} finally {
+  await session.close();
+}
