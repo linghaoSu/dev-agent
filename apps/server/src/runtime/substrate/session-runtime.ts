@@ -14,6 +14,17 @@ import type { SubstrateSessionIdleStore } from "./session-idle-store.ts";
 import type { SessionModelBinding } from "./session-model-store.ts";
 import type { SessionTeardownOwner } from "./session-teardown.ts";
 
+type Wake = NonNullable<Awaited<ReturnType<SubstrateSessionIdleStore["beginSuspendedWake"]>>>;
+
+/** Only a confirmed volume checkpoint of this exact Session Actor can be resumed. */
+export function sessionSnapshot(actor: SubstrateActor, actorUid: string): string {
+  const snapshot = actor.status.snapshots?.find(item => item.generation === actor.status.lastAssignedGeneration);
+  if (actor.metadata.uid !== actorUid || actor.status.state !== 4 || actor.status.workerAssignment?.workerPodUid
+      || !snapshot?.uuid || snapshot.generation <= 0 || snapshot.owner !== 1 || snapshot.fidelity !== 1
+      || snapshot.durableSnapshot?.state !== 2) throw new Error("Unconfirmed native Session snapshot");
+  return snapshot.uuid;
+}
+
 type SessionPlan = ActorRunPlan & { sessionId: string };
 type Boot = SessionBootIdentity & { bootId: string };
 
@@ -40,7 +51,8 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
   acceptsProject(projectId: number): boolean { return projectId === this.deps.project.id; }
 
   async start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, parent: AbortSignal,
-    resolveModel: () => Promise<SubstrateSessionLaunchModel>) {
+    resolveModel: () => Promise<SubstrateSessionLaunchModel>,
+    holdDetached?: Parameters<SubstrateInteractiveSessions["start"]>[5]) {
     if (task.project.id !== this.deps.project.id || task.project.pathWithNamespace !== this.deps.project.pathWithNamespace) {
       throw new SessionActionError("task_not_resumable", 409, "Task is outside the configured Substrate Session project");
     }
@@ -56,12 +68,32 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     if (plan.runId !== opening.id || plan.sessionId !== opening.id || plan.taskId !== task.id || plan.targetSha !== task.headSha) {
       throw new Error("Invalid native Session launch");
     }
+    const session = { taskId: task.id, sessionId: opening.id, gitlabUserId: user.id, openedAt: opening.createdAt };
+    const attempt: { wake?: Wake } = {};
+    const assertResume = async () => {
+      await assertOpening();
+      const run = await this.deps.runs.get(opening.id);
+      if (!run?.progress.actorUid || run.progress.state !== "running") return;
+      const identity = { ...session, actorUid: run.progress.actorUid };
+      const suspension = await this.deps.idle.suspension(identity);
+      if (!suspension && !attempt.wake) return;
+      if (!suspension || !suspension.snapshotUid) throw new Error("Session suspension is not confirmed");
+      const wake = attempt.wake ??= await this.deps.idle.beginSuspendedWake({ ...identity, reservationId: suspension.reservationId }, 95_000);
+      if (!wake || wake.actorUid !== identity.actorUid || !await this.deps.idle.ownsWake(wake)) {
+        throw new Error("Native Session wake ownership changed");
+      }
+      const saved = await this.deps.control.getActor(run.actor, signal);
+      if (!saved || saved.metadata.uid !== wake.actorUid ||
+          (saved.status.state === 4 && sessionSnapshot(saved, wake.actorUid) !== wake.snapshotUid)) {
+        throw new Error("Native Session checkpoint changed");
+      }
+    };
     let actor: SubstrateActor | undefined;
     let boot: Boot | undefined;
     let channel: SessionActorChannel | undefined;
     while (!actor || !boot || !channel) {
       signal.throwIfAborted();
-      actor = await this.deps.actors.openSessionActor(plan, assertOpening, signal);
+      actor = await this.deps.actors.openSessionActor(plan, assertResume, signal);
       boot = actor && await this.deps.currentBoot(task.id, opening.id, actor.metadata.uid);
       if (actor && boot) {
         if (boot.headSha !== task.headSha || boot.gitlabUserId !== user.id) throw new Error("Substrate Session boot ownership changed");
@@ -71,9 +103,15 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
       }
       if (!channel) await delay(750, undefined, { signal });
     }
-    const owner = { taskId: task.id, sessionId: opening.id, gitlabUserId: user.id, openedAt: opening.createdAt,
-      actorUid: actor.metadata.uid, runOwner: randomUUID() };
+    const { wake } = attempt;
+    const owner = { ...session, actorUid: actor.metadata.uid, runOwner: wake?.wakeOwner ?? randomUUID() };
     try {
+      if (wake) {
+        while (!await this.deps.idle.completeSuspendedWake(wake, await channel.activity(signal), 12_000)) {
+          await assertResume();
+          await delay(500, undefined, { signal });
+        }
+      }
       while (!await this.deps.idle.claim(owner, boot.bootId, 25_000)) {
         await assertOpening();
         await delay(500, undefined, { signal });
@@ -83,6 +121,24 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     const process = new SubstrateSessionProcess({
       store: this.deps.idle, channel, owner, generation: boot.bootId,
       reserveTeardown: () => this.deps.reserveTeardown(owner),
+      suspendDetached: async (handle, activity, leaseMs) => {
+        const release = holdDetached?.(handle);
+        if (!release) return false;
+        let retired = false;
+        try {
+          const reserved = await this.deps.idle.reserveSuspension(owner, activity, leaseMs);
+          if (!reserved) return false;
+          retired = true;
+          await handle.detach();
+          this.handles.delete(handle);
+          const saved = await this.deps.control.checkpointActor(boundActor.metadata, AbortSignal.timeout(90_000));
+          const snapshotUid = sessionSnapshot(saved, owner.actorUid);
+          if (!await this.deps.idle.confirmSuspension(owner, reserved.reservationId, snapshotUid)) {
+            throw new Error("Native Session suspension ownership changed");
+          }
+          return true;
+        } finally { release(retired); }
+      },
       checkpointAndSuspend: async stopSignal => {
         await this.deps.control.checkpointActor(boundActor.metadata, stopSignal);
       },
@@ -93,6 +149,20 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     process.once("close", () => this.handles.delete(process));
     process.once("transportError", () => this.handles.delete(process));
     return { process, redactor: createSecretRedactor([]) };
+  }
+
+  /** Reconcile a lost suspend acknowledgement without issuing another stop or resume. */
+  async reconcileSuspensions(atespace: string): Promise<void> {
+    const pending = await this.deps.idle.pendingSuspensions(atespace);
+    await Promise.all(pending.map(async owner => {
+      if (!owner.snapshotUid) {
+        const actor = await this.deps.control.getActor({ atespace, name: owner.actorName }, AbortSignal.timeout(3000));
+        if (!actor || actor.status.state !== 4) return;
+        const snapshot = sessionSnapshot(actor, owner.actorUid);
+        if (!await this.deps.idle.confirmSuspension(owner, owner.reservationId, snapshot)) return;
+      }
+      await this.deps.idle.closeSuspended(owner);
+    }));
   }
 
   async prepareClose(taskId: string, opening: SessionOpening): Promise<void> {

@@ -137,6 +137,24 @@ export class SubstrateSessionIdleStore {
     });
   }
 
+  async pendingSuspensions(atespace: string) {
+    const rows = await this.db.$transaction(tx => tx.$queryRaw<(Omit<SubstrateIdleOwner, "openedAt"> & { openedAt: Date;
+      reservationId: string; snapshotUid: string | null; actorName: string })[]>(Prisma.sql`
+      SELECT run."taskId", idle."sessionId", opening."gitlabUserId", idle."openedAt", idle."actorUid",
+        idle."runOwner", idle."suspendReservation" AS "reservationId", idle."suspendSnapshotUid" AS "snapshotUid",
+        run."actorName"
+      FROM "SubstrateSessionIdle" idle
+      JOIN "SubstrateActorRun" run ON run."sessionId" = idle."sessionId" AND run."actorUid" = idle."actorUid"
+      JOIN "AgentSession" opening ON opening.id = idle."sessionId" AND opening."taskId" = run."taskId"
+        AND opening."createdAt" = idle."openedAt" AND opening.status = 'OPEN' AND opening."gitlabUserId" IS NOT NULL
+      WHERE run.atespace = ${atespace} AND run.state = 'running' AND idle."suspendReservation" IS NOT NULL
+        AND (idle."suspendCloseAt" <= (clock_timestamp() AT TIME ZONE 'UTC')
+          OR (idle."suspendSnapshotUid" IS NULL AND idle."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')))
+      ORDER BY idle."suspendCloseAt" LIMIT 20
+    `));
+    return rows.map(row => ({ ...row, openedAt: row.openedAt.toISOString() }));
+  }
+
   /** Reconnects consult the persisted fence before asking Control to wake an Actor. */
   suspension(opening: SessionOpening & { actorUid: string }) {
     return this.db.$transaction(async tx => {
@@ -193,6 +211,17 @@ export class SubstrateSessionIdleStore {
       await tx.substrateSessionIdle.update({ where: { sessionId: opening.sessionId }, data: { runOwner: wakeOwner,
         runClaimUntil: new Date(Math.min(suspended.suspendCloseAt.getTime(), session.now.getTime() + leaseMs)) } });
       return { ...opening, wakeOwner, snapshotUid: suspended.suspendSnapshotUid };
+    });
+  }
+
+  async ownsWake(wake: SuspensionWake): Promise<boolean> {
+    return this.db.$transaction(async tx => {
+      const session = await lockOpening(tx, wake);
+      if (!session) return false;
+      const current = await tx.substrateSessionIdle.findUnique({ where: { sessionId: wake.sessionId } });
+      return current?.openedAt.toISOString() === wake.openedAt && current.actorUid === wake.actorUid &&
+        current.runOwner === wake.wakeOwner && current.suspendReservation === wake.reservationId &&
+        current.suspendSnapshotUid === wake.snapshotUid && current.runClaimUntil > session.now;
     });
   }
 
