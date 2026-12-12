@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { finalReviewJson, parseReviewPayload } from "./review-payload.ts";
 import { prepareProjectNotice } from "./profile-input.mjs";
-import { actorOrigin, checkoutReceipt, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
+import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
 const controller = new AbortController();
 for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => controller.abort());
@@ -260,7 +260,7 @@ async function runReview(input, token) {
   if (saved.state !== terminal.state || saved.exitCode !== terminal.exitCode || saved.signal !== terminal.signal
     || !["exited", "failed", "cancelled"].includes(saved.state)) throw new Error("Runner result was not durable");
   if (saved.state !== "exited" || saved.exitCode !== 0) {
-    stage = "process";
+    stage = runnerFailureStage(saved, terminal);
     return { targetSha, status: "failed",
       ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
   }
