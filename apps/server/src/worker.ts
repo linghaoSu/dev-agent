@@ -112,7 +112,7 @@ import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
 import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
-import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
+import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { isTaskExecutionOccupancyWait } from "./runtime/task-execution-pending.ts";
@@ -209,13 +209,8 @@ const AX_RECOVERY_RETRY_MS = 30_000;
  */
 const AX_RECOVERY_RETENTION_LIMIT = 20;
 const AX_RECOVERY_RETENTION_KEY = "axRecoveryRetention";
-/**
- * D-72 MR-1: how long the AX background sweep leaves a cancelled or superseded task to the run it stopped. That run's
- * cancellation watcher, abort and finalizeRun take seconds; it then holds the cleanup lease itself.
- */
-const AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS = 120_000;
-/** AX only: Worker drain budget; equals index.ts's per-step shutdown budget. */
-const AX_WORKER_DRAIN_TIMEOUT_MS = 15_000;
+/** Worker drain budget; equals index.ts's per-step shutdown budget. */
+const WORKER_DRAIN_TIMEOUT_MS = 15_000;
 const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
 /** How long a write task waits for its actor to complete OAuth before auto-cancelling. */
 const ACTOR_OAUTH_WAIT_MS = 15 * 60_000;
@@ -232,8 +227,6 @@ class ActorOAuthExpiredError extends Error {}
 const PROCESS_TASK_HEARTBEAT_INTERVAL_MS = PROCESS_TASK_CLAIM_TIMEOUT_MS / 2;
 
 const RUNNER_CANCELLATION_WATCH_INTERVAL_MS = 1_000;
-/** How much of an unconfirmed AX terminal cleanup's error the task log and server warning keep. */
-const AX_TERMINAL_CLEANUP_ERROR_CHARS = 500;
 
 
 const ISSUE_CONTEXT_MAX_ITEMS = 20;
@@ -637,10 +630,10 @@ interface PreparedRun {
 class AxPublicQuestionAuthorizationUnavailable extends GitLabUserAuthUnavailableError {}
 
 export class Worker {
-  // AX only (preparation.ax): shutdown admission and in-flight work tracking.
-  private axShuttingDown = false;
-  private readonly activeAxWork = new Set<Promise<void>>();
-  private readonly activeAxControllers = new Set<AbortController>();
+  // Remote task admission and in-flight work tracking.
+  private shuttingDown = false;
+  private readonly activeWork = new Set<Promise<void>>();
+  private readonly activeControllers = new Set<AbortController>();
 
   constructor(
     private readonly store: TaskStore,
@@ -663,8 +656,6 @@ export class Worker {
    * preempted for the lease it holds (§16.7).
    */
   private readonly runnerAborts = new Map<string, () => void>();
-  /** D-72 MR-2: terminal tasks whose periodic AX cleanup stayed unconfirmed and was already logged (once per process). */
-  private readonly axTerminalCleanupUnconfirmed = new Set<string>();
   /** H4: runs (`taskId` + runOwner) whose agent task handler's complete or fail ended the task — onSettled's settledByThisRun. */
   private readonly agentSettledRuns = new Set<string>();
   /** The bot's GitLab user id, resolved once per process (Issue implementation bot reviewer). */
@@ -844,28 +835,28 @@ export class Worker {
   }
 
   /**
-   * AX only: stop admitting work, abort local AX observers, then wait for their
+   * Stop admitting work, abort local observers, then wait for their
    * checkpoints and finally blocks — never longer than `timeoutMs`. Remote
    * executions keep running; their saved routes are recovered on the next boot.
    */
-  async shutdown(timeoutMs = AX_WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
+  async shutdown(timeoutMs = WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
     if (!this.axLoaded && !this.preparation.substrateReview) return;
-    this.axShuttingDown = true;
-    for (const controller of this.activeAxControllers) controller.abort(new Error("AX worker shutdown"));
+    this.shuttingDown = true;
+    for (const controller of this.activeControllers) controller.abort(new Error("Worker shutdown"));
     const deadline = Date.now() + timeoutMs;
     let failed = false;
-    while (this.activeAxWork.size) {
+    while (this.activeWork.size) {
       const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error(`AX worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
+      if (remaining <= 0) throw new Error(`Worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const results = await Promise.race([
-        Promise.allSettled([...this.activeAxWork]),
+        Promise.allSettled([...this.activeWork]),
         new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), remaining); timer.unref?.(); }),
       ]).finally(() => clearTimeout(timer));
-      if (results === "timeout") throw new Error(`AX worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
+      if (results === "timeout") throw new Error(`Worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
       failed ||= results.some((result) => result.status === "rejected");
     }
-    if (failed) throw new Error("AX worker drain failed; unfinished claims retained");
+    if (failed) throw new Error("Worker drain failed; unfinished claims retained");
   }
 
   /** 2.9 R4a: AX is loaded in this process (main backend or rollout): shutdown admission, draining and AX recovery apply. */
@@ -884,13 +875,13 @@ export class Worker {
 
   processTask(taskId: string): Promise<void> {
     if (!this.axLoaded && !this.preparation.substrateReview) return this.processTaskOwned(taskId);
-    if (this.axShuttingDown) return Promise.resolve();
+    if (this.shuttingDown) return Promise.resolve();
     // Register before the first store read: a claim RPC may return after shutdown.
     const controller = new AbortController();
-    this.activeAxControllers.add(controller);
+    this.activeControllers.add(controller);
     const work = this.processTaskOwned(taskId, controller);
-    this.activeAxWork.add(work);
-    const finished = () => { this.activeAxWork.delete(work); this.activeAxControllers.delete(controller); };
+    this.activeWork.add(work);
+    const finished = () => { this.activeWork.delete(work); this.activeControllers.delete(controller); };
     void work.then(finished, finished);
     return work;
   }
@@ -914,7 +905,7 @@ export class Worker {
     if (dockerQuestion) {
       const runtime = this.preparation.dockerLiveQuestion;
       if (this.preparation.ax || !runtime) {
-        if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
+        if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
         return undefined;
       }
       // Only the original Session process can read an undispatched approved turn. Leave it due for that process.
@@ -999,7 +990,7 @@ export class Worker {
     if (task.status === "PENDING" || privateQuestion) {
       const processDelay = processDelayMs(task.processAfter, new Date());
       if (processDelay > 0) {
-        if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
+        if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
         return undefined;
       }
     }
@@ -1126,7 +1117,7 @@ export class Worker {
     await this.store.addLog(claimed.id, "system", "AX task was claimed but interrupted before its sandbox was bound; returned to the queue");
     // Delayed, as the shutdown detach requeues: a BullMQ job without a delay has the task id as its job id, which the job
     // running this claim still holds, so it would be dropped as a duplicate until the next reconciliation sweep.
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(claimed.id, { delayMs: AX_DETACHED_RETRY_MS });
+    if (!this.shuttingDown) await this.preparation.enqueueTask?.(claimed.id, { delayMs: AX_DETACHED_RETRY_MS });
     return undefined;
   }
 
@@ -2582,7 +2573,7 @@ export class Worker {
               return ax.controlled.run(executionTask, {
                 runOwner, options, injection, privateFiles: axFiles?.privateFiles, redactor: state.persistRedactor,
                 runtime: { ...runtime, ...modelBinding },
-                onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
+                onFinalizing: () => { this.activeControllers.delete(runnerAbortController); },
                 writeScope,
                 verifyWriterHeadChange: async (state, local) => {
                   const current = await this.ensureTaskRunnableForCompletion(executionTask, runOwner);
@@ -2602,7 +2593,7 @@ export class Worker {
               ...(freshAxAsk ? { evidenceOnly: true } : {}),
               tokenPhase: axStage?.tokenPhase, withheldSecrets: providerLaunch.redactSecrets ?? [],
               redactor: state.persistRedactor, onOutput: roundOutput,
-              onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
+              onFinalizing: () => { this.activeControllers.delete(runnerAbortController); },
               onBrowserCleanupError: (message) => sink("system", `AX browser recording finalization failed: ${message}`),
             });
             if (capturedOutput && captured) {
@@ -2655,7 +2646,7 @@ export class Worker {
                 secrets: this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]),
                 patterns: patternRedactionEnabled(this.config),
               },
-              detachCaptureOnAbort: () => this.axShuttingDown && !state.runnerCancellationObserved,
+              detachCaptureOnAbort: () => this.shuttingDown && !state.runnerCancellationObserved,
             } : {}),
             beforeRetainedDispatch: async ({ containerId, imageId, engine }) => {
               const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
@@ -2943,7 +2934,7 @@ export class Worker {
       // Completion/postflight/report must finish naturally: once AX is loaded (main backend or rollout), every task's
       // controller leaves the shutdown abort set here. An AX task's user cancellation still owns the controller and its
       // cancellation watcher; a Docker task's watcher stops, as before.
-      if (this.axLoaded) this.activeAxControllers.delete(runnerAbortController);
+      if (this.axLoaded) this.activeControllers.delete(runnerAbortController);
       state.axAgentPhaseOver = true;
       if (!admitted.ax) {
         void state.stopRunnerCancellationWatch?.();
@@ -3211,7 +3202,7 @@ export class Worker {
       return;
     }
     if (state.axStatusNoteDrainFailed) throw error;
-    if (admitted.substrateReview && this.axShuttingDown && runnerAbortController.signal.aborted) {
+    if (admitted.substrateReview && this.shuttingDown && runnerAbortController.signal.aborted) {
       state.axRecovery = { shutdown: true, message: "Substrate Worker detached for shutdown" };
       return;
     }
@@ -3225,7 +3216,7 @@ export class Worker {
         return;
       }
     }
-    if (this.axLoaded && this.axShuttingDown && runnerAbortController.signal.aborted) {
+    if (this.axLoaded && this.shuttingDown && runnerAbortController.signal.aborted) {
       state.axRecovery = { shutdown: true, message: "AX worker detached for shutdown" };
       return;
     }
@@ -3249,7 +3240,7 @@ export class Worker {
         });
         if (deferred) {
           try {
-            if (!this.axShuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
+            if (!this.shuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
           } catch {
             // Complete this Bull job so its taskId does not block the
             // reconciliation sweep from enqueueing the persisted PENDING task.
@@ -3535,7 +3526,7 @@ export class Worker {
         ...releaseProcessClaimPatch(),
         processAfter: state.axRecovery.shutdown ? undefined : new Date(Date.now() + retryDelayMs).toISOString(),
       });
-      if (retained && !this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: retryDelayMs });
+      if (retained && !this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: retryDelayMs });
     }
     return false;
   }
@@ -3693,8 +3684,8 @@ export class Worker {
     const current = await this.store.getTask(taskId);
     if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return;
     const message = "Private AX question retained for recovery";
-    if (this.axShuttingDown || isTaskExecutionOccupancyWait(error)) {
-      state.axRecovery = { shutdown: this.axShuttingDown, message };
+    if (this.shuttingDown || isTaskExecutionOccupancyWait(error)) {
+      state.axRecovery = { shutdown: this.shuttingDown, message };
       return;
     }
     const retention = nextAxRecoveryRetention(current);
@@ -3812,55 +3803,6 @@ export class Worker {
   }
 
   /**
-   * AX only: settle terminal Tasks' credential reservations (MR writers, native credentials) that no run cleaned: at
-   * startup, those a previous process left; since D-72 MR-1 also on the AX background sweep (index.ts, every 30 s), so a
-   * task cancelled between two recovery attempts (no run holds it then) is cleaned without a restart. Two callers never
-   * clean the same task at once (the cleanup lease, which needs the task's claim expired or released). A user's cancel
-   * and a head supersede release the claim at once, while the run they stopped is still on its way to its own cleanup
-   * (with its own redactor and failure log), so `periodic` leaves a task alone until AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS
-   * after it ended. Since D-72 MR-2 a FAILED task is settled too (AxTerminalCleanupStatus). `periodic` logs an unconfirmed
-   * cleanup once per task and process (`newlyUnconfirmed`, also for the server log), not on every 30 s retry; startup logs
-   * it every time, as before. Docker returns at once.
-   */
-  async reconcileAxTerminalCredentials(options: { periodic?: boolean } = {}): Promise<{ released: number; unconfirmed: number; newlyUnconfirmed: string[];
-    errors: Record<string, string> }> {
-    // `errors`: the redacted failure of each task logged this time (newly unconfirmed, or every one at startup).
-    const settled = { released: 0, unconfirmed: 0, newlyUnconfirmed: [] as string[], errors: {} as Record<string, string> };
-    const ax = this.axLoaded;
-    if (!ax) return settled;
-    // ponytail: one startup pass over native slots; page if credential count makes startup slow.
-    // Not a Session's rows on a finished task, nor manual probes (listAxTerminalCleanupTaskIds, D-72 MR-2).
-    for (const taskId of await ax.listTerminalCleanupTasks()) {
-      if (options.periodic) {
-        const terminal = await this.store.getTask(taskId).catch(() => undefined);
-        if (!terminal || !isAxTerminalCleanupStatus(terminal.status)) continue;
-        if (terminal.completedAt && Date.now() - Date.parse(terminal.completedAt) < AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS) continue;
-      }
-      const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
-      try {
-        const outcome = await ax.cleanupTerminalExecution({ taskId, redactor });
-        if (outcome === "released") settled.released += 1;
-        this.axTerminalCleanupUnconfirmed.delete(taskId);
-      } catch (error) {
-        settled.unconfirmed += 1;
-        // The failure itself (for example a Guest call's gRPC status), redacted and bounded: without it an unconfirmed
-        // cleanup cannot be diagnosed from the logs.
-        const reason = redactor.redact(messageFromError(error)).slice(0, AX_TERMINAL_CLEANUP_ERROR_CHARS);
-        if (!options.periodic) {
-          settled.errors[taskId] = reason;
-          await this.store.addLog(taskId, "system", `AX startup credential cleanup remains unconfirmed; reservation retained: ${reason}`).catch(() => undefined);
-        } else if (!this.axTerminalCleanupUnconfirmed.has(taskId)) {
-          this.axTerminalCleanupUnconfirmed.add(taskId);
-          settled.newlyUnconfirmed.push(taskId);
-          settled.errors[taskId] = reason;
-          await this.store.addLog(taskId, "system", `AX terminal cleanup remains unconfirmed; reservation retained and retried every 30 seconds: ${reason}`).catch(() => undefined);
-        }
-      }
-    }
-    return settled;
-  }
-
-  /**
    * Whether the stored GitHub token can still be exchanged for a Copilot
    * bearer. Used at launch resolution so a token revoked in GitHub's account
    * settings degrades the task to native credentials (with a recorded reason)
@@ -3946,7 +3888,7 @@ export class Worker {
         this.workspaceWaits.markNoteWritten(task.id, holder);
       }
     }
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: step.delayMs });
+    if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: step.delayMs });
   }
 
   /**
@@ -4639,10 +4581,10 @@ export class Worker {
 
   processReportRetry(taskId: string, now: Date): Promise<void> {
     if (!this.axLoaded) return this.processReportRetryOwned(taskId, now);
-    if (this.axShuttingDown) return Promise.resolve();
+    if (this.shuttingDown) return Promise.resolve();
     const work = this.processReportRetryOwned(taskId, now);
-    this.activeAxWork.add(work);
-    const finished = () => { this.activeAxWork.delete(work); };
+    this.activeWork.add(work);
+    const finished = () => { this.activeWork.delete(work); };
     void work.then(finished, finished);
     return work;
   }
@@ -4906,7 +4848,7 @@ export class Worker {
     }
 
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
     } catch (enqueueError) {
       await this.updateReportClaim(task, {
         reportStatus: "FAILED_FINAL",
@@ -5122,10 +5064,10 @@ export class Worker {
   }
 
   /** AX only: keep an outward write that outlived its wait visible to shutdown(). */
-  private trackAxWork(work: Promise<unknown>): void {
+  private trackPendingWrite(work: Promise<unknown>): void {
     const pending = work.then(() => undefined, () => undefined);
-    this.activeAxWork.add(pending);
-    void pending.then(() => { this.activeAxWork.delete(pending); });
+    this.activeWork.add(pending);
+    void pending.then(() => { this.activeWork.delete(pending); });
   }
 
   private async withReportWritebackTimeout(write: (signal: AbortSignal) => Promise<void> | undefined): Promise<void> {
@@ -5135,7 +5077,7 @@ export class Worker {
       const writing = write(controller.signal) ?? Promise.resolve();
       // AX: the timeout ends this wait, not the reporter's in-flight API calls;
       // shutdown drains them too.
-      if (this.axLoaded) this.trackAxWork(writing);
+      if (this.axLoaded) this.trackPendingWrite(writing);
       await Promise.race([
         writing,
         new Promise<never>((_resolve, reject) => {
@@ -5158,7 +5100,7 @@ export class Worker {
       return;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
     } catch (error) {
       await this.store.addLog(
         task.id,
@@ -5180,7 +5122,7 @@ export class Worker {
       return false;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
       return true;
     } catch (error) {
       await this.updateReportClaim(task, {
@@ -5208,7 +5150,7 @@ export class Worker {
       return;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
     } catch (error) {
       await this.store.addLog(
         task.id,
@@ -6017,7 +5959,7 @@ export class Worker {
         // failure from a previous attempt rather than leaving it pinned.
         reviewParseFailure: outcome.parseFailure,
       });
-      if (this.axLoaded) this.trackAxWork(writing);
+      if (this.axLoaded) this.trackPendingWrite(writing);
       await Promise.race([
         writing,
         new Promise<never>((_resolve, reject) => {
@@ -7222,9 +7164,9 @@ export class Worker {
    * finalizes meanwhile.
    */
   private enterAxExecution(controller: AbortController): void {
-    if (this.axShuttingDown) controller.abort(new Error("AX worker shutdown"));
+    if (this.shuttingDown) controller.abort(new Error("Worker shutdown"));
     controller.signal.throwIfAborted();
-    this.activeAxControllers.add(controller);
+    this.activeControllers.add(controller);
   }
 
   private async prepareAxSnapshotTask(task: Task, runOwner: string, ax: WorkerAxRuntime, handler: AgentTaskHandler, signal: AbortSignal,
@@ -7608,7 +7550,7 @@ export class Worker {
     } catch (error) {
       if (!(error instanceof GitLabUserAuthUnavailableError)) throw error;
       await this.store.addLog(task.id, "system", "GitLab actor authentication unavailable; retrying write task");
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
     if (auth.ok) {
@@ -7634,7 +7576,7 @@ export class Worker {
       }
       // Still within the window; re-arm the deadline check.
       const remaining = Math.max(ACTOR_OAUTH_WAIT_MS - waitedMs, 1_000);
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: remaining });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: remaining });
       return true;
     }
     // First time we see it unauthorized: suspend, comment, and schedule cancel.
@@ -7643,7 +7585,7 @@ export class Worker {
     } catch (error) {
       if (!(error instanceof GitLabUserAuthUnavailableError)) throw error;
       await this.store.addLog(task.id, "system", "GitLab actor authentication unavailable; retrying write task");
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
   }
@@ -7702,7 +7644,7 @@ export class Worker {
       return false;
     }
     if (!(await this.postTaskGateComment(task, actorOAuthPromptComment(task, rechecked, this.config.publicBaseUrl), "actor OAuth"))) {
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
     await this.store.updateTask(task.id, {
@@ -7722,7 +7664,7 @@ export class Worker {
       "system",
       `Write task suspended: waiting for @${afterComment.actor?.username ?? "user"} to complete OAuth (${afterComment.reason})`,
     );
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_WAIT_MS });
+    if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_WAIT_MS });
     return true;
   }
 
@@ -7899,7 +7841,7 @@ export class Worker {
     }
     await this.store.addLog(task.id, "system", outcome.logLine);
     await this.writeCredentialAudit(task, outcome);
-    if (!this.axShuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: outcome.delayMs });
+    if (!this.shuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: outcome.delayMs });
   }
 
   private async applyBlockedCredentialOutcome(
@@ -8185,7 +8127,7 @@ export class Worker {
     }
     const claimedStatusNoteTask = await claimQueuedStatusNoteCreation(followUpTaskId, this.store, this.reporter);
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueTask(followUpTaskId);
+      if (!this.shuttingDown) await this.preparation.enqueueTask(followUpTaskId);
       scheduleClaimedQueuedStatusNote(claimedStatusNoteTask, this.store, this.reporter);
     } catch (error) {
       if (claimedStatusNoteTask) {
@@ -8570,7 +8512,7 @@ export class Worker {
       fallbackReason,
       this.store,
       this.reporter,
-      this.preparation.enqueueReportRetry && ((id, delayMs) => this.axShuttingDown
+      this.preparation.enqueueReportRetry && ((id, delayMs) => this.shuttingDown
         ? Promise.resolve()
         : this.preparation.enqueueReportRetry!(id, delayMs)),
     );
