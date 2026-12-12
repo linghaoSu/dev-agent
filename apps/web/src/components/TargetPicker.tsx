@@ -151,7 +151,9 @@ export function TargetPicker({
   /** Project search alone: no group switch and no 已绑定凭证 fold (the project profile page). */
   projectsOnly?: boolean;
 }) {
-  const [kind, setKind] = useState<PickerKind>("project");
+  const linkedKind = value?.kind === "group" && !projectsOnly ? "group" : "project";
+  const [kind, setKind] = useState<PickerKind>(linkedKind);
+  useEffect(() => { setKind(linkedKind); }, [linkedKind]);
   const [cache, setCache] = useState<Partial<Record<PickerKind, KindState>>>({});
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
