@@ -92,13 +92,14 @@ window.fetch = (input, options) => {
     if (from) {
       const to = url.searchParams.get("to");
       reads.push(["usage-range", id, from, to]);
-      // Open Design 52 and 53, Shanghai dates. Include Dec 4 and Dec 10 boundary examples.
-      const project = id === "789" && from === "2026-12-04" && to === "2026-12-10";
+      // Open Design 52–54, Shanghai dates. Include Dec 4 and Dec 10 boundary examples.
+      const project = id === "789" && from === "2026-12-04" && (to === "2026-12-10" || to === "2026-12-07");
+      const short = project && to === "2026-12-07";
       if (project || (!id && from === "2026-12-01" && to === "2026-12-07")) {
         const points = project
           ? [[383480,88,3], [252600,63,1], [386330,134,3], [126300,32,1], [0,0,0], [602010,143,3], [338120,113,4]]
           : [[434420,106,2], [637520,176,5], [200600,63,2], [850280,233,5], [450180,114,3], [759530,238,5], [126300,32,1]];
-        const daily = points.map(([tokens,cents,taskCount], index) => ({
+        const daily = points.slice(0, short ? 4 : 7).map(([tokens,cents,taskCount], index) => ({
           date: "2026-12-" + String(index + (project ? 4 : 1)).padStart(2,"0"),
           taskCount, total: totals(tokens), estimatedCostUsd: cents / 100, unpricedTokens: 0,
         }));
@@ -111,12 +112,12 @@ window.fetch = (input, options) => {
           row("infra/platform/gateway", 587400, 142, 322),
           row("ndx/frontend-engineering/design-system", 99320, 37, 323),
         ];
-        const [tokens, estimatedCostUsd, taskCount, completed, failed] = project ? [2088840,5.73,15,12,1] : [3458830,9.62,23,16,3];
+        const [tokens, estimatedCostUsd, taskCount, completed, failed] = short ? [1148710,3.17,8,6,0] : project ? [2088840,5.73,15,12,1] : [3458830,9.62,23,16,3];
         return Promise.resolve(Response.json({
           period: { total: totals(tokens), estimatedCostUsd, breakdowns, unpricedTokens: 0 },
           operations: { range: { taskCount, completed, failed, successRate: completed / (completed + failed),
             cancelled: taskCount - completed - failed, superseded: 0, active: 0, durationSamples: 0 } },
-          byTrigger: project ? [row("MR_ASSIGNED_REVIEW",1140280,285), row("MR_REVIEW_VIEW",543920,114), row("SLASH_FIX",404640,174)] : [],
+          byTrigger: short ? [row("MR_ASSIGNED_REVIEW",651920,163), row("MR_REVIEW_VIEW",277190,58), row("SLASH_FIX",219600,96)] : project ? [row("MR_ASSIGNED_REVIEW",1140280,285), row("MR_REVIEW_VIEW",543920,114), row("SLASH_FIX",404640,174)] : [],
           daily, topTasks: [],
         }));
       }
@@ -223,13 +224,19 @@ try {
   await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
   await applyDates("2026-11-18", "2026-11-21");
   await waitFor(() => document.querySelector('[aria-label="区间用量"]')?.textContent.includes("50.0%"), "Project range summary did not load");
-  const hasRange = document.querySelector('.token-custom-range + [role="status"]').textContent.includes("2026-11-18 至 2026-11-21");
+  const hasRange = document.querySelector('.token-range-result [role="status"]').textContent.includes("2026-11-18 至 2026-11-21");
   const unknownPrice = document.querySelector('[aria-label="区间指标"]').textContent.includes("无法估算");
   await capture("project-usage");
   await applyDates("2026-11-21", "2026-11-18");
   await waitFor(() => document.querySelector('.token-custom-range ~ [role="alert"]'), "Inverted dates were not rejected");
   const keepsValidReport = document.querySelector('[aria-label="区间指标"]').textContent.includes("19");
   const first = summary();
+  const defaults = first.querySelector("details");
+  defaults.querySelector("summary").click();
+  if (!defaults.open || !defaults.innerText.includes("test-default") || !defaults.innerText.includes("群组 sample")) {
+    throw new Error("Project default model and its source should expand together");
+  }
+  defaults.querySelector("summary").click();
   const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
   await waitFor(() => !first.querySelector(".project-star").disabled, "Project header star did not load");
   first.querySelector(".project-star").click();
@@ -330,7 +337,7 @@ try {
   const linkedDates = [...document.querySelectorAll('.token-custom-range input[type="date"]')].map((input) => input.value);
   const linkedReads = reads.slice(entriesBeforeProject).sort(([kindA], [kindB]) => kindA.localeCompare(kindB));
   await capture("dated-project-report");
-  [...document.querySelectorAll('.token-custom-range button')].find((item) => item.textContent === "返回周期概览").click();
+  [...document.querySelectorAll('.token-range-result button')].find((item) => item.textContent === "返回周期概览").click();
   await waitFor(() => location.search === "" && document.body.textContent.includes("37") &&
     !document.querySelector('[aria-label="区间用量"]'), "Reset did not return the deep-linked project to the overview");
   const overviewReads = reads.length;
@@ -352,17 +359,18 @@ try {
   await capture("project-throughput");
   for (const [name, from, to, rate] of [
     ["phase4-project", "2026-12-04", "2026-12-10", "92.3%"],
+    ["phase4-project-short", "2026-12-04", "2026-12-07", "100.0%"],
     ["phase4-global", "2026-12-01", "2026-12-07", "84.2%"],
   ]) {
     if (name === "phase4-global") {
       document.querySelector('.nav-list a[href^="/dashboard"]').click();
       await waitFor(() => location.pathname === "/dashboard" && !document.querySelector(".project-summary") &&
-        location.search === "?from=2026-12-04&to=2026-12-10" && trendRows()[0]?.[0] === "2026-12-04",
+        location.search === "?from=2026-12-04&to=2026-12-07" && trendRows()[0]?.[0] === "2026-12-04",
         "Global usage lost the applied project dates");
     }
     await applyDates(from, to);
     await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes(rate) &&
-      trendRows().length === 7 && document.querySelector(".token-trend-panel canvas"), "Expected seven priced days for " + name);
+      trendRows().length === (name === "phase4-project-short" ? 4 : 7) && document.querySelector(".token-trend-panel canvas"), "Expected priced days for " + name);
     if (location.search !== "?from=" + from + "&to=" + to) throw new Error("Applied dates unavailable in the URL");
     const details = document.querySelector(".token-range-data");
     details.querySelector("summary").click();
@@ -443,7 +451,9 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       const name = request.url.split("/").at(-1);
       try {
         for (const [size, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
-          await captureConsoleVisual(profile, origin, "usage", `${name}-${size}.png`, undefined, {
+          if ((name === "phase4-project-short" && size === "desktop") || (name === "phase4-project" && size === "narrow")) continue;
+          const file = name === "phase4-project-short" ? "phase4-project" : name;
+          await captureConsoleVisual(profile, origin, "usage", `${file}-${size}.png`, undefined, {
             width, height,
             scrollTo: name === "project-throughput" ? ".project-usage-overview .token-trend-card" : undefined,
             check: `Boolean(document.querySelector('.project-usage-overview .token-trend-card canvas')) &&
@@ -466,27 +476,31 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       })()`;
       try {
         for (const [size, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
-          await captureConsoleVisual(profile, origin, "usage", `${name}-${size}.png`, undefined, { width, height, scrollTo, check });
+          if ((name === "phase4-project-short" && size === "desktop") || (name === "phase4-project" && size === "narrow")) continue;
+          const file = name === "phase4-project-short" ? "phase4-project" : name;
+          await captureConsoleVisual(profile, origin, "usage", `${file}-${size}.png`, undefined, { width, height, scrollTo, check });
         }
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
       }
-    } else if (request.url === "/star-visual/phase4-global" || request.url === "/star-visual/phase4-project" ||
+    } else if (request.url === "/star-visual/phase4-project-short" || request.url === "/star-visual/phase4-global" || request.url === "/star-visual/phase4-project" ||
       request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage" || request.url === "/star-visual/empty-usage") {
       const name = request.url.split("/").at(-1);
       try {
         const result = name === "empty-usage" ? ".token-range-empty" : '[aria-label="区间指标"]';
         // The previous capture may have scrolled a mobile document instead of the desktop pane.
         const frame = name?.startsWith("phase4-");
-        const anchor = name === "phase4-project" ? ".project-summary" : ".token-range-form";
+        const anchor = name?.startsWith("phase4-project") ? ".project-summary" : ".token-range-form";
         const check = `document.querySelector('.token-custom-range').getBoundingClientRect().right <= innerWidth
           && Boolean(document.querySelector(${JSON.stringify(result)}))
           && (!${Boolean(frame)} || (document.querySelector('.token-range-form h2').getBoundingClientRect().top >= 0 &&
             document.querySelector('.token-custom-range input').getBoundingClientRect().bottom <= innerHeight &&
             document.scrollingElement.scrollWidth === document.scrollingElement.clientWidth))`;
         for (const [size, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
-          await captureConsoleVisual(profile, origin, "usage", `${name}-${size}.png`, undefined, {
+          if ((name === "phase4-project-short" && size === "desktop") || (name === "phase4-project" && size === "narrow")) continue;
+          const file = name === "phase4-project-short" ? "phase4-project" : name;
+          await captureConsoleVisual(profile, origin, "usage", `${file}-${size}.png`, undefined, {
             width, height, check, ...(frame ? { scrollTo: anchor } : {}),
           });
         }

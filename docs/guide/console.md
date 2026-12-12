@@ -215,3 +215,7 @@ it. A successful request starts cleanup, so refresh to confirm that the Actor re
 ## Interactive sessions (WebTTY)
 
 On a Substrate deployment with GitLab OAuth, open a resumable task and use its **Terminal** tab to start or reconnect to your session. You can also post `/session open` on a merge request to open a Substrate session. On Docker, availability depends on the deployment's session settings. See [Interactive sessions](session.md) for permissions, fixed-size terminals, CLI, and iTerm.
+
+## Project summary
+
+Use **查看项目任务** to open this project’s queue. Developers and Maintainers can expand **默认 Agent** above the project tabs to see the effective model and where the defaults come from.

@@ -428,11 +428,13 @@ function UsageRange({ children, projectId, initialDates, syncDates }: UsageProps
             setDates((current) => ({ ...current, to }));
           }} /></label>
           <button className="text-button primary-button" type="submit">应用</button>
-          {(report || loading) && <button className="text-button" type="button" onClick={resetRange}>返回周期概览</button>}
         </form>
-        <p className="token-tz-note" role="status">
-          {loading ? "正在读取区间用量…" : label ? <>统计范围 <strong>{label}</strong></> : "当前显示周期概览"}
-        </p>
+        <div className="token-range-result">
+          <p className="token-tz-note" role="status">
+            {loading ? "正在读取区间用量…" : label ? <>统计范围 <strong>{label}</strong></> : "当前显示周期概览"}
+          </p>
+          {(report || loading) && <button className="text-button" type="button" onClick={resetRange}>返回周期概览</button>}
+        </div>
         {requestState.kind === "error" && <p className="token-tz-note" id="usage-range-error" role="alert">{requestState.message}</p>}
       </div>
       {report && usage && rows && metrics && label ? (
