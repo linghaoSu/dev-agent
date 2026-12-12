@@ -217,6 +217,18 @@ describe("Substrate review runtime composition", () => {
       { name: "CI_AGENT_CODEX_EFFORT", value: "medium" },
     ]));
     expect(JSON.stringify(template)).not.toContain("synthetic-server-credential-id");
+    const first: Task = { ...task, id: "first", trigger: "SLASH_REVIEW", agent: "codex", generation: 1,
+      triggerActor: { gitlabUserId: 7, username: "owner" }, project: review.project,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" } };
+    const second: Task = { ...first, id: "next", trigger: "MR_UPDATED_REVIEW" };
+    const one = await runtime.plan(first, undefined, signal);
+    const two = await runtime.plan(second, undefined, signal);
+    expect(one.reviewScope).toBeTruthy();
+    expect(one.reviewScope).toEqual(two.reviewScope);
+    expect(two.rules[0]?.https?.effects?.replaceHeaders[0]?.actorJwt?.audiences)
+      .toEqual(["dev-agent-substrate-run-v1", "dev-agent-substrate-run-v1/next"]);
+    expect((await runtime.plan({ ...second, generation: 2 }, undefined, signal)).reviewScope).not.toEqual(one.reviewScope);
+    expect((await runtime.plan({ ...second, trigger: "SESSION_ASK" }, undefined, signal)).reviewScope).toBeUndefined();
   });
 
   it("selects the independently pinned Claude image and keeps the model binding server-side", async () => {
@@ -240,6 +252,7 @@ describe("Substrate review runtime composition", () => {
     ]));
     expect(coding?.env?.some(item => item.name === "CODEX_API_KEY")).toBe(false);
     expect(JSON.stringify(template)).not.toContain("synthetic-server-credential-id");
+
     expect(() => reviewActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace,
       { ...settings, claude: { image: review.images.codex } }, "https://gitlab.example.invalid")).toThrow("independent");
   });

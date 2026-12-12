@@ -98,7 +98,7 @@ export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan"
   approvedPlan?: Pick<NonNullable<SubstrateReviewInput["approvedPlan"]>, "artifactId" | "planHash">;
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
-export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; }
+export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; epoch?: string; }
 export interface SubstrateReviewModelBinding { runId: string; taskId: string; model: string; credentialId: string; }
 type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
 
@@ -174,6 +174,7 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
       AND run."taskId" = task.id AND run."targetSha" = receipt."targetSha"
     WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
+      AND ${actor.epoch === undefined ? Prisma.sql`run."reviewScope" IS NULL` : Prisma.sql`run."runId" = ${actor.epoch}`}
       AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
       AND (task.trigger = 'SESSION_ASK') = COALESCE(receipt.input->>'outputKind' = 'public-answer', FALSE)
       AND (task.trigger = 'MR_UPDATED_REVIEW') = COALESCE(receipt.input->>'reviewMode' = 'updated', FALSE)

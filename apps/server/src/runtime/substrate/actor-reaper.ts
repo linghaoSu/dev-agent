@@ -34,7 +34,7 @@ export function parseSubstrateCleanupConfig(input: unknown): CleanupConfig {
 }
 
 type ReaperDb = Pick<PrismaClient, "$queryRaw" | "$transaction">;
-type Cleanup = Pick<SubstrateActorService, "cleanup">;
+type Cleanup = Pick<SubstrateActorService, "cleanup"> & Partial<Pick<SubstrateActorService, "parkReview">>;
 interface CleanupCandidate { runId: string; taskId: string; sessionId: string | null; state: string; revision: number; }
 
 function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string | undefined> {
@@ -55,7 +55,11 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
     }
     const [claimed] = await tx.$queryRaw<{ state: string }[]>(Prisma.sql`
       UPDATE "SubstrateActorRun"
-      SET state = (CASE WHEN state = 'planned' THEN 'released' ELSE 'cleanup' END)::"SubstrateActorRunState",
+      SET state = (CASE WHEN state = 'planned' THEN 'released'
+          WHEN state = 'running' AND "reviewScope" IS NOT NULL AND "sessionId" IS NULL AND ${task?.status === "COMPLETED"}
+            AND EXISTS (SELECT 1 FROM "SubstrateReviewReceipt" receipt WHERE receipt."runId" = ${runId}
+              AND receipt."taskId" = ${taskId} AND receipt.result->>'status' = 'completed' AND receipt."managerKey" IS NOT NULL)
+          THEN 'parking' ELSE 'cleanup' END)::"SubstrateActorRunState",
         revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP
       WHERE "runId" = ${runId} AND revision = ${revision} AND state <> 'released'
         AND "sessionId" IS NOT DISTINCT FROM ${sessionId}::text
@@ -78,6 +82,8 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
       LEFT JOIN "Task" AS task ON task.id = run."taskId"
       LEFT JOIN "AgentSession" AS opening ON opening.id = run."sessionId" AND opening."taskId" = run."taskId"
       WHERE run.atespace = ${atespace} AND run.state <> 'released' AND run."runId" > ${after}
+        AND (run.state <> 'parked' OR run."updatedAt" <= (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 hour')
+        AND (run.state <> 'parking' OR run."updatedAt" <= (clock_timestamp() AT TIME ZONE 'UTC') - interval '30 seconds')
         AND ((run."sessionId" IS NULL AND (run.state = 'cleanup' OR task.id IS NULL OR task.status::text IN (${terminal})))
           OR (run."sessionId" IS NOT NULL AND
             (run."sessionTeardownUntil" IS NULL OR run."sessionTeardownUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
@@ -92,6 +98,7 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
       try {
         // Recheck the particular opening after taking the Task and Session locks.
         const claimed = await claimCleanup(db, candidate);
+        if (claimed === "parking" && !signal.aborted) await service.parkReview?.(runId, signal);
         if (claimed !== "cleanup" || signal.aborted) continue;
         await service.cleanup(runId, signal);
       } catch {
@@ -107,6 +114,22 @@ export function createSubstrateActorReaper(db: PrismaClient, service: Cleanup, a
   const shutdown = new AbortController();
   let pending: Promise<void> | undefined;
   return {
+    // A follow-up commit can arrive before the minute sweep. Only expedite
+    // an already completed review. Never take a running task away from its owner.
+    parkPredecessor: async (scope: string, head: string, signal: AbortSignal): Promise<void> => {
+      const [row] = await db.$queryRaw<CleanupCandidate[]>(Prisma.sql`
+        SELECT run."runId", run."taskId", run."sessionId", run.state::text AS state, run.revision
+        FROM "SubstrateActorRun" run JOIN "Task" task ON task.id = run."taskId"
+        WHERE run.atespace = ${atespace} AND run."sessionId" IS NULL AND run."reviewScope" = ${scope}
+          AND run."targetSha" <> ${head} AND run.state = 'running' AND task.status = 'COMPLETED'
+        ORDER BY run."updatedAt" DESC LIMIT 1
+      `);
+      if (!row || signal.aborted) return;
+      if (await claimCleanup(db, row) === "parking") {
+        const bounded = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(SWEEP_TIMEOUT_MS)]);
+        await service.parkReview?.(row.runId, bounded).catch(() => onCleanupError(row.runId));
+      }
+    },
     reap: (): Promise<void> => {
       if (shutdown.signal.aborted) return Promise.resolve();
       return pending ??= sweep(AbortSignal.any([shutdown.signal, AbortSignal.timeout(SWEEP_TIMEOUT_MS)]))
