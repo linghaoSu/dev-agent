@@ -2,14 +2,22 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
-import { fetchEffectivePreference, type EffectivePreferenceView } from "../../api.ts";
+import { fetchEffectivePreference, type EffectivePreferenceView, type ProjectConnectPreviewItem } from "../../api.ts";
+import { ProjectConnectionBadge } from "../../components/ProjectConnectSection.tsx";
 import { ProjectStarButton } from "../../components/ProjectStarButton.tsx";
 import { parentGroupPath, sourceLabel } from "../../components/RunPreferenceSection.tsx";
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
+import { GroupBreadcrumbs } from "../settings/GroupSettingsPage.tsx";
 import { ROLE_LABEL } from "./model.ts";
 
-export function ProjectSummary({ profile, preferenceRevision }: { profile: ProjectProfileView; preferenceRevision: number }) {
-  const { projectId, projectPath, role } = profile;
+export function ProjectSummary({ profile, preferenceRevision, connection, checklistOpen }: {
+  profile: ProjectProfileView;
+  preferenceRevision: number;
+  connection: ProjectConnectPreviewItem | null | undefined;
+  checklistOpen: boolean;
+}) {
+  const { projectId, role } = profile;
+  const projectPath = connection?.pathWithNamespace || profile.projectPath;
   const path = projectPath?.split("/");
   const name = path?.at(-1) ?? `项目 ${projectId}`;
   const groupPath = parentGroupPath(projectPath);
@@ -25,10 +33,15 @@ export function ProjectSummary({ profile, preferenceRevision }: { profile: Proje
       () => { if (live) setPreferences(null); },
     );
     return () => { live = false; };
-  }, [canReadPreferences, groupPath, preferenceRevision, projectId]);
+  }, [canReadPreferences, preferenceRevision, projectId, profile.projectPath]);
 
   const groupUnknown = preferences?.layeredPreferenceEffective &&
     preferences.groupPathMissing;
+  // The profile path is the last task's snapshot. It can predate a project transfer.
+  const chain = canReadPreferences ? preferences?.chain : undefined;
+  const verifiedGroup = connection?.pathWithNamespace ? groupPath :
+    !groupUnknown && chain?.[0]?.scopeKind === "project" && chain[0].scopeRef === String(projectId)
+      ? chain.find(layer => layer.scopeKind === "group")?.scopeRef : null;
   const resolvedAgent = preferences?.defaultAgent;
   const agent = !groupUnknown || resolvedAgent?.source.scopeKind === "project" ? resolvedAgent : undefined;
   const resolvedModel = agent?.value ? preferences?.perAgent[agent.value]?.model : undefined;
@@ -39,13 +52,32 @@ export function ProjectSummary({ profile, preferenceRevision }: { profile: Proje
 
   return (
     <header className="project-summary">
-      <div>
-        <div className="pp-crumb"><Link to="/projects">项目</Link> {groupPath ? <>› {groupPath}</> : null}</div>
-        <div className="project-tree-row"><h1>{name}</h1><ProjectStarButton projectId={projectId} name={name} /></div>
-        {projectPath ? <div className="pp-note"><code>{projectPath}</code></div> : null}
+      <div className="project-summary-identity">
+        <div className="project-tree-row">
+          {verifiedGroup ? <GroupBreadcrumbs path={verifiedGroup} fromProject /> : <Link to="/projects">项目</Link>}
+          <h1>{name}</h1><ProjectStarButton projectId={projectId} name={name} />
+        </div>
+        {projectPath ? <div className="pp-note">
+          {verifiedGroup && verifiedGroup !== groupPath ? "最近任务路径 · " : null}<code>{projectPath}</code>
+        </div> : null}
       </div>
       <div className="project-summary-info">
-        <span>我的权限 · {ROLE_LABEL[role]}</span>
+        <dl className="project-summary-facts">
+          <div><dt>接入状态</dt><dd>
+            {connection?.code === "insufficient_permission" || (!connection && role !== "maintainer")
+              ? "Maintainer 可检测"
+              : <Link to={`/profile/${projectId}/connection`}>
+                {connection ? <ProjectConnectionBadge status={connection.status} /> :
+                  connection === null ? "检测失败" : "未检测"}
+              </Link>}
+          </dd></div>
+          <div><dt>首评审就绪</dt><dd>
+            {canReadPreferences ? <Link to={`/profile/${projectId}${checklistOpen ? "" : "#first-review"}`}>
+              {checklistOpen ? "收起清单" : "查看清单"}
+            </Link> : "Developer 可查看"}
+          </dd></div>
+          <div><dt>我的权限</dt><dd>{ROLE_LABEL[role]}</dd></div>
+        </dl>
         {canReadPreferences ? (
           <details key={projectId}>
             <summary>默认 Agent · {agent?.value ? AGENT_LABEL[agent.value] : groupUnknown ? "来源待确认" : preferences ? "未配置" : unavailable}</summary>

@@ -49,9 +49,10 @@ function ReadinessRow({ label, status, children }: {
   return <div className={status}><dt><Icon aria-hidden="true" size={16} />{label}</dt>{children}</div>;
 }
 
-export function ProjectReviewReadiness({ projectId, connection }: {
+export function ProjectReviewReadiness({ projectId, connection, overview = false }: {
   projectId: number;
   connection: ProjectConnectPreviewItem | null | undefined;
+  overview?: boolean;
 }) {
   const [open, setOpen] = useState(true);
   const [readiness, setReadiness] = useState<Readiness>();
@@ -127,26 +128,30 @@ export function ProjectReviewReadiness({ projectId, connection }: {
   const ToggleIcon = open ? ChevronDown : ChevronRight;
 
   return (
-    <section className="pp-card project-review-readiness" aria-label="首评审就绪">
+    <section className="pp-card project-review-readiness" aria-label="首评审就绪" id={overview ? "first-review" : undefined}>
       <div className="pp-card-head">
-        <h2><button aria-controls="project-readiness-detail" aria-expanded={open}
+        <h2>{overview ? "首评审就绪" : <button aria-controls="project-readiness-detail" aria-expanded={open}
           className="project-readiness-toggle" onClick={() => setOpen(!open)} type="button">
           <ToggleIcon aria-hidden="true" size={14} />首评审就绪
-        </button></h2>
+        </button>}</h2>
         {readiness && <span className={allConfirmed ? "pp-count" : "pp-count warn"}
           aria-label={`已确认 ${confirmed} 项，共 ${checks.length} 项`}>{confirmed}/{checks.length}</span>}
       </div>
       <div id="project-readiness-detail" hidden={!open}>
         <dl className="project-readiness-items">
           <ReadinessRow label="机器人与 Webhook" status={connectionReady ? "confirmed" : connectionUnknown ? "unknown" : "invalid"}>
-            <dd>{connectionReady ? "机器人权限和 Webhook 已就绪" : connectionUnknown ? unknown : "还有配置待完成"}</dd>
+            <dd>{connectionReady ? "机器人权限和 Webhook 已就绪" : overview && connection === undefined
+              ? "尚未检测，Maintainer 可在接入页检测" : connectionUnknown ? unknown : "还有配置待完成"}</dd>
           </ReadinessRow>
           <ReadinessRow label={`${name} 凭证`} status={credentialReady ? "confirmed" : credentialMissing || credentialInvalid ? "invalid" : "unknown"}>
             <dd>{readiness ? credentialText : "检查中…"}</dd>
             {selected?.status === "resolved" && credential && (
               <dd className="pp-note">{activeBinding?.label ? `${activeBinding.label} · ` : ""}来源 {settingSource(credential.source)}</dd>
             )}
-            {(credentialMissing || credentialInvalid) && <dd><Link to={`/settings/project?${repairScope}`}>检查项目凭证</Link></dd>}
+            {(credentialMissing || credentialInvalid) && <dd>
+              <Link state={overview ? { settingsReturn: { pathname: `/profile/${projectId}`, hash: "#first-review" } } : undefined}
+                to={`/settings/project?${repairScope}`}>检查项目凭证</Link>
+            </dd>}
           </ReadinessRow>
           <ReadinessRow label="审查视图（可选）" status={viewKnown ? "confirmed" : "unknown"}>
             <dd>{viewEnabled === true ? (viewTiming === "on_open" ? "开启 · 打开时生成" : viewTiming === "immediate" ? "开启 · 立即生成" : "开启")

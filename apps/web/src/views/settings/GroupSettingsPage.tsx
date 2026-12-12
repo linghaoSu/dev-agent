@@ -22,12 +22,14 @@ function parents(path: string) {
   return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
 }
 
-export function GroupBreadcrumbs({ path }: { path: string }) {
-  const { state } = useLocation();
+export function GroupBreadcrumbs({ path, fromProject = false }: { path: string; fromProject?: boolean }) {
+  const { state, pathname, search, hash } = useLocation();
+  const targetState = fromProject ? { settingsReturn: { pathname, search, hash } } : state;
+  const ancestors = fromProject ? [...parents(path), path] : parents(path);
   return <nav className="group-crumbs" aria-label="群组路径">
     <Link to="/projects">项目</Link>
-    {parents(path).map((parent) => (
-      <Link key={parent} state={state} title={parent} to={groupUrl(parent)}>{parent.split("/").at(-1)}</Link>
+    {ancestors.map((parent) => (
+      <Link key={parent} state={targetState} title={parent} to={groupUrl(parent)}>{parent.split("/").at(-1)}</Link>
     ))}
   </nav>;
 }

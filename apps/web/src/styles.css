@@ -12373,8 +12373,12 @@ a.actor-badge:hover .actor-name {
   overflow-wrap: anywhere;
 }
 
+.project-summary-identity { min-width: 0; }
+.project-summary-identity .project-tree-row { flex-wrap: wrap; }
+.project-summary-identity .project-tree-row a { flex: 0 1 auto; }
+.project-summary-identity .group-crumbs { max-width: 100%; font-size: 13px; }
 .project-summary h1 {
-  margin: 8px 0 4px;
+  margin: 0;
   font-size: 21px;
   font-weight: 650;
   overflow-wrap: anywhere;
@@ -12390,7 +12394,17 @@ a.actor-badge:hover .actor-name {
   font-size: 12px;
 }
 
+.project-summary-info { max-width: 390px; }
 .project-summary-info summary { cursor: pointer; }
+.project-summary-facts {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 8px 22px;
+  margin: 0;
+}
+.project-summary-facts dt { color: var(--text-faint); font-size: 11px; }
+.project-summary-facts dd { margin: 2px 0 0; }
 .project-summary-info details[open] { line-height: 1.8; }
 .project-summary-notice { flex-basis: 100%; }
 

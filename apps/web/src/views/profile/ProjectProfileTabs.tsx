@@ -30,7 +30,8 @@ export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId }: {
         <ProjectReviewRows projectId={projectId} projectPath={profile.projectPath} />
       </RunPreferenceSection>
       <ProjectPromptSettingSection key={projectId} projectId={projectId} />
-      <Link to={`/settings/project?${query}`}>管理忽略规则和技能绑定</Link>
+      <Link state={{ settingsReturn: { pathname: `/profile/${projectId}/settings` } }}
+        to={`/settings/project?${query}`}>管理忽略规则和技能绑定</Link>
     </>
   );
 }
@@ -60,19 +61,23 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   );
 }
 
-export function ProjectConnectionTab({ projectId }: { projectId: number }) {
-  const [status, setStatus] = useState<ProjectConnectPreviewItem | null>();
+export function ProjectConnectionTab({ projectId, status, setStatus }: {
+  projectId: number;
+  status: ProjectConnectPreviewItem | null | undefined;
+  setStatus: (status: ProjectConnectPreviewItem | null | undefined) => void;
+}) {
   const [revision, setRevision] = useState(0);
   const [fixOpen, setFixOpen] = useState(false);
   const recheck = () => { setStatus(undefined); setRevision((value) => value + 1); };
   useEffect(() => {
     let live = true;
+    setStatus(undefined);
     fetchProjectConnectStatus([projectId]).then(
-      ({ projects }) => { if (live) setStatus(projects[0] ?? null); },
+      ({ projects }) => { if (live) setStatus(projects.find(item => item.id === projectId) ?? null); },
       () => { if (live) setStatus(null); },
     );
     return () => { live = false; };
-  }, [projectId, revision]);
+  }, [projectId, revision, setStatus]);
 
   return (
     <>
