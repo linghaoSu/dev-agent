@@ -1,6 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
 import { browserBundleBodyLimit } from "./browser-artifacts.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
@@ -22,12 +23,35 @@ export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, au
     throw new Error("Substrate Actor JWT issuer must be an HTTPS origin");
   }
   const keys = key ?? createRemoteJWKSet(new URL("/openid/v1/jwks", origin), { timeoutDuration: 2500 });
-  return async (token: string): Promise<SubstrateActorIdentity | undefined> => {
+  const verify = (token: string) => jwtVerify(token, keys, {
+    issuer, audience, algorithms: ["ES256", "RS256"], typ: "JWT",
+    requiredClaims: ["sub", "exp", "nbf", "iat"], maxTokenAge: 3600,
+  });
+  return async (token: string, response?: FastifyReply["raw"]): Promise<SubstrateActorIdentity | undefined> => {
     try {
-      const { payload } = await jwtVerify(token, keys, {
-        issuer, audience, algorithms: ["ES256", "RS256"], typ: "JWT",
-        requiredClaims: ["sub", "exp", "nbf", "iat"], maxTokenAge: 3600,
+      // jose checks iat after signature, issuer, audience, nbf and exp. Leave the
+      // original validity window intact and reserve time for the 5s HTTP client.
+      const latest = Date.now() + 4500;
+      const { payload } = await verify(token).catch(async (error: unknown) => {
+        if (!(error instanceof errors.JWTClaimValidationFailed) || error.claim !== "iat" ||
+          error.reason !== "check_failed") throw error;
+        const iat = error.payload.iat;
+        if (typeof iat !== "number" || !Number.isSafeInteger(iat) || iat * 1000 > latest || response?.destroyed) throw error;
+        const waitMs = iat * 1000 - Date.now();
+        if (waitMs > 4500) throw error;
+        // The clock can reach iat between jose's check and this continuation.
+        if (waitMs <= 0) return verify(token);
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        response?.once("close", cancel);
+        try {
+          await delay(waitMs, undefined, { signal: controller.signal });
+          return await verify(token);
+        } finally {
+          response?.off("close", cancel);
+        }
       });
+      if (response?.destroyed) return undefined;
       const claim = payload["actor.ate.dev"];
       if (typeof claim !== "object" || claim === null || "worker-for-actor.ate.dev" in payload) return undefined;
       const { atespace, actorName, actorUID } = claim as Record<string, unknown>;
@@ -70,9 +94,9 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
   & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts">>,
   verify: ReturnType<typeof substrateActorVerifier>): void {
-  async function authenticate(authorization: string | undefined) {
+  async function authenticate(authorization: string | undefined, reply: FastifyReply) {
     const token = authorization && /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(authorization)?.[1];
-    const actor = token ? await verify(token) : undefined;
+    const actor = token ? await verify(token, reply.raw) : undefined;
     return actor && token ? { actor, token } : undefined;
   }
   void app.register(async route => {
@@ -84,7 +108,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       return reply.code(status).send({ error: "Substrate review request failed" });
     });
     const readInput = async (request: FastifyRequest<{ Params: { runId?: string } }>, reply: FastifyReply) => {
-      const identity = await authenticate(request.headers.authorization);
+      const identity = await authenticate(request.headers.authorization, reply);
       if (!identity) return reply.code(401).send();
       const runId = substrateRunId.optional().safeParse(request.params.runId);
       if (!runId.success) return reply.code(404).send();
@@ -95,7 +119,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
     route.get<{ Params: { runId?: string } }>("/internal/substrate/run/input", readInput);
     route.get<{ Params: { runId?: string } }>(`${ROUTE}/input`, readInput);
     route.put<{ Params: { runId: string } }>(`${ROUTE}/manager-key`, { bodyLimit: 1024 }, async (request, reply) => {
-      const identity = await authenticate(request.headers.authorization);
+      const identity = await authenticate(request.headers.authorization, reply);
       if (!identity) return reply.code(401).send();
       const runId = substrateRunId.safeParse(request.params.runId);
       if (!runId.success) return reply.code(404).send();
@@ -108,14 +132,14 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
     const recordArtifacts = receipts.recordBrowserArtifacts?.bind(receipts);
     if (recordArtifacts) route.put<{ Params: { runId: string } }>(`${ROUTE}/browser-artifacts`,
       { bodyLimit: browserBundleBodyLimit }, async (request, reply) => {
-        const identity = await authenticate(request.headers.authorization);
+        const identity = await authenticate(request.headers.authorization, reply);
         if (!identity) return reply.code(401).send();
         const runId = substrateRunId.safeParse(request.params.runId);
         if (!runId.success) return reply.code(404).send();
         const signature = request.headers["x-dev-agent-manager-signature"];
         if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
         const disposition = await recordArtifacts(runId.data, identity.actor, { rawBody: request.body, signature }, async () => {
-          const current = await verify(identity.token);
+          const current = await verify(identity.token, reply.raw);
           const { actor } = identity;
           return current?.uid === actor.uid && current.name === actor.name && current.atespace === actor.atespace && current.epoch === actor.epoch;
         });
@@ -124,7 +148,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
     const recordCandidate = receipts.recordGitCandidate?.bind(receipts);
     if (recordCandidate) route.put<{ Params: { runId: string } }>(`${ROUTE}/git-candidate`,
       { bodyLimit: substrateGitCandidateBodyLimit }, async (request, reply) => {
-        const identity = await authenticate(request.headers.authorization);
+        const identity = await authenticate(request.headers.authorization, reply);
         if (!identity) return reply.code(401).send();
         const runId = substrateRunId.safeParse(request.params.runId);
         if (!runId.success) return reply.code(404).send();
@@ -137,7 +161,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
           : disposition === "invalid" ? 400 : disposition === "unverified" ? 403 : 404).send();
       });
     route.put<{ Params: { runId: string } }>(`${ROUTE}/result`, { bodyLimit: 512 * 1024 }, async (request, reply) => {
-      const identity = await authenticate(request.headers.authorization);
+      const identity = await authenticate(request.headers.authorization, reply);
       if (!identity) return reply.code(401).send();
       const runId = substrateRunId.safeParse(request.params.runId);
       if (!runId.success) return reply.code(404).send();

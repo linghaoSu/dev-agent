@@ -1,3 +1,5 @@
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { gzipSync } from "node:zlib";
 import Fastify from "fastify";
 import { generateKeyPairSync } from "node:crypto";
@@ -65,6 +67,67 @@ describe("authenticated Substrate review intake", () => {
     const signed = await token();
     const [header, payload] = signed.split(".");
     expect(await verify(`${header}.${payload}.AAAAAAAAAAAA`)).toBeUndefined();
+  });
+
+  it("waits for a signed future iat and fully verifies the same token once, including expiry", async () => {
+    const iat = Math.floor(Date.now() / 1000) + 2;
+    const accepted = await token({ iat });
+    const expired = await token({ iat, exp: iat });
+    const keys = vi.fn(async () => signing.publicKey);
+    const verify = substrateActorVerifier(issuer, keys);
+    const [a, b] = await Promise.all([verify(accepted), verify(expired)]);
+    expect(Date.now()).toBeGreaterThanOrEqual(iat * 1000);
+    expect(a).toEqual(identity);
+    expect(b).toBeUndefined();
+    expect(keys).toHaveBeenCalledTimes(4);
+  });
+
+  it("rechecks once if the clock reaches iat between rejection and scheduling", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const signed = await token({ iat: now + 1 });
+    const keys = vi.fn(async () => signing.publicKey);
+    const verify = substrateActorVerifier(issuer, keys);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now * 1000 + 999);
+    const clock = vi.spyOn(Date, "now").mockReturnValueOnce(now * 1000 + 999).mockImplementationOnce(() => {
+      vi.setSystemTime((now + 1) * 1000);
+      return (now + 1) * 1000;
+    });
+    try {
+      expect(await verify(signed)).toEqual(identity);
+      expect(keys).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("never waits on invalid signatures, other claims, or an iat beyond the callback budget", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const future = now + 4;
+    const unsigned = (await token({ iat: future })).split(".").slice(0, 2).join(".") + ".AAAAAAAA";
+    const verify = substrateActorVerifier(issuer, async () => signing.publicKey);
+    const response = new ServerResponse(new IncomingMessage(new Socket()));
+    const register = vi.spyOn(response, "once");
+    for (const signed of [
+      unsigned, await token({ iat: now + 10 }), await token({ iat: future, iss: "https://foreign.example.test" }),
+      await token({ iat: future, aud: ["unrelated"] }), await token({ iat: future, exp: now }),
+      await token({ iat: future, nbf: future }), await token({ iat: now - 3601 }),
+    ]) expect(await verify(signed, response)).toBeUndefined();
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it("cancels the signed clock wait when the response closes", async () => {
+    const keys = vi.fn(async () => signing.publicKey);
+    const verify = substrateActorVerifier(issuer, keys);
+    const response = new ServerResponse(new IncomingMessage(new Socket()));
+    const original = response.listenerCount("close");
+    const pending = verify(await token({ iat: Math.floor(Date.now() / 1000) + 4 }), response);
+    await vi.waitFor(() => expect(response.listenerCount("close")).toBe(original + 1));
+    response.emit("close");
+    expect(await pending).toBeUndefined();
+    expect(response.listenerCount("close")).toBe(original);
+    expect(keys).toHaveBeenCalledTimes(1);
   });
 
   it("preserves the signed stateless epoch and refuses ambiguous run audiences", async () => {

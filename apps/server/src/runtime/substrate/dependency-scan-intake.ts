@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { DEPENDENCY_SCAN_AUDIENCE, GO_SCAN_RESULT_MAX_BYTES, SYMBOL_SCAN_INDEX_MAX_BYTES } from "@ci-agent/shared";
 import { parseDependencyScanResult, type SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { substrateActorVerifier } from "./review-intake.ts";
@@ -10,9 +10,9 @@ export function registerSubstrateDependencyScanIntake(
   issuer: string,
   verify = substrateActorVerifier(issuer, undefined, DEPENDENCY_SCAN_AUDIENCE),
 ): void {
-  function authenticate(request: FastifyRequest) {
+  function authenticate(request: FastifyRequest, reply: FastifyReply) {
     const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(request.headers.authorization ?? "")?.[1];
-    return token ? verify(token) : undefined;
+    return token ? verify(token, reply.raw) : undefined;
   }
   void app.register(async route => {
     route.addContentTypeParser("application/gzip", { parseAs: "buffer", bodyLimit: SYMBOL_SCAN_INDEX_MAX_BYTES },
@@ -22,14 +22,14 @@ export function registerSubstrateDependencyScanIntake(
       return reply.code(status).send({ error: "Substrate dependency scan request failed" });
     });
     route.get("/internal/substrate/scans/input", async (request, reply) => {
-      const actor = await authenticate(request);
+      const actor = await authenticate(request, reply);
       if (!actor) return reply.code(401).send();
       const input = await receipts.input(actor);
       return input ? reply.header("cache-control", "no-store").send(input) : reply.code(404).send();
     });
     route.put<{ Params: { runId: string } }>(
       "/internal/substrate/scans/:runId/index", { bodyLimit: SYMBOL_SCAN_INDEX_MAX_BYTES }, async (request, reply) => {
-        const actor = await authenticate(request);
+        const actor = await authenticate(request, reply);
         if (!actor) return reply.code(401).send();
         const runId = substrateRunId.safeParse(request.params.runId);
         if (!runId.success) return reply.code(404).send();
@@ -42,7 +42,7 @@ export function registerSubstrateDependencyScanIntake(
     );
     route.put<{ Params: { runId: string } }>("/internal/substrate/scans/:runId/result",
       { bodyLimit: GO_SCAN_RESULT_MAX_BYTES }, async (request, reply) => {
-        const actor = await authenticate(request);
+        const actor = await authenticate(request, reply);
         if (!actor) return reply.code(401).send();
         const runId = substrateRunId.safeParse(request.params.runId);
         if (!runId.success) return reply.code(404).send();
