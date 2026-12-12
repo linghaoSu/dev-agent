@@ -233,7 +233,7 @@ export class SubstrateControlClient {
     return policy;
   }
 
-  /** ResumeActor uses a name-only reference. Allocate a unique name per run and never reuse it. */
+  /** ResumeActor uses a name-only reference. Never recreate a deleted Actor under the same name. */
   resumeActor(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateResumeResult> {
     return this.call("ResumeActor", { actor: objectRef(ref) }, signal);
   }
@@ -257,6 +257,30 @@ export class SubstrateControlClient {
       throw new Error("Substrate Actor durable checkpoint was not confirmed");
     }
     return saved;
+  }
+
+  /**
+   * Only the exclusive owner of a stateless review may discard its sandbox.
+   * v1.0.1 accepts only a name on this RPC. Never retry a lost response against
+   * a later assignment, even when the physical Actor UID is unchanged.
+   */
+  async revertStatelessReview(identity: SubstrateMetadata, template: SubstrateRef, signal?: AbortSignal): Promise<SubstrateActor> {
+    const expected = resourceVersion(identity, "Review reset requires the original Actor UID and version");
+    const sameReview = (actor?: SubstrateActor): actor is SubstrateActor => Boolean(
+      actor?.metadata?.uid === expected.uid && actor.metadata.atespace === identity.atespace && actor.metadata.name === identity.name &&
+      actor.actorTemplate?.name === template.name && actor.actorTemplate.atespace === template.atespace &&
+      !actor.sourceTag && !actor.status?.snapshots?.length && !actor.status?.lastAssignedGeneration);
+    const current = await this.getActor(identity, signal);
+    if (!sameReview(current) || current.metadata.version !== expected.version || current.status?.state !== actorRunning) {
+      throw new Error("Stateless review requires the original running Actor without snapshots");
+    }
+    signal?.throwIfAborted();
+    const { actor } = await this.call<{ actor: SubstrateActor }>("RevertActor", { actor: objectRef(identity) }, signal);
+    if (!sameReview(actor) || actor.status?.state !== actorSuspended || actor.status.workerAssignment || actor.status.assignedNode ||
+      BigInt(resourceVersion(actor.metadata, "Review reset requires a version").version) <= BigInt(expected.version)) {
+      throw new Error("Stateless review reset was not confirmed");
+    }
+    return actor;
   }
 
   async startActor(identity: SubstrateMetadata, rules: readonly SubstrateEgressRule[], signal?: AbortSignal): Promise<SubstrateResumeResult> {

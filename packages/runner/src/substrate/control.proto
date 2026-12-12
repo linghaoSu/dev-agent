@@ -13,6 +13,7 @@ service Control {
   rpc GetActorEgressPolicy(GetActorEgressPolicyRequest) returns (EgressPolicy);
   rpc UpdateActorEgressPolicy(UpdateActorEgressPolicyRequest) returns (EgressPolicy);
   rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse);
+  rpc RevertActor(RevertActorRequest) returns (RevertActorResponse);
   rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse);
   rpc CreateTag(CreateTagRequest) returns (Tag);
   rpc GetTag(GetTagRequest) returns (Tag);
@@ -119,6 +120,8 @@ message UpdateActorEgressPolicyRequest { ObjectRef actor = 1; EgressPolicy egres
 message GetActorEgressPolicyRequest { ObjectRef actor = 1; string name = 2; }
 message ResumeActorRequest { ObjectRef actor = 1; }
 message ResumeActorResponse { Actor actor = 1; bool resumed = 2; }
+message RevertActorRequest { ObjectRef actor = 1; }
+message RevertActorResponse { Actor actor = 1; }
 message SuspendActorRequest { ObjectRef actor = 1; SuspendOptions options = 2; }
 message SuspendOptions { int32 mode = 1; }
 message SuspendActorResponse { Actor actor = 1; }

@@ -6,12 +6,14 @@ import {
 import type { ActorRun, ActorRunProgress, ActorRunStore } from "./actor-run-store.ts";
 
 type Control = Pick<SubstrateControlClient,
-  "getActor" | "createActor" | "getActorEgressPolicy" | "createActorEgressPolicy" | "resumeActor" | "deleteActor">;
+  "getActor" | "createActor" | "getActorEgressPolicy" | "createActorEgressPolicy" | "resumeActor" | "deleteActor">
+  & Partial<Pick<SubstrateControlClient, "revertStatelessReview" | "replaceSuspendedActorEgressPolicy">>;
 
 export interface ActorRunPlan {
   runId: string;
   taskId: string;
   sessionId?: string;
+  reviewScope?: string;
   atespace: string;
   actorTemplate: SubstrateRef;
   templateVersion: string;
@@ -92,7 +94,7 @@ export class SubstrateActorService {
     if (plan.sessionId && !assertOwner) throw new Error("An owned Substrate Session opening is required");
     await assertOwner?.();
     const { atespace, rules, ...input } = plan;
-    // Stable across process restarts and independent for every new run.
+    // A fresh name is allocated unless the store atomically transfers a parked review.
     const actor = { atespace, name: `ci-agent-${digest(input.runId).slice(0, 40)}` };
     const expectedRules = policyKey(rules);
     let run = await this.store.reserve({ ...input, actor, planHash: digest(expectedRules) });
@@ -121,6 +123,25 @@ export class SubstrateActorService {
       assertPolicy(run, policy, expectedRules);
       run = await this.advance(run, { state: "starting", actorUid: current.metadata.uid, policyUid: policy.metadata.uid });
     }
+    if (run.progress.state === "rotating") {
+      if (!assertOwner || !run.reviewScope || !this.control.replaceSuspendedActorEgressPolicy) {
+        throw new Error("Substrate review handoff requires a current task owner");
+      }
+      const actor = await this.requireActor(run, signal);
+      if (actor.status.state !== SUSPENDED || actor.sourceTag || actor.status.workerAssignment ||
+          actor.status.assignedNode || actor.status.snapshots?.length || actor.status.lastAssignedGeneration) {
+        throw new Error("Substrate review handoff requires an empty suspended Actor");
+      }
+      let policy = await this.control.getActorEgressPolicy(run.actor, signal);
+      if (!policy || policy.metadata.uid !== run.progress.policyUid) throw new Error("Substrate handoff policy changed");
+      await assertOwner();
+      // The previous response may have been lost after the new audience was committed.
+      if (policyKey(policy.rules) !== expectedRules) {
+        policy = await this.control.replaceSuspendedActorEgressPolicy(actor.metadata, policy.metadata, rules, signal);
+      }
+      assertPolicy(run, policy, expectedRules);
+      run = await this.advance(run, { ...run.progress, state: "starting" });
+    }
     if (run.progress.state === "starting") {
       run = await this.resume(run, expectedRules, signal, assertOwner);
     }
@@ -142,6 +163,15 @@ export class SubstrateActorService {
     if (actor.status.state !== RUNNING) return;
     await assertOwner();
     return actor;
+  }
+
+  async parkReview(runId: string, signal: AbortSignal): Promise<void> {
+    const run = await this.requireRun(runId);
+    if (!run.reviewScope || run.sessionId || run.progress.state !== "parking" || !run.progress.actorUid ||
+        !run.progress.policyUid || !this.control.revertStatelessReview) throw new Error("Invalid review parking claim");
+    const current = await this.requireActor(run, signal);
+    await this.control.revertStatelessReview(current.metadata, run.actorTemplate, signal);
+    await this.advance(run, { ...run.progress, state: "parked" });
   }
 
   async cleanup(runId: string, signal?: AbortSignal): Promise<ActorRun | undefined> {

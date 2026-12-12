@@ -82,6 +82,36 @@ function fixture() {
 }
 
 describe("Substrate Actor service", () => {
+  it("rotates the policy before resuming a clean stateless handoff and recovers a lost policy response", async () => {
+    const { store, control, service, simulateSuspend } = fixture();
+    const running = await service.start({ ...plan, reviewScope: "owner" });
+    await store.compareAndSet(running.runId, running.revision, { ...running.progress, state: "parking" });
+    const revertStatelessReview = vi.fn(async () => {
+      simulateSuspend();
+      return (await control.getActor())!;
+    });
+    const previous = (await control.getActorEgressPolicy())!;
+    const rotated: SubstrateEgressPolicy = { metadata: { ...previous.metadata, version: "2" },
+      rules: [{ https: { hostnames: ["intake.example"] } }] };
+    const replaceSuspendedActorEgressPolicy = vi.fn(async () => {
+      control.getActorEgressPolicy.mockResolvedValue(rotated);
+      throw new SubstrateControlError("UpdateActorEgressPolicy", 14);
+    });
+    const next = new SubstrateActorService(store, { ...control, revertStatelessReview, replaceSuspendedActorEgressPolicy });
+    const signal = new AbortController().signal;
+    await next.parkReview(running.runId, signal);
+    const parked = (await store.get(running.runId))!;
+    expect(parked.progress.state).toBe("parked");
+    await store.compareAndSet(parked.runId, parked.revision, { ...parked.progress, state: "rotating" });
+    const launch = () => next.start({ ...plan, reviewScope: "owner", rules: rotated.rules }, signal, async () => {});
+    await expect(launch()).rejects.toThrow("UNAVAILABLE");
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
+    expect((await launch()).progress).toEqual(running.progress);
+    expect(control.resumeActor).toHaveBeenCalledTimes(2);
+    expect(replaceSuspendedActorEgressPolicy).toHaveBeenCalledTimes(1);
+    expect(control.createActor).toHaveBeenCalledTimes(1);
+  });
+
   it("recovers a persisted Create from a lost reply without replacing the Actor", async () => {
     const { control, service } = fixture();
     const create = control.createActor.getMockImplementation()!;

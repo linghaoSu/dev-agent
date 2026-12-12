@@ -97,6 +97,12 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
         if (!currentPolicy) return done({ code: grpc.status.FAILED_PRECONDITION });
         done(null, { actor: currentActor, resumed: true });
       },
+      RevertActor: (call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) => {
+        calls("revert", call.request);
+        currentActor = { ...actor, metadata: { ...metadata, version: String(BigInt(metadata.version) + 1n) },
+          status: { state: 4, assignedNode: reassignDuringRotation ? "stale" : "" } };
+        done(null, { actor: currentActor });
+      },
       SuspendActor: (call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) => {
         calls("suspend", call.request);
         currentActor = { ...actor, status: { state: 4, assignedNode: "", lastAssignedGeneration: 3, snapshots: [
@@ -232,6 +238,26 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
     await expect(client.startActor({ ...metadata, uid: "fa6ed313-f5df-443e-9ce1-31b20d408bb3" }, []))
       .rejects.toThrow("identity changed before start");
     expect(calls.mock.calls.map(([operation]) => operation)).toEqual(["create", "get"]);
+  });
+
+  it("returns a stateless review to birth once, without checkpointing old workspace data", async () => {
+    currentActor = { ...actor, status: { state: 2, assignedNode: "node" } };
+    await expect(client.revertStatelessReview(metadata, actorTemplate)).resolves.toMatchObject({
+      metadata: { uid: metadata.uid }, status: { state: 4, assignedNode: "" },
+    });
+    expect(calls).toHaveBeenNthCalledWith(2, "revert", { actor: ref });
+    await expect(client.revertStatelessReview(metadata, actorTemplate)).rejects.toThrow("original running Actor");
+    currentActor = { ...actor, metadata: { ...metadata, version: "999" }, status: { state: 2, assignedNode: "node" } };
+    await expect(client.revertStatelessReview(metadata, actorTemplate)).rejects.toThrow("original running Actor");
+    currentActor = { ...actor, status: { state: 2, assignedNode: "node", lastAssignedGeneration: 1 } };
+    await expect(client.revertStatelessReview(metadata, actorTemplate)).rejects.toThrow("original running Actor");
+    expect(calls.mock.calls.filter(([operation]) => operation === "revert")).toHaveLength(1);
+  });
+
+  it("does not confirm an incomplete release", async () => {
+    currentActor = { ...actor, status: { state: 2, assignedNode: "node" } };
+    reassignDuringRotation = true;
+    await expect(client.revertStatelessReview(metadata, actorTemplate)).rejects.toThrow("not confirmed");
   });
 
   it("requests synchronous suspension and requires a durable snapshot owned by the same Actor", async () => {
