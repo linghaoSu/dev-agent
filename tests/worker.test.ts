@@ -2759,7 +2759,7 @@ describe("Worker", () => {
       });
       const substrateReview = new SubstrateReviewDispatcher({
         project, gitlabOrigin: "https://gitlab.example", allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth",
-        gitlab: { getMergeRequest, getProject: async () => ({
+        gitlab: { getMergeRequest, getBranchHeadSha: async () => base, getProject: async () => ({
           id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch,
         }) },
         actors: { start: startActor }, runs: { get: async () => undefined },
@@ -2806,6 +2806,8 @@ describe("Worker", () => {
           approvalNoteId: "42", approverUserId: approver.gitlabUserId } });
       expect(staged?.prompt).toContain(markdown);
       expect(staged?.prompt).toContain("实施候选已准备:");
+      expect(staged?.prompt).toContain(`live source branch at ${base}`);
+      expect(staged?.prompt).toContain("Do not fetch, commit or push");
       expect(staged?.prompt).not.toContain("synthetic-approver-token");
       expect(startActor).toHaveBeenCalledOnce();
       expect(startActor.mock.calls[0]?.[0]).toMatchObject({ runId: task.id, taskId: task.id, targetSha: base });
