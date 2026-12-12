@@ -282,6 +282,7 @@ describe("server config", () => {
     expect(createAgentRunner().constructor.name).toBe("DockerAgentRunner");
     expect(createAgentRunner("docker").constructor.name).toBe("DockerAgentRunner");
     expect(() => createAgentRunner("sandbox")).toThrow(/not implemented/);
+    // @ts-expect-error The retired backend must also be rejected for untyped callers.
     expect(() => createAgentRunner("ax")).toThrow(/RUNNER_BACKEND/);
   });
 

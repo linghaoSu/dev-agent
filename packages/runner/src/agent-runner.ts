@@ -84,12 +84,8 @@ export interface RunnerEvents {
   onStderr: (line: string) => void;
 }
 
-/**
- * Which sandbox backend executes agent work. `docker` (the compose deployment:
- * a local daemon via docker.sock) is the only implementation today and the
- * default; `ax` uses AX/Substrate, `sandbox` is reserved.
- */
-export type RunnerBackend = "docker" | "ax" | "sandbox";
+/** Local runner selection. Substrate dispatches Actors independently. */
+export type RunnerBackend = "docker" | "sandbox";
 
 /** A task may have started, but the runtime cannot verify its outcome yet. */
 export class TaskExecutionUnconfirmedError extends Error {}
