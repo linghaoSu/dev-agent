@@ -62,6 +62,16 @@ export interface CommitAndPushIssueBranchInput {
   auth?: { token: string; username: string };
 }
 
+export interface VerifiedImplementationCommitInput {
+  workspacePath: string;
+  baseSha: string;
+  candidateTree: string;
+  approvedAt: string;
+  identity: Pick<GitIdentity, "name" | "email">;
+  subject: string;
+  body: string;
+}
+
 export interface PublishVerifiedRebaseInput {
   workspacePath: string;
   sourceProject: ProjectRef;
@@ -422,6 +432,76 @@ export class WorkspaceProvider {
       throw new Error("refusing to discard issue workspace outside workspace root");
     }
     await rm(target, { recursive: true, force: true });
+  }
+
+  /** Build an attributed commit from verified objects without checking out or executing project code. */
+  async createVerifiedImplementationCommit(input: VerifiedImplementationCommitInput): Promise<{ headSha: string }> {
+    const { workspacePath, baseSha, candidateTree, approvedAt, identity, subject, body } = input;
+    const sha = /^[a-f0-9]{40}$/;
+    const newline = /[\r\n\0]/;
+    if (!sha.test(baseSha) || !sha.test(candidateTree) || !Number.isFinite(Date.parse(approvedAt))
+      || !subject.trim() || newline.test(subject) || !identity.name.trim() || !identity.email.trim()
+      || newline.test(identity.name) || newline.test(identity.email)
+      || /^co[- ]?author(ed)?(-by)?\s*:/im.test(body)) {
+      throw new Error("Native implementation commit lacks an approved base, identity or commit message");
+    }
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const [base, originalTree, tree] = await Promise.all([
+      runGit(["rev-parse", "--verify", `${baseSha}^{commit}`], workspacePath, auth),
+      runGit(["rev-parse", "--verify", `${baseSha}^{tree}`], workspacePath, auth),
+      runGit(["rev-parse", "--verify", `${candidateTree}^{tree}`], workspacePath, auth),
+    ]);
+    if (base.trim() !== baseSha || tree.trim() !== candidateTree || originalTree.trim() === candidateTree) {
+      throw new Error("Native implementation requires a changed tree on the exact approved base");
+    }
+    const trailer = (this.config.gitCoAuthorPolicy ?? "required") === "required" && identity.email !== this.gitUserEmail()
+      ? `Co-authored-by: ${this.gitUserName()} <${this.gitUserEmail()}>` : undefined;
+    const message = [body.trim(), trailer].filter(Boolean).join("\n\n");
+    const timestamp = new Date(approvedAt).toISOString();
+    const headSha = (await runGit(["-c", "commit.gpgsign=false", "commit-tree", candidateTree, "-p", baseSha, "-m", subject,
+      ...(message ? ["-m", message] : [])], workspacePath, auth, {
+      GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_AUTHOR_DATE: timestamp,
+      GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email, GIT_COMMITTER_DATE: timestamp,
+    })).trim();
+    if (!sha.test(headSha)) throw new Error("Native implementation could not produce its attributed commit");
+    return { headSha };
+  }
+
+  /** Fetch the fixed read-only GitLab source into the isolated candidate repository. */
+  async prepareVerifiedImplementationReference(workspacePath: string, scope: { project: ProjectRef; sourceBranch: string; baseSha: string }): Promise<void> {
+    const origin = repoUrl(this.config.gitlabUrl, scope.project.pathWithNamespace);
+    if (URL.parse(origin)?.protocol !== "https:") throw new Error("Native candidate requires a trusted HTTPS origin");
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
+    const ref = `refs/heads/${scope.sourceBranch}`;
+    const local = "refs/ci-agent/original-source";
+    await runGit(["check-ref-format", ref], workspacePath, auth);
+    await runGit(["remote", "add", "origin", origin], workspacePath, auth);
+    await runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+      "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
+      "fetch", "--no-tags", "--recurse-submodules=no", "origin", `${ref}:${local}`], workspacePath, networkAuth);
+    if ((await runGit(["rev-parse", "--verify", `${local}^{commit}`], workspacePath, auth)).trim() !== scope.baseSha) {
+      throw new Error("Native candidate GitLab source changed before verification");
+    }
+  }
+
+  async publishVerifiedImplementationCommit(input: {
+    workspacePath: string; project: ProjectRef; sourceBranch: string; baseSha: string;
+    headSha: string; auth: PublishVerifiedRebaseInput["auth"];
+  }): Promise<{ headSha: string }> {
+    const { workspacePath, project, sourceBranch, baseSha, headSha } = input;
+    if (![baseSha, headSha].every(sha => /^[a-f0-9]{40}$/.test(sha)) || !input.auth.token) {
+      throw new Error("Native implementation requires its attributed commit and task authorization");
+    }
+    const auth = { ...input.auth, isolateConfig: true, hardenPreparation: true };
+    const ref = `refs/heads/${sourceBranch}`;
+    await runGit(["check-ref-format", ref], workspacePath, auth);
+    await assertRemoteTargets(workspacePath, auth, "origin", repoUrl(this.config.gitlabUrl, project.pathWithNamespace));
+    const treeParent = (await runGit(["show", "--no-patch", "--format=%P", headSha], workspacePath, auth)).trim();
+    if (treeParent !== baseSha) throw new Error("Native implementation commit is outside its approved base");
+    await runGit(["push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${ref}:${baseSha}`,
+      "origin", `${headSha}:${ref}`], workspacePath, auth);
+    return { headSha };
   }
 
   /** Publish only a recorded rebase candidate to the frozen source ref. */
