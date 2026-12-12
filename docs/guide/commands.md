@@ -96,6 +96,7 @@ An incremental re-review falls back to full review when a changed JSON file is o
 - Stack-specific validation — driving a browser, visual regression against design files — only happens when the review slot of your project or group is bound to a skill that provides it. Without one, the agent validates with static review and the project's own tests.
 - Review focus (optional): text after the options (it may span several lines) becomes the focus of this review. The agent examines it first and in depth, and still reports other real problems in the diff. Without it, the review is the usual full review. Options must come before the focus: once the focus starts, a later `--scope` is just text. To start the focus with text beginning with `--`, write a standalone `--` first.
 - Rerunning this review from the console keeps its focus.
+- On projects using Substrate, the first unsigned `/review` must match a recent GitLab comment on the current MR diff. If verification fails, Dev Agent skips the review.
 - Post a new `/review` comment to review an already reviewed commit. Redelivery of the same verified comment returns its original task. If the webhook has no shared secret, Dev Agent checks the comment, author and current commit with GitLab before allowing the repeat review.
 - If a `/review` on the same agent is already queued or running on the MR, a new `/review` joins that task and its focus is not applied; send it again after that one finishes.
 
