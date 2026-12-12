@@ -9,6 +9,7 @@ import { performance } from "node:perf_hooks";
 import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "./agent-git-identity.ts";
 import type { IssueRef, MergeRequestRef, ProjectRef } from "@ci-agent/shared";
 import type { GitIdentity } from "./actor-identity.ts";
+import type { FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { assertAxProjectSource, type AxProjectSource } from "./runtime/ax/workspace/ax-workspace-commits.ts";
 import { parseGitStatusPorcelain, type WorkspaceChangeSummary } from "./workspace-changes.ts";
 import { logWorkspaceGit, withWorkspaceGitRetry } from "./workspace-git-retry.ts";
@@ -525,6 +526,27 @@ export class WorkspaceProvider {
     await runGit(["push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${branchRef}:`,
       "origin", `${headSha}:${branchRef}`], workspacePath, auth);
     return { headSha };
+  }
+
+  /** Prepare only the server-pinned Git refs in a fresh bare candidate repository. */
+  async prepareVerifiedRebaseReferences(workspacePath: string, input: FrozenRebaseRefs): Promise<void> {
+    if (!isSameProject(input.sourceProject, input.targetProject)) throw new Error("Native rebase requires a direct merge request");
+    const origin = repoUrl(this.config.gitlabUrl, input.targetProject.pathWithNamespace);
+    if (URL.parse(origin)?.protocol !== "https:") throw new Error("Native rebase requires a trusted HTTPS origin");
+    const refs = [input.sourceBranch, input.targetBranch].map(branch => `refs/heads/${branch}`);
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
+    for (const ref of refs) await runGit(["check-ref-format", ref], workspacePath, auth);
+    await runGit(["remote", "add", "origin", origin], workspacePath, auth);
+    await runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+      "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
+      "fetch", "--no-tags", "--recurse-submodules=no", "origin",
+      `${refs[0]}:refs/ci-agent/original-source`, `${refs[1]}:refs/ci-agent/original-target`], workspacePath, networkAuth);
+    const frozen = await Promise.all(["original-source", "original-target"].map(name =>
+      runGit(["rev-parse", "--verify", `refs/ci-agent/${name}^{commit}`], workspacePath, auth)));
+    if (frozen[0]?.trim() !== input.sourceSha || frozen[1]?.trim() !== input.targetSha) {
+      throw new Error("Native rebase GitLab refs changed before verification");
+    }
   }
 
   /** Publish only a recorded rebase candidate to the frozen source ref. */
