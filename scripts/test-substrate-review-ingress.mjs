@@ -18,6 +18,9 @@ const sessionCheckout = "/internal/substrate/session/checkout";
 const sessionModel = "/internal/substrate/session/model/v1/responses";
 const indexInput = "/internal/substrate/review-index/input";
 const indexResult = "/internal/substrate/review-index/review-index-" + "a".repeat(40) + "/result";
+const viewDiffInput = "/internal/substrate/view-diff/input";
+const viewDiffResult = "/internal/substrate/view-diff/view-diff-" + "a".repeat(40) + "/result";
+const viewDiffBodyLimit = 16 * 1024 * 1024;
 const authorization = "Bearer synthetic.actor.jwt";
 const received = [];
 let finishModel;
@@ -88,6 +91,11 @@ http {
   assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024) })).status, 204);
   assert.equal(received.at(-1)?.bodyBytes, 10 * 1024 * 1024);
   assert.equal((await call(indexInput)).status, 401);
+  assert.equal((await call(viewDiffInput, { headers })).status, 204);
+  assert.deepEqual(received.at(-1), { url: viewDiffInput, method: "GET", authorization, bodyBytes: 0 });
+  assert.equal((await call(viewDiffResult, { method: "PUT", headers, body: "a".repeat(viewDiffBodyLimit) })).status, 204);
+  assert.deepEqual(received.at(-1), { url: viewDiffResult, method: "PUT", authorization, bodyBytes: viewDiffBodyLimit });
+  assert.equal((await call(viewDiffInput)).status, 401);
   const candidateHeaders = { ...headers, "x-dev-agent-manager-signature": "synthetic-signature" };
   assert.equal((await call(gitCandidate, { method: "PUT", headers: candidateHeaders,
     body: "a".repeat(gitCandidateBodyLimit) })).status, 204);
@@ -111,6 +119,10 @@ http {
   assert.equal((await call(indexResult, { headers })).status, 404);
   assert.equal((await call(indexResult.replace("a".repeat(40), "b".repeat(41)), { method: "PUT", headers })).status, 404);
   assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024 + 1) })).status, 413);
+  assert.equal((await call(viewDiffInput, { method: "POST", headers })).status, 404);
+  assert.equal((await call(viewDiffResult, { headers })).status, 404);
+  assert.equal((await call(viewDiffResult.replace("a".repeat(40), "g".repeat(40)), { method: "PUT", headers })).status, 404);
+  assert.equal((await call(viewDiffResult, { method: "PUT", headers, body: "a".repeat(viewDiffBodyLimit + 1) })).status, 413);
   assert.equal(received.length, calls);
   for (const url of [model, sessionModel, claude]) {
     const stream = await call(url, { method: "POST", headers });
