@@ -173,7 +173,9 @@ async function waitFor(check, description) {
 }
 (async () => {
   try {
-    await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
+    const connect = () => find(".project-directory-actions .project-connect-button");
+    await waitFor(() => connect()?.checkVisibility() && !connect().disabled && connect().textContent.includes("接入项目"),
+      "Projects did not render the connect action");
     if (scenario.startsWith("project-")) {
       const row = (id) => find('.project-tree a[href="/profile/' + id + '"]');
       await waitFor(() => row(46) && row(48), "Catalog missed zero-task or blocked project");
@@ -201,7 +203,7 @@ async function waitFor(check, description) {
       await waitFor(() => star().getAttribute("aria-pressed") === "true" && !star().disabled, "Star did not persist");
       document.activeElement?.blur();
     } else {
-      byText("button", "接入项目").click();
+      connect().click();
       await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
     }
     if (scenario.startsWith("connect-") && !scenario.includes("default")) {
@@ -245,7 +247,12 @@ async function waitFor(check, description) {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
   } catch (error) {
-    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario, error: String(error) }) });
+    const state = {
+      route: location.pathname, ready: document.readyState, mounted: Boolean(find("#root > *")),
+      directory: Boolean(find(".project-directory")), rows: document.querySelectorAll(".project-tree tbody th[scope=row]").length,
+      dialog: Boolean(find("dialog[open]")), alert: Boolean(find('[role="alert"]')),
+    };
+    await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario, error: String(error), state }) });
   }
 })();
 `;
@@ -309,11 +316,15 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
       const closed = once(child, "close");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        expect(await Promise.race([
+        const observed = await Promise.race([
           receipt,
           closed.then(() => { throw new Error(`Chromium exited before ${name}`); }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`No receipt for ${name}`)), 30_000); }),
-        ])).toEqual({ scenario: name });
+        ]);
+        if (observed && typeof observed === "object" && "error" in observed) {
+          await captureConsoleVisual(profile, origin, area, `${name}-failure.png`, undefined, { width, height }).catch(() => undefined);
+        }
+        expect(observed).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
           width, height, ...(name.startsWith("project-") ? { check: directoryFits }
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
