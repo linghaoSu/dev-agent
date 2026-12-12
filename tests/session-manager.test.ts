@@ -53,6 +53,20 @@ describe("SessionManager runtime ownership", () => {
     return { store, task, process, sessions };
   }
 
+  it("records only supported transport error categories", async () => {
+    const f = await resizeFixture();
+    try {
+      const message = "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process";
+      for (const category of ["terminal_output", "idle_monitor", "not-public", new Error("private")]) {
+        f.process.emit("transportError", category);
+      }
+      await vi.waitFor(async () => {
+        const logged = (await f.store.getLogs(f.task.id)).map(log => log.message).filter(text => text.startsWith(message));
+        expect(logged).toEqual([message + " (terminal_output)", message + " (idle_monitor)", message, message]);
+      });
+    } finally { await f.sessions.close(f.task.id); }
+  });
+
   it("acknowledges exact readback only for capable opted-in Docker attachments", async () => {
     const f = await resizeFixture(true), legacy = new FakeSocket(), socket = new FakeSocket();
     await f.sessions.attach(f.task.id, oauthUser(1, "alice"), legacy, { terminalProtocol: "ci-agent-terminal.v1" });

@@ -2183,13 +2183,13 @@ export class SessionManager {
       if (this.processes.get(taskId) !== process || (opening && !sameSessionOpening(this.localSessionOpenings.get(taskId), opening))) return;
       if (this.substrateHandles.has(process)) this.closeTrackedSockets(taskId, 1000, "Session closed");
       this.cleanupRuntime(taskId);
-        void this.releaseSessionProxyToken(taskId, opening?.id);
-        if (!this.expiringDockerProcesses.has(process)) {
-          void this.store.closeSession(taskId, opening?.id, undefined, opening?.createdAt).catch(() => undefined);
-        }
+      void this.releaseSessionProxyToken(taskId, opening?.id);
+      if (!this.expiringDockerProcesses.has(process)) {
+        void this.store.closeSession(taskId, opening?.id, undefined, opening?.createdAt).catch(() => undefined);
+      }
       this.recordLog(taskId, "system", "Interactive session closed");
     });
-    process.on("transportError", () => {
+    process.on("transportError", (category?: unknown) => {
       if (opening && this.processes.get(taskId) !== process) return;
       // A lost remote stream or input reply leaves the process unconfirmed.
       // Keep its active ownership; only actual cleanup failure quarantines it.
@@ -2199,7 +2199,8 @@ export class SessionManager {
         this.unconfirmedProcesses.add(process);
         this.closeTrackedSockets(taskId, 1011, "Session transport is unconfirmed; reconnect");
       }
-      this.recordLog(taskId, "system", "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process");
+      const suffix = category === "terminal_output" || category === "idle_monitor" ? ` (${category})` : "";
+      this.recordLog(taskId, "system", "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process" + suffix);
     });
     process.on("cleanupError", (error) => {
       if (opening && this.processes.get(taskId) !== process) return;
