@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
-import { publishSubstrateApprovedMrCandidate } from "../apps/server/src/runtime/substrate/approved-mr-publication.ts";
+import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr } from "../apps/server/src/runtime/substrate/approved-mr-publication.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 vi.mock("../apps/server/src/runtime/substrate/git-candidate.ts", () => ({
@@ -86,6 +86,9 @@ describe("native approved MR publication", () => {
       expect(push).toHaveBeenCalledOnce();
       expect(push).toHaveBeenCalledWith(expect.objectContaining({ project, sourceBranch: "topic", baseSha, headSha: commit }));
       await expect(publish({ ...candidate, candidateTree: "0".repeat(40) })).rejects.toThrow("publication intent");
+      expect(readPublishedSubstrateApprovedMr({ payload: { substrateApprovedMrPublication: { published: true,
+        headSha: commit, baseSha, sourceBranch: "topic", approvalNoteId: "42", approverUserId: 37 } },
+        headSha: baseSha, generation: 1, mergeRequest: mr } as Parameters<typeof readPublishedSubstrateApprovedMr>[0])).toBeUndefined();
     });
   });
 

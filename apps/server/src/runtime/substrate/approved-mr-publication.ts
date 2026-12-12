@@ -24,7 +24,9 @@ export function readPublishedSubstrateApprovedMr(task: Task) {
   if (!intent || intent.published !== true || typeof intent.headSha !== "string" || !sha.test(intent.headSha)
     || typeof intent.approvalNoteId !== "string" || typeof intent.approverUserId !== "number"
     || intent.baseSha !== task.headSha || intent.sourceBranch !== task.mergeRequest?.sourceBranch || !task.generation) return undefined;
-  const approval = nativeApprovalBinding(task);
+  let approval: ReturnType<typeof nativeApprovalBinding>;
+  try { approval = nativeApprovalBinding(task); }
+  catch { return undefined; }
   if (approval.artifactId !== intent.artifactId || approval.planHash !== intent.planHash ||
     approval.approvalNoteId !== intent.approvalNoteId || approval.approverUserId !== intent.approverUserId) return undefined;
   return { headSha: intent.headSha, generation: task.generation };
