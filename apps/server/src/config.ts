@@ -797,7 +797,17 @@ const RETIRED_ENV_NAMES: ReadonlyArray<readonly [retired: string, current: strin
   ["OPENCODE_BIN_HOST", "OPENCODE_EXECUTABLE_HOST"],
 ];
 
+// Rejection only. These removed controls must not become selectable deployment settings.
+export const RETIRED_AX_ENV = { prefix: "AX_", projects: "RUNNER_AX_PROJECTS", enabled: "TASK_CONTROL_ENABLED" } as const;
+
 function assertNoRetiredEnvNames(env: NodeJS.ProcessEnv): void {
+  const retired = Object.keys(env).filter(name =>
+    (name.startsWith(RETIRED_AX_ENV.prefix) || name === RETIRED_AX_ENV.projects) && env[name]?.trim());
+  if (parseBooleanWithDefault(env[RETIRED_AX_ENV.enabled], false)) retired.push(RETIRED_AX_ENV.enabled);
+  if (retired.length) {
+    throw new Error(`AX support has been removed. Remove ${retired.join(", ")} and configure native Substrate or Docker.`);
+  }
+
   const misses = RETIRED_ENV_NAMES.filter(([retired, current]) => env[retired] !== undefined && env[current] === undefined);
   if (misses.length === 0) return;
   throw new Error(`Removed environment variable name(s): ${misses.map(([retired, current]) => `${retired} → set ${current} instead`).join("; ")}`);
@@ -838,12 +848,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
   const substrateActorCleanupConfigFile = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE?.trim();
   const substrateActorJwtIssuer = env.SUBSTRATE_ACTOR_JWT_ISSUER?.trim();
-  const retired = Object.keys(env).filter(name =>
-    (name.startsWith("AX_") || name === "RUNNER_AX_PROJECTS") && env[name]?.trim());
-  if (parseBooleanWithDefault(env.TASK_CONTROL_ENABLED, false)) retired.push("TASK_CONTROL_ENABLED");
-  if (retired.length) {
-    throw new Error(`AX support has been removed. Remove ${retired.join(", ")} and configure native Substrate or Docker.`);
-  }
   return {
     port: Number(env.PORT ?? 8787),
     publicBaseUrl: env.PUBLIC_BASE_URL ?? "http://localhost:8787",
