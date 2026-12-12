@@ -12,7 +12,6 @@ export function buildGitLabAuthPreflightRunnerCommand(
      * to burn its whole timeout before the real run started it again.
      */
     codegraph?: boolean;
-    axNativeCodeGraph?: "codex" | "claude" | "opencode";
     waitForCodeGraph?: boolean;
     foregroundOwner?: readonly string[];
     commandPrefix?: readonly string[];
@@ -28,7 +27,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
   const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
   const ownerArgs = [...(options.foregroundOwner ?? []), ...(options.commandPrefix ?? [])];
   const commandInvocation = shellQuoteArgs([...ownerArgs, ...command]) + promptRedirect;
-  const useCodeGraphStartup = (options.axNativeCodeGraph === "codex" || options.waitForCodeGraph) && !command.some(argument =>
+  const useCodeGraphStartup = options.waitForCodeGraph && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
   const codegraphInvocation = useCodeGraphStartup ? shellQuoteArgs([
     ...ownerArgs, command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
@@ -46,12 +45,6 @@ export function buildGitLabAuthPreflightRunnerCommand(
   const preflightScript = [
     gitLabAuthPreflightScript(),
     ...(options.codegraph === false ? [] : codeGraphPreflightScript(options.workspace)),
-    ...(options.axNativeCodeGraph ? [
-      "if [ -r /opt/ci-agent/ax-native-codegraph-install ]; then",
-      "  timeout -k 2 15 sh /opt/ci-agent/ax-native-codegraph-install </dev/null >/dev/null ||",
-      "    printf '%s\\n' 'ci-agent runner: AX CodeGraph setup unavailable' >&2",
-      "fi",
-    ] : []),
   ];
   const script = [
     "set -e",
