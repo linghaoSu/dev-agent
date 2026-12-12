@@ -182,7 +182,9 @@ async function dispatchInput(profile: string, origin: string, mouse?: { x: numbe
   const method = mouse ? "Input.dispatchMouseEvent" : "Input.dispatchKeyEvent";
   const inputs = mouse ? [
     { type: "mousePressed", x: mouse.x, y: mouse.y, button: "left", buttons: 1, clickCount: 1 },
-    ...(mouse.end === mouse.x ? [] : [{ type: "mouseMoved", x: mouse.end, y: mouse.y, button: "left", buttons: 1 }]),
+    ...(mouse.end === mouse.x ? [] : [0.25, 0.5, 1].map(fraction => ({
+      type: "mouseMoved", x: mouse.x + (mouse.end - mouse.x) * fraction, y: mouse.y, button: "left", buttons: 1,
+    }))),
     { type: "mouseReleased", x: mouse.end, y: mouse.y, button: "left", buttons: 0, clickCount: 1 },
   ] : ["keyDown", "keyUp"].map(type => ({
     type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}),
@@ -233,10 +235,12 @@ async function checkPackageRow() {
     return hit.closest("a")?.pathname ?? hit.className;
   });
   const hit = document.elementFromPoint(x, y).className;
+  let beforeClick;
+  row.addEventListener("click", () => { beforeClick = window.getSelection().toString(); }, { once: true, capture: true });
   await pointer(x, y, x + 80);
   const selected = window.getSelection().toString();
   if (!selected.includes("评审方法") || location.pathname !== "/skills" || cells.some(cell => cell !== "/skills/fe-review")) {
-    throw new Error("Package row hit test: " + JSON.stringify({ hit, cells, selected, path: location.pathname }));
+    throw new Error("Package row hit test: " + JSON.stringify({ hit, cells, selected, beforeClick, path: location.pathname }));
   }
   window.getSelection().removeAllRanges();
   for (const selector of [".skill-pkg-source .path", ".skill-pkg-version code", ".skill-pkg-skills .count", ".skill-pkg-status span"]) {

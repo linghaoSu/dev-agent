@@ -9583,6 +9583,7 @@ a.actor-badge:hover .actor-name {
   align-items: center;
   min-width: 0;
   color: inherit;
+  -webkit-user-drag: none;
   user-select: text;
 }
 .skill-pkg-row .skill-pkg-name::before { content: ""; position: absolute; inset: 0; }

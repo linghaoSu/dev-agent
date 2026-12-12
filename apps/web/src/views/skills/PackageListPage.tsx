@@ -190,7 +190,13 @@ export function PackageListPage({
     return (
       <li className={item.status === "delisted" ? "skill-pkg-row is-delisted" : "skill-pkg-row"} data-testid="skill-package-row" key={item.name}>
         <Link className="skill-pkg-name" to={`/skills/${encodeURIComponent(item.name)}`}
-          aria-labelledby={`skill-title-${item.name}`} draggable={false}>
+          aria-labelledby={`skill-title-${item.name}`} draggable={false}
+          onClick={event => {
+            // Chromium can still send a click after dragging across a link's text.
+            if (!event.detail || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            const selection = window.getSelection();
+            if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) event.preventDefault();
+          }}>
           <div className="skill-pkg-main">
             <div className="skill-pkg-title">
               <span className="skill-pkg-label" id={`skill-title-${item.name}`}>
