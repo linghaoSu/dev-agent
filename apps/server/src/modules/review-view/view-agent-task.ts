@@ -21,6 +21,8 @@ import {
   reviewViewGroupRoundLines,
 } from "../../prompt-contract.ts";
 import type { AgentTaskHandler, TaskPrecheck } from "../../ports/task-handler.ts";
+import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
+import { ensureReviewViewHoverTask } from "./hover-task.ts";
 import type { TaskStore } from "../../store.ts";
 import type { ReviewViewNormalizeResult } from "./normalize.ts";
 import {
@@ -41,6 +43,7 @@ import { reviewViewLayoutOf, reviewViewRoundOf, reviewViewTaskPayloadOf, staleRe
 /** 处理器的状态：prepare 产出，runAgent 交回新的一份，complete 读。 */
 export interface ReviewViewTaskState {
   prepared: PreparedReviewViewRun;
+  deferHoverUntilPublished?: boolean;
   /** review-view-design §13.2 批量视图的归一化结果（原 worker 的 batchedReviewViewResult）。 */
   batchedResult?: ReviewViewNormalizeResult;
   /** review-view-design §15.3.2：接对比轮的单轮，在对比轮之前归一化的结果（原 singleRoundReviewViewResult）。 */
@@ -59,6 +62,7 @@ export interface ReviewViewTaskDeps {
   /** 原 worker 的 preparation.gitlabClient。 */
   gitlabClient: () => ReviewViewGitLabClient | undefined;
   hoverDiffs: ReviewViewPrepareDeps["hoverDiffs"];
+  nativeViewHover?: NativeViewHoverPort;
   /** 原 preparation.enqueueTask。 */
   enqueueTask: () => ((taskId: string) => Promise<void>) | undefined;
   /** 原 preparation.reviewViewHover（只有测试注入）。 */
@@ -182,7 +186,10 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
 
     /** Was worker.ts prepareRun's review view branch (1.2 M8d-2); review-view-design §13.1: generatedOnly needs no agent. */
     async prepare(ctx, ports) {
+      const deferHoverUntilPublished = Boolean(deps.hoverDiffs &&
+        deps.nativeViewHover?.supports({ ...ctx.task, trigger: "MR_REVIEW_VIEW_HOVER" }));
       const prepared = await prepareReviewViewTask({
+        deferHoverUntilPublished,
         store,
         config,
         gitlabClient: deps.gitlabClient(),
@@ -198,7 +205,7 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
         // Phase 2 2.3-5a: the server reads git in the workspace the platform prepared for it, not task.workspacePath.
         workspacePath: ctx.workspacePath,
       }, ctx.task);
-      return { state: { prepared }, ...(prepared.generatedOnly ? { skipAgent: true } : {}) };
+      return { state: { prepared, deferHoverUntilPublished }, ...(prepared.generatedOnly ? { skipAgent: true } : {}) };
     },
 
     /** Was worker.ts executeRun's review view branch (1.2 M8d-1): the rounds run on the platform's round primitives. */
@@ -222,7 +229,7 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
      * never fails the task (review-view-design §4.2), and the task reports nothing to GitLab: the link was written with the
      * review's note.
      */
-    async complete(ctx, state) {
+    async complete(ctx, state, _outcome, ports) {
       const { task, runOwner } = ctx;
       const { prepared, batchedResult, singleRoundResult } = state;
       const executionTask = state.executionTask ?? task;
@@ -247,6 +254,19 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
         `Review view ${prepared.view.id} ${result.applied ? "is now" : "was not updated (no longer owned by this task), result"} ` +
           `${result.status}${result.statusReason ? `: ${result.statusReason}` : ""}`,
       );
+      if (state.deferHoverUntilPublished && result.applied && result.status === "READY") {
+        try {
+          const view = await store.getReviewView(prepared.view.id);
+          if (view?.status === "READY" && view.viewTaskId === task.id && view.diff) {
+            const queued = await ensureReviewViewHoverTask({ store, tasks: ports.tasks, view, diff: view.diff,
+              sourceTask: task, nonce: task.id, handoff: "published" });
+            if (queued?.created) await ports.tasks.enqueue(queued.task.id);
+          }
+        } catch {
+          // A published view remains usable. The ordinary reclaim sweep picks up any undelivered task.
+          await store.addLog(task.id, "system", "已发布审查视图，原生类型信息任务未能完成调度").catch(() => undefined);
+        }
+      }
       await ctx.ensureRunnableForCompletion();
       const completed = await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
         status: "COMPLETED",

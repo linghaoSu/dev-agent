@@ -8,6 +8,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, defaultReviewViewHoverConfig, type AppConfig } from "../apps/server/src/config.ts";
+import { planHoverTargets } from "../apps/server/src/modules/review-view/hover-index.ts";
 import type { ReviewViewHoverDeps, ReviewViewHoverInput } from "../apps/server/src/modules/review-view/hover.ts";
 import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { registerReviewViewRoutes } from "../apps/server/src/modules/review-view/http/views.ts";
@@ -131,6 +132,7 @@ async function setup(
     /** Runs when the view agent starts, before it answers (§19.2: what the row already has). */
     onViewRun?: () => Promise<void>;
     failHoverEnqueue?: boolean;
+    nativeViewHover?: HoverPrewarmTestHook["nativeViewHover"];
     hoverDiffPostgres?: HoverPrewarmTestHook["hoverDiffPostgres"];
   } = {},
 ) {
@@ -203,6 +205,7 @@ async function setup(
       enqueued.push(taskId);
       if (options.failHoverEnqueue && reviewViewHoverTaskPayloadOf((await store.getTask(taskId))?.payload)) throw new Error("queue unavailable");
     },
+    ...(options.nativeViewHover ? { nativeViewHover: options.nativeViewHover } : {}),
     ...(options.hoverDiffPostgres ? { hoverDiffPostgres: options.hoverDiffPostgres } : {}),
     ...(options.reviewViewHover ? { reviewViewHover: options.reviewViewHover } : {}),
     ...(options.reviewViewHoverPrewarm ? { reviewViewHoverPrewarm: options.reviewViewHoverPrewarm } : {}),
@@ -432,6 +435,33 @@ describe("review view through the worker", () => {
         expect(await store.getReviewViewHoverSummary(view.id)).toMatchObject({ status: expect.stringMatching(/^(ready|partial|unavailable)$/) });
       }
       expect(read).toHaveBeenCalledTimes(source === "published" ? 0 : 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("queues the normal native hover from the READY view and invokes its extractor without a file handoff", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "review-view-hover-native-"));
+    try {
+      const run = vi.fn(async () => ({ status: "ready" as const,
+        result: { go: { version: "go1.27.1" }, head: { files: {}, diagnostics: [], unindexed: [] } } }));
+      const { worker, reviewTaskId, store, enqueued } = await setup(0, { reviewViewHover: defaultReviewViewHoverConfig(root) }, {
+        nativeViewHover: { language: "go", supports: task => task.trigger === "MR_REVIEW_VIEW_HOVER", run },
+        reviewViewHover: async (input, deps) => {
+          const { targets } = planHoverTargets(input.diff);
+          await deps.scopedExtract!(targets, 30_000);
+        },
+      });
+      await worker.processTask(reviewTaskId);
+      const view = (await store.getLatestReviewView(123, 7))!;
+      await worker.processTask(view.viewTaskId!);
+      const tasks = await Promise.all(enqueued.map(id => store.getTask(id)));
+      const hover = tasks.find(task => task && reviewViewHoverTaskPayloadOf(task.payload)?.viewId === view.id)!;
+      expect(reviewViewHoverTaskPayloadOf(hover.payload)).toMatchObject({ handoff: "published", viewTaskId: view.viewTaskId });
+      expect(existsSync(path.join(defaultReviewViewHoverConfig(root).root, "diffs", `${view.id}.${view.viewTaskId}.json`))).toBe(false);
+      await worker.processTask(hover.id);
+      expect(run).toHaveBeenCalledOnce();
+      expect((await store.getTask(hover.id))?.status).toBe("COMPLETED");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
