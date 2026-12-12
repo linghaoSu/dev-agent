@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { installSkillPackages } from "./skill-store.mjs";
 import { execFile } from "node:child_process";
 import { mkdir, readdir } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -17,7 +19,9 @@ const git = args => exec("git", args, {
 
 async function checkout(input) {
   const { runId, targetSha, baseSha, targetBranch, repositoryUrl } = input;
-  const identity = { runId, targetSha, baseSha };
+  const skillsDigest = input.skillPackages === undefined ? undefined
+    : createHash("sha256").update(JSON.stringify(input.skillPackages)).digest("hex");
+  const identity = { runId, targetSha, baseSha, skillsDigest };
   await mkdir(workspace, { recursive: true });
   await mkdir(dirname(checkoutReceipt), { recursive: true, mode: 0o700 });
   const saved = await readSmall(checkoutReceipt, 8192).then(JSON.parse).catch(error => {
@@ -39,6 +43,7 @@ async function checkout(input) {
     await git(["update-ref", targetRef, baseSha]);
     if ((await git(["rev-parse", "--verify", "HEAD"])).stdout.trim() !== targetSha) throw new Error("Checkout HEAD differs");
     await exec("chown", ["-hR", "1000:1000", workspace], { signal });
+    await installSkillPackages(input.skillPackages);
     await atomicReceipt(checkoutReceipt, { ...identity, state: "ready" });
   } catch {
     await atomicReceipt(checkoutReceipt, { ...identity, state: "failed" });
