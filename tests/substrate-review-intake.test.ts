@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import Fastify from "fastify";
 import { generateKeyPairSync } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -126,7 +127,8 @@ describe("authenticated Substrate dependency scan intake", () => {
     const staged = { runId, targetSha, repositoryUrl: "https://git.example.test/project.git", modules: ["example.test/api"] };
     const input = vi.fn(async () => staged);
     const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
-    registerSubstrateDependencyScanIntake(app, { input, recordResult }, issuer,
+    const recordIndex = vi.fn(async (): Promise<"accepted"> => "accepted");
+    registerSubstrateDependencyScanIntake(app, { input, recordResult, recordIndex }, issuer,
       substrateActorVerifier(issuer, async () => signing.publicKey, DEPENDENCY_SCAN_AUDIENCE));
     try {
       const discovery = "/internal/substrate/scans/input";
@@ -147,6 +149,14 @@ describe("authenticated Substrate dependency scan intake", () => {
       ] } };
       expect((await app.inject({ method: "PUT", url: resultPath, headers, payload: outcome })).statusCode).toBe(204);
       expect(recordResult).toHaveBeenCalledWith(identity, runId, outcome);
+      const index = gzipSync('{"version":9,"files":{}}');
+      const upload = `/internal/substrate/scans/${runId}/index`;
+      const indexHeaders = { ...headers, "content-type": "application/gzip", "x-dev-agent-target-sha": targetSha };
+      expect((await app.inject({ method: "PUT", url: upload, headers: { ...indexHeaders, ...reviewToken }, payload: index })).statusCode).toBe(401);
+      expect((await app.inject({ method: "PUT", url: upload, headers: indexHeaders, payload: Buffer.from("invalid") })).statusCode).toBe(400);
+      expect(recordIndex).not.toHaveBeenCalled();
+      expect((await app.inject({ method: "PUT", url: upload, headers: indexHeaders, payload: index })).statusCode).toBe(204);
+      expect(recordIndex).toHaveBeenCalledWith(identity, runId, targetSha, index);
     } finally { await app.close(); }
   });
 });

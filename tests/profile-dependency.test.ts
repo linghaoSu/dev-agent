@@ -686,6 +686,65 @@ describe("symbol scan (§2.5.3)", () => {
     ]);
   });
 
+  it("uses a validated native mixed index and keeps prior TS usage when the next index transfer fails", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "substrate-mixed-index-"));
+    const store = new InMemoryStore();
+    const project = { id: 31, pathWithNamespace: "acme/mixed", defaultBranch: "main" };
+    const sha = "a".repeat(40);
+    const next = "b".repeat(40);
+    const goPackage = "acme.example/api";
+    await store.replaceProjectManifest(project.id, {
+      scan: {
+        projectId: project.id, pathWithNamespace: project.pathWithNamespace, scopeGroup: "acme", visibility: "internal",
+        repositoryAccess: "enabled", forkedFromId: null, defaultBranch: "main", manifestStatus: "ok", manifestSha: sha,
+        manifestScannedAt: null, rawDeps: [], resolvedCatalogVersion: null, symbolStatus: null, symbolSha: null,
+        symbolScannedAt: null, lastError: null,
+      },
+      apiRoots: [], packages: [],
+      dependencies: [
+        { consumerProjectId: project.id, ecosystem: "npm", packageName: "@acme/ui", providerProjectId: 1,
+          versionSpec: "^4", manifestPath: "package.json", depKind: "dependencies", scannedSha: sha,
+          scannedAt: "2026-12-11T00:00:00.000Z" },
+        { consumerProjectId: project.id, ecosystem: "go", packageName: goPackage, providerProjectId: 2,
+          versionSpec: "v1", manifestPath: "go.mod", depKind: "require", scannedSha: sha, scannedAt: "2026-12-11T00:00:00.000Z" },
+      ],
+    });
+    const task = await store.createTask({
+      trigger: "PROFILE_DEPENDENCY_SCAN", project, agent: "codex", payload: { profileDependencyScan: { kind: "symbols" } },
+    });
+    const claim = { taskId: task.id, runOwner: "native-index-owner" };
+    await store.updateTask(task.id, { status: "RUNNING", runOwner: claim.runOwner, runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const prepareCheckout = vi.fn();
+    const exportTree = vi.fn();
+    const runOnce = vi.fn();
+    const go = { "client.go": [{ spec: goPackage + "/v1", name: "List", line: 7 }] };
+    const nativeScan = vi.fn()
+      .mockResolvedValueOnce({ files: go, index: gzipSync(JSON.stringify(index({ "a.ts": [{ spec: "@acme/ui", name: "Button", line: 3 }] }).data)) })
+      .mockResolvedValueOnce({ files: go, index: Buffer.from("invalid gzip") });
+    const resolveHead = vi.fn().mockResolvedValueOnce(sha).mockResolvedValueOnce(next);
+    try {
+      const deps = profileSymbolScanDeps({
+        store, config: { reviewViewHover: defaultReviewViewHoverConfig(root) }, prepareCheckout, exportTree, log: () => {},
+      }, {
+        containers: { runOnce, cancellable: vi.fn(), startSession: vi.fn(), sweepSessions: vi.fn(), runnerImage: () => "fixture:runner" },
+        storage: { dataRoot: (name: string) => path.join(root, name) } as ModulePorts["storage"],
+      })!;
+      deps.projectNativeIndexScan = () => ({ claim, scan: nativeScan, resolveHead });
+      await expect(scanConsumerSymbols(deps, project)).resolves.toEqual({ status: "ok", usages: 2, reused: false });
+      await expect(scanConsumerSymbols(deps, project)).resolves.toEqual({ status: "ok", usages: 2, reused: false });
+      expect(nativeScan.mock.calls).toEqual([[sha, [goPackage], "mixed"], [next, [goPackage], "mixed"]]);
+      expect(await deps.codeIndex.has(project.id, sha)).toBe(true);
+      expect(await deps.codeIndex.has(project.id, next)).toBe(false);
+      expect(await store.listDependencySymbolUsage({ consumerProjectId: project.id })).toEqual(expect.arrayContaining([
+        expect.objectContaining({ language: "ts", exportName: "Button", scannedSha: sha }),
+        expect.objectContaining({ language: "go", exportName: "List", scannedSha: next }),
+      ]));
+      expect((await store.getDependencyScanProject(project.id))?.symbolSha).toBe("");
+      expect(prepareCheckout).not.toHaveBeenCalled();
+      expect(runOnce).not.toHaveBeenCalled();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("publishes a complete AX TypeScript-only index for one fixed SHA and keeps it after an invalid transfer", async () => {
     const store = new InMemoryStore();
     const project = { id: 27, pathWithNamespace: "acme/frontend", defaultBranch: "main" };
