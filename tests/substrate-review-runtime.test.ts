@@ -4,10 +4,15 @@ import { join } from "node:path";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/index.ts";
-import { parseSubstrateDeploymentConfig, readSubstrateSessionRouter, reviewEgressSettings } from "../apps/server/src/runtime/substrate/review-config.ts";
+import { parseSubstrateDeploymentConfig, readSubstrateSessionRouter, reviewEgressSettings, type InFlightCodexApproval } from "../apps/server/src/runtime/substrate/review-config.ts";
 import { dependencyScanActorPlan, loadSubstrateRuntime, reviewActorPlan, viewDiffActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
+import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
+import type { ActorRun, ActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import { SUBSTRATE_WORKER_WAIT_KEY } from "../apps/server/src/runner-route.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { SubstrateControlError, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
+import { SubstrateControlError, type SubstrateActor, type SubstrateActorTemplate, type SubstrateActorTemplateSpec,
+  type SubstrateControlClient, type SubstrateEgressPolicy } from "../packages/runner/src/substrate/control.ts";
 
 const cleanup = { address: "control.example.invalid:443", atespace: "trial", tokenFile: "/run/secrets/substrate-token" };
 const pin = (name: string, hex: string) => `ghcr.io/example/${name}@sha256:${hex.repeat(64)}`;
@@ -20,6 +25,71 @@ const review = {
   gitlabCredentialUri: "ate-secret://k8s.io/fixtures/gitlab/read",
   model: { provider: "openai-api-key-fixture" as const, credentialUri: "ate-secret://k8s.io/fixtures/model/key" },
 };
+
+async function rolloutFixture() {
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+  const gitlabOrigin = "https://gitlab.example.invalid";
+  const options = { ...review, model: { provider: "codex-native-oauth" as const } };
+  const initialTask = { id: "rollout-review", trigger: "SLASH_REVIEW", status: "RUNNING", agent: "codex", project: review.project,
+    headSha: head, generation: 1, mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+    triggerActor: { gitlabUserId: 7, username: "owner" }, payload: { runnerSubstrateReview: true,
+      providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } } } as Task;
+  const resource = { uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" };
+  const templates = new Map<string, SubstrateActorTemplate>();
+  const getActorTemplate = vi.fn(async (ref: SubstrateActorTemplateSpec["metadata"]) => templates.get(ref.name));
+  const createActorTemplate = vi.fn(async (spec: SubstrateActorTemplateSpec) => {
+    const template = { ...spec, metadata: { ...spec.metadata, ...resource } };
+    templates.set(spec.metadata.name, template);
+    return template;
+  });
+  let row: ActorRun | undefined;
+  const reserve = vi.fn<ActorRunStore["reserve"]>(async intent => row ??= { ...intent, revision: 1, progress: { state: "planned" } });
+  const store: ActorRunStore = { reserve, get: async () => row, compareAndSet: async (_id, revision, progress) => {
+    if (!row || row.revision !== revision) return undefined;
+    return row = { ...row, progress, revision: revision + 1 };
+  } };
+  let actor: SubstrateActor | undefined;
+  let policy: SubstrateEgressPolicy | undefined;
+  const createActor = vi.fn<SubstrateControlClient["createActor"]>(async spec => actor = {
+    ...spec, metadata: { ...spec.metadata, uid: "old-actor-uid", version: "1" },
+    status: { state: 4, assignedNode: "" },
+  });
+  const createActorEgressPolicy = vi.fn<SubstrateControlClient["createActorEgressPolicy"]>(async (ref, rules) => policy = {
+    metadata: { atespace: ref.atespace, name: "default", uid: "old-policy-uid", version: "1" }, rules: [...rules],
+  });
+  const resumeActor = vi.fn<SubstrateControlClient["resumeActor"]>(async () => {
+    if (!actor) throw new Error("Fixture Actor must already exist");
+    actor = { ...actor, status: { state: 2, assignedNode: "worker-1" } };
+    return { actor, resumed: true };
+  }).mockRejectedValueOnce(new SubstrateControlError("ResumeActor", 8));
+  const control = { getActorTemplate, createActorTemplate, createActor, createActorEgressPolicy, resumeActor,
+    getActor: async () => actor, getActorEgressPolicy: async () => policy, deleteActor: vi.fn() };
+  const previousRuntime = reviewActorPlan(control, cleanup.atespace, options, gitlabOrigin);
+  const signal = new AbortController().signal;
+  const previousPlan = await previousRuntime.plan(initialTask, undefined, signal);
+  const prior = await new SubstrateActorService(store, control).start({ ...previousPlan, taskId: initialTask.id, runId: initialTask.id, targetSha: head });
+  expect(prior).toMatchObject({ capacityWait: true, progress: { state: "starting", actorUid: "old-actor-uid" } });
+  const task = { ...initialTask, payload: { ...initialTask.payload as Record<string, unknown>, [SUBSTRATE_WORKER_WAIT_KEY]: initialTask.id } };
+  const approval = { image: options.images.codex, templateUid: resource.uid, templateResourceVersion: resource.version,
+    expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const nextImage = pin("codex", "d");
+  const restarted = { ...options, images: { ...options.images, codex: nextImage } };
+  const complete = { status: "completed" as const, targetSha: head, review: { changeSummary: "Reviewed", comments: [] } };
+  const stageInput = vi.fn();
+  const receipts = { stageInput, stagedInput: async () => ({ targetSha: head, baseSha: base, targetBranch: "main",
+    repositoryUrl: `${gitlabOrigin}/${review.project.pathWithNamespace}.git`, prompt: "Fixed input" }),
+    result: async () => (await store.get(task.id))?.progress.state === "running" ? complete : undefined };
+  const gitlab = { getProject: vi.fn(), getMergeRequest: vi.fn(async () => ({ state: "opened", iid: 17, project_id: review.project.id,
+    source_project_id: review.project.id, source_branch: "topic", target_branch: "main", diff_refs: { head_sha: head, base_sha: base } })) };
+  const runtime = (configured: InFlightCodexApproval | undefined, read = async () => configured, overrides: Partial<typeof restarted> = {}) =>
+    reviewActorPlan(control, cleanup.atespace, { ...restarted, ...overrides, inFlightCodex: configured }, gitlabOrigin, undefined, read);
+  const dispatch = (planner: ReturnType<typeof runtime> = runtime(approval), current: Task = task, assertClaim = async () => undefined) =>
+    new SubstrateReviewDispatcher({ project: review.project, gitlab, modelProvider: "codex-native-oauth", runs: store,
+      actors: new SubstrateActorService(store, control), receipts, ...planner,
+    }).dispatch(current, "next-owner", vi.fn(), assertClaim, signal);
+  return { task, prior, approval, runtime, dispatch, store, reserve, control, templates, signal, complete, nextImage, stageInput };
+}
 
 describe("Substrate review runtime composition", () => {
   it("keeps existing cleanup-only configuration and rejects mixed connection fields", () => {
@@ -197,7 +267,68 @@ describe("Substrate review runtime composition", () => {
     expect(plan.actorTemplate).toEqual(posted?.metadata);
     expect(createActorTemplate).toHaveBeenCalledTimes(1);
     expect(getActorTemplate).toHaveBeenCalledTimes(2);
-    await expect(runtime.plan(undefined, { templateVersion: "old" }, signal)).rejects.toThrow("different template version");
+    await expect(runtime.plan(undefined, { templateVersion: "old" } as ActorRun, signal)).rejects.toThrow("different template version");
+  });
+
+  it("resumes the original capacity-waiting Actor after an approved Codex rollout and selects the new digest for fresh work", async () => {
+    const f = await rolloutFixture();
+    await expect(f.dispatch()).resolves.toEqual(f.complete);
+    expect(await f.store.get(f.task.id)).toMatchObject({ actor: f.prior.actor, templateVersion: f.prior.templateVersion,
+      progress: { state: "running", actorUid: f.prior.progress.actorUid, policyUid: f.prior.progress.policyUid } });
+    expect(f.control.resumeActor.mock.calls.map(([ref]) => ref)).toEqual([f.prior.actor, f.prior.actor]);
+    expect(f.control.createActor).toHaveBeenCalledOnce();
+    expect(f.control.createActorEgressPolicy).toHaveBeenCalledOnce();
+    expect(f.reserve).toHaveBeenCalledOnce();
+    expect(f.stageInput).not.toHaveBeenCalled();
+    expect(f.control.createActorTemplate).toHaveBeenCalledOnce();
+    const next = await f.runtime(f.approval).plan({ ...f.task, id: "new-review", status: "PENDING" }, undefined, f.signal);
+    expect(next.templateVersion).not.toBe(f.prior.templateVersion);
+    expect(f.templates.get(next.actorTemplate.name)?.containers[0]?.image).toBe(f.nextImage);
+  });
+
+  it.each(["missing approval", "expired", "revoked", "wrong UID", "wrong version", "changed egress", "missing capacity evidence"])(
+    "does not resume or allocate an Actor when rollout recovery has %s", async reason => {
+      const f = await rolloutFixture();
+      const approved = f.approval;
+      const selected = reason === "missing approval" ? undefined : reason === "expired"
+        ? { ...approved, expiresAt: "2026-01-01T00:00:00.000Z" } : approved;
+      const template = f.templates.get(f.prior.actorTemplate.name)!;
+      if (reason === "wrong UID") template.metadata.uid = "10977bd2-137e-454b-aee5-7d3d74853bf7";
+      if (reason === "wrong version") template.metadata.version = "2";
+      const current = reason === "missing capacity evidence" ? { ...f.task, payload: { ...f.task.payload, [SUBSTRATE_WORKER_WAIT_KEY]: null } } : f.task;
+      const overrides = reason === "changed egress" ? { gitlabCredentialUri: "ate-secret://k8s.io/fixtures/other/read" } : {};
+      const read = async () => reason === "revoked" ? undefined : selected;
+      await expect(f.dispatch(f.runtime(selected, read, overrides), current)).rejects.toThrow(/different template version|original Actor reservation/);
+      expect(f.control.resumeActor).toHaveBeenCalledOnce();
+      expect(f.control.createActor).toHaveBeenCalledOnce();
+      expect(f.control.createActorTemplate).toHaveBeenCalledOnce();
+      expect(f.control.createActorEgressPolicy).toHaveBeenCalledOnce();
+      expect(f.reserve).toHaveBeenCalledOnce();
+    });
+
+  it("revokes a cached continuation while the original Actor is still waiting for Worker capacity", async () => {
+    const f = await rolloutFixture();
+    f.control.resumeActor.mockRejectedValueOnce(new SubstrateControlError("ResumeActor", 8));
+    let checks = 0;
+    const read = async () => ++checks <= 2 ? f.approval : undefined;
+    await expect(f.dispatch(f.runtime(f.approval, read))).rejects.toThrow("different template version");
+    expect(f.control.resumeActor).toHaveBeenCalledTimes(2);
+    expect(await f.store.get(f.task.id)).toMatchObject({ progress: { state: "starting", actorUid: f.prior.progress.actorUid } });
+    expect(f.control.createActorTemplate).toHaveBeenCalledOnce();
+    expect(f.reserve).toHaveBeenCalledOnce();
+  });
+
+  it("requires the live claim after checking the prior template at Resume time", async () => {
+    const f = await rolloutFixture();
+    let checks = 0;
+    const assertClaim = async () => {
+      if (++checks === 4) throw new Error("Task claim cancelled");
+      return undefined;
+    };
+    await expect(f.dispatch(f.runtime(f.approval), f.task, assertClaim)).rejects.toThrow("Task claim cancelled");
+    expect(f.control.resumeActor).toHaveBeenCalledOnce();
+    expect(f.control.createActor).toHaveBeenCalledOnce();
+    expect(f.reserve).toHaveBeenCalledOnce();
   });
 
   it("routes OAuth only via the Actor-JWT intake and puts the frozen model in the template", async () => {

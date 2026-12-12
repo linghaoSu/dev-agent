@@ -7,6 +7,14 @@ import { REVIEW_EPOCH_PREFIX, SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.
 import { playwrightPreviewOrigin } from "./review-template.ts";
 
 const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/);
+const inFlightCodexApproval = z.object({
+  image: pinnedImage,
+  templateUid: z.string().uuid(),
+  templateResourceVersion: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  expiresAt: z.string().datetime(),
+}).strict();
+export type InFlightCodexApproval = z.infer<typeof inFlightCodexApproval>;
+
 const approvedImplementationOptions = z.object({
   images: z.object({ codex: pinnedImage, checkout: pinnedImage, manager: pinnedImage }).strict(),
 }).strict();
@@ -23,6 +31,7 @@ const reviewOptions = z.object({
     memoryBytes: z.number().int().positive(),
   }).strict(),
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
+  inFlightCodex: inFlightCodexApproval.optional(),
   playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string() }).strict().optional(),
   gitlabCredentialUri: z.string(),
   skillCheckoutImage: pinnedImage.optional(),

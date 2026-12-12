@@ -212,6 +212,7 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 | `workerSelector` | Nonempty key/value labels selecting the trial WorkerPool |
 | `resources.cpuMillicores`, `resources.memoryBytes` | Positive integer budget for the whole Actor |
 | `images.codex`, `images.checkout`, `images.manager` | Three distinct, verified OCI references pinned by SHA-256 digest |
+| `inFlightCodex` | Optional, time-limited approval for one exact old Codex image and ActorTemplate to finish a previously bound review waiting for Worker capacity |
 | `reviewOrigin` | HTTPS origin reachable through the Actor egress gateway for intake and result callbacks |
 | `playwright.image`, `playwright.codexImage` | Optional digest-pinned Playwright sidecar and Codex image built with the browser client target |
 | `playwright.previewOrigin` | Exact HTTPS origin on a separate preview hostname, or Actor-local `http://127.0.0.1` with the preview port |
@@ -233,7 +234,11 @@ When `review.indexImage` is set, use a verified code-index workload image pinned
 
 Set `review.playwright` only for a trial project that needs browser checks. The review template then includes the Playwright sidecar and uses the pinned browser-enabled Codex image. The sidecar confines navigation and requests to the configured origin. For a remote HTTPS preview, Substrate permits TLS passthrough only to the configured preview hostname and port. The preview server needs a certificate trusted by Chromium. Only Codex merge-request reviews use this sidecar and preview access. Claude reviews, plan tasks, and Profile change notices keep their existing templates.
 
-The active template identity includes image digests and runtime configuration. Let already started Actors return their results before changing the trial. A pending start whose configured template version changed fails explicitly and can be rerun on a new task. Malformed review settings or a missing issuer fail startup. A task with an existing Substrate route requires its trial runtime to recover.
+The active template identity includes image digests and runtime configuration. Let already started Actors return their results before changing the trial. Malformed review settings or a missing issuer fail startup. A task with an existing Substrate route requires its trial runtime to recover.
+
+For a Codex-only image rollout, `inFlightCodex` accepts the old verified digest-pinned `image`, `templateUid`, `templateResourceVersion` (as a string), and UTC `expiresAt`. Before approving it, verify the old release receipt and inspect the complete ActorTemplate with the official `kubectl ate get actor-template` command. Record its UID and version from the same response and keep the complete spec with the private release evidence. The approval applies to a bound plain Codex OAuth review already waiting for Worker capacity and preserves its original egress policy. New tasks use `images.codex`. A different template during a pending start without a matching approval fails explicitly and the review can be rerun as a new task.
+
+Remove the approval through the existing private configuration update and ensure running server processes see the new file. Restart after replacing a file mounted by inode. Use the existing cancellation path for immediate withdrawal. Keep approval updates and deletion or replacement of that template serialized with the cutover. The Substrate v1.0.1 Resume call accepts only an Actor reference.
 
 A private `session` object enables the native terminal on the configured
 Codex OAuth review project. Set `images.session` and `images.checkout` to
