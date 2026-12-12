@@ -113,6 +113,13 @@ jobs:
             cd docker/ci-agent-goindex
             CGO_ENABLED=0 go build -o "$fixture/image/ci-agent-goindex" .
           )
+          # Retry only the registry read. A failed fixture or image build is final.
+          base=$(awk '$1 == "FROM" { print $2; exit }' fixtures/ax-workspace/Dockerfile)
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if docker pull "$base"; then break; fi
+            if (( delay == 15 )); then exit 1; fi
+          done
           docker build --target runtime -t "$docker_image" fixtures/ax-workspace
           pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture" "$docker_image"
           pnpm exec tsx fixtures/ax-workspace/session-lifecycle.mts docker
