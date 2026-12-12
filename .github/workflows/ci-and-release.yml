@@ -185,7 +185,7 @@ jobs:
       fail-fast: false
       matrix:
         # The public prerelease job builds the product images on main.
-        component: [server, web, runner, ci-tools]
+        component: [server, web, runner]
     env:
       DOCKER_BUILDKIT: "1"
       BUILDX_BUILDER: default
@@ -245,7 +245,7 @@ jobs:
           if (( count > 0 )); then
             test "$count" = 1
             gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json
-            bash scripts/github-release-manifest.sh deployment-manifest.json
+            bash scripts/github-release-manifest.sh deployment-manifest.json --published
             echo "published=true" >> "$GITHUB_OUTPUT"
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
@@ -295,7 +295,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [server, web, runner, postgres, ci-tools]
+        component: [server, web, runner, postgres]
     env:
       COMPONENT: ${{ matrix.component }}
       RELEASE_ID: ${{ github.event.release.id || needs.prerelease-state.outputs.id }}

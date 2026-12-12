@@ -117,7 +117,7 @@ case "$action" in
       [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
       if [[ "$event" == push ]]; then test "$commit" = "$sha"; fi
       download_manifest "$(manifest_asset_ids "$id")" deployment-manifest.json
-      GITHUB_SHA="$commit" bash scripts/github-release-manifest.sh deployment-manifest.json
+      GITHUB_SHA="$commit" bash scripts/github-release-manifest.sh deployment-manifest.json --published
       published=true
     fi
     printf 'tag=%s\nid=%s\npublished=%s\n' "$RELEASE_TAG" "$id" "$published" >> "${GITHUB_OUTPUT:?}"
