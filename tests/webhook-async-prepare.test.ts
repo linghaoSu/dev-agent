@@ -87,7 +87,7 @@ describe("first unsigned native slash review", () => {
       expect(response.statusCode).toBe(200);
       const { taskId } = response.json<{ taskId: string }>();
       expect(getMergeRequestNote).toHaveBeenCalledWith(123, 45, 417);
-      expect(await store.getTask(taskId)).toMatchObject({ headSha: head, trigger: "SLASH_REVIEW", agent: "codex" });
+      expect(await store.getTask(taskId)).toMatchObject({ headSha: head, generation: 1, trigger: "SLASH_REVIEW", agent: "codex" });
       // A redelivery may repair a missed enqueue while PENDING. Both attempts use the same BullMQ job ID.
       expect((await post()).json()).toMatchObject({ taskId, deduped: true });
       expect(vi.mocked(queue.enqueue).mock.calls.map(([id]) => id)).toEqual([taskId, taskId]);
@@ -142,7 +142,7 @@ describe("authenticated native slash review", () => {
       expect(body.status).toBe("queued");
       expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
       expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ headSha, trigger: "SLASH_REVIEW" }));
-      expect(await store.getTask(body.taskId)).toMatchObject({ headSha, trigger: "SLASH_REVIEW" });
+      expect(await store.getTask(body.taskId)).toMatchObject({ headSha, generation: 1, trigger: "SLASH_REVIEW" });
 
       for (const lastCommit of [undefined, { id: "bad-head" }]) {
         const rejected = await app.inject({ ...request, payload: { ...payload, merge_request: { ...payload.merge_request!, last_commit: lastCommit } } });
@@ -161,6 +161,7 @@ describe("authenticated native slash review", () => {
       const saved = await store.getTask(body.taskId);
       expect(saved?.status, saved?.errorMessage).toBe("COMPLETED");
       expect(saved && isPinnedSubstrateReview(saved)).toBe(true);
+      expect(await store.getMergeRequestLifecycle(project.id, 45)).toMatchObject({ generation: 1, headSha, status: "OPEN" });
       expect(stageInput).toHaveBeenCalledWith(body.taskId, expect.any(String), body.taskId,
         expect.objectContaining({ targetSha: headSha, baseSha }));
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: headSha, taskId: body.taskId }), expect.any(AbortSignal), expect.any(Function));

@@ -3117,6 +3117,13 @@ export class InMemoryStore implements TaskStore {
       return { task: summarizeTask(task), shouldReport: false };
     }
 
+    // A close/reopen may win between the Worker's last check and this transaction.
+    if (lifecycle && task.trigger === "SLASH_REVIEW" && isPinnedSubstrateReview(task) &&
+        lifecycle.generation !== (task.generation ?? 1)) {
+      const superseded = await this.supersedeTask(task, input);
+      return { task: summarizeTask(superseded), shouldReport: false };
+    }
+
     // Scoped public questions own their answer, independent of the MR review slot.
     if (isPublicMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
       if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
