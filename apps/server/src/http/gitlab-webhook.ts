@@ -720,11 +720,10 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (lifecycle?.status === "CLOSED") {
         return commandReply.send({ status: "ignored", reason: "merge_request_lifecycle_closed", mergeRequestIid: mergeRequest.iid });
       }
-      const nativeUnsignedReview = !webhookAuthenticated && command.kind === "review" &&
+      const initialNativeReview = !webhookAuthenticated && command.kind === "review" &&
         Boolean(nativeReviewScope?.({ trigger, project, mergeRequest, agent, payload: {} }));
-      const unsignedReviewNote = command.kind === "review" && !webhookAuthenticated
-        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle, nativeUnsignedReview) : undefined;
-      const unsignedReviewHead = unsignedReviewNote?.head;
+      const initialReviewNote = command.kind === "review" && !webhookAuthenticated
+        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle, initialNativeReview) : undefined;
       const deliveredHead = webhookAuthenticated && command.kind === "review"
         ? payload.merge_request?.last_commit?.id ?? payload.merge_request?.last_commit?.sha : undefined;
       const authenticatedReviewHead = typeof deliveredHead === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(deliveredHead)
@@ -739,7 +738,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // user never typed, permanently shadowing their preference rows.
       const explicit = agentFromCommand(command) ? { agent: agentFromCommand(command)! } : {};
       const providerRequest = buildProviderRequest(explicit);
-      const preflightHead = unsignedReviewHead ?? (authenticatedReviewHead && nativeReviewScope?.({
+      const preflightHead = initialReviewNote?.head ?? (authenticatedReviewHead && nativeReviewScope?.({
         trigger, project, mergeRequest, agent, payload: providerRequest,
       }) ? authenticatedReviewHead : undefined);
       const preflight = await preflightLaunch(launchGate, {
@@ -768,8 +767,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // enforce); the created task must run the same agent its pre-resolution
       // snapshot names.
       const launchAgent = preflight.payload.providerPreResolved?.agent ?? agent;
-      const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
-        payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
       const taskPayload: Record<string, unknown> = { ...(payload as unknown as Record<string, unknown>),
         ...providerRequest, ...preflight.payload };
       delete taskPayload[DOCKER_LIVE_TURN_APPROVAL_KEY];
@@ -779,6 +776,15 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (sessionOpenContext?.ok && lifecycle?.headSha) taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY] = lifecycle.headSha;
       const requireNativeHead = command.kind === "review"
         && nativeReviewScope?.({ trigger, project, mergeRequest, agent: launchAgent, payload: taskPayload });
+      // The enforced project/group preference can change the backend after admission.
+      // Never reuse the other backend's note proof or rerun permissions in that case.
+      const nativeUnsignedReview = !webhookAuthenticated && Boolean(requireNativeHead);
+      const unsignedReviewNote = nativeUnsignedReview !== initialNativeReview
+        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle, nativeUnsignedReview)
+        : initialReviewNote;
+      const unsignedReviewHead = unsignedReviewNote?.head;
+      const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
+        payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
       const reviewHead = requireNativeHead && webhookAuthenticated ? authenticatedReviewHead : unsignedReviewHead;
       if (requireNativeHead && !reviewHead) {
         fastify.log.warn({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
