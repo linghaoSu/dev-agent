@@ -53,8 +53,14 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
           const run = panel.querySelector('[data-task-id="gallery-review"]');
           const view = panel.querySelector('[data-task-id="gallery-view"]');
           const activeRun = run?.getBoundingClientRect();
+          const runs = run?.closest('.group-children');
+          const first = runs?.firstElementChild.getBoundingClientRect();
+          const last = runs?.lastElementChild.getBoundingClientRect();
+          const insets = runs && [first.top - runs.getBoundingClientRect().top, runs.getBoundingClientRect().bottom - last.bottom];
           const flow = ${empty} ? { empty: Boolean(panel.querySelector('.queue-empty')), bottomGap: Math.round(innerHeight - bounds.bottom) }
-            : { topbarGap: Math.round(topbar.top - nav.bottom),
+            : { insets, siblingGap: last.top - first.bottom,
+            recent: [...document.querySelectorAll('.recent-projects a')].map(link => link.pathname),
+            topbarGap: Math.round(topbar.top - nav.bottom),
             runIconX: Math.round(run.querySelector('.queue-object-status').getBoundingClientRect().x),
             viewIconX: Math.round(view.querySelector('.queue-object-status').getBoundingClientRect().x),
             nestedGap: Math.round(view.nextElementSibling.getBoundingClientRect().top - view.getBoundingClientRect().bottom),
@@ -67,16 +73,24 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
             attention: panel.querySelector('.queue-attention-toggle').innerText, flow });
         }))))` });
       const observation = (dom.result as { value?: {
-        flow: { topbarGap: number; runIconX: number; viewIconX: number; nestedGap: number; selectedRun: [number, number]; selected: string | null;
+        queue: number[]; documentWidth: number;
+        flow: { insets: number[]; siblingGap: number; recent: string[]; topbarGap: number; runIconX: number; viewIconX: number; nestedGap: number; selectedRun: [number, number]; selected: string | null;
           empty?: boolean; bottomGap?: number };
       } }).value;
+      if (!observation || observation.documentWidth > width || (name === "desktop" &&
+          (observation.queue[0] !== 197 || observation.queue[1] !== 47 || Math.abs(observation.queue[2]! - 522) > 1))) {
+        throw new Error(`Unexpected console size: ${JSON.stringify(observation)}`);
+      }
       if (empty) {
-        const flow = observation?.flow;
+        const flow = observation.flow;
         if (!flow?.empty || Math.abs(flow.bottomGap ?? Infinity) > 2) {
           throw new Error(`Empty queue did not fill the viewport: ${JSON.stringify(flow)}`);
         }
-      } else if (!observation?.flow || observation.flow.nestedGap < 5) {
+      } else if (observation.flow.nestedGap !== 5 || observation.flow.siblingGap !== 5 ||
+          observation.flow.insets.some((value) => value !== 7)) {
         throw new Error(`Review view rows are missing spacing: ${JSON.stringify(observation?.flow)}`);
+      } else if (observation.flow.recent.join() !== "/profile/201,/profile/202,/profile/203") {
+        throw new Error(`Expected recent projects in queue order without duplicates: ${JSON.stringify(observation.flow)}`);
       } else if (name === "narrow") {
         const flow = observation?.flow;
         if (!flow || flow.topbarGap > 8 || flow.runIconX < 37 || flow.runIconX > 50 || flow.viewIconX < 55 ||
@@ -89,6 +103,19 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
       frames.push({ name, observation });
       const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
       await writeFile(path.join(directory, `${prefix}${name}.png`), Buffer.from(String(screenshot.data), "base64"));
+      if (scenario === "starred") {
+        for (const [theme, label] of [["light", "浅色"], ["dark", "深色"]]) {
+          const switched = await cdp("Runtime.evaluate", { awaitPromise: true, expression: `
+            document.querySelector('[aria-label="切换到${label}主题"]').click();
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>
+              resolve(document.documentElement.dataset.theme))))` });
+          if ((switched.result as { value?: string }).value !== theme) throw new Error(`Failed to switch to ${theme}`);
+          if (theme === "light") {
+            const light = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
+            await writeFile(path.join(directory, `${name}-light.png`), Buffer.from(String(light.data), "base64"));
+          }
+        }
+      }
     }
     await writeFile(path.join(directory, `${prefix}observations.json`), JSON.stringify(frames, null, 2));
   } finally {
