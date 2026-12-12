@@ -14,6 +14,7 @@ interface GoHoverTarget {
 }
 
 interface GoExtractInput {
+  references?: import("../../apps/server/src/ports/review-view-hover.ts").NativeReferenceLimits;
   headSha: string;
   baseSha?: string;
   targets: GoHoverTarget[];
@@ -88,7 +89,7 @@ export async function extractPreparedGoHover(value: unknown, prepared: GoPrewarm
     await writeFile(request, JSON.stringify({
       head: { dir: dir.head, files: head, ...sides.head },
       ...(base.length ? { base: { dir: dir.base, files: base, ...sides.base } } : {}),
-      maxTokensPerFile: input.maxTokensPerFile, fullMaxLines: input.fullFileMaxLines,
+      references: input.references, maxTokensPerFile: input.maxTokensPerFile, fullMaxLines: input.fullFileMaxLines,
     }), { flag: "wx", mode: 0o600 });
     let result: ExtractorResult;
     try {

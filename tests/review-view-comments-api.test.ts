@@ -1764,7 +1764,7 @@ describe("POST /api/review-views/:id/lookup (§18.8.19)", () => {
     const path = `/api/review-views/${view.id}/references?fileId=f1&side=new&token=1`;
     expect((await inject("GET", path, undefined, READER)).json().status).toBe("none");
     expect((await inject("GET", path, undefined, { ...READER, "x-level": "10" })).statusCode).toBe(404);
-    await store.upsertMergeRequestLifecycle({ projectId: 7, mergeRequestIid: 3, generation: 1, status: "OPEN", headSha: BASE });
+    await store.upsertMergeRequestLifecycle({ projectId: 7, mergeRequestIid: 3, generation: 1, containerId: "", workspacePath: "", status: "OPEN", headSha: BASE });
     expect((await post(view.id, refs)).json().reason).toBe("not_current");
     expect((await inject("GET", path, undefined, READER)).json().reason).toBe("not_current");
     expect(asked).toEqual([]);

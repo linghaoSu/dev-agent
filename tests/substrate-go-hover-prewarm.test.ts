@@ -40,10 +40,12 @@ describe("native Go dependency preparation", () => {
       });
       await writeFile(join(first, "entry.go"), "package api\n");
       await writeFile(join(second, "previous.go"), "package api\n");
-      const hover = { headSha: input.headSha, baseSha: input.baseSha, timeoutMs: 6000, maxTokensPerFile: 100, fullFileMaxLines: 0,
+      const references = { budgetMs: 1500, maxSymbols: 16, maxPerSymbol: 10, maxPackages: 2 };
+      const hover = { references, headSha: input.headSha, baseSha: input.baseSha, timeoutMs: 6000, maxTokensPerFile: 100, fullFileMaxLines: 0,
         targets: [{ path: "components/api/entry.go", oldPath: "previous.go", lines: [2], addedLines: [2], deletedLines: [1] }] };
       const extract = vi.fn(async (request: string, binDir: string, goVersion: string, env: NodeJS.ProcessEnv, timeout: number) => {
         expect(JSON.parse(await readFile(request, "utf8"))).toMatchObject({
+          references,
           head: { dir: join(root, "head"), files: [{ path: "components/api/entry.go", lines: [2], added: [2] }], dependenciesIncomplete: false },
           base: { dir: join(root, "base"), files: [{ path: "previous.go", as: "components/api/entry.go", lines: [1] }],
             dependenciesIncomplete: true },

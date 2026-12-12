@@ -100,7 +100,7 @@ try {
         const budget = Math.floor(deadline - performance.now());
         if (budget < 1000) throw new Error("Native Vue extraction exceeded its time budget");
         const file = join(workspace, "extract.json");
-        await writeFile(file, JSON.stringify({ head, ...(base ? { base } : {}), nativeVueWorkspace: true,
+        await writeFile(file, JSON.stringify({ head, ...(base ? { base } : {}), nativeVueWorkspace: true, references: input.references,
           fallbackTypescript: "/opt/ci-agent-hover", budgetMs: budget, maxTokensPerFile: input.maxTokensPerFile,
           fullMaxLines: input.fullFileMaxLines }), { flag: "wx", mode: 0o600 });
         const { stdout } = await exec("timeout", ["--kill-after=2s", `${budget / 1000}s`, "node", "--max-old-space-size=3072",

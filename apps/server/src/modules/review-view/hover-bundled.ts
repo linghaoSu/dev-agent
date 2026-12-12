@@ -143,6 +143,12 @@ export const EXTRACT_SNAPSHOTS = String.raw`
     const limit = ${MAX_RESULT_BYTES};
     let output = JSON.stringify(result);
     if (Buffer.byteLength(output) <= limit) return output;
+    // Preserve hover tokens before spending the transport budget on references.
+    if (head.references) {
+      delete head.references;
+      output = JSON.stringify(result);
+      if (Buffer.byteLength(output) <= limit) return output;
+    }
     limitDiagnostics(head, base, targets, bytes);
     function attachments(side, tokens) {
       const symbols = Object.create(null), snippets = Object.create(null);
@@ -275,7 +281,7 @@ export const EXTRACT_SNAPSHOTS = String.raw`
     const budgetMs = Math.min(request.budgetMs, remaining - reserve - Math.ceil(performance.now() - started));
     if (!Number.isSafeInteger(budgetMs) || budgetMs <= 0) throw new Error("AX hover deadline elapsed while exporting the snapshots");
     const result = extract({
-      head, base, fallbackTypescript, bundledOnly: true,
+      head, base, fallbackTypescript, bundledOnly: true, references: request.references,
       maxTokensPerFile: request.maxTokensPerFile, fullMaxLines: request.fullMaxLines, budgetMs,
     });
     if ([result.head, result.base].some(side => side?.diagnostics?.some(issue => issue.workspaceImport))) {
@@ -288,6 +294,7 @@ export const EXTRACT_SNAPSHOTS = String.raw`
 `;
 
 export function bundledHoverSnapshotRequest(input: {
+  references?: import("../../ports/review-view-hover.ts").NativeReferenceLimits;
   headSha: string;
   baseSha: string;
   targets: readonly HoverTarget[];
@@ -304,7 +311,7 @@ export function bundledHoverSnapshotRequest(input: {
     ...(oldFiles.length ? { base: { sha: input.baseSha, files: oldFiles } } : {}),
     maxTokensPerFile: input.maxTokensPerFile,
     fullMaxLines: input.fullFileMaxLines,
-    budgetMs: input.budgetMs,
+    budgetMs: input.budgetMs, ...(input.references && { references: input.references }),
   };
 }
 
