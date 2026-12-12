@@ -21,6 +21,15 @@ describe("Substrate review index artifacts", () => {
     ]) expect(parseSubstrateReviewIndexInput({ ...input, ...patch }, gitlab)).toBeUndefined();
   });
 
+  it("only persists bounded failure diagnostics from the claimed head", () => {
+    const failed = { status: "failed", headSha };
+    expect(parseSubstrateReviewIndexResult(failed, input)).toEqual(failed);
+    expect(parseSubstrateReviewIndexResult({ ...failed, stage: "vue", stderr: "private" }, input))
+      .toEqual({ ...failed, stage: "vue" });
+    expect(parseSubstrateReviewIndexResult({ ...failed, stage: "private" }, input)).toEqual(failed);
+    expect(parseSubstrateReviewIndexResult({ ...failed, headSha: previousHeadSha, stage: "vue" }, input)).toBeUndefined();
+  });
+
   it("rejects reordered and over-limit gzip artifacts", () => {
     const gzip = Buffer.from("fixture").toString("base64");
     const result = { status: "completed", headSha, indexes: [

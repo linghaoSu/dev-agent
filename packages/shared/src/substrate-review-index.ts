@@ -13,8 +13,11 @@ export interface SubstrateReviewIndexInput {
   commits: string[];
 }
 
+const failureStages = ["fetch", "tree", "archive", "coverage", "vue", "artifact", "timeout"] as const;
+export type ReviewIndexFailureStage = typeof failureStages[number];
+
 export type SubstrateReviewIndexResult =
-  | { status: "failed"; headSha: string }
+  | { status: "failed"; headSha: string; stage?: ReviewIndexFailureStage }
   | { status: "completed"; headSha: string; indexes: { sha: string; gzip: string }[] };
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -39,7 +42,10 @@ export function parseSubstrateReviewIndexInput(value: unknown, gitlabOrigin: str
 
 export function parseSubstrateReviewIndexResult(value: unknown, input: SubstrateReviewIndexInput): SubstrateReviewIndexResult | undefined {
   if (!object(value) || value.headSha !== input.headSha) return undefined;
-  if (value.status === "failed") return { status: "failed", headSha: input.headSha };
+  if (value.status === "failed") {
+    const stage = failureStages.find(candidate => candidate === value.stage);
+    return { status: "failed", headSha: input.headSha, ...(stage && { stage }) };
+  }
   if (value.status !== "completed" || !Array.isArray(value.indexes) || value.indexes.length !== input.commits.length) return undefined;
   const indexes: { sha: string; gzip: string }[] = [];
   let size = 0;

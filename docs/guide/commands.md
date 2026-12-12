@@ -82,6 +82,8 @@ A first native `/review` also establishes the MR generation for review views, ev
 
 After a successful stateless Codex review, Substrate can keep the Actor identity suspended for up to an hour. A new commit on the same MR can reuse it when the requester, credential and template still match. Each run starts with a clean checkout, a new manager key and its own authorization. This does not reset a private terminal session or restore the previous review workspace.
 
+When the Substrate indexer cannot verify all callers, the task log shows which stage failed. For example, an archived project containing Vue components receives a full review because the isolated indexer cannot resolve Vue callers.
+
 An incremental re-review falls back to full review when a changed JSON file is outside the code index. This lets the review examine callers that load the JSON.
 
 ```text
