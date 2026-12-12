@@ -30,6 +30,8 @@ on:
       - 'apps/server/src/worker.ts'
       - 'apps/server/prisma/**'
       - 'packages/runner/src/**'
+      - '!packages/runner/src/substrate/**'
+      - '!packages/runner/src/ax/**'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
 
@@ -43,11 +45,7 @@ concurrency:
 jobs:
   docker-scoped-copilot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        entry: [fixture, stock-review, stock-terminal, stock-codex]
+    timeout-minutes: 20
     env:
       FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:b6ae2d30ccf98c01087ed6c9d719ea61638cf755938dfffc3e190c1d38226add
     services:
@@ -55,6 +53,7 @@ jobs:
         image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
         env:
           POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: copilot_fixture
         ports:
           - 5432/tcp
         options: >-
@@ -68,25 +67,34 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
-      - name: Prepare the disposable database and Runner
+      - name: Prepare isolated databases and pull the pinned Runner once
+        id: prepare
         env:
-          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/copilot_fixture
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
           pnpm --filter @ci-agent/server exec prisma migrate deploy
+          for db in stock_review stock_terminal stock_codex; do
+            docker exec "$POSTGRES_CONTAINER" createdb -U postgres -T copilot_fixture "$db"
+          done
           docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
-      - name: Build the fixture executable image
-        if: matrix.entry == 'fixture'
+      - name: Exercise signed-in task and terminal launches with legacy auth off
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/copilot_fixture
         run: |
           docker build --network none --build-arg "BASE=$FIXTURE_RUNNER_IMAGE" -t scoped-copilot:fixture -f - fixtures/docker-scoped-copilot <<'DOCKERFILE'
           ARG BASE
           FROM ${BASE}
           COPY --chmod=0755 claude.mjs /opt/scoped-copilot-fixture/claude.mjs
           DOCKERFILE
-          echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' scoped-copilot:fixture)" >> "$GITHUB_ENV"
+          SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' scoped-copilot:fixture)
+          export SCOPED_COPILOT_FIXTURE_IMAGE
+          pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts
       - name: Build the pinned stock Claude add-on
-        if: matrix.entry != 'fixture'
+        id: claude
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           docker build --platform linux/amd64 --target claude --build-arg "PUBLIC_RUNNER_IMAGE=$FIXTURE_RUNNER_IMAGE" \
             -t scoped-copilot:stock-addon -f docker/runner-agent-addons.Dockerfile .
@@ -94,25 +102,20 @@ jobs:
           FROM scoped-copilot:stock-addon
           ENV DISABLE_NONESSENTIAL_TRAFFIC=1 ENABLE_TOOL_SEARCH=false
           DOCKERFILE
-          echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' scoped-copilot:stock-review)" >> "$GITHUB_ENV"
-      - name: Verify the pinned stock Codex executable
-        if: matrix.entry == 'stock-codex'
+      - name: Exercise stock Claude review
+        if: ${{ !cancelled() && steps.claude.outcome == 'success' }}
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/stock_review
+        run: bash fixtures/docker-scoped-copilot/run-stock.sh stock-review scoped-copilot:stock-review
+      - name: Exercise stock Claude terminal
+        if: ${{ !cancelled() && steps.claude.outcome == 'success' }}
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/stock_terminal
+        run: bash fixtures/docker-scoped-copilot/run-stock.sh stock-terminal scoped-copilot:stock-review
+      - name: Verify the pinned stock Codex executable and exercise review
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/stock_codex
         run: |
           docker run --rm --pull=never --network none --entrypoint /usr/local/bin/codex "$FIXTURE_RUNNER_IMAGE" --version
-          echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' "$FIXTURE_RUNNER_IMAGE")" >> "$GITHUB_ENV"
-      - name: Exercise signed-in task and terminal launches with legacy auth off
-        if: matrix.entry == 'fixture'
-        env:
-          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
-        run: pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts
-      - name: Run the stock agent inside an internal network
-        if: matrix.entry != 'fixture'
-        env:
-          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
-          STOCK_COPILOT_SCENARIO: ${{ matrix.entry }}
-        run: |
-          export SCOPED_COPILOT_STOCK_NETWORK="scoped-copilot-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker network create --driver bridge --internal "$SCOPED_COPILOT_STOCK_NETWORK"
-          trap 'docker network rm "$SCOPED_COPILOT_STOCK_NETWORK"' EXIT
-          export SCOPED_COPILOT_STOCK_GATEWAY="$(docker network inspect --format '{{ (index .IPAM.Config 0).Gateway }}' "$SCOPED_COPILOT_STOCK_NETWORK")"
-          pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts "--$STOCK_COPILOT_SCENARIO"
+          bash fixtures/docker-scoped-copilot/run-stock.sh stock-codex "$FIXTURE_RUNNER_IMAGE"
