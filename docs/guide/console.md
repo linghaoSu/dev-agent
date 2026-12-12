@@ -186,6 +186,8 @@ Under **凭证**, expand the corresponding Runner to view its bindings, switch c
 
 Maintainers can set a **Project prompt** (全局 Prompt) under the project's Settings tab. Choose **编辑** (Edit) to change the saved instructions. Save returns to the summary. Cancel discards the draft. Use it for instructions shared by reviews, planning, implementation, fixes, and automated questions in that project. It applies to new agent runs on Docker and Substrate, including a new MR answer generated from an approved terminal turn. Private Review View questions capture the project prompt at submission and use that version for the same question. Empty the field and save to remove it. The task's rules and permissions still apply. Keep secrets out of this field.
 
+In the project’s **设置** tab or in **项目设置** after selecting a project, expand one row under **运行偏好**. **其他模型与推理设置** lists the other model and reasoning choices. **保存** updates only the selected project field. **清除本项** followed by **保存** restores inheritance for that field. Switching rows discards your draft. You need Developer access or higher and GitLab write authorization to save.
+
 Run preferences show the parent group supplying an inherited Agent, model, or effort. When a project maintainer cannot read the group preferences, the form shows that the inherited source is unknown.
 
 First choose a project or group under "Scope".

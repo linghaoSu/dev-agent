@@ -104,22 +104,24 @@ afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
 });
 
-describePrisma("group run preferences", () => {
-  it("merges concurrent edits on create and update without reverting another field", async () => {
+describePrisma("scoped run preferences", () => {
+  it.each([
+    { scopeKind: "group", scopeRef: "fe/team" },
+    { scopeKind: "project", scopeRef: "7" },
+  ] as const)("merges concurrent edits on create and update for $scopeKind without reverting another field", async scope => {
     const one = new PrismaTaskStore(await freshPrismaClient());
     const two = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
-    const group = { scopeKind: "group", scopeRef: "fe/team" } as const;
     await Promise.all([
-      one.upsertRunPreference(group, { perAgent: { codex: { effort: "high" } } }),
-      two.upsertRunPreference(group, { perAgent: { codex: { model: "gpt-5" } } }),
+      one.upsertRunPreference(scope, { perAgent: { codex: { effort: "high" } } }),
+      two.upsertRunPreference(scope, { perAgent: { codex: { model: "gpt-5" } } }),
     ]);
-    expect((await one.getRunPreference(group))?.perAgent?.codex).toEqual({ model: "gpt-5", effort: "high" });
+    expect((await one.getRunPreference(scope))?.perAgent?.codex).toEqual({ model: "gpt-5", effort: "high" });
     await Promise.all([
-      one.upsertRunPreference(group, { perAgent: { codex: { model: null } } }),
-      two.upsertRunPreference(group, { defaultAgent: "claude" }),
+      one.upsertRunPreference(scope, { perAgent: { codex: { model: null } } }),
+      two.upsertRunPreference(scope, { defaultAgent: "claude" }),
     ]);
-    expect(await one.getRunPreference(group)).toMatchObject({ defaultAgent: "claude", perAgent: { codex: { effort: "high" } } });
-    expect((await two.getRunPreference(group))?.perAgent?.codex).not.toHaveProperty("model");
+    expect(await one.getRunPreference(scope)).toMatchObject({ defaultAgent: "claude", perAgent: { codex: { effort: "high" } } });
+    expect((await two.getRunPreference(scope))?.perAgent?.codex).not.toHaveProperty("model");
   });
 });
 
