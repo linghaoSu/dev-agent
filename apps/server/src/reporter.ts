@@ -430,7 +430,7 @@ export class GitLabReporter {
   async reportSuppressedStatus(
     task: Task,
     input: SuppressedStatusNoteInput,
-    options: { createIfMissing?: boolean } = {},
+    options: { createIfMissing?: boolean; signal?: AbortSignal } = {},
   ): Promise<string | undefined> {
     const createIfMissing = options.createIfMissing ?? false;
     if (!task.statusNoteId && !createIfMissing) {
@@ -445,7 +445,7 @@ export class GitLabReporter {
         lines: input.lines,
         taskUrl: this.taskUrl(task.id),
       }),
-      { createIfMissing },
+      { createIfMissing, signal: options.signal },
     );
   }
 
@@ -470,14 +470,14 @@ export class GitLabReporter {
   private async writeTaskNote(
     task: Task,
     body: string,
-    options: { createIfMissing?: boolean; confirmLostUpdateAck?: boolean } = {},
+    options: { createIfMissing?: boolean; confirmLostUpdateAck?: boolean; signal?: AbortSignal } = {},
   ): Promise<string | undefined> {
     const createIfMissing = options.createIfMissing ?? true;
     if (task.mergeRequest) {
       if (task.statusNoteId && this.client.updateMergeRequestNote) {
         const target = { projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid, noteId: task.statusNoteId };
         try {
-          await this.client.updateMergeRequestNote({ ...target, body });
+          await this.client.updateMergeRequestNote({ ...target, body, ...(options.signal ? { signal: options.signal } : {}) });
         } catch (error) {
           if (!options.confirmLostUpdateAck || !await this.confirmUpdatedReviewNote(target, body, error)) throw error;
         }
@@ -511,6 +511,7 @@ export class GitLabReporter {
           issueIid: task.issue.iid,
           noteId: task.statusNoteId,
           body,
+          ...(options.signal ? { signal: options.signal } : {}),
         });
         return task.statusNoteId;
       }

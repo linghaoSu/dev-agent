@@ -44,6 +44,34 @@ function fixture(options: { usesPlaywright?: (task: Task) => boolean; allowViewG
 }
 
 describe("opt-in native Substrate review dispatcher", () => {
+  it("reports actual capacity waits while retrying the same run and clears the wait after readiness", async () => {
+    const { dispatcher, receipts, start, prompt } = fixture();
+    receipts.result.mockImplementation(async () => start.mock.calls.length === 3 ? approval : undefined);
+    start.mockResolvedValueOnce({ progress: { state: "starting" }, capacityWait: true })
+      .mockResolvedValueOnce({ progress: { state: "starting" }, capacityWait: true })
+      .mockResolvedValueOnce({ progress: { state: "running" } });
+    const change = vi.fn(async (_waiting: boolean) => undefined);
+    const signal = new AbortController().signal;
+    await expect(dispatcher.dispatch(task, "owner", prompt, async () => undefined, signal,
+      undefined, undefined, undefined, undefined, change)).resolves.toEqual(approval);
+    expect(change.mock.calls).toEqual([[true], [true], [false], [false]]);
+    expect(start.mock.calls.map(([plan]) => plan.runId)).toEqual([task.id, task.id, task.id]);
+  }, 8_000);
+
+  it("stops issuing resume attempts when a confirmed wait is cancelled", async () => {
+    const { dispatcher, receipts, start, prompt } = fixture();
+    receipts.result.mockResolvedValue(undefined);
+    start.mockResolvedValue({ progress: { state: "starting" }, capacityWait: true });
+    const cancellation = new AbortController();
+    const wait = vi.fn(async (waiting: boolean) => {
+      if (waiting) cancellation.abort();
+    });
+    await expect(dispatcher.dispatch(task, "owner", prompt, async () => undefined, cancellation.signal,
+      undefined, undefined, undefined, undefined, wait)).rejects.toHaveProperty("name", "AbortError");
+    expect(start).toHaveBeenCalledOnce();
+    expect(wait.mock.calls).toEqual([[true]]);
+  });
+
   it("binds the exact GitLab input and uses the saved receipt without restaging on reclaim", async () => {
     const { dispatcher, receipts, prompt, start, review } = fixture();
     expect(dispatcher.supports(task)).toBe(true);

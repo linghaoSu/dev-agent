@@ -2,6 +2,7 @@ import { buildPlanArchiveUrl, isPlanAnnotationPending } from "./plan-archive.ts"
 import { LEGACY_LIVE_QUESTION_DISPATCH_KEY, PUBLIC_MR_QUESTION_EVIDENCE_KEY, DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY } from "../review-question/public-task.ts";
 import { taskAuthSource } from "../auth-sources.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
+import { isWaitingForSubstrateWorker, SUBSTRATE_WORKER_WAIT_KEY } from "../runner-route.ts";
 import type { AppConfig } from "../config.ts";
 import type { AuditEvent, TaskStore } from "../store.ts";
 import { splitStdout } from "@ci-agent/shared";
@@ -36,13 +37,14 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
     const pin = data.axPublicMrQuestion as Record<string, unknown> | undefined;
     if (Object.hasOwn(data, PUBLIC_MR_QUESTION_EVIDENCE_KEY) || Object.hasOwn(data, LEGACY_LIVE_QUESTION_DISPATCH_KEY) ||
         Object.hasOwn(data, DOCKER_LIVE_TURN_APPROVAL_KEY) || Object.hasOwn(data, DOCKER_LIVE_QUESTION_KEY) ||
-        Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || pin?.liveSelection) {
+        Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || Object.hasOwn(data, SUBSTRATE_WORKER_WAIT_KEY) || pin?.liveSelection) {
       const visible = { ...data };
       delete visible[PUBLIC_MR_QUESTION_EVIDENCE_KEY];
       delete visible[LEGACY_LIVE_QUESTION_DISPATCH_KEY];
       delete visible[DOCKER_LIVE_TURN_APPROVAL_KEY];
       delete visible[DOCKER_LIVE_QUESTION_KEY];
       delete visible[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
+      delete visible[SUBSTRATE_WORKER_WAIT_KEY];
       if (pin?.liveSelection) {
         const publicPin = { ...pin };
         delete publicPin.liveSelection;
@@ -57,6 +59,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
     triggerActor: publicActor(task.triggerActor),
     approvalActor: publicActor(task.approvalActor),
     ...(authSource ? { authSource } : {}),
+    waitingReason: isWaitingForSubstrateWorker(task) ? "substrate_worker_ready" : undefined,
   };
   task = decorated;
   if (task.status === "PENDING" || task.status === "RUNNING") {

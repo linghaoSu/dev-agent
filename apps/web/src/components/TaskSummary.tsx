@@ -2,7 +2,7 @@ import { latestTranscriptItem, parseAgentTranscript, parseObservedModels, parseR
 import type { TaskGroupRowReviewView } from "@ci-agent/shared";
 import type { ReviewPayloadComment } from "@ci-agent/shared";
 
-import { credentialSourceLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
+import { credentialSourceLabel, operationalStatusLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
 import { TaskFact } from "./BrowserArtifactsPanel.tsx";
 import { AuditTimeline } from "./AuditTimeline.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
@@ -263,13 +263,15 @@ export function TaskSummary({
   const modelFact = modelFactFor(task, observedModels ?? parseObservedModels(logs));
   const targetUrl = task.mergeRequest?.webUrl ?? task.issue?.webUrl;
   const reviewOwnerId = reviewViewOwnerTaskId(task);
+  const waitingForWorker = task.waitingReason === "substrate_worker_ready";
   const facts = [
     task.headSha ? { label: "Head", value: task.headSha.slice(0, 12) } : null,
     typeof task.generation === "number" ? { label: "代次", value: String(task.generation) } : null,
     task.lastReviewedSha ? { label: "已评审", value: task.lastReviewedSha.slice(0, 12) } : null,
     task.trigger === "MR_REVIEW_VIEW" ? { label: "任务类型", value: "审查视图" } : null,
     task.trigger === "MR_REVIEW_VIEW_COMPARE" ? { label: "任务类型", value: "版本对比" } : null,
-    task.workerPhase ? { label: "阶段", value: workerPhaseLabel(task.workerPhase) } : null,
+    waitingForWorker ? { label: "阶段", value: operationalStatusLabel(task) }
+      : task.workerPhase ? { label: "阶段", value: workerPhaseLabel(task.workerPhase) } : null,
     // opencode's record exists only to carry the requested model: it keeps its
     // own per-provider credentials, so "原生凭证" would mislabel a task whose
     // model id is literally `github-copilot/…`. Attribution is a different
@@ -298,7 +300,7 @@ export function TaskSummary({
   const runtimeContext = (
     <>
       {/* Design's ".stage-track": the worker's three phases, current one lit. */}
-      {task.workerPhase ? <StageTrack phase={task.workerPhase} /> : null}
+      {task.workerPhase && !waitingForWorker ? <StageTrack phase={task.workerPhase} /> : null}
 
       {/* Branch / project context strip — the identity itself lives in the panel head. */}
       <div className="branch-strip">

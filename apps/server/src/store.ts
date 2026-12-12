@@ -5,7 +5,7 @@ import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-not
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 
 import type {
@@ -277,9 +277,11 @@ export interface ClaimProcessTaskInput {
 export function processClaimRoute(input: ClaimProcessTaskInput, status: string, payload: unknown): { payload?: unknown } | undefined {
   if (input.substrateReview === undefined) return {};
   const pinned = isPinnedSubstrateReview({ payload });
-  if (pinned === input.substrateReview) return {};
-  if (pinned || status !== "PENDING" || savedRunnerRoute({ payload })) return undefined;
-  return { payload: payloadWithSubstrateReview(payload) };
+  if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
+  if (!input.substrateReview || status !== "PENDING") return {};
+  const nativePayload = payloadWithSubstrateReview(payload);
+  delete nativePayload[SUBSTRATE_WORKER_WAIT_KEY];
+  return { payload: nativePayload };
 }
 
 export interface ApplyRetentionInput {

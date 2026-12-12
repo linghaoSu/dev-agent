@@ -153,6 +153,9 @@ export function workerPhaseLabel(phase: NonNullable<Task["workerPhase"]>): strin
 }
 
 export function operationalStatusLabel(task: Task): string {
+  if (task.waitingReason === "substrate_worker_ready") {
+    return "等待 Worker 就绪";
+  }
   if (task.status === "IGNORED") {
     return taskStatusLabel("IGNORED");
   }
@@ -172,6 +175,9 @@ export function operationalStatusLabel(task: Task): string {
 }
 
 export function operationalStatusClass(task: Task): string {
+  if (task.waitingReason === "substrate_worker_ready") {
+    return "pending";
+  }
   if (task.status === "IGNORED") {
     return "ignored";
   }

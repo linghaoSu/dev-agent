@@ -300,7 +300,8 @@ export class SubstrateReviewDispatcher {
     cancellation: AbortSignal, projectInput?: ProjectReferenceInput,
     readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
     gitIdentity?: SubstrateReviewInput["gitIdentity"],
-    viewExplanation?: SubstrateReviewInput["viewExplanation"]): Promise<SubstrateReviewResult
+    viewExplanation?: SubstrateReviewInput["viewExplanation"],
+    onWorkerWait?: (waiting: boolean) => Promise<void>): Promise<SubstrateReviewResult
       | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
     if (!this.supports(task) || !task.headSha) throw new Error("Task is outside the Substrate review trial");
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
@@ -321,7 +322,10 @@ export class SubstrateReviewDispatcher {
     await assertClaim();
     if (writesCandidate) {
       const saved = await receipts.gitCandidate!(task.id, runOwner, runId);
-      if (saved) return { status: "git-candidate", targetSha: saved.targetSha, candidate: saved };
+      if (saved) {
+        await onWorkerWait?.(false);
+        return { status: "git-candidate", targetSha: saved.targetSha, candidate: saved };
+      }
     }
     const profileProject = notice ? await this.verifyProject(task, signal) : undefined;
     const changeNotice = notice ? projectInput : undefined;
@@ -369,7 +373,10 @@ export class SubstrateReviewDispatcher {
       if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review lost its active task claim");
       if (writesCandidate) {
         const saved = await receipts.gitCandidate!(task.id, runOwner, runId);
-        if (saved) return { status: "git-candidate", targetSha: saved.targetSha, candidate: saved };
+        if (saved) {
+          await onWorkerWait?.(false);
+          return { status: "git-candidate", targetSha: saved.targetSha, candidate: saved };
+        }
       }
       const result = await receipts.result(task.id, runId);
       if (result) {
@@ -386,6 +393,7 @@ export class SubstrateReviewDispatcher {
           if (current.default_branch !== staged.targetBranch) throw new Error("GitLab default branch changed before the project notice was reported");
         } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
         await assertClaim();
+        await onWorkerWait?.(false);
         return result;
       }
       const prior = await runs.get(runId);
@@ -393,12 +401,14 @@ export class SubstrateReviewDispatcher {
       if (prior?.progress.state !== "running") {
         plan ??= { ...await this.deps.plan(task, prior, signal), taskId: task.id, runId, targetSha: staged.targetSha };
         try {
-          await actors.start(plan, signal, async () => {
+          const run = await actors.start(plan, signal, async () => {
             await assertClaim();
             if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review cannot start without its active task claim");
           });
+          if (run?.capacityWait) await onWorkerWait?.(true);
+          else if (run?.progress.state === "running") await onWorkerWait?.(false);
         } catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
-      }
+      } else await onWorkerWait?.(false);
       await delay(1000, undefined, { signal });
     }
   }

@@ -4,6 +4,7 @@ export type RunnerRoute = "docker" | "ax";
 
 /** payload 上记录路由的键（R2b 在领取时写入，之后不再改）。重跑的新任务不继承（provider-config.ts SOURCE_TASK_RUNTIME_FIELDS）。 */
 export const RUNNER_ROUTE_PAYLOAD_KEY = "runnerRoute";
+export const SUBSTRATE_WORKER_WAIT_KEY = "substrateWorkerWait";
 
 function payloadRecord(payload: unknown): Record<string, unknown> | undefined {
   return payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : undefined;
@@ -11,6 +12,12 @@ function payloadRecord(payload: unknown): Record<string, unknown> | undefined {
 
 export function isPinnedSubstrateReview(task: Pick<Task, "payload">): boolean {
   return payloadRecord(task.payload)?.runnerSubstrateReview === true;
+}
+
+export function isWaitingForSubstrateWorker(task: Task): boolean {
+  return task.status === "RUNNING" && Boolean(task.runOwner)
+    && Date.parse(task.runClaimUntil ?? "") > Date.now() && isPinnedSubstrateReview(task)
+    && payloadRecord(task.payload)?.[SUBSTRATE_WORKER_WAIT_KEY] === task.id;
 }
 
 export function payloadWithSubstrateReview(payload: unknown): Record<string, unknown> {
