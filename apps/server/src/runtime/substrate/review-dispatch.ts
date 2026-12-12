@@ -97,6 +97,12 @@ export class SubstrateReviewDispatcher {
       || Boolean(task.headSha && sha.test(task.headSha))) && this.supportsScope(task);
   }
 
+  requiresInitialReview(task: SubstrateReviewScope): boolean {
+    return (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
+      && (task.agent === "codex" || (task.agent === "claude" && this.deps.claudeEnabled === true))
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+  }
+
   requiresUpdatedReview(task: SubstrateReviewScope): boolean {
     return this.deps.allowUpdatedReview === true && this.modelProvider === "codex-native-oauth"
       && task.trigger === "MR_UPDATED_REVIEW" && task.agent === "codex"
