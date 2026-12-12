@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { parseReviewPayload } from "./review-payload.ts";
 import { prepareProjectNotice } from "./profile-input.mjs";
-import { actorOrigin, checkoutReceipt, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
+import { actorOrigin, checkoutReceipt, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
 const controller = new AbortController();
 for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => controller.abort());
@@ -125,10 +125,84 @@ async function implementationCandidate(input, saved, terminal) {
   }
 }
 
+async function reviewExplanationUsage() {
+  const file = await open(`${output}/stdout.jsonl`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+  if (!file) return undefined;
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== 0 || info.mode & 0o022) return undefined;
+    const bytes = Buffer.alloc(Math.min(info.size, 256 * 1024));
+    const offset = info.size - bytes.length;
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
+    const lines = bytes.subarray(0, bytesRead).toString("utf8").split("\n");
+    if (offset > 0) lines.shift();
+    for (const line of lines.reverse()) {
+      if (!line.includes('"turn.completed"')) continue;
+      const event = JSON.parse(line);
+      if (event?.type !== "turn.completed") continue;
+      const { input_tokens, cached_input_tokens = 0, output_tokens } = event.usage ?? {};
+      if (![input_tokens, cached_input_tokens, output_tokens].every(value => Number.isSafeInteger(value) && value >= 0)) return undefined;
+      return { input_tokens, cached_input_tokens, output_tokens };
+    }
+  } catch { return undefined; }
+  finally { await file.close(); }
+}
+
+async function publishReadOnlyInput(path, text, byteLimit) {
+  const temporary = `${path}.${randomBytes(16).toString("hex")}`;
+  try {
+    const file = await open(temporary, "wx", 0o440);
+    try { await file.writeFile(text); await file.sync(); }
+    finally { await file.close(); }
+    try { await link(temporary, path); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    const info = await lstat(path);
+    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o440 || await readSmall(path, byteLimit) !== text) {
+      throw new Error("Native view input was not stored unchanged");
+    }
+  } finally { await unlink(temporary).catch(() => undefined); }
+}
+
+async function requireReadonlyInputDirectory(path, create = false) {
+  if (create) {
+    try { await mkdir(path, { mode: 0o2750 }); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+  }
+  const info = await lstat(path);
+  if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022) !== 0) throw new Error("Invalid native view input directory");
+}
+
+async function provideViewExplanation(input) {
+  const { fromId, toId, text } = input.viewExplanation;
+  const compare = JSON.parse(text);
+  if (compare?.from?.viewId !== fromId || compare?.to?.viewId !== toId || compare?.to?.headSha !== input.targetSha) {
+    throw new Error("Invalid native comparison input");
+  }
+  await requireReadonlyInputDirectory(output);
+  await publishReadOnlyInput(`${output}/compare.json`, text, 512 * 1024);
+}
+
+async function provideViewRound(input) {
+  const root = `${output}/view`;
+  await requireReadonlyInputDirectory(output);
+  await requireReadonlyInputDirectory(root, true);
+  for (const [name, text] of Object.entries(input.viewRound.files)) {
+    const parts = name.split("/");
+    let directory = root;
+    for (const part of parts.slice(0, -1)) {
+      directory += `/${part}`;
+      await requireReadonlyInputDirectory(directory, true);
+    }
+    await publishReadOnlyInput(`${root}/${name}`, text, 768 * 1024);
+  }
+}
+
 async function runReview(input, token) {
   await waitForCheckout(input);
   if (input.workspaceKind === "project-reference") await prepareProjectNotice(input);
   await poll(() => request(`${runnerUrl}/healthz`, { signal, token, codeOnly: true }), signal);
+  if (input.outputKind === "view-explanation") await provideViewExplanation(input);
+  if (input.outputKind === "view-round") await provideViewRound(input);
   const { runId, targetSha, prompt } = input;
   const runUrl = `${runnerUrl}/runs/${runId}`;
   const digest = createHash("sha256").update(prompt).digest("hex");
@@ -166,6 +240,14 @@ async function runReview(input, token) {
   }
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
+  if (input.outputKind === "view-round") {
+    const usage = await reviewExplanationUsage();
+    const result = { targetSha, status: "view-round-completed", answer, ...(usage ? { usage } : {}) };
+    if (!answer || answer.length > 256 * 1024 || Buffer.byteLength(JSON.stringify(result)) > 512 * 1024) {
+      throw new Error("Invalid view round result");
+    }
+    return result;
+  }
   if (input.outputKind === "public-answer" || input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
     const plan = { targetSha, status: input.outputKind === "public-answer" ? "answered" : "planned", markdown: answer };
     if (!answer || answer.length > 256 * 1024 || Buffer.byteLength(JSON.stringify(plan)) > 512 * 1024) {
@@ -174,6 +256,13 @@ async function runReview(input, token) {
     return plan;
   }
   const json = answer.replace(/^```(?:json)?\s*\n([\s\S]+)\n```$/i, "$1");
+  if (input.outputKind === "view-explanation") {
+    const response = JSON.parse(json);
+    if (!response?.explanation || typeof response.explanation !== "object" || Array.isArray(response.explanation)
+      || Buffer.byteLength(json) > 256 * 1024) throw new Error("Invalid comparison explanation");
+    const usage = await reviewExplanationUsage();
+    return { targetSha, status: "explained", explanation: json, ...(usage ? { usage } : {}) };
+  }
   if (input.workspaceKind === "project-reference") {
     const draft = JSON.parse(json);
     if (!draft || !Array.isArray(draft.items)) throw new Error("Invalid project notice JSON");
@@ -213,7 +302,16 @@ try {
   const issue = input.outputKind === "direct-issue-implementation" || input.outputKind === "issue-plan" || input.outputKind === "approved-issue-implementation";
   if (rebaseRole !== rebase || (rebase && (input.workspaceKind !== undefined || input.approvedPlan !== undefined))
     || (input.reviewMode !== undefined && input.reviewMode !== "updated")
-    || (input.outputKind !== undefined && input.outputKind !== "public-answer" && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !rebase)
+    || (input.outputKind !== undefined && input.outputKind !== "public-answer" && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !rebase
+      && input.outputKind !== "view-explanation" && input.outputKind !== "view-round")
+    || ((input.outputKind === "view-explanation" || input.outputKind === "view-round") && input.workspaceKind !== undefined)
+    || (input.outputKind === "view-explanation"
+      ? input.baseSha !== input.targetSha || typeof input.viewExplanation?.text !== "string"
+        || Buffer.byteLength(input.viewExplanation.text) > 512 * 1024
+        || typeof input.viewExplanation.fromId !== "string" || typeof input.viewExplanation.toId !== "string"
+        || input.viewExplanation.fromId === input.viewExplanation.toId
+      : input.viewExplanation !== undefined)
+    || (input.outputKind === "view-round" ? !validViewRound(input.viewRound) : input.viewRound !== undefined)
     || (input.outputKind !== undefined && input.reviewMode !== undefined)
     || (issue ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha : input.issueIid !== undefined)
     || (implementation && (input.workspaceKind !== undefined || input.baseSha !== input.targetSha
