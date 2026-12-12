@@ -45,3 +45,35 @@ describe("Substrate bundled hover lane", () => {
     expect(snapshotWorkspace).not.toHaveBeenCalled();
   });
 });
+
+describe("native early hover preparation", () => {
+  it("dispatches the ordinary prewarm task before a view exists without a local workspace", async () => {
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const project = { id: 8, pathWithNamespace: "sample/project" };
+    const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+    const reviewInput = { project, mergeRequest, generation: 1, headSha, agent: "codex" as const };
+    const source = await store.createTask({ ...reviewInput, trigger: "MR_ASSIGNED_REVIEW", payload: {} });
+    const task = await store.createTask({ ...reviewInput, trigger: "MR_REVIEW_VIEW_HOVER",
+      payload: { reviewViewHover: { reviewTaskId: source.id, prewarm: { baseSha, startSha } } } });
+    const runPrewarm = vi.fn(async () => ({ status: "prewarmed" as const, preparedRoots: 2 }));
+    const run = vi.fn();
+    const snapshotWorkspace = vi.fn();
+    const markExecuting = vi.fn();
+    const signal = new AbortController().signal;
+    const ctx = { task, runOwner: "owner", signal, markExecuting, snapshotWorkspace };
+    const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+    const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
+      nativeViewHover: { language: "go", runPrewarm, run, supports: () => true } });
+    const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+    expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "包代理预热完成（2 处）" });
+    const bundled = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
+      nativeViewHover: { language: "ts", runPrewarm, run, supports: () => true } });
+    expect(await bundled.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "使用镜像内置 TypeScript，无需预热项目依赖" });
+    expect(runPrewarm).toHaveBeenCalledOnce();
+    expect(runPrewarm).toHaveBeenCalledWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshotWorkspace).not.toHaveBeenCalled();
+    expect(markExecuting).toHaveBeenCalledOnce();
+  });
+});

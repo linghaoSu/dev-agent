@@ -2,11 +2,10 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { REVIEW_TRIGGERS } from "../../trigger-traits.ts";
+import { parseSubstrateViewPrewarmInput, type SubstrateViewPrewarmInput, type SubstrateViewPrewarmResult } from "../../ports/review-view-hover.ts";
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 const taskKey = "substrateViewPrewarm";
-const sha = /^[a-f0-9]{40}$/;
-const runIdPattern = /^view-prewarm-[a-f0-9]{40}$/;
 const scope = Prisma.sql`
   FROM "Task" AS task
   JOIN "Task" AS source ON source.id = task."payloadJson"#>>'{reviewViewHover,reviewTaskId}'
@@ -28,38 +27,9 @@ const isBound = Prisma.sql`${ledger}->>'runOwner' = task."runOwner"
 
 type Db = Pick<PrismaClient, "$transaction" | "$queryRaw">;
 type Claim = { taskId: string; runOwner: string };
-export interface SubstrateViewPrewarmInput {
-  mode: "prewarm";
-  language: "vue" | "go";
-  runId: string;
-  repositoryUrl: string;
-  headSha: string;
-  baseSha: string;
-  startSha: string;
-  budgetMs: number;
-}
-export interface SubstrateViewPrewarmResult {
-  status: "prewarmed" | "partial" | "failed";
-  preparedRoots: number;
-}
 type Ledger = { runOwner: string; input: SubstrateViewPrewarmInput; result?: SubstrateViewPrewarmResult; };
 
 const runIdFor = (taskId: string) => "view-prewarm-" + createHash("sha256").update(taskId).digest("hex").slice(0, 40);
-
-export function parseSubstrateViewPrewarmInput(value: unknown, repositoryOrigin: string): SubstrateViewPrewarmInput | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const input = value as SubstrateViewPrewarmInput;
-  if (input.mode !== "prewarm" || (input.language !== "go" && input.language !== "vue")
-    || typeof input.runId !== "string" || !runIdPattern.test(input.runId)
-    || ![input.headSha, input.baseSha, input.startSha].every(value => typeof value === "string" && sha.test(value))
-    || !Number.isSafeInteger(input.budgetMs) || input.budgetMs < 1000 || input.budgetMs > 300_000
-    || typeof input.repositoryUrl !== "string" || input.repositoryUrl.length > 2048) return undefined;
-  const url = URL.parse(input.repositoryUrl);
-  if (!url || url.protocol !== "https:" || url.origin !== repositoryOrigin || !url.pathname.endsWith(".git")
-    || url.username || url.password || url.search || url.hash) return undefined;
-  const { mode, language, runId, headSha, baseSha, startSha, budgetMs } = input;
-  return { mode, language, runId, repositoryUrl: url.href, headSha, baseSha, startSha, budgetMs };
-}
 
 function actorScope(actor: SubstrateActorIdentity) {
   return Prisma.sql`${scope}

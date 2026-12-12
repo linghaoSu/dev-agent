@@ -24,6 +24,7 @@ import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { isNativeDirectMr } from "./direct-implementation.ts";
 import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
 import type { NativeHoverProtocol } from "../../ports/review-view-hover.ts";
+import { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
 import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
@@ -286,9 +287,11 @@ export async function loadSubstrateRuntime(input: {
     }) : undefined;
     const hoverPlan = viewHover && viewHoverActorPlan(control, atespace, viewHover, input.gitlabBaseUrl, input.goHoverNetwork);
     const viewHoverReceipts = hoverPlan && input.hoverProtocol && new SubstrateViewHoverReceipts(input.db, hoverPlan.repositoryOrigin, input.hoverProtocol);
+    const viewPrewarmReceipts = viewHover && hoverPlan && (viewHover.language === "go" || viewHover.language === "vue")
+      ? new SubstrateViewPrewarmReceipts(input.db, hoverPlan.repositoryOrigin) : undefined;
     const nativeViewHover = viewHover && hoverPlan && viewHoverReceipts && new SubstrateViewHoverDispatcher({
       project: viewHover.project, language: viewHover.language, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
-      receipts: viewHoverReceipts, runs, actors, plan: hoverPlan.plan,
+      receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan: hoverPlan.plan,
     });
     return {
       dispatcher,
@@ -309,7 +312,7 @@ export async function loadSubstrateRuntime(input: {
       dependencyGoScan,
       nativeViewDiff,
       nativeViewHover,
-      viewHoverReceipts,
+      viewHoverReceipts, viewPrewarmReceipts,
       viewDiffReceipts,
       requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff || nativeViewHover),
       scanReceipts,

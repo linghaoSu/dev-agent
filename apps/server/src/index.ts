@@ -488,7 +488,7 @@ if (config.substrateActorJwtIssuer) {
   }
   if (substrateRuntime?.viewHoverReceipts) {
     const { registerSubstrateViewHoverIntake } = await import("./runtime/substrate/view-hover-intake.ts");
-    registerSubstrateViewHoverIntake(app, substrateRuntime.viewHoverReceipts, config.substrateActorJwtIssuer);
+    registerSubstrateViewHoverIntake(app, substrateRuntime.viewHoverReceipts, config.substrateActorJwtIssuer, undefined, substrateRuntime.viewPrewarmReceipts);
   }
 }
 appLogger = app.log;

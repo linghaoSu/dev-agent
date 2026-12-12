@@ -54,3 +54,9 @@ describe("native Vue workspace result", () => {
     expect(parseSubstrateViewHoverResult({ ...result, result: { ...result.result, vue: undefined } }, input)).toBeUndefined();
   });
 });
+
+it("uses old and new paths of pinned moves and deletions for dependency preparation", async () => {
+  const { changedSnapshotFiles } = await import("../docker/substrate-review/hover-snapshots.ts");
+  const result = changedSnapshotFiles(["R100", "old.vue", "new.vue", "A", "added.ts", "D", "deleted.go", "M", "normal.go", ""].join("\0"));
+  expect(result).toEqual({ head: ["new.vue", "added.ts", "normal.go"], base: ["old.vue", "deleted.go", "normal.go"] });
+});

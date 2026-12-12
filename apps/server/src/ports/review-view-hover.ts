@@ -31,8 +31,41 @@ export interface NativeHoverProtocol {
   parseResult(value: unknown, input: SubstrateViewHoverInput): NativeHoverOutcome | undefined;
 }
 
+export interface SubstrateViewPrewarmInput {
+  mode: "prewarm";
+  language: "vue" | "go";
+  runId: string;
+  repositoryUrl: string;
+  headSha: string;
+  baseSha: string;
+  startSha: string;
+  budgetMs: number;
+}
+export interface SubstrateViewPrewarmResult {
+  status: "prewarmed" | "partial" | "failed";
+  preparedRoots: number;
+}
+const sha = /^[a-f0-9]{40}$/;
+const runIdPattern = /^view-prewarm-[a-f0-9]{40}$/;
+export function parseSubstrateViewPrewarmInput(value: unknown, repositoryOrigin: string): SubstrateViewPrewarmInput | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const input = value as SubstrateViewPrewarmInput;
+  if (input.mode !== "prewarm" || (input.language !== "go" && input.language !== "vue")
+    || typeof input.runId !== "string" || !runIdPattern.test(input.runId)
+    || ![input.headSha, input.baseSha, input.startSha].every(value => typeof value === "string" && sha.test(value))
+    || !Number.isSafeInteger(input.budgetMs) || input.budgetMs < 1000 || input.budgetMs > 300_000
+    || typeof input.repositoryUrl !== "string" || input.repositoryUrl.length > 2048) return undefined;
+  const url = URL.parse(input.repositoryUrl);
+  if (!url || url.protocol !== "https:" || url.origin !== repositoryOrigin || !url.pathname.endsWith(".git")
+    || url.username || url.password || url.search || url.hash) return undefined;
+  const { mode, language, runId, headSha, baseSha, startSha, budgetMs } = input;
+  return { mode, language, runId, repositoryUrl: url.href, headSha, baseSha, startSha, budgetMs };
+}
+
 export interface NativeViewHoverPort {
   readonly language?: "ts" | "go" | "vue";
+  runPrewarm?(context: import("./task-handler.ts").TaskExecutionContext,
+    input: { baseSha: string; startSha: string; budgetMs: number }): Promise<SubstrateViewPrewarmResult>;
   supports(task: import("@ci-agent/shared").Task): boolean;
   run(context: import("./task-handler.ts").TaskExecutionContext, input: {
     diff: import("@ci-agent/shared").DiffSnapshot;
