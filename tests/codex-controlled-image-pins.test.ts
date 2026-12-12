@@ -164,6 +164,6 @@ describe("controlled helper image packaging", () => {
     for (const name of ["codex-controlled-environment.mjs", "codex-controlled-environment.d.mts", "codex-controlled-quiescence.mjs", "codex-controlled-quiescence.d.mts"])
       expect(dockerfile).toContain(`docker/${name}`);
     expect(dockerfile).toContain("/app/docker/");
-    expect(dockerfile.match(/^CMD .+$/gm)).toEqual(['CMD ["pnpm", "--filter", "@ci-agent/server", "start"]']);
+    expect(dockerfile.match(/^CMD .+$/gm)).toEqual(['CMD ["sh", "-c", "cd /app/apps/server && export PATH=/app/apps/server/node_modules/.bin:/app/node_modules/.bin:$PATH && exec node --import tsx src/index.ts"]']);
   });
 });
