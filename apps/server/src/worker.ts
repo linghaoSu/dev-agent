@@ -1599,6 +1599,8 @@ export class Worker {
         const headSha = await this.publishNativeApprovedMr(task, runOwner, result.candidate, state, signal);
         message = substrateAssistantLog(`已修复: 已发布并确认提交 ${headSha}`, task.id);
       }
+    } else if (result.status === "view-round-completed") {
+      throw new Error("A native view round requires the review-view orchestrator");
     } else if (result.status === "explained") {
       if (result.usage) {
         const usage = JSON.stringify({ type: "turn.completed", usage: result.usage });
