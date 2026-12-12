@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  confirmSessionIdleClose, invalidateSessionIdle, observeSessionIdle, recordSessionInput,
-  sessionIdleGuardMatches, sessionIdleView, startSessionIdle, warnSessionIdle,
+  confirmSessionIdleClose, confirmSessionIdleSuspend, invalidateSessionIdle, observeSessionIdle, recordSessionInput,
+  restoreSuspendedSessionWarning, sessionIdleGuardMatches, sessionIdleSuspendGuardMatches, sessionIdleView, startSessionIdle, warnSessionIdle,
   type SessionIdleObservation, type SessionIdleState,
 } from "../apps/server/src/runtime/substrate/session-idle.ts";
 
@@ -63,6 +63,21 @@ describe("controlled Substrate Session inactivity", () => {
     expect(sessionIdleView(after, 20 * minute)).toEqual({ phase: "waiting", warnAt: 35 * minute });
   });
 
+  it("reserves suspension within the original warning and preserves the same close deadline", () => {
+    const warned = quietUntil(19), now = 19 * minute + 1000;
+    const checked = confirmSessionIdleSuspend(warned, idle(21), now, 21 * minute);
+    expect(checked.guard).toEqual({ generation, inputRevision: 0, observationSequence: 21,
+      warnedAt: 15 * minute, closeAt: 20 * minute });
+    expect(sessionIdleSuspendGuardMatches(checked.state, checked.guard!, now)).toBe(true);
+    expect(sessionIdleSuspendGuardMatches(recordSessionInput(checked.state), checked.guard!, now)).toBe(false);
+    expect(sessionIdleSuspendGuardMatches(checked.state, checked.guard!, 20 * minute)).toBe(false);
+    expect(confirmSessionIdleClose(checked.state, idle(22), 20 * minute, 21 * minute).guard).toBeDefined();
+    expect(confirmSessionIdleSuspend(quietUntil(14), idle(16), now, 21 * minute).guard).toBeUndefined();
+    expect(confirmSessionIdleSuspend(warned, idle(20), now, 21 * minute).guard).toBeUndefined();
+    expect(confirmSessionIdleSuspend(warned, idle(21, 0, { descendants: "active" }), now, 21 * minute).guard).toBeUndefined();
+    expect(confirmSessionIdleSuspend(warned, idle(21, 0, { pendingInput: true }), now, 21 * minute).guard).toBeUndefined();
+  });
+
   it("restarts counting after a missing lease, disconnect, or new runtime generation", () => {
     const warned = quietUntil(19);
     expect(sessionIdleView(warned, 21 * minute)).toEqual({ phase: "unconfirmed-or-active" });
@@ -73,5 +88,23 @@ describe("controlled Substrate Session inactivity", () => {
       .toEqual({ phase: "waiting", warnAt: 35 * minute });
     const restarted = startSessionIdle("fixture-observer-two", reset.inputRevision);
     expect(observeSessionIdle(restarted, idle(21), 20 * minute, 21 * minute)).toBe(restarted);
+  });
+
+  it("keeps the original deadline when a proven suspended opening recovers a fresh quiet boot", () => {
+    const previous = quietUntil(19), closeAt = 20 * minute, now = closeAt - 1000, validUntil = closeAt + 1000;
+    const boot = "fixture-resumed-boot";
+    const fresh = idle(1, 0, { generation: boot });
+    const restored = restoreSuspendedSessionWarning(previous, closeAt, boot, fresh, now, validUntil);
+    expect(restored).toMatchObject({ generation: boot, inputRevision: 0, warnedAt: 15 * minute });
+    expect(sessionIdleView(restored!, now)).toEqual({ phase: "warning", closeAt });
+    expect(sessionIdleView(recordSessionInput(restored!), now)).toEqual({ phase: "unconfirmed-or-active" });
+    expect(confirmSessionIdleClose(restored!, { ...fresh, sequence: 2 }, closeAt, validUntil).guard).toBeDefined();
+    expect(restoreSuspendedSessionWarning(previous, closeAt, boot, fresh, closeAt, validUntil)).toBeUndefined();
+    expect(restoreSuspendedSessionWarning(previous, closeAt + 1, boot, fresh, now, validUntil)).toBeUndefined();
+    expect(restoreSuspendedSessionWarning(previous, closeAt, generation, idle(22), now, validUntil)).toBeUndefined();
+    expect(restoreSuspendedSessionWarning(previous, closeAt, boot, idle(22), now, validUntil)).toBeUndefined();
+    expect(restoreSuspendedSessionWarning(previous, closeAt, boot, { ...fresh, inputRevision: 1 }, now, validUntil)).toBeUndefined();
+    expect(restoreSuspendedSessionWarning(previous, closeAt, boot, { ...fresh, descendants: "unknown" }, now, validUntil)).toBeUndefined();
+    expect(restoreSuspendedSessionWarning(previous, closeAt, boot, { ...fresh, pendingInput: true }, now, validUntil)).toBeUndefined();
   });
 });

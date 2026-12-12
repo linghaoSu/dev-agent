@@ -440,6 +440,9 @@ model SubstrateSessionIdle {
   runOwner       String
   runClaimUntil  DateTime
   checkpointJson Json
+  suspendReservation String?
+  suspendCloseAt DateTime?
+  suspendSnapshotUid String?
   session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 }
 
