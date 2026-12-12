@@ -2,15 +2,20 @@
 // consolidation-plan-2026-11 「1.3 的 MR 拆分」 H2): moved from worker.ts's processDependencyScanTask; the platform's runLaneTask
 // claims, logs and writes back, so these check that the module's part keeps what the worker did.
 import { describe, expect, it, vi } from "vitest";
+import Fastify from "fastify";
 
 import { loadConfig, type AppConfig } from "../apps/server/src/config.ts";
+import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { runLaneTask, type LaneTaskRunnerDeps } from "../apps/server/src/lane-task-runner.ts";
 import { createModulePorts } from "../apps/server/src/module-ports.ts";
+import type { ActorRunPlan } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { SubstrateDependencyScanDispatcher } from "../apps/server/src/runtime/substrate/dependency-scan-dispatch.ts";
+import { buildDependencyScanActorTemplate } from "../apps/server/src/runtime/substrate/dependency-scan-template.ts";
 import type { ProjectGoScanPort } from "../apps/server/src/modules/project-profile/dependency-scan-runner.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
 import { dependencyScanLaneHandler } from "../apps/server/src/modules/project-profile/dependency-scan-lane.ts";
 import { PROFILE_DEPENDENCY_SCAN_PAYLOAD_KEY, runDependencyScanTask } from "../apps/server/src/modules/project-profile/dependency-task.ts";
+import { registerProjectDependencyRoutes } from "../apps/server/src/modules/project-profile/http/project-dependency.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskHandlerRegistry } from "../apps/server/src/task-handlers.ts";
@@ -191,6 +196,123 @@ describe("dependency scan lane handler", () => {
     })]);
     expect(checkout).not.toHaveBeenCalled();
     expect(executePrompt).not.toHaveBeenCalled();
+  });
+
+  it("dispatches the symbols task produced by an authorized manual scan while a review owns its claim", async () => {
+    const store = new InMemoryStore();
+    const config = loadConfig({ GITLAB_URL: "https://gitlab.example", GITLAB_FE_PR_TOKEN: "fixture-token" });
+    const project = { id: 7, pathWithNamespace: "group/project", defaultBranch: "main" };
+    const provider = { id: 9, pathWithNamespace: "group/api", defaultBranch: "main" };
+    const sha = "a".repeat(40);
+    const providerSha = "b".repeat(40);
+    const module = "gitlab.example/group/api";
+    const review = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project, payload: {} });
+    const now = new Date();
+    const claim = { taskId: review.id, runOwner: "review-owner", now: now.toISOString(),
+      claimUntil: new Date(now.getTime() + 60_000).toISOString(), workerPhase: "EXECUTING" as const, substrateReview: true };
+    expect(await store.claimProcessTask(claim)).toMatchObject({ status: "RUNNING", runOwner: claim.runOwner });
+
+    const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: "fixture-token" });
+    const requests = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(init?.method ?? "GET").toBe("GET");
+      const url = new URL(String(input));
+      expect(url.origin).toBe(config.gitlabUrl);
+      const projectPath = /^\/api\/v4\/projects\/([^/]+)(.*)$/.exec(url.pathname);
+      if (!projectPath) return Response.json([]);
+      const reference = decodeURIComponent(projectPath[1]!);
+      const selected = [project, provider].find(row => reference === String(row.id) || reference === row.pathWithNamespace);
+      if (!selected) return new Response(null, { status: 404 });
+      const selectedSha = selected.id === project.id ? sha : providerSha;
+      const path = projectPath[2];
+      if (path === "") return Response.json({ id: selected.id, path_with_namespace: selected.pathWithNamespace,
+        default_branch: selected.defaultBranch, visibility: "internal", repository_access_level: "enabled" });
+      if (path === "/repository/branches/main") return Response.json({ commit: { id: selectedSha } });
+      if (path === "/repository/files/go.mod/raw") {
+        expect([selectedSha, selected.defaultBranch]).toContain(url.searchParams.get("ref"));
+        return new Response(selected.id === project.id
+          ? `module gitlab.example/group/project\nrequire ${module} v1.0.0\n`
+          : `module ${module}\n`);
+      }
+      if (path === "/repository/tree" || path === "/repository/commits") return Response.json([]);
+      return new Response(null, { status: 404 });
+    });
+    const enqueued: string[] = [];
+    const projectAccessLevel = vi.fn().mockResolvedValueOnce(30).mockResolvedValue(40);
+    const ports = createModulePorts({ store, config, userAuth: { projectAccessLevel },
+      enqueue: async id => { enqueued.push(id); }, log: () => undefined, gitlabBotRateLimited: () => gitlab });
+    const app = Fastify();
+    app.addHook("onRequest", async request => setOauthUser(request, { id: 42, username: "operator", scopes: ["api"],
+      accessToken: "fixture-user-token", accessTokenExpiresAt: claim.claimUntil }));
+    registerProjectDependencyRoutes(app, { store, config, userAuth: { enabled: true, projectAccessLevel }, gitlab, tasks: ports.tasks });
+
+    const input = { runId: "scan-2", targetSha: sha, repositoryUrl: "https://gitlab.example/group/project.git", modules: [module] };
+    const staged = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue(input);
+    const stage = vi.fn(async () => input);
+    const result = vi.fn(async () => start.mock.calls.length ? {
+      targetSha: sha, status: "completed" as const, files: { "client.go": [{ spec: `${module}/v1`, name: "List", line: 3 }] },
+    } : undefined);
+    const start = vi.fn(async (plan: ActorRunPlan, _signal: AbortSignal, assertOwner: () => Promise<void>) => {
+      await assertOwner();
+      expect(await store.getTask(review.id)).toMatchObject({ status: "RUNNING", runOwner: claim.runOwner });
+      expect(await store.getTask(plan.taskId)).toMatchObject({ status: "RUNNING", workerPhase: "EXECUTING" });
+      return { ...plan, actor: { atespace: plan.atespace, name: "fixture-actor" }, planHash: "fixture-policy",
+        revision: 1, progress: { state: "running" as const, actorUid: "fixture-actor-uid", policyUid: "fixture-policy-uid" } };
+    });
+    const image = `registry.example/scan@sha256:${"c".repeat(64)}`;
+    const { template, templateVersion, rules } = buildDependencyScanActorTemplate({
+      atespace: "ci", workerSelector: { runtime: "review" }, resources: { cpuMillicores: 200, memoryBytes: 64 * 1024 * 1024 },
+      image, scanOrigin: "https://scan.example", repositoryOrigin: config.gitlabUrl,
+      gitlabReadCredentialUri: "ate-secret://provider/fixture-read/authorization",
+    });
+    const configured = new SubstrateDependencyScanDispatcher({
+      project, gitlabBaseUrl: config.gitlabUrl, gitlab,
+      receipts: { stage, staged, result, indexResult: async () => undefined }, actors: { start }, runs: { get: async () => undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: template.metadata, templateVersion, rules }),
+    });
+    const checkout = vi.fn();
+    const executePrompt = vi.fn();
+    const worker = new Worker(store, config, { executePrompt } as unknown as AgentRunner, undefined, {
+      taskHandlers: { registry: scanRegistry(store, config, checkout, configured), ports },
+    });
+    try {
+      const url = `/api/projects/${project.id}/profile/dependencies/scan`;
+      expect((await app.inject({ method: "POST", url })).statusCode).toBe(403);
+      expect(enqueued).toEqual([]);
+      const response = await app.inject({ method: "POST", url });
+      expect(response.statusCode).toBe(202);
+      const { taskId: manifestId } = response.json<{ taskId: string }>();
+      const manifest = await store.getTask(manifestId);
+      expect(manifest?.payload).toEqual({ [PROFILE_DEPENDENCY_SCAN_PAYLOAD_KEY]: { kind: "manifest", force: true } });
+      expect(enqueued).toEqual([manifestId]);
+      await worker.processTask(manifestId);
+      expect(await store.getTask(manifestId)).toMatchObject({ status: "COMPLETED" });
+      expect(enqueued).toHaveLength(2);
+      const symbolsId = enqueued[1]!;
+      expect(await store.getTask(symbolsId)).toMatchObject({ project: { id: project.id, pathWithNamespace: project.pathWithNamespace }, payload: {
+        [PROFILE_DEPENDENCY_SCAN_PAYLOAD_KEY]: { kind: "symbols", batchTaskId: manifestId },
+      } });
+      expect(start).not.toHaveBeenCalled();
+
+      await worker.processTask(symbolsId);
+      expect(await store.getTask(symbolsId)).toMatchObject({ status: "COMPLETED" });
+      expect(template.containers.map(container => [container.name, container.image])).toEqual([["go-symbols", image]]);
+      expect(rules.map(rule => rule.https?.hostnames)).toEqual([["scan.example"], ["gitlab.example"]]);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({ taskId: symbolsId, runId: input.runId,
+        targetSha: sha, actorTemplate: template.metadata, rules }), expect.any(AbortSignal), expect.any(Function));
+      expect(stage).toHaveBeenCalledTimes(1);
+      expect(stage).toHaveBeenCalledWith({ taskId: symbolsId, runOwner: expect.any(String) },
+        { targetSha: sha, repositoryUrl: input.repositoryUrl, modules: [module] });
+      expect(await store.listDependencySymbolUsage({ consumerProjectId: project.id })).toMatchObject([
+        { packageName: module, exportName: "List", scannedSha: sha },
+      ]);
+      expect(await store.listDependencySymbolUsage({ consumerProjectId: provider.id })).toEqual([]);
+      expect(checkout).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+      requests.mockRestore();
+    }
   });
 
   it("claims straight into EXECUTING, runs the scan and completes with its summary, without a cancellation watch", async () => {
