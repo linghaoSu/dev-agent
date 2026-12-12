@@ -34,9 +34,9 @@ For native Substrate tasks, the console and GitLab status note show the failed s
 | `/plan status` | Issue / MR | Member | No | Replies with the current plan status and links |
 | `/plan revise <feedback>` | Issue / MR | Member | Yes `ISSUE_PLAN_REVISED` / `MR_FIX_PLAN_REVISED` | Generate or revise a plan |
 | `/plan approve` | Issue / MR | Developer+ | Yes `ISSUE_PLAN_APPROVED_IMPLEMENTATION` / `MR_FIX_PLAN_APPROVED_IMPLEMENTATION` | Approve the latest plan and implement it |
-| `/session open [--agent x]` | MR | Developer+ on Substrate | Docker creates `SESSION_OPEN` | Open the [interactive session](session.md) and post its link. |
-| `/session url` | MR | Session owner on Substrate | No | Re-post the current terminal link. |
-| `/session close` | MR | Session owner on Substrate | No | Close the session. |
+| `/session open [--agent x]` | MR | Substrate requires write authorization and Developer+ | Docker creates `SESSION_OPEN` | Open the [interactive session](session.md) and post its link. |
+| `/session url` | MR | Substrate requires the session owner, write authorization, Developer+ and signed webhooks | No | Re-post the current terminal link. |
+| `/session close` | MR | Substrate requires the session owner, write authorization, Developer+ and signed webhooks | No | Close the session. |
 | `/ask <question>` | MR (not on Issues) | Member | Yes `SESSION_ASK` | Ask a question; read-only, no code changes |
 | `/clear-context [fix\|all]` | Issue / MR | Member | No | Clear context inheritance for subsequent tasks |
 | `/cancel` | MR | Member | No | End the bot lifecycle for this MR, cancel in-flight tasks, stop retained containers (no confirmation reply) |
