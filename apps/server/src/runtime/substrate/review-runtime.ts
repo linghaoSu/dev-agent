@@ -19,6 +19,7 @@ import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
 import { buildViewDiffActorTemplate } from "./view-diff-template.ts";
 import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
+import { isNativeDirectMr } from "./direct-implementation.ts";
 import { buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
@@ -102,9 +103,10 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
       }
-      const approvedImplementation = task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ? review.approvedMrImplementation
-        : task?.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ? review.approvedIssueImplementation : undefined;
-      if ((task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || task?.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION")
+      const mrWrite = task && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task));
+      const issueWrite = task && (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION");
+      const approvedImplementation = mrWrite ? review.approvedMrImplementation : issueWrite ? review.approvedIssueImplementation : undefined;
+      if (task && (mrWrite || issueWrite)
         && (!approvedImplementation || gateway !== "codex-native-oauth"
         || task.project.id !== review.project.id || task.project.pathWithNamespace !== review.project.pathWithNamespace)) {
         throw new Error("Substrate approved implementation is outside its configured Codex project");

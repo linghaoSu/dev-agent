@@ -5,13 +5,14 @@ import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { IssuePlanArtifact, TaskStore } from "../../store.ts";
 import { approvedIssueBranchName, approvedIssueCommitSubject, issueImplementationCommitBody, issueImplementationDraftDescription } from "../../worker-support/issue-plan.ts";
 import type { PublishVerifiedRebaseInput, WorkspaceProvider } from "../../workspace.ts";
-import { loadSubstrateApprovedImplementation, nativeApprovalBinding, readApprovedSubstrateIssueTarget, type NativeApprovalBinding } from "./approved-implementation.ts";
+import { readApprovedSubstrateIssueTarget } from "./approved-implementation.ts";
+import { loadPublicationScope, publicationBinding, type PublicationBinding } from "./direct-implementation.ts";
 import { withVerifiedSubstrateGitCandidate, type SubstrateGitCandidate } from "./git-candidate.ts";
 import { SubstratePublicationPending } from "./publication-pending.ts";
 
 const key = "substrateIssueBranchPublication";
 const sha = /^[a-f0-9]{40}$/;
-type Store = Parameters<typeof loadSubstrateApprovedImplementation>[0] &
+type Store = Parameters<typeof loadPublicationScope>[0] &
   Pick<TaskStore, "setTaskPayloadKeyIfStatus" | "completeIssuePlanDraftMergeRequest">;
 type Auth = PublishVerifiedRebaseInput["auth"] & { name: string; email: string };
 
@@ -29,10 +30,10 @@ async function publishSubstrateApprovedIssueBranch(
   auth: Auth,
   deps: ApprovedIssuePublisherDeps,
   signal: AbortSignal,
-  approval: NativeApprovalBinding,
+  approval: PublicationBinding,
 ): Promise<{ branchName: string; headSha: string }> {
   signal.throwIfAborted();
-  const verifyApproval = () => loadSubstrateApprovedImplementation(deps.store, taskId, owner, undefined, approval);
+  const verifyApproval = () => loadPublicationScope(deps.store, taskId, owner, undefined, approval);
   const approved = await verifyApproval();
   const { task, artifact } = approved;
   const payload = task.payload as Record<string, unknown> | undefined;
@@ -69,7 +70,7 @@ async function publishSubstrateApprovedIssueBranch(
     async ({ workspacePath, candidateTree }) => {
       await verifyApproval();
       const { headSha } = await deps.workspace.createVerifiedImplementationCommit({
-        workspacePath, baseSha: task.headSha, candidateTree, approvedAt: artifact.approvedAt!,
+        workspacePath, baseSha: task.headSha, candidateTree, approvedAt: artifact?.approvedAt ?? task.createdAt,
         identity: auth, subject: approvedIssueCommitSubject(task), body: issueImplementationCommitBody(task, artifact),
       });
       if (knownHead && headSha !== knownHead) throw new Error("Native Issue commit identity changed on retry");
@@ -96,7 +97,7 @@ async function publishSubstrateApprovedIssueBranch(
 }
 
 
-type DraftScope = NativeApprovalBinding & { projectId: number; sourceBranch: string; targetBranch: string; headSha: string; taskId: string };
+type DraftScope = PublicationBinding & { projectId: number; sourceBranch: string; targetBranch: string; headSha: string; taskId: string };
 type ApprovedIssueDraftDeps = ApprovedIssuePublisherDeps & {
   findDraft(scope: DraftScope): Promise<GitLabCreatedMergeRequest | undefined>;
   createDraft(input: CreateDraftMergeRequestRequest): Promise<GitLabCreatedMergeRequest>;
@@ -112,18 +113,18 @@ export async function publishSubstrateApprovedIssueDraft(
   deps: ApprovedIssueDraftDeps,
   signal: AbortSignal,
 ): Promise<GitLabCreatedMergeRequest> {
-  const approved = await loadSubstrateApprovedImplementation(deps.store, taskId, owner);
+  const approved = await loadPublicationScope(deps.store, taskId, owner);
   const { task } = approved;
   const payload = task.payload as Record<string, unknown> | undefined;
   const targetBranch = typeof payload?.substrateIssueBranch === "string" ? payload.substrateIssueBranch : undefined;
   if (approved.kind !== "issue" || !task.issue || !targetBranch) throw new Error("Native Issue Draft MR lacks its approved scope");
   const { artifact } = approved;
-  const planned = await readApprovedSubstrateIssueTarget(deps.store, task);
-  if (planned.targetBranch !== targetBranch || planned.targetSha !== task.headSha) {
+  const planned = artifact && await readApprovedSubstrateIssueTarget(deps.store, task);
+  if (planned && (planned.targetBranch !== targetBranch || planned.targetSha !== task.headSha)) {
     throw new Error("Native Issue Draft MR is outside its approved plan checkout");
   }
-  const approval = nativeApprovalBinding(task);
-  const verifyApproval = () => loadSubstrateApprovedImplementation(deps.store, taskId, owner, undefined, approval);
+  const approval = publicationBinding(task);
+  const verifyApproval = () => loadPublicationScope(deps.store, taskId, owner, undefined, approval);
   const branch = await publishSubstrateApprovedIssueBranch(taskId, owner, candidate, auth, deps, signal, approval);
   const scope = { ...approval, projectId: task.project.id, sourceBranch: branch.branchName, targetBranch, headSha: branch.headSha, taskId };
   const draftKey = "substrateIssueDraftPublication";
@@ -147,7 +148,7 @@ export async function publishSubstrateApprovedIssueDraft(
     try {
       draft = await deps.createDraft({ projectId: task.project.id, sourceBranch: scope.sourceBranch, targetBranch,
         title: `Draft: ${task.issue.title ?? `Resolve issue #${task.issue.iid}`}`,
-        description: issueImplementationDraftDescription(task, artifact, undefined, deps.annotationUrl(artifact)),
+        description: issueImplementationDraftDescription(task, artifact, undefined, artifact && deps.annotationUrl(artifact)),
         removeSourceBranch: true, ...(reviewerIds ? { reviewerIds } : {}) });
     } catch (error) {
       signal.throwIfAborted();
@@ -160,7 +161,7 @@ export async function publishSubstrateApprovedIssueDraft(
   if (!await deps.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: owner, key: draftKey, value: scope })) {
     throw new Error("Native Issue Draft MR confirmation lost its live task claim");
   }
-  await deps.store.completeIssuePlanDraftMergeRequest({ artifactId: artifact.id,
+  if (artifact) await deps.store.completeIssuePlanDraftMergeRequest({ artifactId: artifact.id,
     draftMergeRequestIid: draft.iid, draftMergeRequestWebUrl: draft.webUrl });
   return draft;
 }

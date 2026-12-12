@@ -127,6 +127,7 @@ export interface PromptOptions {
   playwrightBrowser?: boolean;
   approvedIssuePlanFile?: string;
   nativeApprovedPlanMarkdown?: string;
+  nativeDirectWrite?: boolean;
   axAskPublishedReviewFile?: string;
   /** Trusted path to a question's pinned MR diff in the AX execution. */
   axAskContextFile?: string;
@@ -521,11 +522,13 @@ function buildPromptInternal(
       ? options.axRebaseCandidate
         ? "Prepare the rebase locally. The Worker publishes the verified source branch. Do not push or make GitLab API requests."
         : CI_REBASE_PUSH_PERMISSION
+      : options.nativeDirectWrite
+        ? "Modify files and run focused verification. Leave changes in the working tree. Do not commit, push, or use GitLab write APIs."
       : options.nativeApprovedPlanMarkdown
         ? "Implement the approved plan locally. Leave the changes in the working tree without committing, pushing, or using GitLab write APIs."
         : isFixWritingTask(task) ? FIX_WRITING_PUSH_PERMISSION
         : READ_ONLY_PUSH_BOUNDARY,
-    ...(triggerTraits(task.trigger).writesToRepo && !options.axRebaseCandidate && !options.nativeApprovedPlanMarkdown ? [
+    ...(triggerTraits(task.trigger).writesToRepo && !options.axRebaseCandidate && !options.nativeDirectWrite && !options.nativeApprovedPlanMarkdown ? [
       "For GitLab REST API requests, use the existing `GITLAB_TOKEN` environment variable in the `Authorization: Bearer $GITLAB_TOKEN` header; Bearer supports both OAuth access tokens and personal access tokens. Do not use bot token aliases, HTTP Basic authentication, or `PRIVATE-TOKEN` guesses for API requests, and do not extract API credentials with `git credential fill`; Git transport authentication is already configured separately. Never print token values, dump credential files, or include authentication headers in logs or the final answer.",
     ] : []),
     // #60 T3.0: `header` is element 0 of every trigger's prompt array, so the
@@ -813,6 +816,9 @@ function buildPromptInternal(
     ].join("\n\n"));
   }
 
+  const directContract = () => resultContract(
+    "Start the final response with `实施候选已准备:` only when working-tree changes are complete, otherwise start with `无法安全修复:`.",
+  );
   if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION") {
     return result([
       header,
@@ -829,6 +835,7 @@ function buildPromptInternal(
       statement("Modify files as needed and run focused verification. Do not commit or push; the CI Agent server will create the branch, commit with a commitlint-compatible Conventional Commit message, push, and open a Draft MR after you finish."),
       track("issue-automation", renderIssueAutomation(task)),
       issueContext(),
+      ...(options.nativeDirectWrite ? [directContract()] : []),
       contractPrecedence,
     ].join("\n\n"));
   }
@@ -839,13 +846,15 @@ function buildPromptInternal(
       skillBlock,
       languageBlock,
       runnerContextBlock,
-      statement("Task: Apply the requested fix on the MR source branch, combining the manual request with the current full set of valid MR comments. Test it, commit it, and push."),
+      statement(options.nativeDirectWrite
+        ? "Task: Apply the requested fix on the MR source branch, combining the manual request with the current full set of valid MR comments. Test the changes."
+        : "Task: Apply the requested fix on the MR source branch, combining the manual request with the current full set of valid MR comments. Test it, commit it, and push."),
       userInstruction(`Instruction: ${task.command.instruction}`),
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),
       ...projectProfile(),
       mergeRequestContext(),
-      commitRules(),
+      options.nativeDirectWrite ? directContract() : commitRules(),
       contractPrecedence,
     ].join("\n\n"));
   }
@@ -856,12 +865,14 @@ function buildPromptInternal(
       skillBlock,
       languageBlock,
       runnerContextBlock,
-      statement("Task: Apply all batch items on the MR source branch, test them, create one coherent commit, and push."),
+      statement(options.nativeDirectWrite
+        ? "Task: Apply all batch items on the MR source branch and test the resulting changes."
+        : "Task: Apply all batch items on the MR source branch, test them, create one coherent commit, and push."),
       userInstruction(task.command.items.map((item, index) => `${index + 1}. ${item}`).join("\n")),
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),
       ...projectProfile(),
-      commitRules(),
+      options.nativeDirectWrite ? directContract() : commitRules(),
       contractPrecedence,
     ].join("\n\n"));
   }
