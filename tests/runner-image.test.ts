@@ -180,16 +180,12 @@ describe("runner image release gate", () => {
     expect(dockerfile).not.toContain("CODEX_HOME=");
   });
 
-  it("ships no optional vendor executables in the public runner or its AX base", async () => {
-    const publicRunner = await readFile(runnerDockerfilePath, "utf8");
-    const axRunner = await readFile(path.join(rootDir, "docker/ax-runner.Dockerfile"), "utf8");
-    expect(axRunner).toContain("command -v codex && command -v opencode");
-    for (const build of [publicRunner, axRunner]) {
-      expect(build).not.toContain("@anthropic-ai/claude-code");
-      expect(build).not.toContain("agent-cli-package.tar.gz");
-      expect(build).not.toContain("/usr/local/bin/cursor-agent");
-      expect(build).not.toMatch(/command -v (?:claude|agent|cursor-agent)\b/);
-    }
+  it("ships no optional vendor executables in the public runner", async () => {
+    const build = await readFile(runnerDockerfilePath, "utf8");
+    expect(build).not.toContain("@anthropic-ai/claude-code");
+    expect(build).not.toContain("agent-cli-package.tar.gz");
+    expect(build).not.toContain("/usr/local/bin/cursor-agent");
+    expect(build).not.toMatch(/command -v (?:claude|agent|cursor-agent)\b/);
   });
 
   it("installs pinned Claude Code while inheriting the base launcher", async () => {

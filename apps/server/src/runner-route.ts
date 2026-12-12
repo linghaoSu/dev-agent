@@ -17,7 +17,6 @@
  */
 import type { Task, TriggerType } from "@ci-agent/shared";
 
-import { AX_WORKSPACE_ROOT } from "./runtime/ax/workspace/ax-workspace.ts";
 import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 
 export type RunnerRoute = "docker" | "ax";
@@ -126,7 +125,7 @@ export function decideRunnerRoute(
   if (handlers.forTrigger(task.trigger)?.kind === "lane") return { route: "server", reason: "lane" };
   if (hasAxRecord(task)) return { route: "ax", reason: "saved_ax" };
   const decide = (route: RunnerRoute, reason: RunnerRouteReason): RunnerRouteDecision =>
-    route === "docker" && task.workspacePath?.startsWith(`${AX_WORKSPACE_ROOT}/repositories/`)
+    route === "docker" && task.workspacePath?.startsWith("/workspace/.ci-agent-runtime/repositories/")
       ? { route, reason, staleAxWorkspace: true }
       : { route, reason };
   const saved = savedRunnerRoute(task);

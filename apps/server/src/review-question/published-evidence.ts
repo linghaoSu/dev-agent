@@ -2,24 +2,24 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isGitLabNotFoundError, type GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
-import { publicMrQuestionFromTask, isReportedPublicAnswer } from "../../../review-question/public-task.ts";
-import { PUBLIC_ANSWER_EVIDENCE_MAX_BYTES } from "../../../review-question-prompt.ts";
-import { providerResolvedFromTask } from "../../../provider-config.ts";
-import { outputFilterResultOf } from "../../../review-task-payload.ts";
-import type { TaskStore } from "../../../store.ts";
-import { emptyPublishedReviewNoteId, isPublishedNote, isReportedCodexReview, isVerifiedEmptyReviewNote, publishedReviewOAuthCredentialId } from "../../../review-question/published-review.ts";
+import { publicMrQuestionFromTask, isReportedPublicAnswer } from "./public-task.ts";
+import { PUBLIC_ANSWER_EVIDENCE_MAX_BYTES } from "../review-question-prompt.ts";
+import { providerResolvedFromTask } from "../provider-config.ts";
+import { outputFilterResultOf } from "../review-task-payload.ts";
+import type { TaskStore } from "../store.ts";
+import { emptyPublishedReviewNoteId, isPublishedNote, isReportedCodexReview, isVerifiedEmptyReviewNote, publishedReviewOAuthCredentialId } from "./published-review.ts";
 
 type PublishedReviewReader = Pick<GitLabClient, "getCurrentUser" | "getMergeRequest" | "getMergeRequestDiscussion">
   & Partial<Pick<GitLabClient, "getMergeRequestNote">>;
 type PublishedReviewStore = Pick<TaskStore, "getTask" | "getLatestReviewView">;
 
-export interface AxPublishedReviewEvidence {
+export interface PublishedReviewEvidence {
   text: string;
   fingerprint: string;
   previousAnswer?: string;
 }
 
-export async function loadAxMrAskPublishedReview(input: {
+export async function loadMrAskPublishedReview(input: {
   task: Task;
   store: PublishedReviewStore;
   gitlab: PublishedReviewReader;
@@ -27,7 +27,7 @@ export async function loadAxMrAskPublishedReview(input: {
   reviewTaskId?: string;
   signal?: AbortSignal;
   redact: (value: string) => string;
-}): Promise<AxPublishedReviewEvidence | undefined> {
+}): Promise<PublishedReviewEvidence | undefined> {
   const { task, store, gitlab } = input;
   const projectId = task.project.id;
   const iid = task.mergeRequest?.iid;

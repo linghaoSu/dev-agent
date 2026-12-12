@@ -109,7 +109,6 @@ import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
-import { AxDeterministicRefusalError } from "./runtime/ax/task/refusal.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
@@ -121,8 +120,7 @@ import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import type { WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
 import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from "./runtime/substrate/rebase-publication.ts";
-import { frozenRebaseRefs } from "./rebase-task-payload.ts";
-import { type RebaseProjects } from "./runtime/ax/workspace/ax-rebase-publication.ts";
+import { frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
@@ -144,7 +142,7 @@ import { REPORTER_ACCESS } from "./http/route-access.ts";
 import { readDockerLiveQuestionExecution, readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
 import { PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
-import type { AxPublishedReviewEvidence } from "./runtime/ax/review/ax-mr-ask-published-review.ts";
+import type { PublishedReviewEvidence } from "./review-question/published-evidence.ts";
 
 type WorkerWorkspaceProvider =
   Pick<WorkspaceProvider, "prepareMergeRequest" | "prepareIssue" | "isWorkspaceDirty" | "discardIssueWorkspace"> &
@@ -524,6 +522,7 @@ interface PreparedRun {
 }
 
 /** A read-only authorization check may be retried without launching or writing anything. */
+class PublicationRefusedError extends Error {}
 class PublicQuestionAuthorizationUnavailable extends GitLabUserAuthUnavailableError {}
 
 export class Worker {
@@ -3259,12 +3258,12 @@ export class Worker {
     return saved as MergeRequestContextSnapshot;
   }
 
-  private async preparePublishedReview(task: Task, signal: AbortSignal, reviewTaskId?: string): Promise<AxPublishedReviewEvidence | undefined> {
+  private async preparePublishedReview(task: Task, signal: AbortSignal, reviewTaskId?: string): Promise<PublishedReviewEvidence | undefined> {
     const gitlab = this.preparation.gitlabClient;
     if (!gitlab?.getCurrentUser || !gitlab.getMergeRequest || !gitlab.getMergeRequestDiscussion) return;
-    const { loadAxMrAskPublishedReview } = await import("./runtime/ax/review/ax-mr-ask-published-review.ts");
+    const { loadMrAskPublishedReview } = await import("./review-question/published-evidence.ts");
     const redactor = this.persistRedactorFor([]);
-    return loadAxMrAskPublishedReview({
+    return loadMrAskPublishedReview({
       task, signal, reviewTaskId,
       store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
       gitlab: {
@@ -3861,7 +3860,7 @@ export class Worker {
     if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (publicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
       if (!await this.publicMrQuestionAuthorized(task, signal)) {
-        throw new AxDeterministicRefusalError("公开问答的 MR、评论或登录授权已变更");
+        throw new PublicationRefusedError("公开问答的 MR、评论或登录授权已变更");
       }
       target = await ensurePublicQuestionStatusNote(task, this.store, reporter, signal);
     }
@@ -3880,7 +3879,7 @@ export class Worker {
   ): Promise<void> {
     const lastReportError = options.lastReportError ?? messageFromError(error);
     const reportAttempts = options.countAttempt ? options.existingAttempts + 1 : options.existingAttempts;
-    if (error instanceof AxDeterministicRefusalError && !options.lastReportError &&
+    if (error instanceof PublicationRefusedError && !options.lastReportError &&
         isReportSuccessStatus(task.status) && publicMrQuestionFromTask(task) &&
         (await this.store.getTask(task.id))?.statusNoteId) {
       const reason = "公开问答未发布，原提问、评审内容或访问授权已变更。";
@@ -4755,7 +4754,7 @@ export class Worker {
   ): Promise<ReviewReportOutcome | undefined> {
     const publicQuestion = publicMrQuestionFromTask(task);
     if (publicQuestion && !await this.publicMrQuestionAuthorized(task, signal)) {
-      throw new AxDeterministicRefusalError("公开问答的 MR、评论或登录授权已变更");
+      throw new PublicationRefusedError("公开问答的 MR、评论或登录授权已变更");
     }
     const baselineLogs = await this.tokenUsageBaselineLogs(task);
     const reviewViewUrl = hooks?.entryLink?.url;
@@ -4772,20 +4771,20 @@ export class Worker {
     if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (publicQuestion && this.reporter) {
       const fingerprint = publicMrQuestionEvidenceHash(task);
-      if (!fingerprint) throw new AxDeterministicRefusalError("公开问答缺少原始评审意见绑定");
+      if (!fingerprint) throw new PublicationRefusedError("公开问答缺少原始评审意见绑定");
       const published = await this.preparePublishedReview(task, signal, publicQuestion.reviewTaskId);
       if (published?.fingerprint !== fingerprint) {
-        throw new AxDeterministicRefusalError("公开问答引用的评审意见或答复已变更或删除");
+        throw new PublicationRefusedError("公开问答引用的评审意见或答复已变更或删除");
       }
       if (!task.statusNoteId) {
         target = await ensurePublicQuestionStatusNote(task, this.store, this.reporter, signal);
         const currentEvidence = await this.preparePublishedReview(target, signal, publicQuestion.reviewTaskId);
         if (currentEvidence?.fingerprint !== fingerprint) {
-          throw new AxDeterministicRefusalError("公开问答引用的评审意见或答复已变更或删除");
+          throw new PublicationRefusedError("公开问答引用的评审意见或答复已变更或删除");
         }
       }
       if (!await this.publicMrQuestionAuthorized(target, signal)) {
-        throw new AxDeterministicRefusalError("公开问答的 MR、评论或登录授权已变更");
+        throw new PublicationRefusedError("公开问答的 MR、评论或登录授权已变更");
       }
       const latest = await this.store.getTask(task.id);
       signal.throwIfAborted();
@@ -4793,7 +4792,7 @@ export class Worker {
           latest.nextReportAt !== task.nextReportAt || latest.statusNoteId !== target.statusNoteId ||
           latest.headSha !== task.headSha || latest.generation !== task.generation ||
           publicMrQuestionEvidenceHash(latest) !== fingerprint) {
-        throw new AxDeterministicRefusalError("公开问答在回写前失去了原始任务或评论绑定");
+        throw new PublicationRefusedError("公开问答在回写前失去了原始任务或评论绑定");
       }
     }
     const outcome = Object.keys(options).length > 0
@@ -5295,7 +5294,7 @@ export class Worker {
   private async loadPublicAskContext(task: Task, runOwner: string, signal: AbortSignal): Promise<string> {
     const client = this.preparation.gitlabClient;
     if (!task.mergeRequest || !client?.getMergeRequest || !client.listMergeRequestDiffVersions || !client.getMergeRequestDiffVersion) {
-      throw new AxDeterministicRefusalError("/ask 缺少固定的 MR 差异读取入口");
+      throw new PublicationRefusedError("/ask 缺少固定的 MR 差异读取入口");
     }
     const { loadReviewQuestionContext } = await import("./review-question-context.ts");
     return loadReviewQuestionContext({
@@ -5477,18 +5476,18 @@ export class Worker {
     return finalized;
   }
 
-  private async readRebaseSource(task: Task, scope: RebaseProjects, token: string, signal?: AbortSignal) {
+  private async readRebaseSource(task: Task, scope: FrozenRebaseRefs, token: string, signal?: AbortSignal) {
     const { iid } = task.mergeRequest!;
     const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
     const mr = await gitlab.getMergeRequest(scope.targetProject.id, iid, signal);
     if (mr.state !== "opened" || mr.iid !== iid || mr.source_project_id !== scope.sourceProject.id ||
         mr.target_project_id !== scope.targetProject.id || mr.source_branch !== scope.sourceBranch ||
         mr.target_branch !== scope.targetBranch) {
-      throw new AxDeterministicRefusalError("The rebase merge request or its branches changed");
+      throw new PublicationRefusedError("The rebase merge request or its branches changed");
     }
     const branch = await gitlab.getRepositoryBranch(scope.sourceProject.id, scope.sourceBranch);
     if (branch.name !== scope.sourceBranch || branch.can_push !== true || !branch.commit?.id) {
-      throw new AxDeterministicRefusalError("The actor cannot write to the original rebase source branch");
+      throw new PublicationRefusedError("The actor cannot write to the original rebase source branch");
     }
     return branch.commit.id;
   }

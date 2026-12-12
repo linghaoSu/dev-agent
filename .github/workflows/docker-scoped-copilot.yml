@@ -31,7 +31,6 @@ on:
       - 'apps/server/prisma/**'
       - 'packages/runner/src/**'
       - '!packages/runner/src/substrate/**'
-      - '!packages/runner/src/ax/**'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
 

@@ -2,9 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { GitLabMergeRequestDetails, GitLabMergeRequestDiscussion, GitLabMergeRequestNote } from "../packages/gitlab/src/client.ts";
 import type { Task } from "../packages/shared/src/types.ts";
-import { loadAxMrAskPublishedReview } from "../apps/server/src/runtime/ax/review/ax-mr-ask-published-review.ts";
-import { prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
-import type { AppConfig } from "../apps/server/src/config.ts";
+import { loadMrAskPublishedReview } from "../apps/server/src/review-question/published-evidence.ts";
 import type { ReviewViewRecord } from "../apps/server/src/store.ts";
 
 const headSha = "a".repeat(40);
@@ -52,39 +50,36 @@ function fixture() {
   };
 }
 
-describe("public AX MR ask review context", () => {
-  it("transfers only the exact published note, never filtered findings, private history or unrelated replies", async () => {
+describe("public MR ask review context", () => {
+  it("selects only the exact published note, never filtered findings, private history or unrelated replies", async () => {
     const f = fixture();
-    const publishedReview = (await loadAxMrAskPublishedReview(f))?.text;
+    const publishedReview = (await loadMrAskPublishedReview(f))?.text;
     expect(JSON.parse(publishedReview!)).toEqual({
       projectId: 1001, iid: 743, generation: 2, headSha, reportTaskId: "review", notes: [{ noteId: "30", body: "published finding" }],
     });
     expect(f.gitlab.getMergeRequestDiscussion.mock.calls.map(([project, iid, id]) => [project, iid, id])).toEqual([
       [1001, 743, "published"], [1001, 743, "internal"], [1001, 743, "replaced"], [1001, 743, "other-mr"],
     ]);
-    const files = await prepareAxTaskFiles({ taskId: "ask", config: {} as AppConfig,
-      executionRoot: "/workspace/.ci-agent-runtime", executionId: "ask-1", skills: [], publishedReview });
-    expect(files.privateFiles).toEqual([{ path: "mr-ask/published-review.json", content: publishedReview }]);
   });
 
   it("checks author identity, note visibility, deletion and original view ownership before supplying evidence", async () => {
     const f = fixture();
     f.gitlab.getMergeRequestDiscussion.mockResolvedValueOnce({ id: "published", notes: [{ ...visible, author: { id: 1127 } }] });
-    expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(f)).toBeUndefined();
     f.gitlab.getMergeRequestDiscussion.mockResolvedValueOnce({ id: "published", notes: [{ ...visible, internal: undefined, confidential: undefined }] });
-    expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(f)).toBeUndefined();
     f.gitlab.getMergeRequestDiscussion.mockRejectedValueOnce(new Error("GitLab request failed 404"));
-    expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(f)).toBeUndefined();
     f.store.getLatestReviewView.mockResolvedValueOnce(view).mockResolvedValueOnce({ ...view, reviewTaskId: "replacement-review" });
-    expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(f)).toBeUndefined();
   });
 
   it("binds exact published content even when redaction would produce the same prompt", async () => {
     const f = { ...fixture(), redact: () => "redacted" };
-    const original = await loadAxMrAskPublishedReview(f);
+    const original = await loadMrAskPublishedReview(f);
     expect(original?.fingerprint).toMatch(/^[a-f0-9]{64}$/);
     f.gitlab.getMergeRequestDiscussion.mockResolvedValueOnce({ id: "published", notes: [{ ...visible, body: "edited content" }] });
-    const edited = await loadAxMrAskPublishedReview(f);
+    const edited = await loadMrAskPublishedReview(f);
     expect(edited?.text).toBe(original?.text);
     expect(edited?.fingerprint).not.toBe(original?.fingerprint);
   });
@@ -94,7 +89,7 @@ describe("public AX MR ask review context", () => {
     const source = { ...report, publishedReviewDiscussions: [view.findingDiscussions![0]!] };
     f.store.getTask.mockResolvedValue(source);
     f.store.getLatestReviewView.mockResolvedValue({ ...view, reviewTaskId: "another-reviewer" });
-    expect((await loadAxMrAskPublishedReview({ ...f, reviewTaskId: source.id }))?.text).toContain("published finding");
+    expect((await loadMrAskPublishedReview({ ...f, reviewTaskId: source.id }))?.text).toContain("published finding");
     expect(f.store.getLatestReviewView).not.toHaveBeenCalled();
     expect(f.gitlab.getMergeRequestDiscussion).toHaveBeenCalledOnce();
   });
@@ -110,15 +105,15 @@ describe("public AX MR ask review context", () => {
       payload: { axPublicMrQuestion: { reviewTaskId: source.id, credentialId: "owner-oauth", gitlabUserId: 9, noteId: 292 } },
     } };
     f.store.getTask.mockResolvedValue(source);
-    expect((await loadAxMrAskPublishedReview(input))?.text).toContain("published finding");
+    expect((await loadMrAskPublishedReview(input))?.text).toContain("published finding");
 
     const otherCredential = { ...source, payload: { providerResolved: { ...providerResolved, credentialId: "other-oauth" } } };
     f.store.getTask.mockResolvedValueOnce(otherCredential);
-    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(input)).toBeUndefined();
 
     const changedGateway = { ...source, payload: { providerResolved: { ...providerResolved, actual: "default", gateway: undefined, nativeMethod: "oauth" } } };
     f.store.getTask.mockResolvedValueOnce(source).mockResolvedValueOnce(changedGateway);
-    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(input)).toBeUndefined();
   });
 
   it("uses only the diff after verifying an original public zero-findings receipt", async () => {
@@ -137,19 +132,19 @@ describe("public AX MR ask review context", () => {
     f.store.getTask.mockResolvedValue(source);
     const input = { ...f, reviewTaskId: source.id, gitlab: { ...f.gitlab, getMergeRequestNote } };
 
-    const result = await loadAxMrAskPublishedReview(input);
+    const result = await loadMrAskPublishedReview(input);
     expect(result).toEqual({ text: "", fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(f.gitlab.getMergeRequestDiscussion).not.toHaveBeenCalled();
     expect(f.store.getLatestReviewView).not.toHaveBeenCalled();
     getMergeRequestNote.mockResolvedValueOnce({ ...note, body: note.body + "\nEdited" });
-    expect((await loadAxMrAskPublishedReview(input))?.fingerprint).toBe(result?.fingerprint);
+    expect((await loadMrAskPublishedReview(input))?.fingerprint).toBe(result?.fingerprint);
     const [header, marker, ...body] = note.body.split("\n");
     getMergeRequestNote.mockResolvedValueOnce({ ...note, body: [header, ...body, marker].join("\n") });
-    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(input)).toBeUndefined();
     getMergeRequestNote.mockResolvedValueOnce({ ...note, internal: true });
-    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(input)).toBeUndefined();
     getMergeRequestNote.mockResolvedValueOnce({ ...note, body: note.body.replace(headSha, "c".repeat(40)) });
-    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(input)).toBeUndefined();
   });
 
   it("propagates cancellation while the GitLab bot identity body is pending", async () => {
@@ -161,14 +156,14 @@ describe("public AX MR ask review context", () => {
       signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
       controller.abort(reason);
     }));
-    await expect(loadAxMrAskPublishedReview({ ...f, signal: controller.signal })).rejects.toBe(reason);
+    await expect(loadMrAskPublishedReview({ ...f, signal: controller.signal })).rejects.toBe(reason);
     expect(f.gitlab.getMergeRequest).not.toHaveBeenCalled();
   });
 
   it("does not infer a zero-findings receipt from an empty legacy view", async () => {
     const f = fixture();
     f.store.getLatestReviewView.mockResolvedValueOnce({ ...view, findingDiscussions: [] });
-    expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();
+    expect(await loadMrAskPublishedReview(f)).toBeUndefined();
     expect(f.gitlab.getCurrentUser).not.toHaveBeenCalled();
   });
 });

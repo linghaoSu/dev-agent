@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import type { Task } from "@ci-agent/shared";
 import type { AgentRunner } from "@ci-agent/runner";
-import { isAxReadFileNotFoundError } from "../../packages/runner/src/ax/execution.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
@@ -10,46 +9,38 @@ import { createModulePorts } from "../../apps/server/src/module-ports.ts";
 import { moduleReviewContext } from "../../apps/server/src/modules/index.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
-import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
-import { AX_WORKSPACE_EXECUTION_PREFIX, readAxPreparedWorkspace } from "../../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import type { TaskStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
-import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
+import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
 import { stockOpenCodeModel, stockOpenCodeVersion, type startStockOpenCodeUpstream } from "./opencode.mts";
-import { assertRecoveredReviewOutcome } from "./recovery-outcome.mts";
 import { generateConsoleReviewView, signInReviewConsole, verifyConsoleReviewComparison } from "./review-view.mts";
 import { assertReviewCanFinish, prepareIncrementalIndexInputs, verifyIncrementalDriverUpdate } from "./scenario.mts";
 
 type ReviewUpdate = Parameters<typeof verifyIncrementalDriverUpdate>[0];
 type IndexInputs = Parameters<typeof prepareIncrementalIndexInputs>[0];
-type PreparedRuntime = { runner: AgentRunner } & (
-  { kind: "ax"; ax: NonNullable<WorkerPreparationDependencies["ax"]> } |
-  { kind: "docker" }
-);
+type PreparedRuntime = { kind: "docker"; runner: AgentRunner };
 
 interface IncrementalFixtureInput {
   config: AppConfig;
   store: TaskStore;
   gitlabFixture: Awaited<ReturnType<typeof startIncrementalGitLab>>;
   runtime: PreparedRuntime;
-  index?: Pick<IndexInputs, "checkout" | "exec">;
-  assertFirstRun?: (task: Task, recoveredExecution?: NonNullable<Task["runnerExecution"]>["execution"]) => Promise<void>;
-  suspendCompletedReview?: (task: Task, reviewSignal: AbortSignal) => Promise<void>;
+  index: Pick<IndexInputs, "checkout" | "exec">;
+  assertFirstRun?: (task: Task) => Promise<void>;
   history: ReviewUpdate["history"];
   scenario: ReviewUpdate["scenario"];
   assertObservedRun: ReviewUpdate["assertObservedRun"];
   signal: AbortSignal;
-  cancelLostStart?: boolean;
   codegraph?: true;
   opencode?: Awaited<ReturnType<typeof startStockOpenCodeUpstream>>;
 }
 
-/** Compose the actual HTTP, review context, queue and Worker shared by the
- * two existing isolated launchers. The supplied GitLab double serves the
+/** Compose the actual HTTP, review context, queue and Worker in the
+ * Docker launcher. The supplied GitLab double serves the
  * real Git repository and needs a new MR for each invocation. */
 export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   assert(process.env.GITHUB_ACTIONS === "true");
@@ -79,15 +70,10 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     gitlabUrl: config.gitlabUrl, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
     defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot,
   });
-  const createWorker = () => createEnforceWorker(store, config, runtime.runner, reporter, {
+  const worker = await createEnforceWorker(store, config, runtime.runner, reporter, {
     contextProvider, gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext, workspaceProvider,
-    ...(runtime.kind === "ax" ? { ax: runtime.ax } : {}),
   });
-  const worker = await createWorker();
   const stockReview = input.opencode?.assertReview;
-  const recovery = runtime.kind === "ax" && input.scenario === "indexed" && !input.codegraph && !stockReview
-    ? { guest: runtime.ax.guest, worker: await createWorker() }
-    : undefined;
   const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
     statusReporter: reporter, modulePorts: ports });
   app.log.level = "silent";
@@ -99,62 +85,9 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     payload: JSON.stringify(payload),
   });
   const submitWebhook = submitTo(app, config.webhookSecret);
-  let firstReviewId: string | undefined;
-  let originalPreparation: NonNullable<Task["runnerExecution"]>["execution"] | undefined;
-  let lostStart: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
-  let handedOff = false;
-  let firstReviewStarts = 0;
-  let recoveryDeliveries = 0;
-  const trackedGuest = runtime.kind === "ax" && (recovery || stockReview) ? runtime.ax.guest : undefined;
-  const startProcess = trackedGuest?.startProcess.bind(trackedGuest);
-  if (trackedGuest && startProcess) trackedGuest.startProcess = async (ref, request, abortSignal) => {
-    if (firstReviewId && request.command[1] === "/opt/ci-agent/ax-execute.mjs") {
-      const task = await store.getTask(firstReviewId);
-      const checkpoint = task?.runnerExecution;
-      if (stockReview && checkpoint?.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX) &&
-          request.command[3] === checkpoint.execution.directory) {
-        assert.equal(task?.trigger, "SLASH_REVIEW");
-        assert(!task?.workspacePath);
-        assert.equal(checkpoint.phase, "starting");
-        assert.equal(request.command[2], checkpoint.execution.requestPath);
-        assert.deepEqual(ref, checkpoint.execution.task);
-        assert(!originalPreparation, "The first AX review issued a second workspace Start");
-        originalPreparation = checkpoint.execution;
-      }
-      if (recovery && checkpoint?.execution.executionId.startsWith("agent-") &&
-          request.command[2] === checkpoint.execution.requestPath && request.command[3] === checkpoint.execution.directory) {
-        assert.equal(checkpoint.phase, "starting");
-        firstReviewStarts++;
-        assert(!lostStart, "The first AX review issued a second Agent Start");
-        const original = await startProcess(ref, request, abortSignal);
-        lostStart = { execution: checkpoint.execution, processId: original.processId };
-        throw new Error("Fixture discarded the successful AX review Start reply");
-      }
-    }
-    return startProcess(ref, request, abortSignal);
-  };
   queue.start({
     async processTask(id) {
-      if (trackedGuest && !firstReviewId) {
-        assert.equal((await store.getTask(id))?.trigger, "SLASH_REVIEW");
-        firstReviewId = id;
-      }
-      if (recovery && handedOff && id === firstReviewId) {
-        recoveryDeliveries++;
-        await recovery.worker.processTask(id);
-        return;
-      }
       await worker.processTask(id);
-      if (lostStart && id === firstReviewId) {
-        const retained = await store.getTask(id);
-        assert(retained?.runnerExecution);
-        assert.equal(retained.status, "RUNNING");
-        assert.equal(retained.runOwner, undefined);
-        assert.equal(retained.runnerExecution.phase, "unconfirmed");
-        assert.equal(retained.runnerExecution.processId, undefined);
-        assert.deepEqual(retained.runnerExecution.execution, lostStart.execution);
-        handedOff = true;
-      }
     },
     processReportRetry: (id, now) => worker.processReportRetry(id, now),
   });
@@ -170,49 +103,6 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     const { status, taskId } = initial.json() as { status?: string; taskId?: string };
     assert(status === "queued" && taskId);
     console.log(`Review fixture queued the first ${runtime.kind} review for ${input.scenario}`);
-    if (input.cancelLostStart) {
-      assert(runtime.kind === "ax" && recovery);
-      while (!handedOff || !lostStart) {
-        assertReviewCanFinish(await store.getTask(taskId), "first-review");
-        await delay(250, undefined, { signal });
-      }
-      console.log("Cancellation fixture verified the original AX handoff without a process ID");
-      const { execution, processId } = lostStart;
-      const readReadyHead = async (abortSignal: AbortSignal) => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of recovery.guest.readFile(execution.task, "/workspace/incremental-cancel-ready", abortSignal)) chunks.push(chunk);
-        return Buffer.concat(chunks).toString();
-      };
-      const ready = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-      for (;;) {
-        ready.throwIfAborted();
-        try {
-          assert.equal(await readReadyHead(ready), input.history.h1);
-          break;
-        } catch (error) {
-          if (!isAxReadFileNotFoundError(error)) throw error;
-          await delay(250, undefined, { signal: ready });
-        }
-      }
-      assert.equal((await recovery.guest.getProcess(execution.task, processId, signal)).state, "PROCESS_STATE_RUNNING");
-      const headers = await signInReviewConsole(app, gitlabFixture.origin, config.publicBaseUrl);
-      console.log("Cancellation fixture reached the signed-in cancel route with the original Guest process running");
-      const response = await app.inject({ method: "POST", url: `/api/tasks/${taskId}/cancel`, headers });
-      assert.equal(response.statusCode, 200, response.body);
-      assert.equal(response.json().cancelled, true);
-      const cancelled = await store.getTask(taskId);
-      assert(cancelled?.status === "CANCELLED");
-      assert.equal(cancelled.runOwner, undefined);
-      const stopping = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-      while ((await recovery.guest.getProcess(execution.task, processId, stopping)).state !== "PROCESS_STATE_EXITED") {
-        await delay(250, undefined, { signal: stopping });
-      }
-      assert.equal(await readReadyHead(stopping), input.history.h1, "The retained AX workspace must still exist");
-      assert.equal(firstReviewStarts, 1);
-      assert.equal(gitlabFixture.countCompletedReports(taskId), 0);
-      console.log("Ordinary AX review cancellation stopped the original Guest process after loss of the Start reply");
-      return cancelled;
-    }
     let previousReview: Task;
     for (;;) {
       signal.throwIfAborted();
@@ -246,13 +136,6 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       await gitlabFixture.assertReportedFinding(previousReview, finding);
       assert.equal(gitlabFixture.countCompletedReports(taskId), 1);
       console.log(`Stock OpenCode ${stockOpenCodeVersion} on ${runtime.kind} published the structured inline review of ${previousReview.headSha}`);
-      if (runtime.kind === "ax") {
-        assert(originalPreparation && firstReviewId === taskId && previousReview.workspacePath);
-        assert.deepEqual(originalPreparation.task, taskAxSandboxRef(previousReview));
-        assert.deepEqual(await readAxPreparedWorkspace(runtime.ax.guest, originalPreparation, input.history.h1, signal),
-          { workspacePath: previousReview.workspacePath, headSha: previousReview.headSha });
-        console.log(`Ordinary AX MR workspace confirmed its original sealed Guest preparation at ${previousReview.headSha}`);
-      }
       await input.assertFirstRun?.(previousReview);
       await closeReview(previousReview);
       return previousReview;
@@ -268,63 +151,27 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       await closeReview(previousReview);
       return previousReview;
     }
-    if (recovery) {
-      assert(lostStart && handedOff && firstReviewId);
-      assert.equal(recoveryDeliveries, 1);
-      const exit = await recovery.guest.getProcess(lostStart.execution.task, lostStart.processId, signal);
-      assert.equal(exit.state, "PROCESS_STATE_EXITED");
-      assertRecoveredReviewOutcome({
-        task: previousReview, taskId: firstReviewId, headSha: input.history.h1, originalExitCode: exit.exitCode,
-        reportCount: gitlabFixture.countCompletedReports(firstReviewId),
-      });
-    }
     console.log("Review fixture observed first pinned review writeback");
-    if (input.index) {
-      await prepareIncrementalIndexInputs({
-        scenario: input.scenario, projectId: project.id, config, storage: ports.storage,
-        history: input.history, ...input.index,
-      });
-    } else {
-      assert(runtime.kind === "ax");
-      const indexes = reviewContext.codeImpact;
-      assert(indexes);
-      assert.deepEqual(await indexes.snapshot(project.id, input.history.h2, input.history.h1), { ok: false, missing: "head" });
-      // Recovery can publish the first review's index. The next head must
-      // still be built through the ordinary Worker after the push.
-      if (!recovery) assert.deepEqual(await indexes.snapshot(project.id, input.history.h1, input.history.h2), { ok: false, missing: "head" });
-    }
+    await prepareIncrementalIndexInputs({
+      scenario: input.scenario, projectId: project.id, config, storage: ports.storage,
+      history: input.history, ...input.index,
+    });
     const headers = await signInReviewConsole(app, gitlabFixture.origin, config.publicBaseUrl);
     const fromId = await generateConsoleReviewView({ app, store, headers, task: previousReview, signal,
       expectResume: false, trigger: "open" });
     console.log("Signed-in console generated the historical baseline before the driver push");
-    await input.assertFirstRun?.(previousReview, lostStart?.execution);
-    if (recovery) console.log("Ordinary AX MR Worker recovered the original Guest Start and reported the pinned review");
+    await input.assertFirstRun?.(previousReview);
     const reviewed = await verifyIncrementalDriverUpdate({
       ...input, project, driver, reviewer, pushAndExposeHead, previousReview, tasks: store, submitWebhook,
       async assertObservedRun(task, expected) {
-        if (runtime.kind === "ax") {
-          assert.equal(savedRunnerRoute(task), "ax");
-          assert(task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
-        } else {
-          assert.notEqual(savedRunnerRoute(task), "ax");
-          assert.equal(task.runnerExecution, undefined);
-        }
-        // The launcher checks the actual Engine or Actor receipt, prompt scope
+        assert.notEqual(savedRunnerRoute(task), "ax");
+        assert.equal(task.runnerExecution, undefined);
+        // The launcher checks the actual Engine receipt, prompt scope
         // and cleanup. An application route flag alone is not runtime evidence.
         await input.assertObservedRun(task, expected);
       },
     });
     await gitlabFixture.assertReportedTask(reviewed);
-    if (!input.index) {
-      const indexes = await reviewContext.codeImpact?.snapshot(project.id, input.history.h2, input.history.h1);
-      if (input.scenario === "indexed") {
-        assert(indexes?.ok);
-        assert(indexes.snapshot.covers("head", input.history.implementation));
-        assert(indexes.snapshot.covers("previous", input.history.implementation));
-      } else {
-        assert.deepEqual(indexes, { ok: false, missing: "head" });
-      }
-    }
     const toId = await generateConsoleReviewView({ app, store, headers, task: reviewed, signal,
       expectResume: input.scenario === "indexed", trigger: "immediate" });
     await verifyConsoleReviewComparison({ app, headers, from: previousReview, to: reviewed, fromId, toId,
@@ -333,10 +180,6 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       const reviewSignal = AbortSignal.timeout(150_000);
       assert(reviewed.mergeRequest?.iid);
       assert.equal((await store.getMergeRequestLifecycle(project.id, reviewed.mergeRequest.iid))?.lastReviewedSha, reviewed.headSha);
-      const viewTaskId = (await store.getReviewView(toId))?.viewTaskId;
-      const viewTask = viewTaskId ? await store.getTask(viewTaskId) : undefined;
-      if (viewTask?.runnerExecution?.phase === "exited") await input.suspendCompletedReview?.(viewTask, reviewSignal);
-      await input.suspendCompletedReview?.(reviewed, reviewSignal);
       const verifyReview = async (submit: ReviewUpdate["submitWebhook"], note: Awaited<ReturnType<typeof gitlabFixture.newReviewNote>>,
         ingress: "signed" | "unsigned") => {
         const response = await submit(note);
@@ -360,8 +203,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
           if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
             assert.equal(task.trigger, "SLASH_REVIEW");
             assert.equal(task.headSha, reviewed.headSha);
-            if (runtime.kind === "ax") assert(task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
-            else assert.equal(task.containerId, reviewed.containerId);
+            assert.equal(task.containerId, reviewed.containerId);
             completedReview = task;
             break;
           }
@@ -372,7 +214,6 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
         assert.deepEqual(replay.json(), { status: "completed", taskId: manual.taskId, deduped: true });
         await gitlabFixture.assertReportedTask(completedReview);
         assert.equal(gitlabFixture.countCompletedReports(manual.taskId), 1);
-        await input.suspendCompletedReview?.(completedReview, reviewSignal);
         console.log(`Ordinary ${runtime.kind} GitLab review completed on the same head and reused its ${ingress} note replay`);
       };
       await verifyReview(submitWebhook, await gitlabFixture.newReviewNote(), "signed");
@@ -419,11 +260,6 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     await closeReview(reviewed);
     return reviewed;
   } finally {
-    if (trackedGuest && startProcess) trackedGuest.startProcess = startProcess;
-    if (input.cancelLostStart && recovery && lostStart) {
-      await recovery.guest.stopProcess(lostStart.execution.task, lostStart.processId).catch(() => undefined);
-    }
-    await recovery?.worker.shutdown(5_000).catch(() => undefined);
     await worker.shutdown(5_000).catch(() => undefined);
     try { await queue.close(); }
     finally { await app.close(); }

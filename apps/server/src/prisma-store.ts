@@ -129,7 +129,6 @@ import {
   gitLabReviewNoteSource,
   verifiedGitLabReviewNoteId,
   MERGE_REQUEST_SESSION_SOURCE_TRIGGERS,
-  isAxBusinessTaskSessionAllowed,
   isSubstrateSessionSource,
   newProfileBackfill,
   PROFILE_REVIEW_TRIGGERS,
@@ -2078,20 +2077,6 @@ export class PrismaTaskStore implements TaskStore {
     return rows.map(taskFromRow).find(isSubstrateSessionSource);
   }
 
-  async findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
-    const rows = await this.prisma.task.findMany({
-      where: {
-        projectId, mergeRequestIid, headSha, startedAt: { not: null },
-        ...(generation === 1 ? { OR: [{ generation: 1 }, { generation: null }] } : { generation }),
-        trigger: { in: [...MERGE_REQUEST_SESSION_SOURCE_TRIGGERS] },
-        status: { in: ["COMPLETED", "FAILED", "CANCELLED"] },
-        runnerExecutionJson: { path: ["phase"], equals: "exited" },
-      },
-      orderBy: [{ startedAt: "desc" }, { id: "desc" }],
-    });
-    return rows.map(taskFromRow).find(isAxBusinessTaskSessionAllowed);
-  }
-
   async createContextClearMarker(input: CreateContextClearMarkerInput): Promise<ContextClearMarker> {
     const row = await this.prisma.contextClearMarker.create({
       data: contextClearMarkerCreateData(input),
@@ -2230,7 +2215,7 @@ export class PrismaTaskStore implements TaskStore {
           throw new SessionActionError("task_not_resumable", 409, "A confirmed Substrate review result is required");
         }
       }
-      const freshIdentity = context.freshAxIdentity || Boolean(context.substrateSource);
+      const freshIdentity = Boolean(context.substrateSource);
       // Close/expiry writers also lock the Session row. Read OPEN/CLOSED
       // after that lock so a concurrent close cannot turn a reuse into an
       // unversioned reopen.
@@ -2239,7 +2224,6 @@ export class PrismaTaskStore implements TaskStore {
       assertExpectedOpenSession(existing, context);
       if (context.owner && existing?.status === "OPEN") return existingOwnedSession(sessionFromRow(existing), context.owner.gitlabUserId);
       if (existing?.axRuntime) throw new SessionActionError("session_cleanup_incomplete", 409, "AX Session cleanup is incomplete; cannot reopen the session");
-      if (context.freshAxIdentity && existing?.status === "OPEN") throw new Error("AX Session is already open; close it before reopening");
       const row = await tx.agentSession.upsert({
         where: { taskId },
         create: {

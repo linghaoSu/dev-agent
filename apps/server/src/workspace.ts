@@ -10,7 +10,6 @@ import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "./age
 import type { IssueRef, MergeRequestRef, ProjectRef } from "@ci-agent/shared";
 import type { GitIdentity } from "./actor-identity.ts";
 import type { FrozenRebaseRefs } from "./rebase-task-payload.ts";
-import { assertAxProjectSource, type AxProjectSource } from "./runtime/ax/workspace/ax-workspace-commits.ts";
 import { parseGitStatusPorcelain, type WorkspaceChangeSummary } from "./workspace-changes.ts";
 import { logWorkspaceGit, withWorkspaceGitRetry } from "./workspace-git-retry.ts";
 
@@ -291,29 +290,6 @@ export class WorkspaceProvider {
     assertFixedRevisionProject(project, mergeRequest);
     return this.preparePinnedCommits(fixedRevisionWorkspacePath(this.config.workspaceRoot, project.id, ownerId), shas,
       (workspacePath, sha) => this.fetchMergeRequestCommits(workspacePath, project, mergeRequest, [sha]));
-  }
-
-  async prepareProjectCommit(project: ProjectRef, source: AxProjectSource, sha: string): Promise<PreparedWorkspace> {
-    assertAxProjectSource(source, project, sha);
-    const target = this.projectWorkspacePath(project, `project-${source.ownerId}-${sha}`);
-    const url = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
-    const remote = "pinned-project";
-    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
-    const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
-    return this.preparePinnedCommits(target, [sha], async (workspacePath, commit) => {
-      await runGit(["remote", "add", remote, url], workspacePath, auth);
-      try {
-        await withWorkspaceGitRetry("fetch pinned project commit", async () => {
-          await assertRemoteTargets(workspacePath, auth, remote, url);
-          await runGit([
-            "-c", "http.followRedirects=false", "fetch", "-q", "--depth", "1", "--no-tags",
-            "--no-recurse-submodules", remote, commit,
-          ], workspacePath, networkAuth);
-        });
-      } finally {
-        await runGit(["remote", "remove", remote], workspacePath, auth);
-      }
-    }, auth);
   }
 
   private async preparePinnedCommits(workspacePath: string, shas: readonly string[],
