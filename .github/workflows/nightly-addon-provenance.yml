@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       nightly-tag:
-        description: Published Nightly or full-commit Dev tag to verify on Docker and AX
+        description: Published Nightly or full-commit Dev tag to verify on Docker
         required: true
         type: string
 
