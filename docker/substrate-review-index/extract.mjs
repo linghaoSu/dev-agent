@@ -7,7 +7,7 @@ const exec = promisify(execFile);
 const archiveLimit = 128 * 1024 * 1024;
 const sourceFile = /\.(?:ts|tsx|mts|cts|vue|js|jsx|mjs|cjs)$/;
 
-export async function extractIndex({ input, work, signal, extractor, compiler, maxBytes }) {
+export async function extractIndex({ input, work, signal, extractor, compiler, maxBytes, onStage = () => {} }) {
   const repo = join(work, "pinned.git");
   await mkdir(repo, { mode: 0o700 });
   const env = {
@@ -35,6 +35,7 @@ export async function extractIndex({ input, work, signal, extractor, compiler, m
     const scratch = join(work, sha);
     const tree = join(scratch, "tree"), archive = join(scratch, "tree.tar"), out = join(scratch, "index.json.gz");
     await mkdir(tree, { recursive: true, mode: 0o700 });
+    onStage("tree");
     const entries = (await git(["ls-tree", "-r", "-z", "--format=%(objectmode)%x09%(objectsize)%x09%(path)", sha])).stdout;
     const expectedSources = [];
     let archiveSize = 0;
@@ -48,14 +49,23 @@ export async function extractIndex({ input, work, signal, extractor, compiler, m
         expectedSources.push(match[3]);
       }
     }
+    onStage("archive");
     await git(["archive", "--format=tar", "--output=" + archive, sha]);
     await exec("tar", ["-xf", archive, "-C", tree], { signal, env, maxBuffer: 64 * 1024 });
     const expression = "import { buildBundledCodeIndex } from " + JSON.stringify(extractor)
-      + "; import { readFileSync } from 'node:fs'; buildBundledCodeIndex(JSON.parse(readFileSync(process.argv[1], 'utf8')));";
+      + "; import { readFileSync } from 'node:fs'; try { buildBundledCodeIndex(JSON.parse(readFileSync(process.argv[1], 'utf8'))); }"
+      + " catch (error) { process.exitCode = error.message === 'Vue caller analysis unavailable' ? 72 : 1; }";
     const request = join(scratch, "request.json");
     await writeFile(request, JSON.stringify({ dir: tree, out, fallbackTypescript: compiler, expectedSources }), { mode: 0o600 });
-    await exec("node", ["--max-old-space-size=3072", "--input-type=module", "-e", expression, request],
-      { signal, env, maxBuffer: 64 * 1024 });
+    onStage("coverage");
+    try {
+      await exec("node", ["--max-old-space-size=3072", "--input-type=module", "-e", expression, request],
+        { signal, env, maxBuffer: 64 * 1024 });
+    } catch (error) {
+      if (error.code === 72) onStage("vue");
+      throw error;
+    }
+    onStage("artifact");
     const info = await stat(out);
     if (!info.isFile() || info.size < 1 || info.size > remaining) throw new Error("Review index artifact exceeds limit");
     const gzip = await readFile(out);

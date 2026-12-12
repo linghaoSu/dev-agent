@@ -9,16 +9,11 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error ws is used directly in the integration harnesses.
 import { WebSocketServer } from "ws";
 import { renderTerminalPage, XTERM_CSS_PATH, XTERM_JS_PATH } from "../apps/server/src/http/operator-auth.ts";
-import type { AppConfig } from "../apps/server/src/config.ts";
-import { SessionManager } from "../apps/server/src/session.ts";
-import { InMemoryStore } from "../apps/server/src/store.ts";
-import type { Task } from "../packages/shared/src/index.ts";
-import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 
 const browser = process.env.WEBTTY_TEST_CHROMIUM;
 const MATRIX = [
-  [1280, 600, 1, 120, 40, "raw-ax"],
-  [1280, 720, 1, 120, 40, "raw-ax"],
+  [1280, 600, 1, 120, 40, "raw-terminal"],
+  [1280, 720, 1, 120, 40, "raw-terminal"],
   [1300, 720, 1, 120, 40, "fixed"], [1915, 1050, 1, 120, 40, "fixed"],
   [1300, 720, 1.25, 120, 40, "fixed"], [1915, 1050, 1.25, 120, 40, "fixed"],
   [1300, 720, 1, 80, 24, "fixed"],
@@ -100,12 +95,12 @@ const FIXTURE_SCRIPT = String.raw`
           bounds.bottom <= Math.min(inner.bottom, outer.top + terminalElement.clientHeight) + 1;
       }));
     };
-    const rawAnswerInitiallyVisible = !rawAxFixture || answerVisible();
-    if (rawAxFixture && initialHeight > 600) {
+    const rawAnswerInitiallyVisible = !rawTerminalFixture || answerVisible();
+    if (rawTerminalFixture && initialHeight > 600) {
       window.frameElement.height = "600";
       await paint();
     }
-    const rawAnswerAfterResize = !rawAxFixture || (innerHeight === 600 && cursorVisible() && answerVisible());
+    const rawAnswerAfterResize = !rawTerminalFixture || (innerHeight === 600 && cursorVisible() && answerVisible());
     terminalElement.style.height = Math.floor(terminalElement.clientHeight * 0.65) + "px";
     terminalElement.style.width = "360px";
     await paint();
@@ -152,14 +147,12 @@ const FIXTURE_SCRIPT = String.raw`
 describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
   it.each(MATRIX)("keeps the cursor and history at %sx%s scale %s with a %sx%s PTY (%s)", async (width, height, scale, cols, rows, kind) => {
     const [js, css] = await Promise.all([readFile(XTERM_JS_PATH), readFile(XTERM_CSS_PATH)]);
-    const rawAx = kind === "raw-ax";
-    const exactViewport = rawAx;
+    const rawTerminal = kind === "raw-terminal";
+    const exactViewport = rawTerminal;
     const verifyIdle = kind === "fixed" && width === 1300 && height === 720 && scale === 1 && cols === 120 && rows === 40;
-    const manager = new SessionManager(new InMemoryStore(), { runnerBackend: "ax" } as AppConfig, {} as DockerAgentRunner);
-    const geometry = rawAx ? await manager.webTerminalGeometry({ id: "browser-fixture" } as Task, 1)
-      : cols === 120 && rows === 40 ? undefined : { cols, rows };
+    const geometry = cols === 120 && rows === 40 ? undefined : { cols, rows };
     const html = renderTerminalPage("browser-fixture", "", geometry).replace("</body>",
-      `<script>const rawAxFixture = ${rawAx};const idleWarningFixture = ${verifyIdle};${FIXTURE_SCRIPT}</script></body>`);
+      `<script>const rawTerminalFixture = ${rawTerminal};const idleWarningFixture = ${verifyIdle};${FIXTURE_SCRIPT}</script></body>`);
     let connected = false;
     let reported = false;
     let inputCount = 0;
@@ -209,7 +202,7 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
       });
       socket.send(JSON.stringify({ type: "ready" }));
       const display = Array.from({ length: 70 }, (_, index) => `prior line ${index}\r\n`).join("") +
-        (rawAx ? "\u001b[32;1H113 minus 46\u001b[35;1HAnswer: 67" : "") +
+        (rawTerminal ? "\u001b[32;1H113 minus 46\u001b[35;1HAnswer: 67" : "") +
         `\u001b[${rows};${cols - 24}HQueued: fixture response`;
       socket.send(JSON.stringify({ type: "data", data: display }));
     });

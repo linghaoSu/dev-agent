@@ -8,7 +8,7 @@ import { rootedDockerTurn } from "../runtime/docker/live-question-note.ts";
 import { readDockerLiveQuestionPin, type DockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
 import { dockerAskNoteDedupeKey } from "../store.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
-import { commentMatchesCurrentDiff, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
+import { commentMatchesCurrentDiff, verifyUnsignedSessionNote } from "./substrate-mr-session.ts";
 import { hasReadScope } from "./gitlab-user-auth.ts";
 import type { GitLabWebhookRouteDeps } from "./gitlab-webhook.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";

@@ -26,12 +26,12 @@ import type { ServerAppDependencies } from "../app.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { gitLabRetryDelay, gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
-import { commentMatchesCurrentDiff, createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
+import { commentMatchesCurrentDiff, createUnsignedMrSessionAdmission, handleSubstrateMrSessionCommand, verifyUnsignedSessionNote } from "./substrate-mr-session.ts";
 import { queueSubstratePublicMrQuestion } from "./substrate-public-mr-question.ts";
 import { bindCanonicalDockerLiveQuestion } from "./docker-live-question-note.ts";
 import { readDockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
-import { decideRunnerRoute, isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
+import { decideRunnerRoute, isPinnedSubstrateReview } from "../runner-route.ts";
 
 const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
 
@@ -66,9 +66,9 @@ export interface GitLabWebhookRouteDeps {
   nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
-  userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"]
+  userAuth: Parameters<typeof handleSubstrateMrSessionCommand>[0]["userAuth"]
     & Pick<NonNullable<ServerAppDependencies["userAuth"]>, "projectAccessLevel">;
-  gitlabUserClientFactory: Parameters<typeof handleAxMrSessionCommand>[0]["gitlabUserClientFactory"];
+  gitlabUserClientFactory: Parameters<typeof handleSubstrateMrSessionCommand>[0]["gitlabUserClientFactory"];
   /** Cancel options every cancel path carries, so a cancelled task's proxy tokens are revoked. */
   revokeProxyTaskTokens: CancelTaskOptions;
   /**
@@ -167,9 +167,9 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
     issuePlanTriggerLabels: [...ISSUE_PLAN_TRIGGER_LABELS],
     issuePlannedImplementationLabels: [...ISSUE_PLANNED_IMPLEMENTATION_LABELS],
   };
-  const tryAdmitUnsignedAxMrSession = createUnsignedAxMrSessionAdmission();
-  const tryAdmitUnsignedReviewNote = createUnsignedAxMrSessionAdmission();
-  const tryAdmitUnsignedDockerAskNote = createUnsignedAxMrSessionAdmission();
+  const tryAdmitUnsignedMrSession = createUnsignedMrSessionAdmission();
+  const tryAdmitUnsignedReviewNote = createUnsignedMrSessionAdmission();
+  const tryAdmitUnsignedDockerAskNote = createUnsignedMrSessionAdmission();
   const verifyUnsignedDockerAskNote = async (payload: GitLabWebhookPayload, projectId: number, mergeRequestIid: number, noteId: number) => {
     const release = tryAdmitUnsignedDockerAskNote();
     if (!release) return false;
@@ -569,28 +569,19 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         const openSession = command.action === "url"
           ? await store.resolveLatestOpenMergeRequestSession(project.id, mergeRequest.iid, now)
           : undefined;
-        const lifecycle = command.action === "open"
-          ? await store.getMergeRequestLifecycle(project.id, mergeRequest.iid)
-          : undefined;
-        // An existing link follows the task that owns the Session across rollout changes.
-        const route = openSession
-          ? savedRunnerRoute(openSession.task) ?? "docker"
-          : decideRunnerRoute({ trigger: "SESSION_OPEN", project, payload: {}, containerId: lifecycle?.containerId }, launchRouteConfig(config), {
-            forTrigger: () => undefined,
-          }).route;
         const nativeEnabled = sessions.substrateSessionsAvailable(project.id);
         const nativeSessionRequested = command.action === "open" ? nativeEnabled :
           Boolean(openSession && isPinnedSubstrateReview(openSession.task));
-        const ownerWithProtectedSession = command.action === "url" && route === "docker" && webhookAuthenticated &&
+        const ownerWithProtectedSession = command.action === "url" && webhookAuthenticated &&
           (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>
             session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id && session.expiresAt > now &&
-            (savedRunnerRoute(task) === "ax" || isPinnedSubstrateReview(task)));
-        if (route === "ax" || nativeSessionRequested || ownerWithProtectedSession) {
+            isPinnedSubstrateReview(task));
+        if (nativeSessionRequested || ownerWithProtectedSession) {
           const unsignedOpen = !webhookAuthenticated && command.action === "open";
-          const release = unsignedOpen ? tryAdmitUnsignedAxMrSession() : undefined;
+          const release = unsignedOpen ? tryAdmitUnsignedMrSession() : undefined;
           if (unsignedOpen && !release) return commandReply.send({ status: "session_open_failed", reason: "session_note_rate_limited" });
           try {
-            return commandReply.send(await handleAxMrSessionCommand({
+            return commandReply.send(await handleSubstrateMrSessionCommand({
               payload, action: command.action, publicBaseUrl: config.publicBaseUrl, projectId: project.id, mergeRequestIid: mergeRequest.iid,
               requestedAgent: command.action === "open" ? command.agent : undefined, webhookAuthenticated, webhookDecisionConfig,
               store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
@@ -675,7 +666,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           if (verified) verifiedDockerAskNoteId = noteId;
         }
         if (nativeQuestion) {
-          const release = webhookAuthenticated ? undefined : tryAdmitUnsignedAxMrSession();
+          const release = webhookAuthenticated ? undefined : tryAdmitUnsignedMrSession();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
             return commandReply.send(await queueSubstratePublicMrQuestion({
@@ -852,7 +843,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           await store.addLog(task.id, "system", errorMessage);
           // Checked only on this failure path. The lifecycle cannot tell (a reserved review creates it with no
           // container or workspace, and the AX Worker leaves an existing row alone), so read the last task's runner record.
-          const lastStarted = await store.getLatestStartedMergeRequestTask(project.id, mergeRequest.iid);
           await store.updateTask(task.id, {
             status: "FAILED",
             completedAt: new Date().toISOString(),
@@ -861,7 +851,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           await gitlabClient?.createMergeRequestNote?.({
             projectId: project.id,
             mergeRequestIid: mergeRequest.iid,
-            body: formatNoResumableSessionOpenNote({ previousRunOnAx: lastStarted !== undefined && savedRunnerRoute(lastStarted) === "ax" }),
+            body: formatNoResumableSessionOpenNote(),
           });
           return commandReply.send({
             status: "session_open_failed",

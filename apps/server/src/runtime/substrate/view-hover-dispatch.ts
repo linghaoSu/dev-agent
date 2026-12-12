@@ -5,6 +5,7 @@ import type { Task } from "@ci-agent/shared";
 import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
+import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import type { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
 
 const retryable = new Set([4, 8, 10, 14]);
@@ -15,6 +16,7 @@ interface DispatchDeps {
   gitlabBaseUrl: string;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read">;
+  prewarmReceipts?: Pick<SubstrateViewPrewarmReceipts, "stage" | "read">;
   actors: Pick<SubstrateActorService, "start">;
   runs: Pick<ActorRunStore, "get">;
   plan(prior: ActorRun | undefined, signal: AbortSignal): Promise<Omit<ActorRunPlan, "taskId" | "runId" | "targetSha">>;
@@ -30,6 +32,47 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     return task.trigger === "MR_REVIEW_VIEW_HOVER" && Boolean(task.mergeRequest)
       && (!task.mergeRequest?.sourceProject || task.mergeRequest.sourceProject.id === project.id)
       && task.project.id === project.id && task.project.pathWithNamespace === project.pathWithNamespace;
+  }
+
+  async runPrewarm(...[context, input]: Parameters<NonNullable<NativeViewHoverPort["runPrewarm"]>>) {
+    const { task, runOwner } = context;
+    const { gitlab, project, actors, runs, language, prewarmReceipts } = this.deps;
+    if (!this.supports(task) || (language !== "go" && language !== "vue") || !prewarmReceipts || !task.mergeRequest || !task.headSha) {
+      throw new Error("Prewarm task is outside native scope");
+    }
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(input.budgetMs)]);
+    const claim = { taskId: task.id, runOwner };
+    const [mr, current] = await Promise.all([
+      gitlab.getMergeRequest(project.id, task.mergeRequest.iid, signal), gitlab.getProject(project.id, signal),
+    ]);
+    const refs = mr.diff_refs;
+    if (mr.state !== "opened" || mr.project_id !== project.id || mr.source_project_id !== project.id || !refs
+      || mr.iid !== task.mergeRequest.iid || refs.head_sha !== task.headSha || refs.base_sha !== input.baseSha
+      || (refs.start_sha ?? refs.base_sha) !== input.startSha
+      || current.id !== project.id || current.path_with_namespace !== project.pathWithNamespace) {
+      throw new Error("Prewarm GitLab project or merge request snapshot changed");
+    }
+    const pathname = project.pathWithNamespace.split("/").map(encodeURIComponent).join("/");
+    const repositoryUrl = `${this.deps.gitlabBaseUrl.replace(/\/$/, "")}/${pathname}.git`;
+    const staged = await prewarmReceipts.stage(claim, { ...input, language, repositoryUrl, headSha: task.headSha });
+    if (!staged) throw new Error("Prewarm claim or source review changed");
+    const { runId } = staged;
+    let plan: ActorRunPlan | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      const latest = await prewarmReceipts.read(claim, runId);
+      if (!latest) throw new Error("Prewarm claim or source review changed");
+      if (latest.result) return latest.result;
+      const prior = await runs.get(runId);
+      if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Prewarm Actor released without a receipt");
+      if (prior?.progress.state !== "running") {
+        plan ??= { ...await this.deps.plan(prior, signal), taskId: claim.taskId, runId, targetSha: staged.headSha };
+        if (!await prewarmReceipts.read(claim, runId)) throw new Error("Prewarm claim changed");
+        try { await actors.start(plan, signal); }
+        catch (error) { if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error; }
+      }
+      await delay(1000, undefined, { signal });
+    }
   }
 
   async run(...[context, input]: Parameters<NativeViewHoverPort["run"]>): ReturnType<NativeViewHoverPort["run"]> {

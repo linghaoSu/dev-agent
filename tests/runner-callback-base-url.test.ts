@@ -142,12 +142,6 @@ function find<T extends ts.Node>(file: ts.SourceFile, matches: (node: ts.Node) =
 const property = (name: string) => (node: ts.Node): node is ts.PropertyAssignment =>
   ts.isPropertyAssignment(node) && node.name.getText() === name;
 
-function expectOAuthCallbackBase(base: ts.PropertyAssignment | undefined, task: string) {
-  const expression = base?.initializer;
-  if (!expression || !ts.isConditionalExpression(expression)) throw new Error("Missing scoped OAuth callback base");
-  expect(expression.whenTrue.getText()).toBe("this.config.publicBaseUrl");
-  expect(expression.whenFalse.getText()).toBe(`runnerCallbackBaseUrl(this.config, ${task})`);
-}
 
 describe("2.9 callback base through the production wiring", () => {
   it("index.ts hands the worker taskGitCredentialEnv as userAuth.gitCredentialEnv", async () => {
@@ -184,10 +178,10 @@ describe("2.9 callback base through the production wiring", () => {
     expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config, executionTask)");
   });
 
-  it("a Session uses public ingress for AX ChatGPT OAuth and its task's callback base otherwise (2.9 R5)", async () => {
+  it("a Docker Session uses its task callback base (2.9 R5)", async () => {
     const file = await parse("session.ts");
     const [base] = find(file, property("proxyBaseUrl"));
-    expectOAuthCallbackBase(base, "task");
+    expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config, task)");
     // The shared launch input receives the Session's task before credential routing.
     const calls = find(file, (node): node is ts.CallExpression => ts.isCallExpression(node) && node.expression.getText() === "this.providerInput");
     expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["task"]);

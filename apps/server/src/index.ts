@@ -274,7 +274,6 @@ const sessions = new SessionManager(
   createCredentialAttributionResolver(credentialGateDeps),
   createCredentialScopeGateRunner(credentialGateDeps),
   credentialDelivery,
-  undefined,
   credentialDeliveries,
   codexGatewayHistory,
   config.runnerBackend === "docker" ? createDockerSessionCredentialOwner(prisma) : undefined,
@@ -488,7 +487,7 @@ if (config.substrateActorJwtIssuer) {
   }
   if (substrateRuntime?.viewHoverReceipts) {
     const { registerSubstrateViewHoverIntake } = await import("./runtime/substrate/view-hover-intake.ts");
-    registerSubstrateViewHoverIntake(app, substrateRuntime.viewHoverReceipts, config.substrateActorJwtIssuer);
+    registerSubstrateViewHoverIntake(app, substrateRuntime.viewHoverReceipts, config.substrateActorJwtIssuer, undefined, substrateRuntime.viewPrewarmReceipts);
   }
 }
 appLogger = app.log;

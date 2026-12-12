@@ -1,7 +1,6 @@
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { EventEmitter } from "node:events";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +15,6 @@ import {
   createCopilotCredentialDelivery,
   createCredentialDeliveryRegistry,
   createCustomCredentialDelivery,
-  type CredentialDelivery,
 } from "../apps/server/src/credential-delivery.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { enforceCredentialId, enforceSessionGate, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
@@ -27,9 +25,6 @@ import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.t
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { resetWorkspaceLeasesForTests, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
 import { InteractiveExecutableUnavailableError, InteractiveProcess, type DockerAgentRunner } from "../packages/runner/src/index.ts";
-import { createSecretRedactor } from "../packages/shared/src/index.ts";
-import type { InteractiveSessionRuntime, InteractiveSessionLaunch } from "../apps/server/src/ports/interactive-session-runtime.ts";
-import { AxInteractiveProcess, type AxInteractiveGuest } from "../packages/runner/src/ax/interactive.ts";
 
 interface SessionRuntime {
   getAttachDetails(taskId: string): { webUrl: string; cliCommand: string; expiresAt: string } | undefined;
@@ -46,21 +41,35 @@ describe("SessionManager runtime ownership", () => {
     resetWorkspaceLeasesForTests();
   });
 
-  async function resizeFixture(supported: boolean | "verified-no-tty" = true, backend: "ax" | "docker" = "ax") {
+  async function resizeFixture(supported: boolean | "verified-no-tty" = true) {
     const store = new InMemoryStore();
     const input = createReviewInput();
-    const task = await store.createTask(backend === "ax" ? { ...input, workspacePath: undefined } : input);
+    const task = await store.createTask(input);
     const process = Object.assign(new FakeInteractiveProcess(), { prepareTerminalResize: vi.fn(async () => supported),
       resize: vi.fn(async (cols: number, rows: number, authorize?: () => Promise<void>) => { await authorize?.(); return { cols, rows }; }) });
     const runner = { startInteractive: () => process } as unknown as DockerAgentRunner;
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: backend }, runner,
-      undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]) }) });
+    const sessions = createEnforceSessionManager(store, createOAuthConfig(), runner);
     await sessions.open(task);
     return { store, task, process, sessions };
   }
 
-  it.each(["ax", "docker"] as const)("acknowledges exact readback only for capable opted-in %s attachments", async backend => {
-    const f = await resizeFixture(true, backend), legacy = new FakeSocket(), socket = new FakeSocket();
+  it("records only supported transport error categories", async () => {
+    const f = await resizeFixture();
+    try {
+      await f.sessions.attach(f.task.id, oauthUser(1, "alice"), new FakeSocket(), { terminalProtocol: "ci-agent-terminal.v2" });
+      const message = "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process";
+      for (const category of ["terminal_output", "idle_monitor", "not-public", new Error("private")]) {
+        f.process.emit("transportError", category);
+      }
+      await vi.waitFor(async () => {
+        const logged = (await f.store.getLogs(f.task.id)).map(log => log.message).filter(text => text.startsWith(message));
+        expect(logged).toEqual([message + " (terminal_output)", message + " (idle_monitor)", message, message]);
+      });
+    } finally { await f.sessions.close(f.task.id); }
+  });
+
+  it("acknowledges exact readback only for capable opted-in Docker attachments", async () => {
+    const f = await resizeFixture(true), legacy = new FakeSocket(), socket = new FakeSocket();
     await f.sessions.attach(f.task.id, oauthUser(1, "alice"), legacy, { terminalProtocol: "ci-agent-terminal.v1" });
     expect(f.process.prepareTerminalResize).not.toHaveBeenCalled(); expect(JSON.parse(legacy.sent[0]!)).toEqual({ type: "ready" });
     await f.sessions.attach(f.task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1", terminalResize: true });
@@ -74,7 +83,7 @@ describe("SessionManager runtime ownership", () => {
   });
 
   it("does not transfer geometry to a Docker attachment that disconnected during its probe", async () => {
-    const f = await resizeFixture(true, "docker"), current = new FakeSocket(), closed = new FakeSocket();
+    const f = await resizeFixture(true), current = new FakeSocket(), closed = new FakeSocket();
     const user = oauthUser(1, "alice");
     const options = { terminalProtocol: "ci-agent-terminal.v1" as const, terminalResize: true };
     try {
@@ -111,7 +120,7 @@ describe("SessionManager runtime ownership", () => {
   });
 
   it("shares the native idle deadline with verified current and later terminal attachments", async () => {
-    const f = await resizeFixture(true, "docker");
+    const f = await resizeFixture(true);
     const first = new FakeSocket(), later = new FakeSocket(), guest = new FakeSocket(), reconnect = new FakeSocket();
     const user = oauthUser(1, "alice");
     const protocol = { terminalProtocol: "ci-agent-terminal.v2" } as const;
@@ -193,205 +202,6 @@ describe("SessionManager runtime ownership", () => {
     await f.sessions.attach(f.task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1", terminalResize: true });
     expect(JSON.parse(socket.sent[0]!)).toEqual({ type: "ready" });
     socket.emit("message", "legacy text", false); expect(f.process.write).toHaveBeenCalledWith("legacy text"); await f.sessions.close(f.task.id);
-  });
-
-  it.each([undefined, { cols: 100, rows: 30 }])(
-    "attaches the same AX session in fixed v2 mode after a failed resize probe (confirmed size: %j)", async size => {
-      const f = await resizeFixture(), negotiated = new FakeSocket(), socket = new FakeSocket();
-      const owner = oauthUser(1, "alice");
-      Object.assign(f.process, { readFixedTerminalSize: () => size });
-      f.process.prepareTerminalResize.mockRejectedValueOnce(new Error("read-only resize probe failed"));
-      await expect(f.sessions.attach(f.task.id, owner, negotiated, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true }))
-        .rejects.toThrow("read-only resize probe failed");
-      expect(negotiated.sent).toEqual([]);
-      await f.sessions.attach(f.task.id, owner, socket, { terminalProtocol: "ci-agent-terminal.v2" });
-      expect(f.process.prepareTerminalResize).toHaveBeenCalledOnce();
-      expect(JSON.parse(socket.sent[0]!)).toEqual({ type: "ready", ...(size ? { size } : {}) });
-      socket.emit("message", JSON.stringify({ type: "input", data: "typed" }), false);
-      expect(f.process.write).toHaveBeenCalledWith("typed");
-      await f.sessions.close(f.task.id);
-    },
-  );
-
-  it.each(["allowed", "revoked", "closed", "pending"] as const)(
-    "uses the full fixed input gate after verified no-tty preparation (%s)", async scenario => {
-      const f = await resizeFixture("verified-no-tty"), socket = new FakeSocket();
-      try {
-        const owner = oauthUser(1, "alice");
-        const authorization = vi.fn(async () => {
-          if (scenario === "closed") await f.store.closeSession(f.task.id);
-          return scenario !== "revoked";
-        });
-        f.sessions.setAuthorizationValidator(authorization);
-        const readFixedTerminalSize = vi.fn(() => {
-          if (scenario === "pending") throw new Error("unconfirmed input");
-          return undefined;
-        });
-        Object.assign(f.process, { readFixedTerminalSize });
-        await f.sessions.attach(f.task.id, owner, socket, {
-          terminalProtocol: "ci-agent-terminal.v2", terminalResize: true, allowFixedFallback: true,
-        });
-        expect(f.process.prepareTerminalResize).toHaveBeenCalledOnce();
-        expect(authorization).toHaveBeenCalledOnce();
-        expect(f.process.resize).not.toHaveBeenCalled();
-        if (scenario === "allowed") {
-          expect(readFixedTerminalSize).toHaveBeenCalledOnce();
-          expect(socket.sent).toEqual([JSON.stringify({ type: "ready" })]);
-          socket.emit("message", JSON.stringify({ type: "input", data: "typed" }), false);
-          expect(f.process.write).toHaveBeenCalledWith("typed");
-          f.process.prepareTerminalResize.mockResolvedValueOnce(true);
-          const resizeOwner = new FakeSocket();
-          await f.sessions.attach(f.task.id, owner, resizeOwner, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true });
-          resizeOwner.emit("message", JSON.stringify({ type: "resize", sequence: 1, cols: 100, rows: 30 }), false);
-          expect(socket.close).toHaveBeenCalledWith(1000, "Terminal size changed in another connection");
-          await new Promise<void>(resolve => setImmediate(resolve));
-        } else {
-          expect(socket.sent).toEqual([]);
-          expect(socket.close).toHaveBeenCalled();
-          socket.emit("message", JSON.stringify({ type: "input", data: "stale input" }), false);
-          expect(f.process.write).not.toHaveBeenCalled();
-        }
-      } finally {
-        await f.sessions.close(f.task.id);
-      }
-    },
-  );
-
-  it("fences a fixed AX observer before another connection changes the dimensions", async () => {
-    const f = await resizeFixture(), fixed = new FakeSocket(), negotiated = new FakeSocket(), raw = new FakeSocket();
-    try {
-      const owner = oauthUser(1, "alice");
-      await f.sessions.attach(f.task.id, owner, fixed, { terminalProtocol: "ci-agent-terminal.v2" });
-      await f.sessions.attach(f.task.id, owner, raw);
-      await f.sessions.attach(f.task.id, owner, negotiated, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true });
-      expect(fixed.close).not.toHaveBeenCalled();
-
-      negotiated.emit("message", JSON.stringify({ type: "resize", sequence: 1, cols: 100, rows: 30 }), false);
-      expect(fixed.close).toHaveBeenCalledWith(1000, "Terminal size changed in another connection");
-      expect(raw.close).not.toHaveBeenCalled();
-      fixed.emit("message", JSON.stringify({ type: "input", data: "stale input" }), false);
-      expect(f.process.write).not.toHaveBeenCalled();
-
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(JSON.parse(negotiated.sent.at(-1)!)).toEqual({ type: "resized", sequence: 1, cols: 100, rows: 30 });
-      f.process.emit("data", "resized output");
-      expect(raw.sent.at(-1)).toBe("resized output");
-      expect(fixed.sent).toEqual([JSON.stringify({ type: "ready" })]);
-    } finally {
-      await f.sessions.close(f.task.id);
-    }
-  });
-
-  it("does not send fixed v2 ready or accept input while the same AX process has an unconfirmed resize", async () => {
-    const store = new InMemoryStore(), task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const guest: AxInteractiveGuest = {
-      followProcess: async () => new Promise(() => {}),
-      writeProcessInput: vi.fn(async () => undefined),
-      stopProcess: async () => ({ processId: "fixed-test", state: "PROCESS_STATE_EXITED", exitCode: 0 }),
-    };
-    const dispatched = createDeferred<void>();
-    const resize = createDeferred<{ cols: number; rows: number }>();
-    const process = new AxInteractiveProcess(guest, { name: "fixed-test", atespace: "test" }, "fixed-test", {
-      followTimeoutMs: 1000,
-      prepareTerminalResize: async () => true,
-      resize: async () => { dispatched.resolve(); return resize.promise; },
-    });
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]) }) });
-    await sessions.open(task);
-    try {
-      const negotiated = new FakeSocket(), fixed = new FakeSocket();
-      const owner = oauthUser(1, "alice");
-      await sessions.attach(task.id, owner, negotiated, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true });
-      expect(JSON.parse(negotiated.sent[0]!)).toEqual({ type: "ready", resize: true });
-      negotiated.emit("message", JSON.stringify({ type: "resize", sequence: 1, cols: 100, rows: 30 }), false);
-      await dispatched.promise;
-
-      await sessions.attach(task.id, owner, fixed, { terminalProtocol: "ci-agent-terminal.v2" });
-      expect(fixed.close).toHaveBeenCalledWith(1011, "Session input is closed or unconfirmed; reconnect");
-      expect(fixed.sent).toEqual([]);
-      fixed.emit("message", JSON.stringify({ type: "input", data: "must not be written" }), false);
-      expect(guest.writeProcessInput).not.toHaveBeenCalled();
-    } finally {
-      resize.resolve({ cols: 100, rows: 30 });
-      await new Promise<void>(resolve => setImmediate(resolve));
-      await sessions.close(task.id);
-    }
-  });
-
-  it("routes an OAuth AX attach with no local workspace to the user session adapter", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined,
-      triggerActor: { gitlabUserId: 99, username: "earlier-author", name: "Earlier" } });
-    const before = await store.getTask(task.id);
-    const process = new FakeInteractiveProcess();
-    const adapter: InteractiveSessionRuntime = { start: vi.fn<InteractiveSessionRuntime["start"]>(async input => {
-      expect(input.task.triggerActor?.gitlabUserId).toBe(1);
-      expect(input.user.accessToken).toBe("alice-token");
-      expect(input.task.workspacePath).toBeUndefined();
-      return { process, redactor: createSecretRedactor(["synthetic-alice-access-token"]), logsPersisted: true };
-    }) };
-    const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
-    const workspace = { configureLocalGitIdentity: vi.fn() };
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, runner,
-      workspace, undefined, undefined, undefined, adapter);
-    await sessions.open(task);
-    const socket = new FakeSocket();
-    await sessions.attach(task.id, oauthUser(1, "alice"), socket);
-    expect(adapter.start).toHaveBeenCalledTimes(1);
-    expect(runner.startInteractive).not.toHaveBeenCalled();
-    expect(workspace.configureLocalGitIdentity).not.toHaveBeenCalled();
-    process.emit("data", "private synthetic-alice-access-token");
-    expect(socket.sent.join("\n")).not.toContain("synthetic-alice-access-token");
-    expect((await store.getLogs(task.id)).filter(log => log.stream === "stdout")).toEqual([]);
-    expect(await store.getTask(task.id)).toEqual(before);
-    await sessions.close(task.id);
-    expect(process.terminate).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses an AX OAuth attach without its adapter instead of falling through to Docker", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask(createReviewInput());
-    const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
-    const workspace = { configureLocalGitIdentity: vi.fn() };
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, runner, workspace);
-    await sessions.open(task);
-    const socket = new FakeSocket();
-    await expect(sessions.attach(task.id, oauthUser(1, "alice"), socket)).rejects.toThrow("AX OAuth session adapter is unavailable");
-    expect(runner.startInteractive).not.toHaveBeenCalled();
-    expect(workspace.configureLocalGitIdentity).not.toHaveBeenCalled();
-    await sessions.close(task.id);
-  });
-
-  it.each(["ci-agent-terminal.v1", "ci-agent-terminal.v2"] as const)("sends %s ready only after startup, authorization and input binding, before replaying the trust prompt", async terminalProtocol => {
-    const store = new InMemoryStore();
-    const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const process = new FakeInteractiveProcess(), starting = createDeferred<void>(), release = createDeferred<void>();
-    const trust = "\u001b[2JFolder access: 1. Trust and continue";
-    Object.assign(process, { resumeOutput: () => process.emit("data", trust) });
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => {
-      starting.resolve(); await release.promise; return { process, redactor: createSecretRedactor([]) };
-    });
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    await sessions.open(task);
-    const socket = new FakeSocket();
-    socket.send.mockImplementation(data => {
-      socket.sent.push(data);
-      if (JSON.parse(data).type === "ready") expect(socket.listenerCount("message")).toBe(1);
-    });
-    const attached = sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol });
-    await starting.promise;
-    socket.emit("message", JSON.stringify({ type: "wheel", data: "\u001b[A" }));
-    expect(socket.sent).toEqual([]);
-    expect(process.write).not.toHaveBeenCalled();
-    release.resolve(); await attached;
-    expect(socket.sent.map(data => JSON.parse(data))).toEqual([{ type: "ready" }, { type: "data", data: trust }]);
-    expect(process.write).not.toHaveBeenCalled();
-    socket.emit("message", terminalProtocol === "ci-agent-terminal.v2"
-      ? JSON.stringify({ type: "input", data: '{"type":"ready"}\r' }) : '{"type":"ready"}\r');
-    expect(process.write).toHaveBeenCalledWith('{"type":"ready"}\r');
-    await sessions.close(task.id);
   });
 
   it("delays OAuth session startup, binds the first user, and starts an isolated user-token container", async () => {
@@ -612,16 +422,13 @@ describe("SessionManager runtime ownership", () => {
     }
   });
 
-  it.each(["docker", "ax"] as const)("records the exact %s Session when its own timer reaches the deadline", async backend => {
+  it("records the exact Docker Session when its own timer reaches the deadline", async () => {
     vi.useFakeTimers();
     const store = new InMemoryStore();
     const task = await store.createTask(createReviewInput());
     const process = new FakeInteractiveProcess();
     const runner = { startInteractive: vi.fn(async () => process) } as unknown as DockerAgentRunner;
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: backend }, runner,
-      undefined, undefined, undefined, undefined, backend === "ax"
-        ? { start: async () => ({ process, redactor: createSecretRedactor([]) }) }
-        : undefined);
+    const sessions = createEnforceSessionManager(store, createOAuthConfig(), runner);
     try {
       await sessions.open(task);
       const original = (await store.getSession(task.id))!;
@@ -635,41 +442,6 @@ describe("SessionManager runtime ownership", () => {
       }) })]);
       await expect(sessions.closeExpired()).resolves.toEqual([]);
     } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("keeps an AX scoped-model Session attached through OAuth refresh and closes the exact opening on revocation", async () => {
-    vi.useFakeTimers();
-    const store = new InMemoryStore();
-    const task = await store.createTask(createReviewInput());
-    const process = new FakeInteractiveProcess();
-    const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]), renewableOAuth: true as const }));
-    const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, runner,
-      undefined, undefined, undefined, undefined, { start });
-    const renewedDeadline = new Date(Date.now() + 90_000).toISOString();
-    const authorize = vi.fn(async (): Promise<string | false> => false).mockResolvedValueOnce(renewedDeadline);
-    sessions.setAuthorizationValidator(authorize);
-    try {
-      const originalDeadline = new Date(Date.now() + 40_000).toISOString();
-      const owner = { ...oauthUser(1, "alice"), accessTokenExpiresAt: originalDeadline };
-      await sessions.open(task);
-      const original = (await store.getSession(task.id))!;
-      const socket = new FakeSocket();
-      await sessions.attach(task.id, owner, socket);
-      await vi.advanceTimersByTimeAsync(45_000);
-      expect(await store.getSession(task.id)).toMatchObject({ id: original.id, status: "OPEN" });
-      expect(authorize).toHaveBeenCalledWith(owner.id, task.project.id);
-      expect(start).toHaveBeenCalledOnce();
-      socket.emit("message", "input after refresh");
-      expect(process.write).toHaveBeenCalledWith("input after refresh");
-      expect(process.terminate).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(45_000);
-      expect(await store.getSession(task.id)).toMatchObject({ id: original.id, status: "CLOSED" });
-      expect(process.terminate).toHaveBeenCalledOnce();
-    } finally {
-      await sessions.close(task.id);
       vi.useRealTimers();
     }
   });
@@ -1212,30 +984,6 @@ describe("SessionManager runtime ownership", () => {
     expect(socket.sent).toEqual(["previous output\n", "new output\n"]);
   });
 
-  it("keeps recovered terminal modes when a late CLI attaches after the output tail is trimmed", async () => {
-    const store = new InMemoryStore(), task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const process = new FakeInteractiveProcess();
-    Object.assign(process, { getInitialTerminalModes: () => "\u001b[?1049h\u001b[?1003;1006h",
-      resumeOutput: () => process.emit("data", "discarded private history" + "x".repeat(200_050)) });
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]), logsPersisted: true }) });
-    try {
-      await sessions.open(task); const socket = new FakeSocket();
-      await sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1" });
-      const packets = socket.sent.map(data => JSON.parse(data));
-      expect(packets[0]).toEqual({ type: "ready" });
-      expect(packets[1].data).not.toContain("discarded private history");
-      expect(packets[1].data).toMatch(/\u001b\[\?[\d;]*1049[\d;]*h/);
-      expect(packets[1].data).toMatch(/\u001b\[\?[\d;]*1003[\d;]*h/);
-      expect(packets[1].data).toMatch(/\u001b\[\?[\d;]*1006[\d;]*h/);
-      expect(packets[1].data.length).toBeLessThan(200_300);
-      expect((await store.getLogs(task.id)).filter(log => log.stream === "stdout")).toEqual([]);
-      socket.emit("message", "\u001b[<64;1;2M");
-      expect(process.write).toHaveBeenCalledOnce();
-      expect(process.write).toHaveBeenCalledWith("\u001b[<64;1;2M");
-    } finally { await sessions.close(task.id); }
-  });
-
   describe("terminal subprotocol", () => {
     async function dockerSession() {
       const store = new InMemoryStore();
@@ -1341,27 +1089,6 @@ describe("SessionManager runtime ownership", () => {
       } finally { await f.sessions.close(f.task.id); }
     });
 
-  it.each([undefined, "ci-agent-terminal.v1", "ci-agent-terminal.v2"] as const)("contains a synchronous input failure for %s without stopping the Session or resending input", async terminalProtocol => {
-    const store = new InMemoryStore(), task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const process = new FakeInteractiveProcess();
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]) }) });
-    try {
-      await sessions.open(task); const socket = new FakeSocket();
-      await sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol });
-      process.write.mockImplementation(() => { throw new Error("AX interactive input is closed or unconfirmed: private-token"); });
-      const input = terminalProtocol === "ci-agent-terminal.v2" ? JSON.stringify({ type: "wheel", data: "\u001b[A" }) : "\u001b[<64;1;2M";
-      expect(() => socket.emit("message", input)).not.toThrow();
-      expect(() => socket.emit("message", input)).not.toThrow();
-      expect(process.write).toHaveBeenCalledOnce();
-      expect(process.terminate).not.toHaveBeenCalled();
-      expect((await store.getSession(task.id))?.status).toBe("OPEN");
-      expect(socket.close).toHaveBeenCalledOnce();
-      expect(socket.close).toHaveBeenCalledWith(1011, "Session input is closed or unconfirmed; reconnect");
-      expect(socket.sent.join("\n")).not.toContain("private-token");
-    } finally { await sessions.close(task.id); }
-  });
-
     it.each([
       "raw input", "{", "null", "[]", '"input"',
       JSON.stringify({ type: "unknown", data: "\u001b[A" }),
@@ -1416,22 +1143,16 @@ describe("SessionManager runtime ownership", () => {
       } finally { await sessions.close(task.id); }
     });
 
-  it.each(["docker", "ax"] as const)("preserves CLI binary mouse and split UTF8 input through the %s transport while declining unconfirmed resize", async backend => {
+  it("preserves CLI binary mouse and split UTF8 input through the Docker transport while declining unconfirmed resize", async () => {
     const store = new InMemoryStore(), task = await store.createTask(createReviewInput());
     const received: Array<string | Buffer> = [];
     const write = (data: string | Buffer) => { received.push(data); };
     const child = new EventEmitter();
     Object.assign(child, { stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: { write },
       kill: () => { child.emit("close", 0); return true; } });
-    const guest: AxInteractiveGuest = { followProcess: async () => new Promise(() => {}),
-      writeProcessInput: async (_task, _id, data) => { write(data); },
-      stopProcess: async () => ({ processId: "mouse-test", state: "PROCESS_STATE_EXITED", exitCode: 0 }) };
-    const process = backend === "ax"
-      ? new AxInteractiveProcess(guest, { name: "mouse-test", atespace: "test" }, "mouse-test", { followTimeoutMs: 1000 })
-      : new InteractiveProcess(child as unknown as ChildProcessWithoutNullStreams);
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: backend },
-      { startInteractive: () => process } as unknown as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]) }) });
+    const process = new InteractiveProcess(child as unknown as ChildProcessWithoutNullStreams);
+    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "docker" },
+      { startInteractive: () => process } as unknown as DockerAgentRunner);
     try {
       await sessions.open(task); const socket = new FakeSocket();
       await sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1", terminalResize: true });
@@ -1449,303 +1170,6 @@ describe("SessionManager runtime ownership", () => {
       expect(Buffer.concat(received.map(data => typeof data === "string" ? Buffer.from(data) : data)))
         .toEqual(Buffer.concat([legacy, sgr, utf8, Buffer.from("网页输入\r")]));
     } finally { await sessions.close(task.id); }
-  });
-
-  it("does not send v1 ready to a denied owner or a socket closed during startup", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const process = new FakeInteractiveProcess(), starting = createDeferred<void>(), release = createDeferred<void>();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => {
-      starting.resolve(); await release.promise; return { process, redactor: createSecretRedactor([]) };
-    });
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    await sessions.open(task);
-    await store.bindSessionUser(task.id, 1, "alice");
-    const denied = new FakeSocket();
-    await sessions.attach(task.id, oauthUser(2, "bob"), denied, { terminalProtocol: "ci-agent-terminal.v1" });
-    expect(denied.sent).toEqual([]); expect(denied.close).toHaveBeenCalledWith(4403, "Session belongs to another GitLab user");
-    const closed = new FakeSocket();
-    const attached = sessions.attach(task.id, oauthUser(1, "alice"), closed, { terminalProtocol: "ci-agent-terminal.v1" });
-    await starting.promise; closed.emit("close"); release.resolve(); await attached;
-    expect(closed.sent).toEqual([]); expect(closed.listenerCount("message")).toBe(0);
-    expect(start).toHaveBeenCalledOnce();
-    await sessions.close(task.id);
-  });
-
-  it("reuses a healthy AX observer when only the browser socket reconnects", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const process = new FakeInteractiveProcess();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    await sessions.open(task);
-    const first = new FakeSocket();
-    await sessions.attach(task.id, oauthUser(1, "alice"), first);
-    const identity = (await store.getSession(task.id))!.id;
-    first.emit("close");
-    const next = new FakeSocket();
-    await sessions.attach(task.id, oauthUser(1, "alice"), next);
-    next.emit("message", "new input"); process.emit("data", "new output");
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(process.write).toHaveBeenCalledWith("new input");
-    expect(next.sent).toContain("new output");
-    expect(await store.getSession(task.id)).toMatchObject({ id: identity, status: "OPEN" });
-    await sessions.close(task.id);
-  });
-
-  it("recovers an unconfirmed AX handle once under the same Session and fences its delayed socket events", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const original = Object.assign(new FakeInteractiveProcess(), { resumeOutput: vi.fn() });
-    const recovered = Object.assign(new FakeInteractiveProcess(), { resumeOutput: vi.fn() });
-    const recovering = createDeferred<void>();
-    const release = createDeferred<void>();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>()
-      .mockResolvedValueOnce({ process: original, redactor: createSecretRedactor([]) })
-      .mockImplementationOnce(async () => {
-        recovering.resolve(); await release.promise;
-        return { process: recovered, redactor: createSecretRedactor([]) };
-      });
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    await sessions.open(task);
-    const oldSocket = new FakeSocket();
-    await sessions.attach(task.id, oauthUser(1, "alice"), oldSocket);
-    const identity = (await store.getSession(task.id))!.id;
-    original.emit("transportError", new Error("input reply lost"));
-    expect(oldSocket.close).toHaveBeenCalledWith(1011, "AX Session transport is unconfirmed; reconnect");
-    oldSocket.emit("message", "ambiguous input must not be replayed");
-    original.emit("data", "unconfirmed output");
-    expect(original.write).not.toHaveBeenCalled();
-    expect(oldSocket.sent).not.toContain("unconfirmed output");
-    expect(original.terminate).not.toHaveBeenCalled();
-    const first = new FakeSocket(), second = new FakeSocket();
-    const firstAttach = sessions.attach(task.id, oauthUser(1, "alice"), first);
-    await recovering.promise;
-    const secondAttach = sessions.attach(task.id, oauthUser(1, "alice"), second);
-    release.resolve(); await Promise.all([firstAttach, secondAttach]);
-    expect(start).toHaveBeenCalledTimes(2);
-    expect(start.mock.calls.map(([input]) => input.sessionId)).toEqual([identity, identity]);
-    expect(original.resumeOutput).toHaveBeenCalledTimes(1);
-    expect(recovered.resumeOutput).toHaveBeenCalledTimes(1);
-    original.emit("data", "old output"); original.emit("transportError", new Error("late failure"));
-    original.emit("cleanupError", new Error("late cleanup")); original.emit("close");
-    expect(first.close).not.toHaveBeenCalled(); expect(second.close).not.toHaveBeenCalled();
-    expect(first.sent).not.toContain("old output"); expect(second.sent).not.toContain("old output");
-    first.emit("message", "fresh input"); recovered.emit("data", "confirmed output");
-    expect(recovered.write).toHaveBeenCalledWith("fresh input");
-    expect(first.sent).toContain("confirmed output"); expect(second.sent).toContain("confirmed output");
-    expect(await store.getSession(task.id)).toMatchObject({ id: identity, status: "OPEN", gitlabUserId: 1 });
-    expect(sessions.hasActiveProcess(task.id)).toBe(true);
-    await sessions.close(task.id);
-    expect(original.terminate).not.toHaveBeenCalled(); expect(recovered.terminate).toHaveBeenCalledTimes(1);
-  });
-
-  it("retains an unconfirmed AX handle for close when another observer claim prevents recovery", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const process = new FakeInteractiveProcess();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>()
-      .mockResolvedValueOnce({ process, redactor: createSecretRedactor([]) })
-      .mockRejectedValueOnce(new Error("AX Session is observed by another worker"));
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    await sessions.open(task);
-    await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
-    const identity = (await store.getSession(task.id))!.id;
-    process.emit("transportError", new Error("output disconnect"));
-    await expect(sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket())).rejects.toThrow("observed by another worker");
-    expect(await store.getSession(task.id)).toMatchObject({ id: identity, status: "OPEN" });
-    expect(sessions.hasActiveProcess(task.id)).toBe(true);
-    expect(process.terminate).not.toHaveBeenCalled();
-    await sessions.close(task.id);
-    expect(process.terminate).toHaveBeenCalledTimes(1);
-    expect(await store.getSession(task.id)).toMatchObject({ id: identity, status: "CLOSED" });
-  });
-
-  it.each(["retry close", "reopen"])("forgets a reconciled closed AX handle on %s without reusing its cached termination failure", async action => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const original = new FakeInteractiveProcess(), next = new FakeInteractiveProcess();
-    original.terminate.mockRejectedValue(new Error("saved observer no longer owns the runtime"));
-    const start = vi.fn<InteractiveSessionRuntime["start"]>()
-      .mockResolvedValueOnce({ process: original, redactor: createSecretRedactor([]) })
-      .mockResolvedValueOnce({ process: next, redactor: createSecretRedactor([]) });
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    const user = oauthUser(1, "alice");
-    await sessions.open(task, user);
-    await sessions.attach(task.id, user, new FakeSocket());
-    const previousId = (await store.getSession(task.id))!.id;
-    original.emit("transportError", new Error("observer stream lost"));
-    const runtime = vi.spyOn(store, "hasAxSessionRuntime").mockResolvedValue(true);
-    await expect(sessions.closeForUser(task.id, previousId, user)).rejects.toThrow("saved observer no longer owns");
-    expect(await store.getSession(task.id)).toMatchObject({ id: previousId, status: "CLOSED" });
-    expect(sessions.hasActiveProcess(task.id)).toBe(true);
-    // The background coordinator has now confirmed exit, archived history,
-    // and removed this exact runtime. No second stop through the old handle.
-    runtime.mockResolvedValue(false);
-    if (action === "retry close") await sessions.closeForUser(task.id, previousId, user);
-    await sessions.open(task, user);
-    const currentId = (await store.getSession(task.id))!.id;
-    expect(currentId).not.toBe(previousId);
-    const socket = new FakeSocket();
-    await sessions.attach(task.id, user, socket);
-    original.emit("data", "previous private output"); original.emit("close");
-    original.emit("cleanupError", new Error("late cleanup")); original.emit("transportError", new Error("late transport"));
-    expect(socket.close).not.toHaveBeenCalled();
-    expect(socket.sent).not.toContain("previous private output");
-    socket.emit("message", "new session input");
-    expect(next.write).toHaveBeenCalledWith("new session input");
-    expect(original.terminate).toHaveBeenCalledTimes(1);
-    expect(await store.getSession(task.id)).toMatchObject({ id: currentId, status: "OPEN", gitlabUserId: 1 });
-    await sessions.closeForUser(task.id, currentId, user);
-  });
-
-  it.each(["runtime retained", "runtime query failed"])("keeps the closed AX handle fenced when %s", async failure => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const process = new FakeInteractiveProcess();
-    process.terminate.mockRejectedValue(new Error("stop remains unconfirmed"));
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    const user = oauthUser(1, "alice");
-    await sessions.open(task, user); await sessions.attach(task.id, user, new FakeSocket());
-    const identity = (await store.getSession(task.id))!.id;
-    const runtime = vi.spyOn(store, "hasAxSessionRuntime").mockResolvedValue(true);
-    await expect(sessions.closeForUser(task.id, identity, user)).rejects.toThrow("stop remains unconfirmed");
-    if (failure === "runtime query failed") runtime.mockRejectedValue(new Error("database unavailable"));
-    await expect(sessions.open(task, user)).rejects.toThrow(failure === "runtime retained" ? "cleanup is incomplete" : "database unavailable");
-    expect(sessions.hasActiveProcess(task.id)).toBe(true);
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(await store.getSession(task.id)).toMatchObject({ id: identity, status: "CLOSED" });
-    runtime.mockResolvedValue(false);
-    await sessions.closeForUser(task.id, identity, user);
-  });
-
-  it("refuses a different worker's new Session before publishing the cached previous user's scrollback or accepting input", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const previous = new FakeInteractiveProcess(), current = new FakeInteractiveProcess();
-    const oldStart = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process: previous, redactor: createSecretRedactor([]) }));
-    const manager = (start: InteractiveSessionRuntime["start"]) => createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" },
-      {} as DockerAgentRunner, undefined, undefined, undefined, undefined, { start });
-    const oldWorker = manager(oldStart), newWorker = manager(async () => ({ process: current, redactor: createSecretRedactor([]) }));
-    const alice = oauthUser(1, "alice"), bob = oauthUser(2, "bob");
-    await oldWorker.open(task, alice); await oldWorker.attach(task.id, alice, new FakeSocket());
-    previous.emit("data", "alice private scrollback");
-    const oldId = (await store.getSession(task.id))!.id;
-    // The other worker has completed cleanup and reopened, while the old
-    // worker has not yet received a transport or close event.
-    await store.closeSession(task.id, oldId);
-    await newWorker.open(task, bob); await newWorker.attach(task.id, bob, new FakeSocket());
-    const newId = (await store.getSession(task.id))!.id;
-    const socket = new FakeSocket();
-    await expect(oldWorker.attach(task.id, bob, socket)).rejects.toThrow("Session changed");
-    expect(socket.sent).toEqual([]);
-    socket.emit("message", "bob private input");
-    expect(previous.write).not.toHaveBeenCalled(); expect(current.write).not.toHaveBeenCalled();
-    expect(oldStart).toHaveBeenCalledTimes(1);
-    expect(await store.getSession(task.id)).toMatchObject({ id: newId, status: "OPEN", gitlabUserId: 2 });
-    previous.emit("close");
-    expect(await store.getSession(task.id)).toMatchObject({ id: newId, status: "OPEN" });
-    await newWorker.closeForUser(task.id, newId, bob);
-  });
-
-  it("refuses a pending AX startup from a replaced UUID instead of attaching the next user to its promise", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const launch = createDeferred<void>(), finish = createDeferred<void>();
-    const process = new FakeInteractiveProcess();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => {
-      launch.resolve(); await finish.promise;
-      return { process, redactor: createSecretRedactor([]) };
-    });
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    await sessions.open(task, oauthUser(1, "alice"));
-    const oldId = (await store.getSession(task.id))!.id;
-    const firstAttach = sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
-    // Attach a rejection handler before the held start settles.
-    const firstFailure = expect(firstAttach).rejects.toThrow("Session startup cancelled");
-    await launch.promise;
-    await store.closeSession(task.id, oldId);
-    const next = await store.createSession(task.id, task.agent, undefined, new Date(Date.now() + 60_000).toISOString(), { freshAxIdentity: true });
-    await store.bindSessionUser(task.id, 2, "bob");
-    const socket = new FakeSocket();
-    await expect(sessions.attach(task.id, oauthUser(2, "bob"), socket)).rejects.toThrow("Session changed");
-    expect(socket.sent).toEqual([]);
-    expect(start).toHaveBeenCalledTimes(1);
-    finish.resolve(); await firstFailure;
-    expect(process.terminate).toHaveBeenCalledTimes(1);
-    expect(await store.getSession(task.id)).toMatchObject({ id: next.id, status: "OPEN", gitlabUserId: 2 });
-    await store.closeSession(task.id, next.id);
-  });
-
-  it("does not publish AX scrollback when transport fails during the final attach state query", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const process = new FakeInteractiveProcess();
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]) }) });
-    const user = oauthUser(1, "alice");
-    await sessions.open(task, user); await sessions.attach(task.id, user, new FakeSocket());
-    process.emit("data", "private scrollback before lost transport");
-    const current = (await store.getSession(task.id))!;
-    const queried = createDeferred<void>(), result = createDeferred<typeof current>();
-    const read = vi.spyOn(store, "getSession").mockResolvedValueOnce(current).mockImplementationOnce(async () => {
-      queried.resolve(); return result.promise;
-    });
-    const socket = new FakeSocket();
-    const attaching = sessions.attach(task.id, user, socket);
-    await queried.promise;
-    process.emit("transportError", new Error("lost during final state query"));
-    result.resolve(current); await attaching;
-    expect(socket.close).toHaveBeenCalledWith(4404, "Session changed; reconnect");
-    expect(socket.sent).toEqual([]);
-    socket.emit("message", "input after failed attach");
-    expect(process.write).not.toHaveBeenCalled();
-    read.mockRestore(); await sessions.closeForUser(task.id, current.id, user);
-  });
-
-  it("reopens AX with a new identity and ignores delayed events from the previous user's process", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const firstProcess = new FakeInteractiveProcess(), secondProcess = new FakeInteractiveProcess();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>()
-      .mockResolvedValueOnce({ process: firstProcess, redactor: createSecretRedactor([]) })
-      .mockResolvedValueOnce({ process: secondProcess, redactor: createSecretRedactor([]) });
-    const proxy = createProxyTaskTokenService(store);
-    const create = vi.spyOn(store, "createSession");
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, proxy, { start });
-    await sessions.open(task);
-    expect(create.mock.calls[0]![4]).toMatchObject({ freshAxIdentity: true });
-    await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
-    const old = (await store.getSession(task.id))!;
-    await expect(sessions.open(task)).rejects.toThrow("incomplete");
-    expect((await store.getSession(task.id))!.id).toBe(old.id);
-    await sessions.close(task.id);
-    await sessions.open(task);
-    const socket = new FakeSocket(); const bob = oauthUser(2, "bob");
-    await sessions.attach(task.id, bob, socket);
-    const current = (await store.getSession(task.id))!;
-    expect(current.id).not.toBe(old.id); expect(current.gitlabUserId).toBe(2);
-    const issued = await proxy.issue({ taskId: task.id, credentialId: "bob-credential", session: { id: current.id, gitlabUserId: 2, accessTokenExpiresAt: bob.accessTokenExpiresAt } });
-    await sessions.close(task.id, old); // Late timeout from an earlier server observer.
-    expect(secondProcess.terminate).not.toHaveBeenCalled();
-    firstProcess.emit("data", "old-user-private-output");
-    firstProcess.emit("transportError", new Error("old transport"));
-    firstProcess.emit("cleanupError", new Error("old cleanup"));
-    firstProcess.emit("close");
-    expect(await proxy.resolve(issued.token)).toBeDefined();
-    expect(await store.getSession(task.id)).toMatchObject({ id: current.id, status: "OPEN", gitlabUserId: 2 });
-    expect(socket.sent.join("\n")).not.toContain("old-user-private-output");
-    expect(sessions.hasActiveProcess(task.id)).toBe(true); expect(secondProcess.terminate).not.toHaveBeenCalled();
-    await sessions.close(task.id);
   });
 
   it("awaits asynchronous interactive startup and closing before releasing session ownership", async () => {
@@ -2119,25 +1543,6 @@ function createReviewInput() {
   };
 }
 
-async function createConfirmedAxTask(store: InMemoryStore) {
-  const task = await store.createTask({ ...createReviewInput(), containerId: undefined,
-    workspacePath: "/workspace/.ci-agent-runtime/repositories/project", headSha: "b".repeat(40) });
-  const route = { name: `ci-agent-${createHash("sha256").update(task.id).digest("hex").slice(0, 40)}`, atespace: "validation" };
-  const runOwner = "fixture-business-worker";
-  await store.claimProcessTask({ taskId: task.id, runOwner, workerPhase: "EXECUTING",
-    now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString() });
-  const execution = { task: route, executionId: "business-execution", requestHash: "a".repeat(64),
-    requestPath: "/workspace/request.json", directory: "/workspace/execution" };
-  for (const [revision, phase] of (["prepared", "starting", "exited"] as const).entries()) {
-    await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: revision - 1,
-      checkpoint: { backend: "ax", phase, revision, offsets: { stdout: 0, stderr: 0 }, execution,
-        ...(phase === "exited" ? { exitCode: 0 } : {}) } });
-  }
-  return (await store.updateTask(task.id, { status: "COMPLETED", runOwner: undefined, runClaimUntil: undefined,
-    payload: { runnerSandbox: { ...route, version: 1, backend: "ax", image: "test-image" } },
-  }))!;
-}
-
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((resolvePromise) => {
@@ -2145,177 +1550,6 @@ function createDeferred<T>() {
   });
   return { promise, resolve };
 }
-
-/**
- * consolidation-plan-2026-11 phase 2 2.9 R5-1: the shape after R5-2 — a Docker main backend with the AX Session adapter
- * handed over (the RUNNER_AX_PROJECTS rollout). Which kind a Session is follows its Task's route, not the deployment.
- */
-describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
-  beforeEach(() => {
-    resetWorkspaceLeasesForTests();
-  });
-
-  const rolloutConfig = (): AppConfig => ({ ...createOAuthConfig(), runnerBackend: "docker", axProjects: ["group/project"] });
-
-  it("runs the console Session of a task routed to AX on the adapter, never the local runner", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const process = new FakeInteractiveProcess();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
-    const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
-    const sessions = createEnforceSessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined, undefined, { start });
-    expect(sessions.axSessionsAvailable()).toBe(true);
-    const user = oauthUser(1, "alice");
-    await sessions.open(task, user);
-    await sessions.attach(task.id, user, new FakeSocket());
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(runner.startInteractive).not.toHaveBeenCalled();
-    await sessions.close(task.id);
-    expect(process.terminate).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps a Docker task's Session on the local Docker runner, and refuses it a console Session", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask(createReviewInput());
-    const process = new FakeInteractiveProcess();
-    const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
-    const start = vi.fn<InteractiveSessionRuntime["start"]>();
-    const sessions = createEnforceSessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined, undefined, { start });
-    await expect(sessions.open(task, oauthUser(1, "alice"))).rejects.toMatchObject({ reason: "task_not_resumable" });
-    await sessions.open(task);
-    await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
-    expect(runner.startInteractive).toHaveBeenCalledTimes(1);
-    expect(start).not.toHaveBeenCalled();
-    await sessions.close(task.id);
-  });
-
-  it("revokes the exact Session on either backend and the legacy task token only on Docker after restart", async () => {
-    const store = new InMemoryStore();
-    const user = oauthUser(1, "alice");
-    const opener = createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: vi.fn<InteractiveSessionRuntime["start"]>() });
-    const axTask = await createConfirmedAxTask(store);
-    await opener.open(axTask, user);
-    const axSession = (await store.getSession(axTask.id))!;
-    const dockerTask = await store.createTask(createReviewInput());
-    await store.createSession(dockerTask.id, "codex", undefined, new Date(Date.now() + 60 * 60_000).toISOString(), {});
-    const dockerSession = (await store.getSession(dockerTask.id))!;
-    const revoke = vi.fn(async () => 0);
-    // A restarted (or another) process: nothing tracked in memory, only the durable rows.
-    const restarted = (adapter?: InteractiveSessionRuntime) => new SessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
-      undefined, undefined, undefined, { revoke } as unknown as CredentialDelivery, adapter);
-
-    await restarted({ start: vi.fn<InteractiveSessionRuntime["start"]>() }).close(axTask.id, axSession);
-    expect(revoke.mock.calls).toEqual([[{ taskId: axTask.id, sessionId: axSession.id }]]);
-    revoke.mockClear();
-    await restarted({ start: vi.fn<InteractiveSessionRuntime["start"]>() }).close(dockerTask.id);
-    expect(revoke.mock.calls).toEqual([
-      [{ taskId: dockerTask.id, sessionId: dockerSession.id }],
-      [{ taskId: dockerTask.id }],
-    ]);
-  });
-
-  // 2.9 R5-2 review: an id-only check reads what open, attach or close recorded (SessionManager.rememberAxSession). A process
-  // that has recorded nothing yet — a restart, another replica — must still classify a durable AX Session on each path.
-  it("after a restart, attaches a durable Session of a task routed to AX on the adapter, not the local runner", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const user = oauthUser(1, "alice");
-    await createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: vi.fn<InteractiveSessionRuntime["start"]>() }).open(task, user);
-    const process = new FakeInteractiveProcess();
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
-    const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
-    const restarted = createEnforceSessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined, undefined, { start });
-    const socket = new FakeSocket();
-    await restarted.attach(task.id, user, socket);
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(runner.startInteractive).not.toHaveBeenCalled();
-    expect(socket.close).not.toHaveBeenCalled();
-    await restarted.close(task.id);
-    expect(process.terminate).toHaveBeenCalledTimes(1);
-  });
-
-  it("after a restart, the expiry sweep closes a durable AX Session's row without starting or revoking anything", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    await createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: vi.fn<InteractiveSessionRuntime["start"]>() }).open(task, oauthUser(1, "alice"));
-    const revoke = vi.fn(async () => 0);
-    const start = vi.fn<InteractiveSessionRuntime["start"]>();
-    const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
-    const restarted = new SessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined,
-      { revoke } as unknown as CredentialDelivery, { start });
-    expect(await restarted.closeExpired(new Date(Date.now() + 3 * 60 * 60_000))).toEqual([task.id]);
-    expect((await store.getSession(task.id))?.status).toBe("CLOSED");
-    // The AX runtime and its Session token are the 30s reconciliation's (index.ts), as on an AX main backend; above all
-    // the sweep never revokes the Task-scoped (worker) token, which a Docker Session would.
-    expect(revoke).not.toHaveBeenCalled();
-    expect(start).not.toHaveBeenCalled();
-    expect(runner.startInteractive).not.toHaveBeenCalled();
-  });
-
-  it("does not infer AX session authentication from an unmounted legacy home", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const user = oauthUser(1, "alice");
-    const codexHome = await mkdtemp(path.join(os.tmpdir(), "ax-session-legacy-home-"));
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
-      expect(await input.resolveLaunch()).toMatchObject({ injection: undefined, nativeMethod: "unknown" });
-      return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor([]) };
-    });
-    const sessions = new SessionManager(store, { ...rolloutConfig(), codexHome }, {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start });
-    try {
-      await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "fixture-legacy-key" }));
-      const socket = new FakeSocket();
-      await sessions.open(task, user);
-      await sessions.attach(task.id, user, socket);
-      expect(start).toHaveBeenCalledTimes(1);
-      expect(socket.close).not.toHaveBeenCalled();
-    } finally {
-      await sessions.close(task.id);
-      await rm(codexHome, { recursive: true, force: true });
-    }
-  });
-
-  it("warns, as the rollout's AX tasks do, when an AX Session runs on a native credential not bound to the project alone", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const user = oauthUser(1, "alice");
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
-      await input.resolveLaunch();
-      return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor([]) };
-    });
-    // createEnforceSessionManager seeds a codex OAuth credential bound at the system layer (seedSystemCredentials).
-    const sessions = createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner, undefined, undefined, undefined, undefined, { start });
-    await sessions.open(task, user);
-    await sessions.attach(task.id, user, new FakeSocket());
-    expect(start).toHaveBeenCalledTimes(1);
-    await vi.waitFor(async () => expect((await store.getLogs(task.id)).map((log) => log.message))
-      .toContainEqual(expect.stringMatching(/^AX rollout warning: codex runs on AX with a native credential bound at the system layer/)));
-    await sessions.close(task.id);
-  });
-
-  it("detaches an AX Session at shutdown under the rollout; without the adapter nothing is AX", async () => {
-    const store = new InMemoryStore();
-    const task = await createConfirmedAxTask(store);
-    const detach = vi.fn(async () => undefined);
-    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process: new FakeInteractiveProcess(), redactor: createSecretRedactor([]), detach }));
-    const sessions = createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner, undefined, undefined, undefined, undefined, { start });
-    const user = oauthUser(1, "alice");
-    await sessions.open(task, user);
-    await sessions.attach(task.id, user, new FakeSocket());
-    await sessions.shutdownAxSessions();
-    expect(detach).toHaveBeenCalledTimes(1);
-
-    // A Docker deployment without the adapter, as today: no console Session and no AX shutdown.
-    const docker = createEnforceSessionManager(new InMemoryStore(), rolloutConfig(), {} as DockerAgentRunner);
-    expect(docker.axSessionsAvailable()).toBe(false);
-    await expect(docker.open(task, user)).rejects.toMatchObject({ reason: "oauth_ax_required" });
-    await expect(docker.shutdownAxSessions()).resolves.toBeUndefined();
-  });
-});
 
 /**
  * #82 P1b-3: both session start paths must hand the launch its preference
@@ -2818,7 +2052,7 @@ describe("SessionManager credential scope", () => {
       },
       attribution: { credentialId: "provider_1", ownerUsername: "carol", label: "provider", source: "project" },
     });
-    async function setup(options: { oauth?: boolean; backend?: "docker" | "ax"; issueFails?: boolean; adapter?: InteractiveSessionRuntime;
+    async function setup(options: { oauth?: boolean; issueFails?: boolean;
       apiKey?: string; model?: string } = {}) {
       const store = new InMemoryStore();
       const task = await store.createTask({ ...createReviewInput(), agent: "claude", containerId: undefined });
@@ -2827,7 +2061,7 @@ describe("SessionManager credential scope", () => {
         encryptedMaterial: encryptCustomProviderSecret({ baseUrl: "https://provider.example/v1", apiKey: options.apiKey ?? apiKey }, encryptionKey),
       });
       const config = ownCredentialSetup({ ...(options.oauth ? { ...createOAuthConfig(), ...CREDENTIAL_CONFIG } : createConfig()),
-        runnerBackend: options.backend ?? "docker",
+        runnerBackend: "docker" as const,
         gitlabUserTokenEncryptionKey: encryptionKey.toString("base64") });
       const tokens = createProxyTaskTokenService(store);
       const copilot = createCopilotCredentialDelivery({ tokens, config });
@@ -2835,7 +2069,7 @@ describe("SessionManager credential scope", () => {
       const failing = { ...custom, issue: vi.fn(async () => { throw new Error("token table unavailable"); }) };
       const registry = createCredentialDeliveryRegistry([copilot, options.issueFails ? failing : custom]);
       const runner = { startInteractive: vi.fn(() => new FakeInteractiveProcess()) } as unknown as DockerAgentRunner;
-      const sessions = new SessionManager(store, config, runner, undefined, undefined, allowedGate(options.model), copilot, options.adapter, registry);
+      const sessions = new SessionManager(store, config, runner, undefined, undefined, allowedGate(options.model), copilot, registry);
       return { store, task, tokens, runner, sessions };
     }
 
@@ -2863,12 +2097,8 @@ describe("SessionManager credential scope", () => {
       expect((await store.getLogs(task.id)).map((log) => log.message).join("\n")).toContain("token table unavailable");
     });
 
-    it.each(["docker", "ax"] as const)("closes the %s OAuth session when the custom gateway token cannot be issued", async (backend) => {
-      const adapter: InteractiveSessionRuntime = { start: async (input) => {
-        await input.resolveLaunch();
-        throw new Error("unexpected AX launch");
-      } };
-      const { store, task, runner, sessions } = await setup({ oauth: true, backend, issueFails: true, adapter });
+    it("closes the Docker OAuth session when the custom gateway token cannot be issued", async () => {
+      const { store, task, runner, sessions } = await setup({ oauth: true, issueFails: true });
       const user = oauthUser(1, "alice");
       await sessions.open(task);
       const socket = new FakeSocket();
@@ -2884,63 +2114,6 @@ describe("SessionManager credential scope", () => {
       expect(retry.close).toHaveBeenCalledWith(4404, "No active session");
     });
 
-    it("keeps another AX replica's claimed session and token when local issuance fails", async () => {
-      const adapter: InteractiveSessionRuntime = { start: async (input) => {
-        await input.resolveLaunch();
-        throw new Error("unexpected AX launch");
-      } };
-      const { store, task, tokens, sessions } = await setup({ oauth: true, backend: "ax", issueFails: true, adapter });
-      const user = oauthUser(1, "alice");
-      await sessions.open(task);
-      const sessionId = (await store.bindSessionUser(task.id, user.id, user.username))!.id;
-      const winner = await tokens.issue({ taskId: task.id, credentialId: "provider_1",
-        session: { id: sessionId, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt } });
-      const closeUnclaimed = vi.spyOn(store, "closeUnclaimedAxSession").mockResolvedValue(undefined);
-      const socket = new FakeSocket();
-
-      await expect(sessions.attach(task.id, user, socket)).rejects.toThrow("AX Session startup ownership could not be closed");
-
-      expect(closeUnclaimed).toHaveBeenCalledWith(task.id, sessionId, user.id);
-      expect(socket.close).not.toHaveBeenCalledWith(4409, "custom_gateway_token_issue_failed");
-      expect((await store.getSession(task.id))?.status).toBe("OPEN");
-      expect(await tokens.resolve(winner.token)).toMatchObject({ credentialId: "provider_1", taskId: task.id });
-    });
-
-    it("hands an AX session the per-task token, never the real key", async () => {
-      let launch: InteractiveSessionLaunch | undefined;
-      const adapter: InteractiveSessionRuntime = { start: async (input) => {
-        launch = await input.resolveLaunch();
-        throw new Error("stop before any AX call");
-      } };
-      const { task, tokens, sessions } = await setup({ oauth: true, backend: "ax", adapter });
-
-      await sessions.open(task);
-      await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket()).catch(() => undefined);
-
-      expect(launch).toBeDefined();
-      expect(launch!.actualProvider).toBe("custom");
-      expect(JSON.stringify(launch)).not.toContain(apiKey);
-      expect(launch!.proxyTokenHash).toBeDefined();
-      expect(launch!.env.ANTHROPIC_BASE_URL).toMatch(/\/proxy\/gateway\/provider_1\/claude$/);
-      // The attempt failed, so the token it issued is revoked.
-      expect(await tokens.resolve(launch!.env.ANTHROPIC_API_KEY!)).toBeUndefined();
-    });
-
-    it("starts an AX session whose short upstream key (`test`) also appears in its model name (`test-model`)", async () => {
-      let launch: InteractiveSessionLaunch | undefined;
-      const adapter: InteractiveSessionRuntime = { start: async (input) => {
-        launch = await input.resolveLaunch();
-        throw new Error("stop before any AX call");
-      } };
-      const { task, sessions } = await setup({ oauth: true, backend: "ax", adapter, apiKey: "test", model: "test-model" });
-
-      await sessions.open(task);
-      await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket()).catch(() => undefined);
-
-      // resolveLaunch returned (it did not throw "would hand an upstream secret"): the model keeps its name, the key is the token.
-      expect(launch?.env.ANTHROPIC_MODEL).toBe("test-model");
-      expect(launch?.env.ANTHROPIC_API_KEY).toMatch(/^ci-agent-task-/);
-    });
   });
 
   it.each([
@@ -3054,7 +2227,7 @@ describe("SessionManager credential scope", () => {
       const release = vi.fn(async () => undefined);
       const prepare = vi.fn(async () => ({ home: history, sessionsHostPath: path.join(history, "sessions"), release }));
       const sessions = new SessionManager(store, config, runner, undefined, undefined, allowedGate("cred_new", "apikey"),
-        undefined, undefined, undefined, { prepare });
+        undefined, undefined, { prepare });
       try {
         await sessions.open(task);
         const launch = launchCall(runner);
@@ -3282,24 +2455,19 @@ describe("SessionManager credential scope", () => {
     vi.restoreAllMocks();
   });
 
-  it.each(["docker", "ax"] as const)("denies the %s OAuth session before starting anything and closes the socket 4409", async backend => {
+  it("denies the Docker OAuth session before starting anything and closes the socket 4409", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createReviewInput());
     const runner = { startInteractive: vi.fn(() => new FakeInteractiveProcess()) } as unknown as DockerAgentRunner;
     const proxy = createProxyTaskTokenService(store);
-    const business = await proxy.issue({ taskId: task.id, credentialId: "business-credential" });
     const sessions = createEnforceSessionManager(
       store,
-      ownCredentialSetup({ ...createOAuthConfig(), ...CREDENTIAL_CONFIG, runnerBackend: backend }),
+      ownCredentialSetup({ ...createOAuthConfig(), ...CREDENTIAL_CONFIG, runnerBackend: "docker" }),
       runner,
       undefined,
       undefined,
       blockedGate(),
       proxy,
-      backend === "ax" ? { start: async input => {
-        await input.resolveLaunch();
-        throw new Error("denied credentials must never launch an AX process");
-      } } : undefined,
     );
 
     await sessions.open(task);
@@ -3310,7 +2478,6 @@ describe("SessionManager credential scope", () => {
     expect(socket.close).toHaveBeenCalledWith(4409, "no_credential_bound");
     expect((await store.getSession(task.id))?.status).toBe("CLOSED");
     expect(sessions.hasActiveProcess(task.id)).toBe(false);
-    if (backend === "ax") expect(await proxy.resolve(business.token)).toBeDefined();
     const audits = await store.listAuditEvents({ taskId: task.id });
     const denied = audits.find((event) => event.action === "credential_denied")!;
     expect(JSON.parse(denied.result as string)).toMatchObject({ reason: "no_binding" });
