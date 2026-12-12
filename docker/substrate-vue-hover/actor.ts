@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { actorOrigin, poll, request } from "../substrate-review/actor-io.mjs";
 import { runHoverPrewarm } from "../substrate-review/hover-prewarm.ts";
 import { materializeHoverSnapshots } from "../substrate-review/hover-snapshots.ts";
-import { bundledHoverSnapshotRequest } from "../../apps/server/src/modules/review-view/hover-bundled.ts";
+import { omitUnavailableVueBase, vueHoverSnapshots } from "./snapshots.ts";
 import { parseSubstrateViewHoverInput, supportsNativeVueWorkspace } from "../../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES } from "../../apps/server/src/ports/review-view-hover.ts";
 import { inspectVueWorkspace, prepareVueWorkspace } from "./prepare.ts";
@@ -73,15 +73,14 @@ try {
     const deadline = performance.now() + input.budgetMs;
     try {
       const work = async () => {
-        const snapshots = bundledHoverSnapshotRequest(input);
+        const snapshots = vueHoverSnapshots(input, workspace);
+        const { head, base } = snapshots;
         const restored = input.preparedCache;
         if (restored && (restored.language !== "vue" || !cacheVolume)) throw new Error("Missing restored Vue dependency store");
         const changed = await materializeHoverSnapshots({
-          headSha: input.headSha, baseSha: restored ? input.baseSha : snapshots.base?.sha, startSha: restored?.startSha,
+          headSha: input.headSha, baseSha: restored || base ? input.baseSha : undefined, startSha: restored?.startSha,
           repositoryUrl: input.repositoryUrl,
         }, repositoryOrigin, workspace, AbortSignal.any([signal, AbortSignal.timeout(input.budgetMs)]));
-        const head = { dir: join(workspace, "head"), files: snapshots.head.files };
-        const base = snapshots.base && { dir: join(workspace, "base"), files: snapshots.base.files };
         const dependencies = restored
           ? changedOptions(workspace, changed, deadline, "offline")
           : [dependencyOptions(workspace, "head", head.files.map(file => file.path), deadline),
@@ -95,12 +94,15 @@ try {
             await prepareVueWorkspace({ ...options, ...(expected && { verifyDigest: digest => {
               if (digest !== expected[index]?.dependencyDigest) throw new Error("Restored Vue workspace descriptors changed");
             } }) });
-          } catch { return { status: "workspace-dependencies-required" }; }
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!omitUnavailableVueBase(snapshots, options.root, error)) return { status: "workspace-dependencies-required" };
+          }
         }
         const budget = Math.floor(deadline - performance.now());
         if (budget < 1000) throw new Error("Native Vue extraction exceeded its time budget");
         const file = join(workspace, "extract.json");
-        await writeFile(file, JSON.stringify({ head, ...(base ? { base } : {}), nativeVueWorkspace: true, references: input.references,
+        await writeFile(file, JSON.stringify({ ...snapshots, references: input.references,
           fallbackTypescript: "/opt/ci-agent-hover", budgetMs: budget, maxTokensPerFile: input.maxTokensPerFile,
           fullMaxLines: input.fullFileMaxLines }), { flag: "wx", mode: 0o600 });
         const { stdout } = await exec("timeout", ["--kill-after=2s", `${budget / 1000}s`, "node", "--max-old-space-size=3072",

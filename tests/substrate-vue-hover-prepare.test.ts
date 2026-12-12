@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { prepareVueWorkspace } from "../docker/substrate-vue-hover/prepare.ts";
+import { omitUnavailableVueBase, vueHoverSnapshots } from "../docker/substrate-vue-hover/snapshots.ts";
+import { MissingVueDependencies, prepareVueWorkspace } from "../docker/substrate-vue-hover/prepare.ts";
 
 describe("native Vue workspace preparation", () => {
   it("uses one fixed package manager to install the nearest pinned workspace, with hooks disabled", async () => {
@@ -87,4 +88,45 @@ it("uses old and new paths of pinned moves and deletions for dependency preparat
   const { changedSnapshotFiles } = await import("../docker/substrate-review/hover-snapshots.ts");
   const result = changedSnapshotFiles(["R100", "old.vue", "new.vue", "A", "added.ts", "D", "deleted.go", "M", "normal.go", ""].join("\0"));
   expect(result).toEqual({ head: ["new.vue", "added.ts", "normal.go"], base: ["old.vue", "deleted.go", "normal.go"] });
+});
+
+it("keeps a prepared head only for cold Vue-only base dependency gaps", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "vue-cold-")));
+  const target = { fileId: "f", path: "New.vue", oldPath: "Old.vue", lines: [2], addedLines: [2], deletedLines: [2] };
+  const input = { runId: "vue", repositoryUrl: "https://git.example.test/project.git", targets: [target],
+    headSha: "a".repeat(40), baseSha: "b".repeat(40), budgetMs: 45_000, maxTokensPerFile: 5000, fullFileMaxLines: 400 };
+  const base = join(root, "base");
+  const options = { root: base, registry: "https://packages.example.test/", cache: join(root, "cache"),
+    files: [target.oldPath], deadline: performance.now() + 30_000 };
+  try {
+    await mkdir(base);
+    await writeFile(join(base, target.oldPath), "<template />");
+    const install = vi.fn(async () => {});
+    const unavailable = await prepareVueWorkspace(options, install).catch(error => error);
+    expect(unavailable).toBeInstanceOf(MissingVueDependencies);
+    expect(install).not.toHaveBeenCalled();
+    const request = vueHoverSnapshots(input, root);
+    expect(omitUnavailableVueBase(request, request.head.dir, unavailable)).toBe(false);
+    expect(omitUnavailableVueBase(request, base, new Error("invalid target"))).toBe(false);
+    const restored = vueHoverSnapshots({ ...input, preparedCache: {
+      language: "vue", startSha: input.baseSha, dependencyDigest: "a".repeat(64),
+    } }, root);
+    expect(omitUnavailableVueBase(restored, base, unavailable)).toBe(false);
+    const withTs = vueHoverSnapshots({ ...input, targets: [{ ...target, oldPath: "Old.ts" }] }, root);
+    expect(omitUnavailableVueBase(withTs, base, unavailable)).toBe(false);
+
+    await writeFile(join(base, "package.json"), '{"name":"fixture"}');
+    await writeFile(join(base, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    for (const code of [124, 137, "ABORT_ERR", "ENOENT"]) {
+      install.mockRejectedValueOnce(Object.assign(new Error("worker failure"), { code }));
+      const failure = await prepareVueWorkspace(options, install).catch(error => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(omitUnavailableVueBase(request, base, failure)).toBe(false);
+    }
+    expect(omitUnavailableVueBase(request, base, unavailable)).toBe(true);
+    expect(request.base).toBeUndefined();
+    expect(request.head.files[0]?.path).toBe(target.path);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

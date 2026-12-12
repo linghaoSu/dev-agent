@@ -9,6 +9,8 @@ const exec = promisify(execFile);
 const imagePnpm = "/opt/ci-agent-hover/node_modules/.bin/pnpm";
 const sourceScope = (root: string, path: string) => path === root || path.startsWith(root + sep);
 
+export class MissingVueDependencies extends Error {}
+
 interface Options {
   root: string;
   registry: string;
@@ -58,7 +60,7 @@ export async function inspectVueWorkspace(options: Options) {
     }
     let directory = dirname(absolute);
     for (;;) {
-      if (!sourceScope(root, directory)) throw new Error("Native Vue workspace requires a pinned pnpm lockfile");
+      if (!sourceScope(root, directory)) throw new MissingVueDependencies("Native Vue workspace requires a pinned pnpm lockfile");
       if (validated.has(directory)) break;
       const lockfile = await readConfig(join(directory, "pnpm-lock.yaml"), 16 * 1024 * 1024);
       if (lockfile !== undefined) {
@@ -67,7 +69,7 @@ export async function inspectVueWorkspace(options: Options) {
           throw new Error("Native Vue preparation does not load package-manager config dependencies");
         }
         const manifest = await readConfig(join(directory, "package.json"), 128 * 1024);
-        if (!manifest) throw new Error("Native Vue pnpm workspace needs a package manifest");
+        if (!manifest) throw new MissingVueDependencies("Native Vue pnpm workspace needs a package manifest");
         if (options.cacheMode) {
           const npmConfig = await readConfig(join(directory, ".npmrc"), 128 * 1024);
           const digest = createHash("sha256").update(JSON.stringify([lockfile, workspace ?? null, manifest, npmConfig ?? null])).digest("hex");
@@ -78,7 +80,7 @@ export async function inspectVueWorkspace(options: Options) {
         break;
       }
       directory = dirname(directory);
-      if (!sourceScope(root, directory)) throw new Error("Native Vue workspace requires a pinned pnpm lockfile");
+      if (!sourceScope(root, directory)) throw new MissingVueDependencies("Native Vue workspace requires a pinned pnpm lockfile");
     }
   }
   if (roots.size > 16) throw new Error("Native Vue workspace has too many independent package roots");
@@ -109,7 +111,13 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
     const remaining = Math.floor(options.deadline - performance.now());
     if (remaining < 1000 || remaining > 10 * 60_000) throw new Error("Native Vue preparation exceeded its time budget");
     try { await run(directory, args, env, remaining); }
-    catch { throw new Error("Native Vue dependency preparation failed"); }
+    catch (error) {
+      // A normal pnpm install failure is distinct from timeout, cancellation or process launch failure.
+      if (error instanceof Error && "code" in error && error.code === 1) {
+        throw new MissingVueDependencies("Native Vue dependency preparation failed");
+      }
+      throw new Error("Native Vue dependency preparation failed");
+    }
   }
   return { roots, ...(dependencyDigest && { dependencyDigest }) };
 }

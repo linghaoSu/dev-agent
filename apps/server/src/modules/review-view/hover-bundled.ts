@@ -301,8 +301,9 @@ export function bundledHoverSnapshotRequest(input: {
   maxTokensPerFile: number;
   fullFileMaxLines: number;
   budgetMs: number;
-}) {
-  const oldFiles = input.targets.flatMap(target => target.oldPath && isTypescriptPath(target.oldPath)
+}, language: "ts" | "vue" = "ts") {
+  const oldFiles = input.targets.flatMap(target => target.oldPath &&
+    (isTypescriptPath(target.oldPath) || (language === "vue" && isVuePath(target.oldPath)))
     ? [{ path: target.oldPath, as: target.path, ...(target.deletedLines.length ? { lines: target.deletedLines } : {}) }]
     : []);
   return {

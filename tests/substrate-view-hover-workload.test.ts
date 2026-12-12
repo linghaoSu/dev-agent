@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { bundledHoverSnapshotRequest } from "../apps/server/src/modules/review-view/hover-bundled.ts";
-import { parseSubstrateViewHoverInput } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
+import { vueHoverSnapshots } from "../docker/substrate-vue-hover/snapshots.ts";
+import { parseSubstrateViewHoverInput, supportsNativeVueWorkspace } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import type { SubstrateViewHoverInput } from "../apps/server/src/ports/review-view-hover.ts";
 
 const origin = "https://git.example.test";
@@ -47,4 +48,33 @@ describe("native bundled TypeScript hover workload input", () => {
   ])("refuses out-of-scope input before touching the checkout %j", invalid => {
     expect(parseSubstrateViewHoverInput({ ...input, ...invalid }, origin)).toBeUndefined();
   });
+});
+
+describe("native Vue snapshot boundaries", () => {
+  const renamed = (path: string, oldPath: string | null) => ({
+    ...input, targets: [{ ...input.targets[0]!, path, oldPath, deletedLines: oldPath ? [4, 8] : [] }],
+  });
+
+  it.each([
+    ["src/App.vue", "src/App.vue"], ["src/New.ts", "src/Old.vue"], ["src/New.vue", "src/Old.ts"],
+  ])("preserves the old file for %s from %s only in the Vue lane", (path, oldPath) => {
+    const request = renamed(path, oldPath);
+    expect(parseSubstrateViewHoverInput(request, origin)).toBeUndefined();
+    const parsed = parseSubstrateViewHoverInput(request, origin, supportsNativeVueWorkspace)!;
+    expect(vueHoverSnapshots(parsed, "/workspace")).toMatchObject({
+      head: { dir: "/workspace/head", files: [{ path }] },
+      base: { dir: "/workspace/base", files: [{ path: oldPath, as: path, lines: [4, 8] }] },
+    });
+    if (oldPath.endsWith(".vue")) expect(bundledHoverSnapshotRequest(parsed)).not.toHaveProperty("base");
+  });
+
+  it("does not request an old snapshot for an addition", () => {
+    const parsed = parseSubstrateViewHoverInput(renamed("src/New.vue", null), origin, supportsNativeVueWorkspace)!;
+    expect(vueHoverSnapshots(parsed, "/workspace")).not.toHaveProperty("base");
+  });
+
+  it.each(["../old.vue", "/old.vue", ".git/old.vue", "src/old.js", "src/old.go", "src/old.d.ts"])(
+    "rejects invalid old path %s before materialization", oldPath => {
+      expect(parseSubstrateViewHoverInput(renamed("src/New.vue", oldPath), origin, supportsNativeVueWorkspace)).toBeUndefined();
+    });
 });
