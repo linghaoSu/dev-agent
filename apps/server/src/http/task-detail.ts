@@ -12,7 +12,7 @@ import { dockerPlaywrightPreviewUrl, usesDockerPlaywright } from "../docker-play
 import { browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
-import { SessionActionError, type TaskSnapshotStore } from "../store.ts";
+import { type TaskSnapshotStore } from "../store.ts";
 import { rebuildPromptFromBlocks } from "../prompt-preview.ts";
 import { auditForOperatorApi, browserArtifactContentType, browserArtifactUrl, logsForOperatorApi, parseByteRange, taskForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
 import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
@@ -22,8 +22,7 @@ export interface TaskDetailRouteDeps {
   readSubagentThreads(task: Task, logs: AgentLog[], debug: (fields: Record<string, unknown>, message: string) => void): Promise<AgentSubagentThread[]>;
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
-  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize"> &
-    Partial<Pick<NonNullable<ServerAppDependencies["sessions"]>, "acceptsSubstrateSession">>;
+  sessions: Partial<Pick<NonNullable<ServerAppDependencies["sessions"]>, "acceptsSubstrateSession">>;
   taskForUser: RouteAccess["taskForUser"];
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
@@ -63,15 +62,6 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const native = isPinnedSubstrateReview(task);
     const session = !native || (gitlabUserId !== undefined && storedSession?.gitlabUserId === gitlabUserId)
       ? storedSession : undefined;
-    const sessionCleanupPending = gitlabUserId !== undefined && session?.status === "CLOSED" &&
-      task.runnerExecution?.backend === "ax" && await store.hasAxSessionRuntime(taskId, session.id).catch(error => {
-        // A replacement invalidates the closed session snapshot returned by this read.
-        if (error instanceof SessionActionError && error.reason === "session_changed") return true;
-        throw error;
-      });
-    const sessionTerminalResize = gitlabUserId !== undefined && session?.status === "OPEN" &&
-      session.gitlabUserId === gitlabUserId &&
-      await sessions.hasConfirmedTerminalResize(task, session.id, gitlabUserId).catch(() => false);
     return {
       task: taskForOperatorApi(task, taskApiOptions()),
       logs: logsForOperatorApi(logs, operatorLogRedactor),
@@ -94,10 +84,8 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
         .map(event => auditForOperatorApi(native && event.action === "session_close" && event.result === "expired"
           ? { ...event, detail: undefined } : event)),
       session,
-      ...(sessionCleanupPending ? { sessionCleanupPending: true } : {}),
       ...(gitlabUserId !== undefined && (!storedSession || session || storedSession.status === "CLOSED") &&
         sessions.acceptsSubstrateSession?.(task) ? { sessionTerminalOpen: true } : {}),
-      ...(sessionTerminalResize ? { sessionTerminalResize: true } : {}),
       // Frontmatter is parsed from the FULL content, not the preview: the
       // 240-character cut usually lands inside the block, before its closing
       // `---`, so parsing browser-side would fail on most skills. The body

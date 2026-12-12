@@ -4263,20 +4263,18 @@ describe("webhook async preparation", () => {
     await app.close();
   });
 
-  describe("/session open on an MR whose last review, fix or plan task ran on AX (phase 2 2.10-4)", () => {
-    // The common entry: a reserved review creates the lifecycle with no container or workspace, the task runs on
-    // AX, and the AX Worker's `onlyIfMissing` write leaves that row alone. Only the task's runner record tells.
+  describe("/session open without a retained Docker container", () => {
     async function sessionOpenAfterReview(record: Record<string, unknown> | undefined) {
       const store = new InMemoryStore();
       const reserved = await store.reserveMergeRequestReviewTask(createReviewInput({
-        headSha: "sha-ax-review",
+        headSha: "sha-original-review",
         payload: { object_kind: "merge_request", ...(record ?? {}) },
       }));
       const reviewId = reserved.task!.id;
       await store.updateTask(reviewId, { status: "RUNNING", startedAt: new Date().toISOString() });
       await store.upsertMergeRequestLifecycle({
-        projectId: 123, mergeRequestIid: 45, generation: 1, containerId: "", workspacePath: "/var/lib/ax/repositories/123/45",
-        headSha: "sha-ax-review", status: "OPEN", onlyIfMissing: true,
+        projectId: 123, mergeRequestIid: 45, generation: 1, containerId: "", workspacePath: "/var/lib/ci-agent/repositories/123/45",
+        headSha: "sha-original-review", status: "OPEN", onlyIfMissing: true,
       });
       await store.finalizeMergeRequestReviewTask({ taskId: reviewId, status: "COMPLETED", completedAt: new Date().toISOString() });
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ containerId: "", workspacePath: "" });
@@ -4298,16 +4296,6 @@ describe("webhook async preparation", () => {
       return (gitlabClient.createMergeRequestNote.mock.calls as unknown as [{ body: string }][])[0]![0].body;
     }
 
-    it("says so and points to a retriggered review when the task has an AX record", async () => {
-      for (const record of [{ runnerSandbox: { backend: "ax" } }, { runnerRoute: "ax" }]) {
-        const note = await sessionOpenAfterReview(record);
-        expect(note).toContain("最近一次评审、修复或计划任务在 AX 运行环境运行");
-        expect(note).toContain("当前运行环境没有可续接的容器");
-        expect(note).toContain("`/review`");
-        expect(note).not.toContain("runner 容器");
-      }
-    });
-
     it("keeps the old wording when the task ran on Docker or carries no runner record (tasks from before R2b)", async () => {
       for (const record of [{ runnerRoute: "docker" }, undefined]) {
         const note = await sessionOpenAfterReview(record);
@@ -4317,8 +4305,7 @@ describe("webhook async preparation", () => {
     });
   });
 
-  it("keeps the old wording for the note formatter without previousRunOnAx (phase 2 2.10-4)", () => {
-    expect(formatNoResumableSessionOpenNote({ previousRunOnAx: true })).toContain("`/review`");
+  it("explains how to obtain a retained workspace", () => {
     expect(formatNoResumableSessionOpenNote()).toContain("runner 容器");
     expect(formatNoResumableSessionOpenNote()).not.toContain("AX");
   });

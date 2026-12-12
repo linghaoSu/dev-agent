@@ -1,9 +1,8 @@
 /**
  * `new SessionManager(...)` as an enforce deployment builds it (consolidation
- * phase 1, batch 2, M4 session / AX fixtures). Kept apart from
+ * phase 1, batch 2, M4 session fixtures). Kept apart from
  * enforce-fixture.ts so worker and app fixtures do not load the session module.
  */
-import type { InteractiveSessionRuntime } from "../../apps/server/src/ports/interactive-session-runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import type { CredentialAttributionResolver } from "../../apps/server/src/credential-attribution.ts";
 import type { CredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
@@ -56,13 +55,12 @@ export function createEnforceSessionManager(
   resolveCredentialAttribution?: CredentialAttributionResolver,
   credentialScopeGate?: CredentialScopeGateRunner,
   proxyTaskTokens?: ProxyTaskTokenService,
-  axOAuthSessions?: InteractiveSessionRuntime,
 ): SessionManager {
   // Production wraps the token service in the Copilot credential delivery over the same config (1.6 C3).
   const credentialDelivery = proxyTaskTokens && createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config });
   if (hasOwnCredentialSetup(config) && !switchedToEnforce.has(config)) {
     return new SessionManager(store, config, runner, workspaceProvider, resolveCredentialAttribution,
-      credentialScopeGate, credentialDelivery, axOAuthSessions);
+      credentialScopeGate, credentialDelivery);
   }
   // Marked like a fixture's own setup (as the explicit mode field used to be).
   ownCredentialSetup(config);
@@ -74,5 +72,5 @@ export function createEnforceSessionManager(
     ?? (async task => { await seedOnce(store); return real.resolveCredentialAttribution(task); });
   const gate: CredentialScopeGateRunner = credentialScopeGate
     ?? (async input => { await seedOnce(store); return real.credentialScopeGate(input); });
-  return new SessionManager(store, config, runner, workspaceProvider, resolver, gate, credentialDelivery, axOAuthSessions);
+  return new SessionManager(store, config, runner, workspaceProvider, resolver, gate, credentialDelivery);
 }

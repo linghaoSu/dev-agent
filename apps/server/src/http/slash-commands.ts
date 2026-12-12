@@ -645,19 +645,7 @@ export function formatNoActiveSessionNote(): string {
   return "当前 MR 没有可用的交互会话。请先使用 `/session open` 打开一个新会话。";
 }
 
-/**
- * `previousRunOnAx`: the MR's most recently started review, fix or plan task ran on AX
- * (`TaskStore.getLatestStartedMergeRequestTask`, read through `savedRunnerRoute`), so there is
- * no Docker container to resume. Phase 2 2.10-4.
- */
-export function formatNoResumableSessionOpenNote(options: { previousRunOnAx?: boolean } = {}): string {
-  if (options.previousRunOnAx) {
-    return [
-      "当前 MR 没有可恢复的 Codex 会话上下文：该 MR 最近一次评审、修复或计划任务在 AX 运行环境运行，当前运行环境没有可续接的容器。",
-      "",
-      "请先重新触发一次评审（例如 `/review`），完成后再用 `/session open` 打开会话。",
-    ].join("\n");
-  }
+export function formatNoResumableSessionOpenNote(): string {
   return [
     "当前 MR 没有可恢复的 Codex 会话上下文。",
     "",

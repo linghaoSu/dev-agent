@@ -9,7 +9,7 @@ import { isPinnedSubstrateReview } from "../runner-route.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
 import type { GitLabWebhookRouteDeps } from "./gitlab-webhook.ts";
 import { hasReadScope } from "./gitlab-user-auth.ts";
-import { commentMatchesCurrentDiff, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
+import { commentMatchesCurrentDiff, verifyUnsignedSessionNote } from "./substrate-mr-session.ts";
 import { REPORTER_ACCESS } from "./route-access.ts";
 import { enqueueWithQueuedStatusNote } from "./task-enqueue.ts";
 
