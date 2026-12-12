@@ -11,6 +11,8 @@ const discovery = "/internal/substrate/run/input";
 const run = "/internal/substrate/runs/receipt-fixture";
 const gitCandidate = run + "/git-candidate";
 const gitCandidateBodyLimit = Math.ceil(8 * 1024 * 1024 * 4 / 3) + 2048;
+const browserArtifacts = run + "/browser-artifacts";
+const browserArtifactBodyLimit = 1536 * 1024;
 const model = "/internal/substrate/model/v1/responses";
 const claude = "/internal/substrate/claude/v1/messages";
 const sessionBoot = "/internal/substrate/session/bootstrap";
@@ -35,7 +37,7 @@ const upstream = createServer((request, response) => {
     const { url, method, headers } = request;
     received.push({ url, method, authorization: headers.authorization, bodyBytes });
     if (headers.authorization !== authorization) return response.writeHead(401).end();
-    if (url === gitCandidate) {
+    if (url === gitCandidate || url === browserArtifacts) {
       return response.writeHead(headers["x-dev-agent-manager-signature"] === "synthetic-signature" ? 204 : 403).end();
     }
     if (url === model || url === sessionModel || url === claude) {
@@ -123,6 +125,12 @@ http {
   assert.deepEqual(received.at(-1), { url: gitCandidate, method: "PUT", authorization, bodyBytes: gitCandidateBodyLimit });
   assert.equal((await call(gitCandidate, { method: "PUT", headers })).status, 403);
   assert.equal((await call(gitCandidate, { method: "PUT" })).status, 401);
+  const browserHeaders = { ...headers, "x-dev-agent-manager-signature": "synthetic-signature", "content-type": "application/json" };
+  assert.equal((await call(browserArtifacts, { method: "PUT", headers: browserHeaders,
+    body: JSON.stringify("a".repeat(browserArtifactBodyLimit - 2)) })).status, 204);
+  assert.deepEqual(received.at(-1), { url: browserArtifacts, method: "PUT", authorization, bodyBytes: browserArtifactBodyLimit });
+  assert.equal((await call(browserArtifacts, { method: "PUT", headers })).status, 403);
+  assert.equal((await call(browserArtifacts, { method: "PUT" })).status, 401);
   const calls = received.length;
   assert.equal((await call(gitCandidate, { headers: candidateHeaders })).status, 404);
   assert.equal((await call(gitCandidate, { method: "PUT", headers: candidateHeaders,
@@ -130,6 +138,15 @@ http {
   assert.equal((await call(gitCandidate + "/other", { method: "PUT", headers: candidateHeaders })).status, 404);
   assert.equal((await call(gitCandidate.replace("receipt-fixture", "r".repeat(129)),
     { method: "PUT", headers: candidateHeaders })).status, 404);
+  for (const method of ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"]) {
+    assert.equal((await call(browserArtifacts, { method, headers: browserHeaders })).status, 404);
+  }
+  assert.equal((await call(browserArtifacts, { method: "PUT", headers: browserHeaders,
+    body: JSON.stringify("a".repeat(browserArtifactBodyLimit - 1)) })).status, 413);
+  for (const url of [browserArtifacts + "/other", run + "/other-artifacts",
+    browserArtifacts.replace("receipt-fixture", "r".repeat(129))]) {
+    assert.equal((await call(url, { method: "PUT", headers: browserHeaders })).status, 404);
+  }
   for (const url of ["/internal/substrate", "/internal/substrate/admin", run + "/secret", model + "/", claude, claude + "/", claude + "/list", sessionBoot + "/other", sessionModel + "/", "/internal/substrate/session",
     "/internal/substrate/session/input", run.replace("receipt-fixture", "r".repeat(129)) + "/input"]) {
     assert.equal((await call(url, { headers })).status, 404);
