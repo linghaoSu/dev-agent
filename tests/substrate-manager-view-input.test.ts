@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error The manager image uses plain ESM.
-import { readSmall, readSmallBytes, validViewRound } from "../docker/substrate-review/actor-io.mjs";
+import { actorOrigin, request, readSmall, readSmallBytes, validViewRound } from "../docker/substrate-review/actor-io.mjs";
 
 describe("native Manager review view paths", () => {
   const round = { viewId: "view1", attempt: "group-1" };
@@ -34,4 +34,13 @@ it("preserves hover handoff bytes while keeping text reads bounded", async () =>
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it("uses the scoped tool origin and enforces its JSON byte budget", async () => {
+  expect(actorOrigin("https://hover.example")).toBe("https://hover.example");
+  expect(() => actorOrigin("https://hover.example/path")).toThrow("Invalid review origin");
+  const signal = AbortSignal.timeout(5000);
+  const input = "data:application/json,%7B%7D";
+  expect(await request(input, { signal, maxJsonBytes: 2 })).toEqual({});
+  await expect(request(input, { signal, maxJsonBytes: 1 })).rejects.toThrow("exceeds size limit");
 });
