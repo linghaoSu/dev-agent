@@ -54,7 +54,7 @@ async function captureQueue(profile: string, root: string, scenario: QueueScenar
       await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       const action = await cdp("Runtime.evaluate", { awaitPromise: true, expression: `
         new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(
-          document.activeElement.matches('.queue-project a[href="/tasks?scope=all"]') &&
+          document.activeElement.matches('.queue-project a') &&
           document.querySelector('.detail-toolbar').getBoundingClientRect().top ===
             document.querySelector('.topbar').getBoundingClientRect().bottom
         ))))` });
@@ -523,14 +523,14 @@ try {
   }).join();
   await waitFor(report, "Review unavailable before switching to project scope");
   const allHeader = headerGeometry();
-  go("?project=203&task=gallery-review");
+  go("?project=203&task=gallery-review&q=table");
   const projectLabel = () => document.querySelector(".queue-panel-head .queue-project span");
   await waitFor(() => parents().length === 2 && projectLabel()?.title === frontend.pathWithNamespace &&
     document.querySelector('[data-task-id="gallery-view"]') && report(), "Project queue did not select the same review");
   if (projectLabel().textContent !== "fe-agent" || scopeButton("星标项目") || headerGeometry() !== allHeader) {
     throw new Error("Project scope duplicated the switch or displaced the selected review toolbar and tabs");
   }
-  const clearProject = document.querySelector('.queue-project a[href="/tasks?scope=all"]');
+  const clearProject = document.querySelector(".queue-project a");
   clearProject.focus();
   if (clearProject.tabIndex < 0 || document.activeElement !== clearProject) throw new Error("Cannot focus project return link");
   const projectAction = await fetch("/queue-capture/project");
@@ -540,9 +540,20 @@ try {
   await waitFor(() => scope() === "all" && !new URL(location.href).searchParams.has("project") &&
     !projectLabel() && parents().length === 4 && scopeButton("全部项目")?.getAttribute("aria-pressed") === "true",
     "Leaving the project did not restore the full queue");
+  const restored = new URL(location.href).searchParams;
+  if (document.activeElement !== scopeButton("全部项目") || restored.get("task") !== "gallery-review" ||
+    restored.get("q") !== "table" || !report() || headerGeometry() !== allHeader) {
+    throw new Error("Leaving the project lost focus, query or selected review geometry");
+  }
   filter("失败").click();
   await waitFor(() => headReads.some(([name, starred, status]) => name === "new-user" && !starred && status === "failed"),
     "Status filtering changed the automatic all-project scope");
+  go("?project=203&filter=failed");
+  await waitFor(() => projectLabel() && filter("失败").getAttribute("aria-pressed") === "true",
+    "Project did not open with the requested status");
+  document.querySelector(".queue-project a").click();
+  await waitFor(() => scope() === "all" && !projectLabel() && new URL(location.href).searchParams.get("filter") === "failed" &&
+    filter("失败").getAttribute("aria-pressed") === "true", "Leaving the project cleared the failed filter");
   scopeScenario = { name: "empty-stars", stars: [999] };
   go();
   await waitFor(() => scope() === "all" && parents().length === 4, "Starred projects without tasks did not fall back");
