@@ -976,25 +976,96 @@ a:focus-visible {
   gap: 24px;
 }
 
-.token-custom-range,
-.token-custom-presets {
+.token-range-view,
+.token-range-view > [aria-label="区间用量"],
+.token-range-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+
+.token-range-form > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 9px 16px;
+}
+
+.token-range-form h2 { margin: 0; font-size: 20px; }
+.token-range-form p { margin: 0; font-size: 12px; color: var(--text-muted); }
+.token-range-form header p { margin-top: 4px; }
+.token-range-form strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.token-range-form [role="alert"] { color: var(--err); }
+
+.token-custom-range {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 10px;
+  gap: 8px;
 }
 
-.token-custom-range label,
-.token-custom-range-dimension {
+.token-custom-range label {
   display: grid;
+  flex: 0 1 155px;
   gap: 4px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.token-custom-range input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  color-scheme: light;
+}
+.token-custom-range input[aria-invalid="true"] { border-color: var(--err); }
+[data-theme="dark"] .token-custom-range input { color-scheme: dark; }
+
+.token-range-view [aria-label="区间用量"] .token-kpi-row {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+.token-range-view [aria-label="区间用量"] .token-kpi-card strong { overflow-wrap: anywhere; }
+.token-range-view [aria-label="区间用量"] .token-chart-wide { height: 228px; }
+
+.token-range-data {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.token-range-data summary { cursor: pointer; padding: 7px 0; }
+.token-range-data table { width: 100%; font-variant-numeric: tabular-nums; }
+.token-range-data :is(th, td) { padding: 5px 0; overflow-wrap: anywhere; text-align: right; }
+.token-range-data :is(th, td):first-child { text-align: left; }
+
+@media (max-width: 850px) {
+  .token-range-view [aria-label="区间用量"] .token-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .token-custom-range label { flex: 1 1 120px; }
+  .token-range-data table { table-layout: fixed; }
 }
 
 .token-range-empty h2 { margin: 0; font-size: 14px; }
 .token-range-empty p { color: var(--text-muted); margin: 8px 0 12px; }
 
 .token-custom-range-dimension {
-  justify-self: start;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .token-period-grid {
@@ -1524,9 +1595,10 @@ a:focus-visible {
   max-width: 100%;
   color: var(--accent-strong);
 }
-.token-project-usage-link .token-row-label { color: inherit; white-space: normal; overflow-wrap: anywhere; }
+.token-project-usage-link .token-row-label { color: inherit; flex: 1 1 auto; }
+.token-project-usage-link .token-row-label-ns { flex: 1 1 0; }
 .token-project-usage-link .token-row-label-leaf { text-decoration: underline; text-underline-offset: 2px; }
-.token-project-usage-link small { color: var(--text-muted); }
+.token-project-usage-link small { color: var(--text-muted); flex: none; }
 
 /* Identifier-shaped dimensions (project / model / agent) read as code; human
    actor names stay in the body font. */
