@@ -1240,6 +1240,30 @@ describePrisma("Cursor enum removal migration", () => {
   }, 30_000);
 });
 
+describePrisma("process route and lease", () => {
+  it("commits the native route with the winning claim and fences a stale Docker claimant", async () => {
+    const first = new PrismaTaskStore(await freshPrismaClient());
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const task = await first.createTask({ ...createReviewInput(), payload: { marker: "keep" } });
+    const now = Date.now();
+    const claim = {
+      taskId: task.id, now: new Date(now).toISOString(), claimUntil: new Date(now + 60_000).toISOString(),
+      workerPhase: "PREPARING" as const, substrateReview: true,
+    };
+    const attempts = await Promise.all([first.claimProcessTask({ ...claim, runOwner: "one" }),
+      second.claimProcessTask({ ...claim, runOwner: "two" })]);
+    const winners = attempts.filter(Boolean);
+    expect(winners).toHaveLength(1);
+    const expected = { status: "RUNNING", payload: { marker: "keep", runnerSubstrateReview: true } };
+    expect(winners[0]).toMatchObject(expected);
+    expect(await second.getTask(task.id)).toMatchObject(expected);
+    const recovery = { ...claim, now: new Date(now + 90_000).toISOString(),
+      claimUntil: new Date(now + 150_000).toISOString(), runOwner: "recovery" };
+    expect(await first.claimProcessTask({ ...recovery, substrateReview: false })).toBeUndefined();
+    expect(await second.claimProcessTask(recovery)).toMatchObject({ ...expected, runOwner: "recovery" });
+  });
+});
+
 describePrisma("ordinary retained Docker execution fence", () => {
   it.each([true, false])("retains prior executing phase across reclaim (intent=%s)", async withIntent => {
     const db = await freshPrismaClient();
@@ -1264,7 +1288,8 @@ describePrisma("ordinary retained Docker execution fence", () => {
     expect(await second.claimProcessTask({ ...claim, runOwner: "second" })).toBeUndefined();
     await db.$executeRawUnsafe(`UPDATE "Task" SET "runClaimUntil" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 second' WHERE id = $1`, task.id);
     expect(await first.recordDockerRetainedExecution(binding)).toBe(false);
-    await expect(second.claimProcessTask({ ...claim, runOwner: "second" })).resolves.toMatchObject({
+    await expect(second.claimProcessTask({ ...claim, runOwner: "stale", substrateReview: true })).resolves.toBeUndefined();
+    await expect(second.claimProcessTask({ ...claim, runOwner: "second", substrateReview: false })).resolves.toMatchObject({
       runOwner: "second", workerPhase: "EXECUTING", containerId: binding.containerName,
     });
     if (withIntent) expect(await second.recordDockerRetainedExecution({ ...binding, runOwner: "second" })).toBe(false);

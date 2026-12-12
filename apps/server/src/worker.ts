@@ -27,7 +27,7 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
 import { reviewViewTaskPayloadOf } from "./ports/review-view-payload.ts";
@@ -875,6 +875,7 @@ export class Worker {
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
       preserveDockerRetainedPhase: retainedDocker,
+      substrateReview: Boolean(substrateReview),
       now: now.toISOString(),
     });
     if (!runningTask) {
@@ -910,16 +911,8 @@ export class Worker {
       }
       return undefined;
     }
-    let routedTask = runningTask;
-    if (substrateReview && !pinnedSubstrate) {
-      const written = await this.store.updateTaskIfStatusAndRunOwner(runningTask.id, "RUNNING", runOwner, {
-        payload: payloadWithSubstrateReview(runningTask.payload),
-      });
-      if (!written) return undefined;
-      routedTask = written;
-    }
     return {
-      task, runningTask: routedTask, runOwner, credentialScopeOutcome,
+      task, runningTask, runOwner, credentialScopeOutcome,
       ...(agentHandler ? { agentHandler } : {}),
       ...(substrateReview ? { substrateReview } : {}),
     };

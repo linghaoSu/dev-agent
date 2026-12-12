@@ -136,6 +136,33 @@ function assertReportFields(task: Task): void {
 }
 
 describe("Worker", () => {
+  it("pins Substrate before an interrupted claim returns and refuses Docker recovery without its dispatcher", async () => {
+    const store = new InMemoryStore();
+    const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",
+      command: { kind: "review", scope: "diff" }, headSha: "a".repeat(40),
+      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } });
+    if (!task) throw new Error("Expected a reserved review task");
+    const claim = store.claimProcessTask.bind(store);
+    const claimSpy = vi.spyOn(store, "claimProcessTask").mockImplementationOnce(async input => {
+      await claim(input);
+      return undefined; // The process lost its connection after commit.
+    });
+    const executePrompt = vi.fn();
+    const runner = { executePrompt } as unknown as DockerAgentRunner;
+    const native = await createEnforceWorker(store, createConfig(), runner, undefined, {
+      substrateReview: { supports: () => true, requiresInitialReview: () => true, dispatch: vi.fn() },
+    });
+    await native.processTask(task.id);
+    const claimed = await store.getTask(task.id);
+    expect(claimed).toMatchObject({ status: "RUNNING", payload: { runnerSubstrateReview: true } });
+    await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+    const dockerOnly = await createEnforceWorker(store, createConfig(), runner);
+    await dockerOnly.processTask(task.id);
+    expect(claimSpy).toHaveBeenCalledOnce();
+    expect(executePrompt).not.toHaveBeenCalled();
+    expect(await store.getTask(task.id)).toMatchObject({ runOwner: claimed!.runOwner, status: "RUNNING" });
+  });
+
   it("releases the original Docker review receipt after its terminal state commits", async () => {
     const store = new InMemoryStore();
     const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",
