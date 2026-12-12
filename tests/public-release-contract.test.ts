@@ -72,7 +72,9 @@ describe("public release workflow", () => {
     { component: "view-diff", recipe: "docker/substrate-view-diff.Dockerfile", cliVersion: undefined },
     { component: "view-hover", recipe: "docker/substrate-view-hover.Dockerfile", cliVersion: undefined },
     { component: "go-hover", recipe: "docker/substrate-go-hover-prewarm.Dockerfile", cliVersion: undefined },
+    { component: "go-hover-durable", recipe: "docker/substrate-go-hover-prewarm.Dockerfile", cliVersion: undefined },
     { component: "vue-hover", recipe: "docker/substrate-vue-hover.Dockerfile", cliVersion: undefined },
+    { component: "vue-hover-durable", recipe: "docker/substrate-vue-hover.Dockerfile", cliVersion: undefined },
     { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
     { component: "codex-playwright", recipe: "docker/substrate-codex-runner.Dockerfile", cliVersion: "0.174.0" },
     { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
@@ -84,6 +86,10 @@ describe("public release workflow", () => {
     const caseLabel = component === "codex-playwright" ? "codex|codex-playwright" : component;
     const roleSource = read("scripts/publish-substrate-addon-image.sh").split(`  ${caseLabel})`)[1]?.split(";;")[0];
     expect(roleSource).toContain(`recipe=${recipe}`);
+    if (component.endsWith("-hover-durable")) {
+      expect(roleSource).toContain("--target durable");
+      expect(read(recipe)).toContain("AS durable");
+    }
     if (component === "codex-playwright") expect(roleSource).toContain("--target substrate-codex-playwright-client");
 
     const directory = mkdtempSync(join(tmpdir(), "substrate-addon-receipt-"));
