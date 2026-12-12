@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { withReviewViewRound, type ReviewViewRoundMarker } from "../apps/server/src/modules/review-view/task.ts";
+import { withReviewViewLayout, withReviewViewRound, type ReviewViewRoundMarker } from "../apps/server/src/modules/review-view/task.ts";
 import { buildPromptWithComposition, type PromptOptions } from "../apps/server/src/prompts.ts";
 import type { Task, TriggerType } from "../packages/shared/src/index.ts";
 import { MODULE_PROMPT_OPTIONS } from "./helpers/module-prompts.ts";
@@ -78,5 +78,30 @@ describe("module trigger prompt blocks (1.3 H7 acceptance)", () => {
   it.each(CASES)("%s keeps its [ordinal, blockId] sequence", (_label, task, blocks) => {
     const { blockTexts } = buildPromptWithComposition(task, [], undefined, undefined, undefined, [], MODULE_PROMPT_OPTIONS);
     expect(blockTexts.map((block) => [block.ordinal, block.blockId])).toEqual(blocks.map((blockId, ordinal) => [ordinal, blockId]));
+  });
+});
+
+describe("review view narrative output contract", () => {
+  const requiredLayers = "Every unit's `narrative` must include the four arrays `facts`, `briefed`, `explained`, and `guided`.";
+
+  it.each([
+    ["small diff", withReviewViewLayout(moduleTask("MR_REVIEW_VIEW"), "diff"), true],
+    ["ordinary single round", moduleTask("MR_REVIEW_VIEW"), false],
+    ["group round starting cold", moduleTask("MR_REVIEW_VIEW", { kind: "group", index: 1, total: 2, session: "cold" }), false],
+    ["group round continuing the plan", moduleTask("MR_REVIEW_VIEW", { kind: "group", index: 2, total: 2, session: "fork" }), false],
+  ] as const)("requires all four arrays in the %s prompt", (_label, task, smallDiff) => {
+    const { prompt } = buildPromptWithComposition(task, [], undefined, undefined, undefined, [], MODULE_PROMPT_OPTIONS);
+    expect(prompt).toContain(requiredLayers);
+    expect(prompt).toContain("Use `[]` for a layer with no applicable content and keep its key.");
+    expect(prompt.includes("Small merge request layout:")).toBe(smallDiff);
+    if (smallDiff) expect(prompt).toContain("`guided` points to what to check or decide before approval");
+  });
+
+  it.each([
+    ["planning", moduleTask("MR_REVIEW_VIEW", { kind: "plan" })],
+    ["comparison", moduleTask("MR_REVIEW_VIEW", { kind: "compare" })],
+  ] as const)("keeps the narrative requirement out of the %s prompt", (_label, task) => {
+    const { prompt } = buildPromptWithComposition(task, [], undefined, undefined, undefined, [], MODULE_PROMPT_OPTIONS);
+    expect(prompt).not.toContain(requiredLayers);
   });
 });
