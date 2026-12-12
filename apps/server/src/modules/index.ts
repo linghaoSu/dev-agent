@@ -281,6 +281,7 @@ export function moduleTaskHandlers(deps: ModuleTaskHandlerDeps): TaskHandler[] {
     }),
     reviewViewCompareTaskHandler({ store, config }),
     reviewViewTaskHandler({
+      ...(deps.nativeViewHover ? { nativeViewHover: deps.nativeViewHover } : {}),
       store,
       config,
       hoverDiffs,

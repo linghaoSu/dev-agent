@@ -257,6 +257,11 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
       }
       const ref = view && reviewViewHoverDiffRef(view, task, payload.handoff ? payload.viewTaskId : undefined);
       if (!view || !ref) throw new Error(`Review view ${payload.viewId} has no diff to compute hover types for`);
+      const native = deps.nativeViewHover;
+      const inNativeScope = native?.supports(task);
+      if (inNativeScope && (view.status !== "READY" || payload.handoff !== "published" || !view.diff)) {
+        return { status: "FAILED", reason: "原生类型任务需要当前视图已发布的差异" };
+      }
       let diff = payload.handoff === "postgres"
         ? await hoverDiffs?.read(ref, "postgres").catch(async () => {
           await store.addLog(task.id, "system", "临时类型差异读取失败，尝试读取本轮已发布的差异").catch(() => undefined);
@@ -269,11 +274,12 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
       }
       if (!diff) throw new Error(`Review view ${payload.viewId} has no diff to compute hover types for`);
       const input = { viewId: view.id, viewTaskId: payload.viewTaskId ?? null, projectId: view.projectId, diff };
-      const native = deps.nativeViewHover;
       const supportsTargets = native?.language === "go" ? supportsGoHover
         : native?.language === "vue" ? supportsNativeVueWorkspace : supportsBundledTypescriptHover;
-      if (native?.supports(task) && view.status === "READY" && payload.handoff === "published" &&
-        supportsTargets(planHoverTargets(diff).targets)) {
+      if (native && inNativeScope) {
+        if (!supportsTargets(planHoverTargets(diff).targets)) {
+          return { status: "FAILED", reason: "当前原生类型模板不支持这些文件" };
+        }
         const hover = reviewViewHoverConfig(config)!;
         await ctx.markExecuting();
         await computeIn(task, input, { ...extra, scopedExtract: async (targets, remainingMs) => {

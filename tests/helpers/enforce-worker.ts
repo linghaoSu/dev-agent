@@ -163,6 +163,7 @@ function defaultReviewPromptContext(
  * `computeReviewViewHover` with the docker runner.
  */
 export type HoverPrewarmTestHook = {
+  nativeViewHover?: import("../../apps/server/src/ports/review-view-hover.ts").NativeViewHoverPort;
   hoverDiffPostgres?: PostgresReviewViewHoverDiffStore;
   reviewViewHover?: (input: ReviewViewHoverInput, deps: ReviewViewHoverDeps) => Promise<unknown>;
   reviewViewHoverPrewarm?: typeof prewarmReviewViewHover;
@@ -216,6 +217,7 @@ export function defaultTaskHandlers(
         tasks: () => (preparation.enqueueTask ? ports.tasks : undefined),
         interfaceChangeImpact: () => preparation.reviewContext?.interfaceChangeImpact,
         harvestGitLab: () => preparation.harvestGitLab,
+        ...(preparation.nativeViewHover ? { nativeViewHover: preparation.nativeViewHover } : {}),
         hoverDiffPostgres: preparation.hoverDiffPostgres,
         profileOutputFilter: () => preparation.profileOutputFilter,
         testHooks: {
