@@ -316,7 +316,7 @@ export interface WorkerPreparationDependencies {
   axRollout?: WorkerAxRuntime;
   substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
     "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
-    | "requiresInitialReview" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
+    | "requiresInitialReview" | "requiresViewTask" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
@@ -942,7 +942,7 @@ export class Worker {
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview;
     const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
-      && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || (agentHandler.runAgent && nativeReview?.supportsViewGeneration?.(task)) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
+      && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || nativeReview?.requiresViewTask?.(task) || (agentHandler.runAgent && nativeReview?.supportsViewGeneration?.(task)) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
       ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
@@ -1232,6 +1232,12 @@ export class Worker {
     let projectInputs: PreparedProjectPlatformInputs | undefined;
     let projectReferenceInput: ProjectReferenceInput | undefined;
     if (admitted.substrateReview) {
+      if (admitted.substrateReview.requiresViewTask?.(runningTask)) {
+        const supported = runningTask.trigger === "MR_REVIEW_VIEW"
+          ? admitted.substrateReview.supportsViewGeneration?.(runningTask)
+          : admitted.substrateReview.supports(runningTask);
+        if (!supported) throw new Error("原生审查视图需要有效的提交、同项目来源以及受支持的运行上下文");
+      }
       if (admitted.substrateReview.requiresInitialReview?.(runningTask)) {
         if (!runningTask.headSha) throw new Error("Native Substrate review requires a verified MR head SHA");
         if (!admitted.substrateReview.supports(runningTask)) throw new Error("Native Substrate review cannot use this task context or provider");

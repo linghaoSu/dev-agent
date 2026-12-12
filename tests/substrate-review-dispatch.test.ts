@@ -19,7 +19,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -357,6 +357,17 @@ describe("native rebase dispatch", () => {
 });
 
 describe("native manual review-view explanation", () => {
+  it.each(["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE"] as const)("keeps an invalid %s on its explicitly configured route", trigger => {
+    const broken = { ...task, trigger, headSha: undefined, containerId: "old-container" };
+    const { dispatcher } = fixture({ allowViewGeneration: true, allowViewExplanation: true, modelProvider: "codex-native-oauth" });
+    expect(dispatcher.requiresViewTask(broken)).toBe(true);
+    expect(dispatcher.supports(broken)).toBe(false);
+    expect(dispatcher.supportsViewGeneration(broken)).toBe(false);
+    expect(dispatcher.requiresViewTask({ ...broken, project: { ...project, id: 123 } })).toBe(false);
+    expect(dispatcher.requiresViewTask({ ...broken, project: { ...project, pathWithNamespace: "another/project" } })).toBe(false);
+    expect(fixture({ modelProvider: "codex-native-oauth" }).dispatcher.requiresViewTask(broken)).toBe(false);
+  });
+
   it("stages compare.json on the newer saved view SHA regardless of the newer current GitLab branch HEAD", async () => {
     const historical = { ...task, trigger: "MR_REVIEW_VIEW_COMPARE" as const, headSha: base,
       payload: { reviewViewCompare: { comparisonId: "comparison", fromViewId: "older", toViewId: "newer" } } };

@@ -69,13 +69,13 @@ export class SubstrateSessionProcess extends EventEmitter implements Interactive
     this.running = true;
     const { owner, store, generation, channel } = this.options;
     const signal = this.lifetime.signal;
-    const lost = () => {
+    const lost = (category: "terminal_output" | "idle_monitor") => {
       if (signal.aborted) return;
       this.lifetime.abort();
       channel.close();
-      this.emit("transportError");
+      this.emit("transportError", category);
     };
-    void this.stream().catch(lost);
+    void this.stream().catch(() => lost("terminal_output"));
     void monitorSubstrateSessionIdle({ store, owner, generation, signal,
       readActivity: pollSignal => channel.activity(pollSignal),
       publish: (view: SessionIdleView, revision) => {
@@ -87,7 +87,7 @@ export class SubstrateSessionProcess extends EventEmitter implements Interactive
         await this.options.suspendDetached?.(this, activity, leaseMs) === true,
       prepareIdleClose: () => this.options.reserveTeardown(),
       finishIdleClose: () => this.terminate(),
-    }).catch(lost);
+    }).catch(() => lost("idle_monitor"));
   }
 
   getIdleWarning() {
