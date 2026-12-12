@@ -437,6 +437,7 @@ const app = await createServerApp({
   copilotAuth,
   modelUpstream,
   nativeCodexRefreshDb: prisma,
+  nativeSymbolProjects: substrateRuntime?.nativeSymbolProjects,
   ...(substrateRuntime?.dispatcher && !Object.keys(config.integrationParams ?? {}).length
     ? { nativeReviewScope: substrateRuntime.dispatcher.supportsScope.bind(substrateRuntime.dispatcher) } : {}),
   ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject

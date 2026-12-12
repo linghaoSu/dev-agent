@@ -26,6 +26,7 @@ export interface ReviewViewModuleDeps {
   config: AppConfig;
   userAuth: GitLabUserAuth;
   hasProjectAccess: (request: FastifyRequest, projectId: number, minimumAccessLevel: number) => Promise<boolean>;
+  nativeSymbolProjects?: ReadonlySet<number> | undefined;
   privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "expiresAt" | "docker">;
   /** Tells a merged MR from a closed one on the read-only banner; optional. */
   getMergeRequest?: (projectId: number, mergeRequestIid: number) => Promise<GitLabMergeRequestDetails>;
@@ -89,6 +90,7 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
         ...(deps.getMergeRequest ? { getMergeRequest: deps.getMergeRequest } : {}),
       });
       registerReviewViewCommentRoutes(fastify, {
+        nativeSymbolProjects: deps.nativeSymbolProjects,
         store,
         hasProjectAccess: deps.hasProjectAccess,
         // Always the signed-in user's token: comments must never be posted as the bot.
