@@ -1,4 +1,3 @@
-import type { PrismaClient } from "@prisma/client";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
@@ -102,8 +101,6 @@ export interface CredentialRoutesDeps {
   proxyTokens?: Pick<CredentialDelivery, "revoke">;
   /** Test seam only; production never passes it. Drives the write-failure compensation path. */
   writeMaterial?: typeof writeCredentialMaterial;
-  /** Shared with AX execution. Docker assembly omits it. */
-  axCredentialDb?: PrismaClient;
   /**
    * Interactive login (#82 P2-9). Optional: only app.ts wires it, and a
    * deployment without it simply has no login routes to offer.
@@ -362,33 +359,30 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
         return reply.code(201).send(toCredentialView(created));
       }
       const write = deps.writeMaterial ?? writeCredentialMaterial;
-      const record = await nativeCredentialMutation(deps, created, async () => {
-        let record: AgentCredentialRecord;
-        try {
-          // Inside the try: `credentialServerDir` asserts the storage dir, and
-          // an id the assertion rejects must still take the compensation path
-          // rather than leaving a row nothing can ever verify.
-          const dir = credentialServerDir(config, created.id);
-          // An interactive row gets its directory only: the login container
-          // bind-mounts it RW and the CLI writes the auth files itself.
-          await serializeFileWrites(dir, () =>
-            body.source === "interactive"
-              ? prepareCredentialDir(dir)
-              : write(dir, body.agent, body.storageMethod, body.value));
-          const fingerprint = await credentialFingerprintForDir(dir, body.agent);
-          record = await store.updateCredential(created.id, { storageDir: created.id, fingerprint }) ?? created;
-        } catch (error) {
-          // Without compensation the personal page would show a credential that
-          // can never be verified. A failed rollback only returns to that same
-          // state, so neither half is allowed to throw a second time.
-          await store.deleteCredential(created.id).catch(() => undefined);
-          await removeCredentialDir(config, created.id).catch(() => undefined);
-          await audit(deps, user, "credential_delete", created.id, "rollback");
-          request.log.error({ error, credentialId: created.id }, "Credential material write failed");
-          throw new CredentialRouteError(500, "凭证写入失败，请稍后重试", "storage_write_failed");
-        }
-        return record;
-      });
+      let record: AgentCredentialRecord;
+      try {
+        // Inside the try: `credentialServerDir` asserts the storage dir, and
+        // an id the assertion rejects must still take the compensation path
+        // rather than leaving a row nothing can ever verify.
+        const dir = credentialServerDir(config, created.id);
+        // An interactive row gets its directory only: the login container
+        // bind-mounts it RW and the CLI writes the auth files itself.
+        await serializeFileWrites(dir, () =>
+          body.source === "interactive"
+            ? prepareCredentialDir(dir)
+            : write(dir, body.agent, body.storageMethod, body.value));
+        const fingerprint = await credentialFingerprintForDir(dir, body.agent);
+        record = await store.updateCredential(created.id, { storageDir: created.id, fingerprint }) ?? created;
+      } catch (error) {
+        // Without compensation the personal page would show a credential that
+        // can never be verified. A failed rollback only returns to that same
+        // state, so neither half is allowed to throw a second time.
+        await store.deleteCredential(created.id).catch(() => undefined);
+        await removeCredentialDir(config, created.id).catch(() => undefined);
+        await audit(deps, user, "credential_delete", created.id, "rollback");
+        request.log.error({ error, credentialId: created.id }, "Credential material write failed");
+        throw new CredentialRouteError(500, "凭证写入失败，请稍后重试", "storage_write_failed");
+      }
       // `result` carries enum segments only — a user-supplied label has no
       // place in a log read this widely.
       await audit(deps, user, "credential_create", created.id, `${body.method}:${body.agent}${body.source === "interactive" ? ":interactive" : ""}`);
@@ -624,57 +618,48 @@ async function deleteCredentialAndDir(
   result: string,
   user: AuthenticatedGitLabUser,
 ): Promise<void> {
-  const deleted = await nativeCredentialMutation(deps, credential, async () => {
-    // Before anything else: a login container left running would keep a RW mount
-    // of the directory this function is about to `rm -rf`, and go on writing auth
-    // files into the resulting ghost inode until its timeout.
-    await deps.interactiveLogin?.abort(credential.id).catch(() => undefined);
-    // Before the delete: any container still holding one of this credential's
-    // per-task tokens must stop being able to spend it. Failing the delete over a
-    // revoke error would leave the caller with no way forward, so this only logs.
-    await deps.proxyTokens?.revoke({ credentialId: credential.id }).catch((error: unknown) => {
-      request.log.warn({ error, credentialId: credential.id }, "Proxy task token revocation failed");
-    });
-    // Before the delete: listOpenMergeRequestLifecyclesByCredential reads the
-    // lifecycle rows' credentialId, which is meaningless once the row is gone.
-    const lifecycles = await deps.credentialContainers?.collect(credential.id).catch((error: unknown) => {
-      request.log.warn({ error, credentialId: credential.id }, "Credential container snapshot failed");
-      return [] as MergeRequestLifecycle[];
-    });
-    if (!await deps.store.deleteCredential(credential.id)) return;
-    // Before the audit: an in-flight copilot poll must lose its race against this
-    // delete, and the epoch bump is what makes it refuse to write.
-    deps.copilot?.forgetCredential(credential.id);
-    await audit(deps, user, "credential_delete", credential.id, result);
-    if (deps.credentialContainers) {
-      await deps.credentialContainers
-        .invalidate({ credentialId: credential.id, trigger: "delete", ...(lifecycles ? { lifecycles } : {}) })
-        .catch((error: unknown) => {
-          // The row is already gone; a docker hiccup must not make a credential
-          // undeletable for the caller, who has no way to retry the DB half.
-          request.log.warn({ error, credentialId: credential.id }, "Credential container invalidation failed");
-        });
-    }
-    try {
-      await removeCredentialDir(deps.config, credential.storageDir ?? credential.id);
-    } catch (error) {
-      // The credential is already unusable; an orphan directory is swept by the
-      // operator, not by failing a delete the caller cannot retry.
-      request.log.warn({ error, credentialId: credential.id }, "Credential directory removal failed");
-    }
-    return true;
+  // Before anything else: a login container left running would keep a RW mount
+  // of the directory this function is about to `rm -rf`, and go on writing auth
+  // files into the resulting ghost inode until its timeout.
+  await deps.interactiveLogin?.abort(credential.id).catch(() => undefined);
+  // Before the delete: any container still holding one of this credential's
+  // per-task tokens must stop being able to spend it. Failing the delete over a
+  // revoke error would leave the caller with no way forward, so this only logs.
+  await deps.proxyTokens?.revoke({ credentialId: credential.id }).catch((error: unknown) => {
+    request.log.warn({ error, credentialId: credential.id }, "Proxy task token revocation failed");
   });
-  if (deleted && credential.agent === "codex" && credential.method === "apikey") {
+  // Before the delete: listOpenMergeRequestLifecyclesByCredential reads the
+  // lifecycle rows' credentialId, which is meaningless once the row is gone.
+  const lifecycles = await deps.credentialContainers?.collect(credential.id).catch((error: unknown) => {
+    request.log.warn({ error, credentialId: credential.id }, "Credential container snapshot failed");
+    return [] as MergeRequestLifecycle[];
+  });
+  if (!await deps.store.deleteCredential(credential.id)) return;
+  // Before the audit: an in-flight copilot poll must lose its race against this
+  // delete, and the epoch bump is what makes it refuse to write.
+  deps.copilot?.forgetCredential(credential.id);
+  await audit(deps, user, "credential_delete", credential.id, result);
+  if (deps.credentialContainers) {
+    await deps.credentialContainers
+      .invalidate({ credentialId: credential.id, trigger: "delete", ...(lifecycles ? { lifecycles } : {}) })
+      .catch((error: unknown) => {
+        // The row is already gone; a docker hiccup must not make a credential
+        // undeletable for the caller, who has no way to retry the DB half.
+        request.log.warn({ error, credentialId: credential.id }, "Credential container invalidation failed");
+      });
+  }
+  try {
+    await removeCredentialDir(deps.config, credential.storageDir ?? credential.id);
+  } catch (error) {
+    // The credential is already unusable; an orphan directory is swept by the
+    // operator, not by failing a delete the caller cannot retry.
+    request.log.warn({ error, credentialId: credential.id }, "Credential directory removal failed");
+  }
+  if (credential.agent === "codex" && credential.method === "apikey") {
     await deps.removeCodexGatewayHistory?.(credential.id).catch((error: unknown) => {
       request.log.warn({ error, credentialId: credential.id }, "Codex gateway history removal deferred");
     });
   }
-}
-
-async function nativeCredentialMutation<T>(deps: CredentialRoutesDeps, credential: AgentCredentialRecord, write: () => Promise<T>): Promise<T> {
-  if (!deps.axCredentialDb || !credential.agent || (credential.method !== "oauth" && credential.method !== "apikey")) return write();
-  const { axNativeCredentialKey, withAxManualCredentialWrite } = await import("../runtime/ax/credentials/ax-credential-reservation.ts");
-  return withAxManualCredentialWrite(deps.axCredentialDb, axNativeCredentialKey(credential.agent, credential.id), write);
 }
 
 async function guard<T>(reply: FastifyReply, run: () => Promise<T>): Promise<T | FastifyReply> {

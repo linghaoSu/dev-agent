@@ -15,9 +15,6 @@ import type { DockerAgentRunner } from "../../packages/runner/src/index.ts";
 
 export interface CredentialsAppOptions {
   store?: TaskStore;
-  axCredentialDb?: Parameters<typeof createServerApp>[0]["axCredentialDb"];
-  axConfirmLoginStopped?: Parameters<typeof createServerApp>[0]["axConfirmLoginStopped"];
-  axConfirmProbeStopped?: Parameters<typeof createServerApp>[0]["axConfirmProbeStopped"];
   /** Signed-in GitLab user; `oauth: false` boots the app without OAuth at all. */
   user?: { id: number; username: string };
   oauth?: boolean;
@@ -136,9 +133,6 @@ export async function credentialsApp(options: CredentialsAppOptions = {}) {
   const app = await createEnforceServerAppWithoutCredentials({
     config,
     store,
-    ...(options.axCredentialDb ? { axCredentialDb: options.axCredentialDb } : {}),
-    ...(options.axConfirmLoginStopped ? { axConfirmLoginStopped: options.axConfirmLoginStopped } : {}),
-    ...(options.axConfirmProbeStopped ? { axConfirmProbeStopped: options.axConfirmProbeStopped } : {}),
     queue,
     runner: (options.runner ?? {}) as DockerAgentRunner,
     sessions: { setAuthorizationValidator: vi.fn() } as unknown as SessionManager,
