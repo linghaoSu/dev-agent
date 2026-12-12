@@ -9,7 +9,6 @@ Conventions:
 - **Starts a task**: whether it creates a runner task (visible on the console "Tasks" page, consumes tokens). Commands marked "No" simply post a reply comment immediately.
 
 ::: warning Session availability
-MR sessions for AX projects require the commenter to sign in to the console. See [AX differences](#differences-on-experimental-ax-deployments).
 :::
 
 ::: tip A command got no reply at all?
@@ -38,9 +37,9 @@ For native Substrate tasks, the console and GitLab status note show the failed s
 | `/plan status` | Issue / MR | Member | No | Replies with the current plan status and links |
 | `/plan revise <feedback>` | Issue / MR | Member | Yes `ISSUE_PLAN_REVISED` / `MR_FIX_PLAN_REVISED` | Generate or revise a plan |
 | `/plan approve` | Issue / MR | Developer+ | Yes `ISSUE_PLAN_APPROVED_IMPLEMENTATION` / `MR_FIX_PLAN_APPROVED_IMPLEMENTATION` | Approve the latest plan and implement it |
-| `/session open [--agent x]` | MR | On AX, signed-in Developer+ | `SESSION_OPEN` on Docker; AX uses an existing task | Post a WebTTY link. See [AX differences](#differences-on-experimental-ax-deployments). |
-| `/session url` | MR | Member | No | Re-post the current session link. On AX, sign in as the session owner. |
-| `/session close` | MR | Member | No | Close a Docker session. AX owners close sessions in the console. |
+| `/session open [--agent x]` | MR | Developer+ on Substrate | Docker creates `SESSION_OPEN` | Open the [interactive session](session.md) and post its link. |
+| `/session url` | MR | Session owner on Substrate | No | Re-post the current terminal link. |
+| `/session close` | MR | Session owner on Substrate | No | Close the session. |
 | `/ask <question>` | MR (not on Issues) | Member | Yes `SESSION_ASK` | Ask a question; read-only, no code changes |
 | `/clear-context [fix\|all]` | Issue / MR | Member | No | Clear context inheritance for subsequent tasks |
 | `/cancel` | MR | Member | No | End the bot lifecycle for this MR, cancel in-flight tasks, stop retained containers (no confirmation reply) |
@@ -69,7 +68,6 @@ Selects which agent to use for this task. Available on `/review`, `/fix`, `/batc
 - `/plan approve` does not accept it; implementation always uses the agent that wrote the plan.
 - In an MR with an active session, `/ask` and legacy Docker `/session open` reuse its agent and reject a different explicit choice.
 - Ordinary new tasks and Docker sessions that need an agent selection use the configured preference in the order `project > group > system`.
-- AX `/session open` uses the agent from the latest resumable AX task for the current MR HEAD. An explicit `--agent` must match that task.
 
 ### `--no-inherit-context`
 
@@ -148,8 +146,6 @@ Rebases the source branch onto the target branch, resolves conflicts, and pushes
 
 On deployments using the native Substrate rebase manager, use a same-project MR with a linear source history. A dedicated Git process rebases against the pinned target. The server uses your GitLab authorization to update the source only if both branches still match. If Git encounters conflicts, Codex reproduces the rebase in a separate checkout and proposes replacements for the conflicting text. The Git process checks each original commit, file, blob and conflict before accepting replacements. A merge commit in the source-only history, an unresolved or ambiguous conflict, or a moved branch stops publication. Resolve remaining conflicts on your branch before retrying.
 
-On AX, sign in with a GitLab account that can push to the source branch. Dev Agent records the target commit when it accepts the command. It publishes the rebase only while the source and target revisions still match. If either branch moves before publication, run the command again against the updated branches.
-
 ### `/plan`
 
 ```text
@@ -159,7 +155,7 @@ On AX, sign in with a GitLab account that can push to the source branch. Dev Age
 /plan approve --no-inherit-context
 ```
 
-For approved Issue implementations on Docker or ordinary AX where Playwright is enabled, open the live browser from the task detail. Ordinary AX supports direct native credentials, scoped Codex OAuth, and the Claude API-key gateway. The view is read-only and requires GitLab sign-in. Recordings remain subject to the project's usual task permissions.
+For approved Docker Issue implementations with Playwright enabled, sign in with GitLab to open the read-only live browser in the task detail. The usual task permissions apply to recordings.
 Docker supports a bound native ChatGPT OAuth credential when the deployment allows direct model access. See [the browser deployment requirements](../operations/selenium-preview).
 
 On an **Issue** it manages the Issue implementation plan; on an **MR** it manages the fix plan produced by `/fix` / `/batch`.
@@ -167,7 +163,7 @@ On an **Issue** it manages the Issue implementation plan; on an **MR** it manage
 For an approved MR plan on Substrate, CI Agent checks the live source branch against the approved commit before dispatch and again before publishing. If the branch moved, request a new plan for the latest commit. The isolated agent verifies its local checkout against the supplied commit and leaves publishing to CI Agent.
 
 - `status` (the default action): replies with the plan hash, approval state, head SHA, Plannotator link, archive link, and the implementation task id. The review link opens the Plannotator page where you can select text and annotate; if the annotation process of a pending plan has exited, opening the link restores it from the saved plan. The archive link shows the status, history, and plan source. If the MR head commit changed, it tells you the old plan is void.
-- `revise`: generate or revise; it also creates a plan when there is none. With no feedback, the agent redoes it from the current context. It is deferred while a plan task is running. In AX, it is also deferred if an Issue implementation is active and there is no finished run to inherit. When an Issue has a saved prior plan, the revision verifies that the artifact belongs to the same Issue and matches its pinned hash before using its Markdown. The revision stops if the source is unavailable or fails verification. Docker can still resume a compatible native session.
+- `revise`: generate or revise; it also creates a plan when there is none. With no feedback, the agent redoes it from the current context. It is deferred while a plan task is running. When an Issue has a saved prior plan, the revision verifies that the artifact belongs to the same Issue and matches its pinned hash before using its Markdown. The revision stops if the source is unavailable or fails verification. Docker can still resume a compatible native session.
 - `approve`: approves the **latest approvable plan on the current head commit** and queues the implementation. After a successful Issue plan implementation it opens a Draft MR; an MR fix plan implementation pushes to the source branch. It replies with the reason and does nothing when:
   - there is no approvable plan, or the MR head commit changed (the old plan is void; run `/fix` or `/plan revise` again);
   - the Plannotator annotation link is still being generated;
@@ -186,7 +182,7 @@ For an approved MR plan on Substrate, CI Agent checks the live source branch aga
 /session close
 ```
 
-See [Interactive sessions](session.md) for details. Key points: when OAuth is enabled, `open` posts a link and the process starts on first connect. In open-mode Docker without OAuth, `open` starts the process and publishes attach details containing the session token. In either case, the MR must have completed at least one task, otherwise you get "no recoverable context"; `url` (the default action) merely re-posts the link; `close` ends a Docker session and deletes its container. For an AX session, the owner closes it from the task’s Terminal tab while they still have Developer access or higher. With a session already open, `open` reuses it, and an `--agent` that differs from the session is rejected.
+See [Interactive sessions](session.md) for details. Key points: when OAuth is enabled, `open` posts a link and the process starts on first connect. In open-mode Docker without OAuth, `open` starts the process and publishes attach details containing the session token. In either case, the MR must have completed at least one task, otherwise you get "no recoverable context"; `url` (the default action) merely re-posts the link; `close` ends a Docker session and deletes its container. Substrate owners can close the session from the Terminal tab or with a signed webhook command. With a session already open, `open` reuses it, and an `--agent` that differs from the session is rejected.
 
 ### `/ask`
 
@@ -237,57 +233,6 @@ idle minutes close the session. This timeout never approves the folder.
 ## Public questions on Substrate
 
 For projects with native Substrate sessions, use `/ask` on the current MR head after your own Codex OAuth review has been published. Close your terminal first. The answer is public and uses the published review, the verified MR diff and any previous public answer. A private terminal turn cannot be selected. If the source review or your authorization changes, run a new review before asking again.
-
-## Differences on experimental AX deployments
-
-Applies only when the deployment sets `RUNNER_BACKEND=ax`, or the operator has put your project on the AX rollout list (`RUNNER_AX_PROJECTS`); the default Docker Compose deployment works as described above. On AX the agent runs in a Kubernetes sandbox, some commands behave differently, and unsupported tasks fail outright: they are **never run on Docker instead**.
-
-| Command / task | On AX |
-| --- | --- |
-| `/review`, review on assignment or update, replies to review discussions | Supported. A manual `/review` first reads and pins GitLab's current HEAD; automatic reviews use the commit recorded at enqueue |
-| `/fix` (plan), `/plan revise`, `/plan approve` on an MR | Supported. Approval implements at the commit the plan pinned, with the approver's write credentials |
-| `/fix --no-plan`, `/batch`, auto-fix | Supported. New commits are checked for attribution in the same sandbox before the MR writer lock is released; a failed check or a cancellation does not undo commits already pushed, so check the MR's actual changes |
-| Issue plans (`kind/bug` assignment, `/plan revise`) | Supported. Use `/plan revise feedback` to inherit verified text from the same issue |
-| Issue plan approval (`/plan approve`), `copilot/planned` label implementation | Supported. The approver (the triggering user for label implementation) must have OAuth write credentials connected; the bot's credentials are never used instead. The server commits and pushes the changes to a dedicated Issue branch and opens a Draft MR; if the create response is lost it finds the original MR by branch and commit instead of creating another. On retry, approval can use text from the prior run of the same plan. Add `--no-inherit-context` to skip it |
-| `/session` | Developers and above can sign in with their own GitLab OAuth account, grant write access, and open WebTTY from a resumable AX task in the console. Developers can also post `/session open` on an MR. The owner closes the session in the console. |
-| Review views (generated after a review, regenerated on the page, version comparisons) | Supported. A view resumes its review's session in its first round; for the differences from Docker see "Review views" below |
-| `/ask` | On ordinary AX, ask about the current diff and your published Codex OAuth review. The answer appears on that MR. When the Codex OAuth gateway is enabled, the question uses a task token and can run alongside a review on the same binding. |
-| `/ci-rebase` | Supported with the triggering user’s GitLab OAuth and permission to push the source branch. AX pins the source and target commits before publishing. |
-| Automatic project profile harvests, interface change notices | Not supported (see below) |
-
-**Asking about a published AX review.** Public AX questions continue to use the ordinary, read-only runner when task takeover is enabled.  Sign in with the GitLab account that ran the Codex OAuth review. Post `/ask your question` on that MR while its reviewed commit is current. If your terminal is open, close it in the console first. This command uses the current diff and your published findings. A follow-up can also use your latest published answer on the same review and commit with the same credential. If referenced evidence changes or is deleted while the task runs, the answer is withheld. To try again, post a new `/ask` comment on the MR. Without a webhook secret, GitLab must confirm the author and that the comment was posted for the current revision within the last 15 minutes. For private terminal history, keep asking in WebTTY. When your public review reported no findings, the first answer uses the current diff.
-
-If GitLab loses the response to creating the queued status comment, the bot checks recent notes for the unique original comment before posting the answer. If it cannot confirm that comment, the answer is withheld to avoid duplicate posts.
-
-If GitLab loses the response to creating the queued status comment, the bot checks recent notes for the unique original comment before posting the answer. If it cannot confirm that comment, the answer is withheld to avoid duplicate posts.
-
-When several people reviewed the current commit, `/ask` uses the findings from your own qualifying review.
-
-**Unsupported commands create no task.** When a task would run on AX and AX does not support that kind of task, the bot creates no task and replies on the MR or issue with an explanation (in Chinese) of why and what to use instead; launched from the console, it returns HTTP 409 with `reason` `runner_environment_unsupported` and the same explanation as `message`. A refused event-driven launch (for example a scheduled project profile harvest) posts no comment and logs one server line. A task already queued before that fails when it starts, with the same explanation as its error. A project on the rollout list is never run on Docker instead; if you need these commands, ask the operator to take the project off the list.
-
-**Opening an interactive session on AX.** Sign in to the console with your own GitLab OAuth account and grant write access. Developers and above can open a session from a resumable AX task's **Terminal** tab. If the deployment has no webhook secret, the server verifies the comment and its author through GitLab. The comment must be no more than 15 minutes old and must have been posted on the current MR version. Each verified comment can start one opening attempt. Post a new comment after a code push or to retry opening. If the service is busy and no terminal link arrives, wait a minute before posting a new command. Sign in with the account you use to comment, grant write access, and post `/session open` to get a terminal link without a token. The signed-in owner can retrieve the link with `/session url` via a signed webhook and close the session in the console. Two limits apply under the rollout:
-
-- When the server restarts, an AX session opened in the console but not yet connected to a terminal is closed; open it again from the task detail after the restart. Sessions already connected are not affected.
-- While the server drains for shutdown (the few dozen seconds before a restart), Docker sessions are refused too, with a message that the server is restarting; reconnect shortly.
-- After all server replicas are updated, a stock Codex Docker terminal opened with a signed-in personal OAuth credential stays open when another replica starts. Tasks using the same merge request checkout wait until the terminal is cleaned up. If the server process that owns the terminal exits, open a new terminal after the original session is cleaned up.
-
-**Context inheritance.** Every AX task prepares its workspace in a new sandbox and never resumes an earlier native session. On MRs the default inheritance is **text**: `/plan revise` reads the saved full plan (ownership and hash are checked; the task stops if that fails), and `/fix`, `/batch` and approved implementations receive the previous task's recent log and GitLab context snapshot, logged as `Inherited context from task <old task id> as text`. On issues, `/plan revise` uses the verified plan artifact when available. Otherwise it can use the logs and snapshot from a finished run on the same issue. If an implementation is active and there is no usable finished run, revision is deferred. Add `--no-inherit-context` to start from the current issue.
-
-**Serialized writes.** AX writes to the same MR wait until the previous execution is confirmed to have exited, so a task may show as running for a while. Neither cancellation nor an expired claim releases the lock directly; the next owner confirms the previous result first and never reruns its command.
-
-**Recovery has a limit.** When AX cannot confirm a task's remote result, the task stays running and recovery is retried every 30 seconds; after 20 consecutive attempts (about 10 minutes) without any progress the task fails, and its explanation (in Chinese) says AX could not recover it 20 times in a row and gives the last reason. Before failing it the remote execution is stopped and the MR write lock or credential the task held is released, so later tasks on the same MR are no longer blocked; re-trigger if needed. If the release could not be confirmed, the explanation ends by saying so and the system keeps retrying the cleanup. An Issue implementation stuck at "branch pushed, Draft MR unconfirmed" says to check GitLab or create the Draft MR by hand. Progress (new output, for example) starts the count again; a normal server restart does not count, and neither does waiting for a credential or MR write lock another task holds (see "Serialized writes" above), so a long queue never fails a task. When AX finds that a retry cannot change the outcome (for example the deployment configuration or the credential binding changed while the task ran, the credential was deleted or unbound, or the deployment's public address is invalid) and no remote execution is still running, the task fails at once without retrying; the explanation (in Chinese) gives the reason and says the occupancy was released and the task should be re-triggered. Fix the cause and re-trigger.
-
-**Review views.** Every view and every version comparison prepares a read-only workspace from the MR's commits in a sandbox of its own, holding no MR writer lock. Differences from Docker:
-
-- **Continuation.** A view resumes its review's session in its first round (read from the review task's sandbox, which is resumed first and suspended again after the read when it was suspended). When it cannot, it is generated from scratch, and the view page's unit header shows「本次没有续接评审会话：&lt;reason&gt;」next to the view task, for example that the review and this run used different credentials, that the review's sandbox was reclaimed, or that the review did not run on AX (a project just added to the rollout list); reasons particular to the AX runtime say so. A view whose agent is not Codex says so too, and does not resume, as on Docker.
-- **When the review's sandbox is busy or no longer available**, the view fails with an explanation instead of starting from scratch; regenerate it on the page later (a regeneration never resumes).
-- **A view interrupted by a server restart or a release** fails with an explanation that it was interrupted (「审查视图在生成途中被中断」) and does not continue the rounds already started; regenerate it on the page.
-- **A large MR's groups are generated one after another**, not in parallel, so it takes longer than on Docker.
-- **Token usage.** View generation usage includes the rounds that ran, such as planning and group rounds. Automatic comparison runs in a separate round, and its extra tokens count toward comparison usage.
-- **Known gap:** the comparison round at the end of a batched view continues the earlier rounds' session. When that session cannot be carried to it (for example on an old AX runner image that does not export session history), the round starts from scratch but keeps the prompt written for a continued session, so its result may be incomplete. The page does not show this; only the task log has a line "… was not carried to this round; it starts cold". Regenerate the view on the page if you meet it.
-- For eligible TypeScript-only AX changes, hover extraction uses the pinned commit and TypeScript bundled in the runner. Some identifiers may lack type information if their dependencies cannot be resolved. The server still handles on-demand lookup in the definition preview and revision comparison diffs.
-
-**The plan must be reachable.** An approved implementation reads the plan from `PUBLIC_BASE_URL`. If it cannot, the agent may report that it cannot fix safely and still exit normally; check the actual commits and pushes, not just the task status. Operators must allow that address in the AX egress policy, see [Deployment](../operations/deploy.md).
 
 ## Automatic bot behavior (no command needed)
 

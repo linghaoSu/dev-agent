@@ -96,8 +96,7 @@ describe("server startup orchestration", () => {
 });
 
 describe("startup reconcile steps (startup-steps.ts)", () => {
-  function harness(options: { axPrimary: boolean; hasAxBackend: boolean; reapSubstrateActorRuns?: () => Promise<void> }
-    = { axPrimary: false, hasAxBackend: false }) {
+  function harness(options: { reapSubstrateActorRuns?: () => Promise<void> } = {}) {
     const storeCalls: string[] = [];
     // closeOpenSessions is the one store method a step calls itself; applyRetention
     // (the TaskStore retention entry) is here only to be proven untouched.
@@ -105,7 +104,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       storeCalls.push(name);
       return [];
     });
-    // listUnfinishedTasks feeds the orphaned-AX warning step (tests/startup-orphaned-ax.test.ts); no AX tasks here.
     const store = { closeOpenSessions: record("closeOpenSessions"), applyRetention: record("applyRetention"), listUnfinishedTasks: vi.fn(async () => []) };
     const deps = {
       store,
@@ -115,7 +113,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       queue: { enqueue: vi.fn() },
       app: { log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
       ...options,
-      worker: { reconcileAxTerminalCredentials: vi.fn(async () => undefined) },
       interruptProfileBackfills: vi.fn(async () => undefined),
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -131,7 +128,7 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
     vi.clearAllMocks();
     const unavailable = new Error("Substrate API unavailable");
     const reapSubstrateActorRuns = vi.fn(async () => { throw unavailable; });
-    const { deps, steps } = harness({ axPrimary: false, hasAxBackend: false, reapSubstrateActorRuns });
+    const { deps, steps } = harness({ reapSubstrateActorRuns });
 
     await runAll(steps);
 
@@ -152,7 +149,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       "reconcileTokenUsage",
       "reconcileOpenMergeRequestLifecycles",
       "interruptProfileBackfills",
-      "warnOrphanedAxTasks",
       "reconcileProcessTasks",
       "reconcileReportRetries",
     ]);
@@ -168,7 +164,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
     expect(deps.interruptProfileBackfills).toHaveBeenCalledWith(store, expect.any(Date));
     expect(reconciliation.reconcileProcessTasks).toHaveBeenCalledWith({ store, queue: deps.queue });
     expect(reconciliation.reconcileReportRetries).toHaveBeenCalledWith({ store, queue: deps.queue });
-    expect(deps.worker.reconcileAxTerminalCredentials).not.toHaveBeenCalled();
     // Each routine ran exactly once, in the listed order.
     const order = [
       reconciliation.reconcileInteractiveLoginContainers,
@@ -183,32 +178,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       return calls[0]!;
     });
     expect(order).toEqual([...order].sort((a, b) => a - b));
-  });
-
-  it("on AX leaves sessions open and settles terminal credentials before the report retries", async () => {
-    vi.clearAllMocks();
-    const { deps, storeCalls, steps } = harness({ axPrimary: true, hasAxBackend: true });
-    const names = steps.map(([name]) => name);
-    expect(names.slice(-2)).toEqual(["reconcileAxTerminalCredentials", "reconcileReportRetries"]);
-
-    await runAll(steps);
-
-    expect(storeCalls).not.toContain("closeOpenSessions");
-    expect(deps.worker.reconcileAxTerminalCredentials).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(deps.worker.reconcileAxTerminalCredentials).mock.invocationCallOrder[0])
-      .toBeLessThan(vi.mocked(reconciliation.reconcileReportRetries).mock.invocationCallOrder[0]!);
-  });
-
-  it("under the 2.9 rollout (docker main backend, AX loaded) closes the non-AX sessions and settles AX terminal credentials too (2.9 R3)", async () => {
-    vi.clearAllMocks();
-    const { deps, storeCalls, steps } = harness({ axPrimary: false, hasAxBackend: true });
-    expect(steps.map(([name]) => name).slice(-2)).toEqual(["reconcileAxTerminalCredentials", "reconcileReportRetries"]);
-
-    await runAll(steps);
-
-    // closeOpenSessions itself skips Sessions with an AX runtime (prisma-store.ts).
-    expect(storeCalls).toEqual(["closeOpenSessions"]);
-    expect(deps.worker.reconcileAxTerminalCredentials).toHaveBeenCalledTimes(1);
   });
 
   it("does no stored-state retention inside reconcile", async () => {
@@ -393,11 +362,11 @@ describe("post-listen start-up order (text contract, pending startAfterListen)",
  * review result input hooks handed to the worker (1.2 M8a). A worker built without them runs none of them, silently;
  * index.ts must hand them over, with the process's one set of ports. Syntax tree, like the cache checks above.
  */
-it("hands the private question runtime to the queue Worker when AX was loaded", async () => {
+it("hands the private question runtime to the queue Worker", async () => {
   const source = await readFile(new URL("../apps/server/src/index.ts", import.meta.url), "utf8");
   const factory = source.slice(source.indexOf("const privateReviewQuestions = "), source.indexOf("const worker = "));
   expect(factory).toContain("db: prisma");
-  expect(factory).toContain("axAvailable: Boolean(loadedAxBackend)");
+  expect(factory).toContain("axAvailable: false");
   expect(factory).toContain("gitlab: modulePorts.gitlab");
   const worker = source.slice(source.indexOf("const worker = "), source.indexOf("if (userAuth.enabled)", source.indexOf("const worker = ")));
   expect(worker).toContain("privateQuestions: privateReviewQuestions.worker");
