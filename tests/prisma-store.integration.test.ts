@@ -462,6 +462,47 @@ describePrisma("Substrate Actor run reservations", () => {
 });
 
 describePrisma("Substrate review intake receipts", () => {
+  it("binds harvest input and proposal receipts to the project, trigger and running owner", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const runs = new PrismaActorRunStore(db);
+    const targetSha = "c".repeat(40);
+    const project = { id: 71, pathWithNamespace: "sample/project", defaultBranch: "trunk" };
+    const task = await tasks.createTask({ trigger: "PROFILE_HARVEST", agent: "codex", project, headSha: targetSha,
+      payload: { profileHarvest: { manual: false } } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const profileHarvest = { projectId: project.id, projectPath: project.pathWithNamespace,
+      inputJson: JSON.stringify({ version: 1, project: { id: project.id, path: project.pathWithNamespace },
+        window: { mergeRequests: [17] }, comments: [], repliesToClassify: [], rejectedFindings: [], rules: [], fixRewrites: [] }) };
+    const input = { targetSha, baseSha: targetSha, targetBranch: "trunk", prompt: "Collect profile candidates",
+      workspaceKind: "project-reference" as const, profileHarvest, repositoryUrl: "https://git.example.test/sample/project.git" };
+    expect(() => receipts.stageInput(task.id, "owner", task.id, { ...input,
+      profileHarvest: { ...profileHarvest, projectId: 72 } })).toThrow("Invalid project reference");
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, targetBranch: "other" })).toBe(false);
+    expect(await receipts.stageInput(task.id, "former-owner", task.id, input)).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    const actor = { atespace: "ci", name: "project-reference", uid: randomUUID() };
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "project-reference-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "starting", actorUid: actor.uid });
+    expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
+    expect(await receipts.input(actor)).toEqual({ ...input, actorUid: actor.uid, runId: task.id });
+    const owner = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, owner.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const transport = (result: unknown) => {
+      const rawBody = Buffer.from(JSON.stringify(result));
+      const prefix = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+      const signature = sign(null, Buffer.concat([prefix, createHash("sha256").update(rawBody).digest()]),
+        owner.privateKey).toString("base64url");
+      return { rawBody, signature };
+    };
+    const notice = { targetSha, status: "profile-draft", draft: '{"items":[]}' } as const;
+    const proposal = { targetSha, status: "profile-harvest", draft: '{"candidates":[]}' } as const;
+    expect(await receipts.recordResult(task.id, actor, notice, transport(notice))).toBe("conflict");
+    expect(await receipts.recordResult(task.id, actor, proposal, transport(proposal))).toBe("accepted");
+  });
+
   it("only discovers a notice reference with the live Actor, project, branch and source MR", async () => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);

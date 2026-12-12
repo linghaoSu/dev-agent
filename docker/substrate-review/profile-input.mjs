@@ -3,17 +3,21 @@ import { chmod, link, lstat, open, unlink } from "node:fs/promises";
 import { readSmall } from "./actor-io.mjs";
 
 const directory = "/run/ci-agent-project-input";
-const inputPath = `${directory}/change-notice.json`;
 const maxInput = 2 * 1024 * 1024;
 
 export async function prepareProjectNotice(input) {
-  const notice = input.changeNotice;
+  const harvest = input.profileHarvest;
+  const notice = harvest ?? input.changeNotice;
+  const inputPath = `${directory}/${harvest ? "harvest-input" : "change-notice"}.json`;
   if (input.reviewMode !== undefined || input.baseSha !== input.targetSha || typeof notice?.inputJson !== "string"
-    || Buffer.byteLength(notice.inputJson) > maxInput || !Number.isSafeInteger(notice.mergeRequestIid)) {
+    || Buffer.byteLength(notice.inputJson) > maxInput || (harvest ? input.changeNotice !== undefined : !Number.isSafeInteger(notice.mergeRequestIid))) {
     throw new Error("Invalid profile input");
   }
   const data = JSON.parse(notice.inputJson);
-  if (data?.mergeRequest?.iid !== notice.mergeRequestIid || !Array.isArray(data.changes)) throw new Error("Invalid profile evidence");
+  if (harvest) {
+    if (data?.version !== 1 || data.project?.id !== harvest.projectId || data.project.path !== harvest.projectPath
+      || !Array.isArray(data.window?.mergeRequests)) throw new Error("Invalid harvest evidence");
+  } else if (data?.mergeRequest?.iid !== notice.mergeRequestIid || !Array.isArray(data.changes)) throw new Error("Invalid profile evidence");
   const contents = JSON.stringify({ ...data, projectReference: { path: "/run/ci-agent-project-reference", headSha: input.targetSha } });
   const dir = await lstat(directory);
   if (!dir.isDirectory() || dir.uid !== 0) throw new Error("Unprotected profile input volume");

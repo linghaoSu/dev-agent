@@ -129,7 +129,7 @@ export class SubstrateReviewDispatcher {
 
   requiresProjectChangeNotice(task: SubstrateReviewScope): boolean {
     return this.deps.allowProjectChangeNotice === true && this.modelProvider === "codex-native-oauth"
-      && task.trigger === "PROFILE_CHANGE_NOTICE" && task.agent === "codex" && !task.mergeRequest
+      && (task.trigger === "PROFILE_CHANGE_NOTICE" || task.trigger === "PROFILE_HARVEST") && task.agent === "codex" && !task.mergeRequest
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
@@ -181,6 +181,8 @@ export class SubstrateReviewDispatcher {
         && task.mergeRequest.sourceProject.pathWithNamespace === task.project.pathWithNamespace));
     const pin = axPublicMrQuestionFromTask(task);
     const request = payload?.providerRequest as Record<string, unknown> | undefined;
+    const harvestModel = task.trigger === "PROFILE_HARVEST" && typeof request?.model === "string"
+      && request.model.trim().length > 0 && request.model.length <= 128 && Object.keys(request).length === 1;
     const question = Boolean(pin && !pin.liveSelection && isPinnedSubstrateReview(task) && !reuse
       && this.modelProvider === "codex-native-oauth" && request?.credentialId === pin.credentialId && Object.keys(request).length === 1);
     const rebase = this.requiresRebase(task) && this.directRebase(task) && !reuse?.previous
@@ -197,7 +199,7 @@ export class SubstrateReviewDispatcher {
         && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && supportedAgentTask
-      && !task.containerId && !task.runnerExecution && (!payload?.providerRequest || question) && !reuse?.nativeResume
+      && !task.containerId && !task.runnerExecution && (!payload?.providerRequest || question || harvestModel) && !reuse?.nativeResume
       && ((approvedMr || approvedIssue || rebase) ? !reuse?.previous?.sessionId : supportsTaskContext(task, reuse));
   }
 
@@ -301,7 +303,8 @@ export class SubstrateReviewDispatcher {
     const outputKind = explanation ? "view-explanation" : task.trigger === "SESSION_ASK" ? "public-answer" : rebase ? "rebase" : direct ? (approvedMr ? "direct-mr-implementation" : "direct-issue-implementation")
       : approvedMr ? "approved-mr-implementation" : approvedIssue ? "approved-issue-implementation" : substratePlanKind(task);
     const issuePlan = outputKind === "issue-plan" || approvedIssue;
-    const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
+    const harvest = task.trigger === "PROFILE_HARVEST";
+    const notice = harvest || task.trigger === "PROFILE_CHANGE_NOTICE";
     await assertClaim();
     if (writesCandidate) {
       const saved = await receipts.gitCandidate!(task.id, runOwner, runId);
@@ -309,7 +312,7 @@ export class SubstrateReviewDispatcher {
     }
     const profileProject = notice ? await this.verifyProject(task, signal) : undefined;
     const changeNotice = notice ? projectInput : undefined;
-    if (notice && (!changeNotice || !profileProject?.default_branch || profileProject.default_branch !== task.project.defaultBranch)) {
+    if (notice && (!changeNotice || Boolean(changeNotice.harvest) !== harvest || !profileProject?.default_branch || profileProject.default_branch !== task.project.defaultBranch)) {
       throw new Error("Project notice no longer matches its fixed GitLab project reference");
     }
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
@@ -332,8 +335,9 @@ export class SubstrateReviewDispatcher {
         ...(viewExplanation ? { viewExplanation } : {}),
         ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}),
         ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}),
-        ...(changeNotice ? { workspaceKind: "project-reference" as const, changeNotice: { projectId: task.project.id,
-          projectPath: task.project.pathWithNamespace, ...changeNotice } } : {}) };
+        ...(changeNotice ? { workspaceKind: "project-reference" as const, ...(changeNotice.harvest
+          ? { profileHarvest: { projectId: task.project.id, projectPath: task.project.pathWithNamespace, inputJson: changeNotice.inputJson } }
+          : { changeNotice: { projectId: task.project.id, projectPath: task.project.pathWithNamespace, ...changeNotice } }) } : {}) };
       await assertClaim();
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
@@ -341,7 +345,7 @@ export class SubstrateReviewDispatcher {
     if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
     if (notice) {
       if (staged.workspaceKind !== "project-reference" || staged.targetBranch !== profileProject?.default_branch
-        || staged.changeNotice?.inputJson !== changeNotice?.inputJson
+        || (harvest ? staged.profileHarvest : staged.changeNotice)?.inputJson !== changeNotice?.inputJson
         || staged.changeNotice?.mergeRequestIid !== changeNotice?.mergeRequestIid) throw new Error("Saved project notice evidence changed");
     } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
     let plan: ActorRunPlan | undefined;
@@ -359,7 +363,8 @@ export class SubstrateReviewDispatcher {
         if (result.status !== "failed" && (writesCandidate || (result.status === "planned") !== (outputKind === "mr-fix-plan" || outputKind === "issue-plan")
           || (result.status === "explained") !== explanation
           || (result.status === "answered") !== (outputKind === "public-answer")
-          || (result.status === "profile-draft") !== notice)) {
+          || (result.status === "profile-draft") !== (notice && !harvest)
+          || (result.status === "profile-harvest") !== harvest)) {
           throw new Error("Substrate task result does not match its pinned output kind");
         }
         if (notice) {

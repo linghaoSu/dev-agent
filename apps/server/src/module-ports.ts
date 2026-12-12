@@ -62,13 +62,13 @@ export interface TaskEnqueuePortDeps {
 }
 
 export function taskEnqueuePort(deps: TaskEnqueuePortDeps): TaskEnqueuePort {
-  const selectsNativeNotice = ({ trigger, agent, mergeRequest, project }: ModuleTaskRequest) => {
+  const selectsNativeProfile = ({ trigger, agent, mergeRequest, project }: ModuleTaskRequest) => {
     const selected = deps.projectSnapshot?.substrateChangeNoticeProject;
-    return selected && trigger === "PROFILE_CHANGE_NOTICE" && agent === "codex" && !mergeRequest
+    return selected && (trigger === "PROFILE_CHANGE_NOTICE" || trigger === "PROFILE_HARVEST") && agent === "codex" && !mergeRequest
       && project.id === selected.id && project.pathWithNamespace === selected.pathWithNamespace;
   };
   const runnerRefusal = async (request: ModuleTaskRequest): Promise<string | undefined> => {
-    if (!deps.runnerSupport || selectsNativeNotice(request)) return undefined;
+    if (!deps.runnerSupport || selectsNativeProfile(request)) return undefined;
     const support = await deps.runnerSupport(request);
     return support.status === "rejected" ? support.reason : undefined;
   };
@@ -79,7 +79,7 @@ export function taskEnqueuePort(deps: TaskEnqueuePortDeps): TaskEnqueuePort {
       if (refused !== undefined) return { created: false, refused };
       const input = createTaskInputOf(request);
       const snapshot = deps.projectSnapshot;
-      const native = selectsNativeNotice(request);
+      const native = selectsNativeProfile(request);
       if (snapshot && !input.mergeRequest && (native ||
         ((input.trigger === "PROFILE_HARVEST" || input.trigger === "PROFILE_CHANGE_NOTICE")
           && scopedAxProjectAllowed(snapshot.config, input.project)))) {

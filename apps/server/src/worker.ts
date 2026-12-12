@@ -1272,15 +1272,16 @@ export class Worker {
         if (!pinned) throw new Error("Substrate Issue target lost its active task claim");
         preparedTask = pinned;
       }
-      if (runningTask.trigger === "PROFILE_CHANGE_NOTICE") {
-        if (!agentHandler) throw new Error("Missing registered project change notice handler");
+      if (runningTask.trigger === "PROFILE_CHANGE_NOTICE" || runningTask.trigger === "PROFILE_HARVEST") {
+        const harvest = runningTask.trigger === "PROFILE_HARVEST";
+        if (!agentHandler) throw new Error("Missing registered profile handler");
         projectInputs = {
           workspacePath: "/workspace",
-          writer: { path: "/run/ci-agent-project-input/change-notice.json", writeInput: async (input, reference) => {
-            if (!reference) throw new Error("Missing evidence identity for the project notice");
+          writer: { path: `/run/ci-agent-project-input/${harvest ? "harvest-input" : "change-notice"}.json`, writeInput: async (input, reference) => {
+            if (Boolean(reference) === harvest) throw new Error("Unexpected profile evidence identity");
             const json = JSON.stringify(input);
-            if (state.persistRedactor.redact(json) !== json) throw new Error("Project notice input contains credentials");
-            projectReferenceInput = { mergeRequestIid: reference.mergeRequestIid, inputJson: json };
+            if (state.persistRedactor.redact(json) !== json) throw new Error("Project profile input contains credentials");
+            projectReferenceInput = reference ? { mergeRequestIid: reference.mergeRequestIid, inputJson: json } : { harvest: true, inputJson: json };
           } },
         };
       }
@@ -1506,7 +1507,7 @@ export class Worker {
       }
       if (rebase) return "Rebase the frozen source onto the frozen target using Git.";
       // Change notices use the signed project input only, as in the ordinary workspace path.
-      const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
+      const notice = task.trigger === "PROFILE_CHANGE_NOTICE" || task.trigger === "PROFILE_HARVEST";
       if (notice) await this.store.setSkills(task.id, []);
       const resolved = notice ? undefined : await this.refreshSkills(task);
       skillPackages = resolved?.packages ?? [];
@@ -1610,14 +1611,14 @@ export class Worker {
       }
     } else if (result.status === "view-round-completed") {
       throw new Error("A native view round requires the review-view orchestrator");
-    } else if (result.status === "explained") {
+    } else if (result.status === "explained" || result.status === "profile-harvest") {
       if (result.usage) {
         const usage = JSON.stringify({ type: "turn.completed", usage: result.usage });
         if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === usage)) {
           await this.store.addLog(task.id, "stdout", usage);
         }
       }
-      message = substrateAssistantLog(result.explanation, task.id);
+      message = substrateAssistantLog(result.status === "explained" ? result.explanation : result.draft, task.id);
     } else {
       if (approvedMr || approvedIssue || rebase) throw new Error("Native publication requires a signed Git candidate");
       message = result.status === "planned" || result.status === "answered" ? substrateAssistantLog(result.markdown, task.id)

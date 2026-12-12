@@ -159,7 +159,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         || task.project.id !== review.project.id || task.project.pathWithNamespace !== review.project.pathWithNamespace)) {
         throw new Error("Substrate approved implementation is outside its configured Codex project");
       }
-      const projectNotice = task?.trigger === "PROFILE_CHANGE_NOTICE" ? review.changeNotice : undefined;
+      const projectNotice = (task?.trigger === "PROFILE_CHANGE_NOTICE" || task?.trigger === "PROFILE_HARVEST") ? review.changeNotice : undefined;
       const browserForTask = usesPlaywright(task) ? browser : undefined;
       const templateInput = browserForTask ?? plainTemplate;
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
