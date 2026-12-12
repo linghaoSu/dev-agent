@@ -268,3 +268,31 @@ it("freezes the selected native skill trees with the prompt and reuses them on r
   expect(readSkills).toHaveBeenCalledTimes(1);
   expect(prompt).toHaveBeenCalledTimes(1);
 });
+
+describe("native direct implementation", () => {
+  it.each(["SLASH_FIX", "SLASH_BATCH", "ISSUE_PLANNED_IMPLEMENTATION"] as const)("pins %s to the driver without a plan approval", async trigger => {
+    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowApprovedMrImplementation: true,
+      allowApprovedIssueImplementation: true, modelProvider: "codex-native-oauth" });
+    const issue = trigger === "ISSUE_PLANNED_IMPLEMENTATION";
+    const actor = { gitlabUserId: 77, username: "driver" };
+    const direct = { ...task, trigger, generation: 1, triggerActor: actor,
+      ...(issue ? { mergeRequest: undefined, issue: { iid: 9 },
+        payload: { substrateIssueBranch: "main", issueAutomation: { labels: ["copilot/planned"], intent: "implementation" } } }
+        : { mergeRequest: { ...task.mergeRequest!, sourceBranch: "topic" }, approvalActor: actor,
+          command: { kind: trigger === "SLASH_FIX" ? "fix" : "batch", noPlan: true },
+          payload: { noPlan: { headSha: head, generation: 1, noteId: "42" } } }),
+    } as Task;
+    const live = { ...liveMr, source_branch: "topic", target_project_id: project.id };
+    gitlab.getMergeRequest.mockResolvedValue(live);
+    const candidate = { targetSha: head, baseSha: head, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+      bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) };
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    const dispatch = () => dispatcher.dispatch(direct, "owner", prompt, async () => undefined, new AbortController().signal);
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    const staged = receipts.stageInput.mock.calls[0][3];
+    expect(staged).toMatchObject({ directActorId: 77, baseSha: head, targetSha: head,
+      ...(issue ? { outputKind: "direct-issue-implementation", issueIid: 9 }
+        : { outputKind: "direct-mr-implementation", directNoteId: "42", sourceBranch: "topic" }) });
+    expect(staged.approvedPlan).toBeUndefined();
+  });
+});
