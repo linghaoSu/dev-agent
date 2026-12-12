@@ -59,9 +59,9 @@ case "$COMPONENT" in
     image_version=$RELEASE_TAG
     build_args=()
     ;;
-  view-diff)
+  view-diff|view-hover)
     [[ -z "$CODEX_VERSION" ]]
-    recipe=docker/substrate-view-diff.Dockerfile
+    recipe="docker/substrate-$COMPONENT.Dockerfile"
     image_version=$RELEASE_TAG
     build_args=()
     ;;
