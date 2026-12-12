@@ -126,9 +126,13 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
       if (scenario === "starred") {
         for (const [theme, label] of [["light", "浅色"], ["dark", "深色"]]) {
           const switched = await cdp("Runtime.evaluate", { awaitPromise: true, expression: `
-            document.querySelector('[aria-label="切换到${label}主题"]').click();
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>
-              resolve(document.documentElement.dataset.theme))))` });
+            (async () => {
+              document.querySelector('[aria-label="切换到${label}主题"]').click();
+              await new Promise(requestAnimationFrame);
+              await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+              await new Promise(requestAnimationFrame);
+              return document.documentElement.dataset.theme;
+            })()` });
           if ((switched.result as { value?: string }).value !== theme) throw new Error(`Failed to switch to ${theme}`);
           if (theme === "light") {
             const light = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
@@ -390,6 +394,10 @@ try {
   await waitFor(() => document.querySelector('[aria-label="任务项目范围"] button[aria-pressed="true"]')?.textContent === "星标项目" &&
     document.querySelector('[data-task-id="gallery-view"]') && document.querySelector('[data-task-id="gallery-compare"]'),
     "Starred queue, selected review or its nested comparison missing in visual state");
+  if (document.querySelector('[data-task-id="gallery-review"] .child-main small') ||
+      !document.querySelector('[data-task-id="gallery-view"]').textContent.includes("就绪")) {
+    throw new Error("Ready view status must be on the matching nested row without repeating it on the review");
+  }
   const arrow = reviewObject.querySelector(".group-chevron");
   if (getComputedStyle(arrow).pointerEvents !== "none" || arrow.parentElement.hasAttribute("title")) {
     throw new Error("The disclosure arrow intercepted the row or inherited the timestamp tooltip");
@@ -419,9 +427,9 @@ try {
   document.querySelector("#task-detail-tab-overview").click();
   await waitFor(report, "Could not return to review overview");
   parents()[0].click();
-  await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
+  await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0 &&
+    document.querySelector(".detail-title h2")?.textContent === runningTitle, "Running task detail did not render");
   if (!document.querySelector(".tasks-body.mobile-detail-open")) throw new Error("A single-run target did not open its detail");
-  await new Promise(resolve => requestAnimationFrame(resolve));
   const toolbar = document.querySelector(".detail-toolbar");
   if (!toolbar.querySelector('[aria-label="取消"]') || toolbar.querySelector(".rerun-agent-select") ||
       !toolbar.querySelector(".task-mobile-return")) throw new Error("Running task lost cancel or showed rerun controls");

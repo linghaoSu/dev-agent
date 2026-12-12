@@ -91,6 +91,11 @@ async function waitFor(check, description) {
   }
 }
 async function capture(name) {
+  if (name.endsWith("-light")) {
+    await new Promise(requestAnimationFrame);
+    await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+    await new Promise(requestAnimationFrame);
+  }
   const response = await fetch("/capture/" + name);
   if (!response.ok) throw new Error(name + ": " + await response.text());
 }
