@@ -52,7 +52,7 @@ export async function verifyDockerQuestionAdmission(
     });
     registerReviewViewQuestionRoutes(app, {
       config: { runnerBackend: "docker", axProjects: [] },
-      views: tasks, questions, privateTasks: store, handlers: { forTrigger: () => ({ kind: "agent" }) },
+      views: tasks, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
       gitlab: { projectAccess: async () => 20, asUser: () => ({
         getMergeRequest: async () => mr,
         getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }),
@@ -144,10 +144,11 @@ export async function verifyDockerQuestionAdmission(
     const newerTaskId = enqueued.at(-1)!;
     assert.equal((await database.replicaPrivateTasks.readPendingDockerAdmission(newerTaskId))?.model, "chosen-after-change");
 
-    const ax = await database.privateTasks.create(viewer, randomUUID(), selection, "Independent AX question", new Date(Date.now() + 60_000),
-      { project, mergeRequest });
-    assert(ax);
-    assert.equal(await database.replicaPrivateTasks.readPendingDockerAdmission(ax.taskId), undefined);
+    const unbound = await database.privateTasks.createDocker(viewer, randomUUID(), selection, "Independent question", new Date(Date.now() + 60_000),
+      { project, mergeRequest }, { credentialId: "fixture-credential", model: "fixture-model" });
+    assert(unbound);
+    await database.db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = "payloadJson" - 'runnerRoute' WHERE id = $1`, unbound.taskId);
+    assert.equal(await database.replicaPrivateTasks.readPendingDockerAdmission(unbound.taskId), undefined);
 
     let dispatches = 0;
     const dispatch = (admissions: typeof database.privateTasks, id: string, runOwner: string,

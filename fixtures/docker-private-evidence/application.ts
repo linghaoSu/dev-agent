@@ -277,7 +277,7 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
       } };
     },
   };
-  const composition = await composePrivateReviewQuestions({ db: database.db, axAvailable: false, userAuth, gitlab: ports.gitlab,
+  const composition = await composePrivateReviewQuestions({ db: database.db, userAuth, gitlab: ports.gitlab,
     docker: { config, store: tasks, modelUpstream: { fetch: input.modelUpstream, redactionSecrets: [] }, connectOAuth: wire.connect,
       credentialGitLab: {
         getUser: async id => ({ id, state: "active" }), getProjectMemberAll: async () => ({ access_level: 30 }),
@@ -285,13 +285,13 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
       },
     },
   });
-  assert(composition.privateTasks && composition.docker?.allowNativeOAuth && composition.worker?.dispatchDocker);
+  assert(composition.docker?.allowNativeOAuth && composition.worker?.dispatchDocker);
   const createWorker = () => createWorkerForQueue({ config, store: tasks, runner, queue, privateQuestions: composition.worker });
   let worker = createWorker();
   await tasks.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) }, { perAgent: { codex: { model: "gpt-6.2-sol" } } });
   const app = await createEnforceServerAppWithoutCredentials({ config, store: tasks, runner, queue, userAuth, modulePorts: ports,
-    privateReviewQuestions: { questions: composition.questions, privateTasks: composition.privateTasks, docker: composition.docker,
-      axAvailable: false, handlers: { forTrigger: () => ({ kind: "agent" }) }, expiresAt: () => new Date(Date.now() + 120_000) },
+    privateReviewQuestions: { questions: composition.questions, docker: composition.docker,
+      handlers: { forTrigger: () => ({ kind: "agent" }) }, expiresAt: () => new Date(Date.now() + 120_000) },
   });
   const handleDelivery = async (taskId: string) => {
     try {

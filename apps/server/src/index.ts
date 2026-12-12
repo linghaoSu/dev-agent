@@ -360,7 +360,6 @@ const reviewLifecycle = {
 };
 const privateReviewQuestions = await modulePrivateReviewQuestions({
   db: prisma,
-  axAvailable: false,
   docker: { store, config, credentialGitLab: gitlabClient, modelUpstream },
   userAuth,
   gitlab: modulePorts.gitlab,
@@ -418,10 +417,8 @@ if (userAuth.enabled) {
 }
 const app = await createServerApp({
   dockerLiveQuestionWorker: Boolean(dockerLiveQuestion),
-  ...(privateReviewQuestions.privateTasks ? { privateReviewQuestions: {
+  ...(privateReviewQuestions.docker ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
-    privateTasks: privateReviewQuestions.privateTasks,
-    axAvailable: privateReviewQuestions.axAvailable,
     docker: privateReviewQuestions.docker,
     handlers: taskHandlerRegistry,
     expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),

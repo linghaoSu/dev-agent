@@ -3,7 +3,6 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
 import type { TaskExecutionCancellation } from "../apps/server/src/ports/task-execution-cancellation.ts";
 import type { ControlledTaskStart } from "../apps/server/src/ports/controlled-task-execution.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
