@@ -8,10 +8,10 @@ import {
   bundledHoverSnapshotRequest, EXTRACT_SNAPSHOTS, MAX_RESULT_BYTES, parseBundledHoverSnapshotResult,
   REQUEST, RESULT, WORKSPACE_DEPENDENCIES_REQUIRED,
 } from "../../apps/server/src/modules/review-view/hover-bundled.ts";
+import { parseSubstrateViewHoverInput } from "../../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import {
-  parseSubstrateViewHoverInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES,
-  type SubstrateViewHoverInput,
-} from "../../apps/server/src/modules/review-view/hover-workload-contract.ts";
+  VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES, type SubstrateViewHoverInput,
+} from "../../apps/server/src/ports/review-view-hover.ts";
 import { HOVER_EXTRACTOR_PATH, HOVER_FALLBACK_TYPESCRIPT_DIR } from "../../apps/server/src/runner-image-paths.ts";
 import { actorOrigin, poll, readSmallBytes, request } from "../substrate-review/actor-io.mjs";
 

@@ -1,23 +1,9 @@
-import { supportsBundledTypescriptHover } from "./hover-bundled.ts";
+import { MAX_RESULT_BYTES, parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
 import type { HoverTarget } from "./hover-index.ts";
-
-export const VIEW_HOVER_AUDIENCE = "dev-agent-substrate-view-hover-v1";
-export const VIEW_HOVER_INPUT_MAX_BYTES = 1024 * 1024;
-export const VIEW_HOVER_RESULT_MAX_BYTES = 9 * 1024 * 1024;
+import type { SubstrateViewHoverInput } from "../../ports/review-view-hover.ts";
 
 const sha = /^[a-f0-9]{40}$/;
 const runId = /^[A-Za-z0-9_-]{1,128}$/;
-
-export interface SubstrateViewHoverInput {
-  runId: string;
-  repositoryUrl: string;
-  headSha: string;
-  baseSha: string;
-  targets: HoverTarget[];
-  maxTokensPerFile: number;
-  fullFileMaxLines: number;
-  budgetMs: number;
-}
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -55,4 +41,18 @@ export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: strin
       repository.username || repository.password || repository.search || repository.hash || !repository.pathname.endsWith(".git")) return undefined;
   return { runId: value.runId, repositoryUrl: repository.href, headSha: value.headSha, baseSha: value.baseSha,
     targets: value.targets, maxTokensPerFile: value.maxTokensPerFile, fullFileMaxLines: value.fullFileMaxLines, budgetMs: value.budgetMs };
+}
+
+export function parseSubstrateViewHoverResult(value: unknown, input: SubstrateViewHoverInput) {
+  if (!object(value) || value.headSha !== input.headSha || value.baseSha !== input.baseSha) return undefined;
+  if (value.status === "failed" || value.status === "workspace-dependencies-required") return { status: value.status } as const;
+  if (value.status !== "ready" || !object(value.result)) return undefined;
+  const paths = new Set(input.targets.map(target => target.path));
+  const { head } = value.result;
+  if (!object(head) || !object(head.files) || Object.keys(head.files).some(path => !paths.has(path))) return undefined;
+  try {
+    const bytes = Buffer.from(JSON.stringify(value.result));
+    if (bytes.byteLength > MAX_RESULT_BYTES) return undefined;
+    return { status: "ready", result: parseBundledHoverSnapshotResult(bytes, input.targets.some(target => target.oldPath !== null)) } as const;
+  } catch { return undefined; }
 }
