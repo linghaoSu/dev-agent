@@ -218,6 +218,8 @@ The 审查视图 (review view) card is visible to every signed-in user and edita
 On a Substrate deployment, system managers can check **系统管理 → Runner 状态 → Worker 占用**.
 Each Worker can host several Actors. Read the collection time and resource estimates for a single
 template at a time. Different templates share the same remaining CPU and memory.
+When the deployment reports multiple pools, the heading shows their combined readiness.
+Each verified assignment appears under the Worker in its own pool.
 Only projects you can read show individual assignments. With Developer access you can choose
 **终止任务** or **关闭会话** and confirm the target. The server rechecks ownership before stopping
 it. A successful request starts cleanup, so refresh to confirm that the Actor released the Worker.

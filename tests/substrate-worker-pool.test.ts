@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import type { TLSSocket } from "node:tls";
 import { describe, expect, it, vi } from "vitest";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
+import { REPORTER_ACCESS } from "../apps/server/src/http/route-access.ts";
 import { workerPoolReader, workerPoolView, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createAxMtlsFixture } from "./helpers/ax-mtls-fixture.ts";
@@ -32,7 +33,102 @@ function fixture() {
   return { source, snapshot, binding, runs, read };
 }
 
+function pairedPools() {
+  const { source, snapshot, binding, runs } = fixture();
+  const first = { name: snapshot.pool.name, uid: snapshot.pool.uid, desired: 1, ready: 1 };
+  const second = { ...first, name: "two", uid: crypto.randomUUID() };
+  const a = { ...snapshot.workers[0]!, pool: first.name };
+  const b = { ...a, pool: second.name, uid: crypto.randomUUID(), name: "second-worker", podUid: crypto.randomUUID() };
+  const pool = { ...snapshot.pool, name: "one + two", uid: crypto.randomUUID(), desiredReplicas: 2, readyReplicas: 2 };
+  const wire = { ...snapshot, pool, pools: [first, second], workers: [a, b] };
+  source.read = async () => wire;
+  const original = source.control.getActor;
+  source.control.getActor = async (ref, signal) => {
+    const actor = await original(ref, signal);
+    if (ref.name === "bb" && actor) {
+      actor.status.workerAssignment = {
+        worker: { name: b.name, atespace: source.atespace }, workerPod: "second", workerPodUid: b.podUid,
+        workerNamespace: snapshot.pool.namespace, workerPool: second.name,
+      };
+    }
+    return actor;
+  };
+  return { source, wire, first, second, a, b, binding, runs };
+}
+
 describe("native WorkerPool", () => {
+  it("requires each Worker to belong to exactly one observed pool in the shared namespace", async () => {
+    const { source, wire, first, second, a, b, runs } = pairedPools();
+    const inspect = (value: unknown) => workerPoolView({ ...source, read: async () => value }, async () => true);
+    for (const invalid of [
+      { ...wire, pools: [] },
+      { ...wire, pools: [first] },
+      { ...wire, pools: [first, { ...second, namespace: "other" }] },
+      { ...wire, pools: [first, second, { ...first, uid: crypto.randomUUID() }] },
+      { ...wire, pools: [first, { ...second, uid: first.uid }] },
+      { ...wire, workers: [a, { ...b, uid: a.uid }] },
+      { ...wire, workers: [a, { ...b, podUid: a.podUid }] },
+      { ...wire, workers: [a, { ...b, pool: undefined }] },
+      { ...wire, pools: undefined },
+      // A display-only aggregate must never masquerade as a single native pool.
+      { ...wire, pools: undefined, workers: [{ ...a, pool: undefined }] },
+    ]) await expect(inspect(invalid)).rejects.toThrow();
+    expect(runs).not.toHaveBeenCalled();
+
+    const mismatched = await inspect({ ...wire, workers: [{ ...a, pool: second.name }, b] });
+    expect(mismatched.workers[0]!.assignments).toEqual([]);
+    expect(mismatched.workers[1]!.assignments.map(row => row.task.id)).toEqual(["bb"]);
+    const wrongScope = await inspect({ ...wire, pool: { ...wire.pool, namespace: "other" } });
+    expect(wrongScope.workers.flatMap(worker => worker.assignments)).toEqual([]);
+    const get = source.control.getActor;
+    source.control.getActor = async (ref, signal) => {
+      const actor = await get(ref, signal);
+      if (actor?.status.workerAssignment) actor.status.workerAssignment.workerPool = wire.pool.name;
+      return actor;
+    };
+    expect((await inspect(wire)).workers.flatMap(worker => worker.assignments)).toEqual([]);
+  });
+
+  it("links both pools independently and revalidates pool and pod identities before stopping one assignment", async () => {
+    const app = Fastify();
+    const { source, wire, first, a, binding } = pairedPools();
+    const cancel = vi.fn(async () => true);
+    const createAuditEvent = vi.fn();
+    let write = true;
+    app.addHook("onRequest", async request => setOauthUser(request, { id: 1, username: "owner" } as AuthenticatedGitLabUser));
+    registerSubstrateWorkers(app, {
+      isSystemManager: () => true,
+      hasProjectAccess: async (_request, id, level) => level === REPORTER_ACCESS || (write && id === 5),
+    }, source, { gitlabUrl: "https://git.example.org", store: { closeSession: vi.fn(), createAuditEvent }, cancel });
+    const url = "/api/system/substrate/worker-pool";
+    const rows = async () => (await app.inject(url)).json().workers;
+    const key = async () => (await rows())[0].assignments[0].stopKey;
+    const stop = async (stopKey: string) => (await app.inject({ method: "POST", url: url + "/stop", payload: { stopKey } })).statusCode;
+    try {
+      const workers = await rows();
+      expect(workers[0].assignments).toEqual([expect.objectContaining({ runId: "aa", stopKey: expect.any(String) })]);
+      expect(workers[1].assignments).toEqual([expect.objectContaining({ runId: "bb" })]);
+      expect(workers[1].assignments[0]).not.toHaveProperty("stopKey");
+      const observed = await key();
+      write = false;
+      expect(await stop(observed)).toBe(409);
+      write = true;
+      first.uid = crypto.randomUUID();
+      expect(await stop(observed)).toBe(409);
+      const next = await key();
+      wire.pool.uid = crypto.randomUUID();
+      expect(await stop(next)).toBe(409);
+      const rotated = await key();
+      a.podUid = binding.pod = crypto.randomUUID();
+      expect(await stop(rotated)).toBe(409);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(await stop(await key())).toBe(202);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledWith("aa", "hidden-claim");
+      expect(createAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ taskId: "aa", result: "substrate_task_cancelled" }));
+    } finally { await app.close(); }
+  });
+
   it("reads only the pinned Control origin over authenticated HTTP/1.1, keeping the same freshness and fail-closed gates", async () => {
     const { file, close } = createAxMtlsFixture("localhost");
     const { source, snapshot, runs } = fixture();
