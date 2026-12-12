@@ -1445,6 +1445,17 @@ export class Worker {
     let skillPackages: ResolvedTaskSkills["packages"] = [];
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       if (publicAnswerPrompt !== undefined) return publicAnswerPrompt;
+      // A slash command can be the first event for an MR. The dispatcher has now
+      // verified the GitLab head. Native tasks skip the retained workspace step
+      // that normally establishes this row for approval and publication.
+      if (task.mergeRequest && task.headSha && task.generation === 1 &&
+          (isMergeRequestPlanTask(task) || taskWritesToRepo(task))) {
+        await this.store.upsertMergeRequestLifecycle({
+          projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid,
+          generation: task.generation, headSha: task.headSha, status: "OPEN",
+          containerId: "", workspacePath: "", onlyIfMissing: true,
+        });
+      }
       const resolved = await this.refreshSkills(task);
       skillPackages = resolved?.packages ?? [];
       if ((skillPackages.length && (!substrateReview?.skillStore || prepared.projectReferenceInput))
