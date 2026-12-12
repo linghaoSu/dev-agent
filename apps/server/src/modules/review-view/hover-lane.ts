@@ -11,11 +11,12 @@
 import type { Task, TaskStatus } from "@ci-agent/shared";
 
 import { reviewViewConfig, reviewViewHoverConfig, type AppConfig } from "../../config.ts";
+import type { NativeViewDiffPort } from "../../ports/review-view-diff.ts";
 import type { ModulePorts } from "../../ports/capability-module.ts";
 import type { LaneTaskHandler, TaskExecutionContext, TaskPrecheck, TaskSettlement } from "../../ports/task-handler.ts";
 import { savedRunnerRoute } from "../../runner-route.ts";
 import type { ReviewViewRecord, TaskStore } from "../../store.ts";
-import { computeComparisonDiff } from "./commits.ts";
+import { computeComparisonDiff, isComparableSha } from "./commits.ts";
 import { computeDiffSnapshot } from "./diff.ts";
 import { reviewViewDiffTaskPayloadOf, type ReviewViewDiffTaskPayload } from "./diff-task.ts";
 import {
@@ -39,10 +40,13 @@ import { planHoverTargets } from "./hover-index.ts";
 import { resolveProjectIgnoreRules } from "./ignore-rules.ts";
 import { reviewViewHoverDiffRef, type ReviewViewHoverDiffStore } from "./hover-diff-store.ts";
 
+export type { NativeViewDiffPort } from "../../ports/review-view-diff.ts";
+
 export interface ReviewViewHoverLaneDeps {
   store: TaskStore;
   config: AppConfig;
   hoverDiffs: ReviewViewHoverDiffStore | undefined;
+  nativeViewDiff?: NativeViewDiffPort;
   /** 悬停计算；不给即 computeReviewViewHover。用例注入替身（原来是 worker 的 preparation.reviewViewHover）。 */
   computeHover?: () => ((input: ReviewViewHoverInput, deps: ReviewViewHoverDeps) => Promise<unknown>) | undefined;
   /** 依赖预热；不给即 prewarmReviewViewHover。用例注入替身（原来是 worker 的 preparation.reviewViewHoverPrewarm）。 */
@@ -143,23 +147,25 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
     try {
       const diffView = await store.getReviewView(payload2.viewId);
       if (!diffView?.diff) throw new Error("视图已删除或没有 diff");
-      const diffSnapshot = await ctx.snapshotWorkspace({ shas: [...viewShas(diffView), payload2.fromSha, payload2.toSha], readOnly: true });
-      await ctx.markExecuting();
       const limits = reviewViewConfig(config);
       const ignoreRules = await resolveProjectIgnoreRules(store, diffTask.project);
-      const computed = await computeComparisonDiff({
-        cwd: diffSnapshot.path,
-        fromSha: payload2.fromSha,
-        toSha: payload2.toSha,
-        full: diffView.diff,
-        options: {
-          maxFileLines: limits.maxFileLines,
-          generatedGlobs: limits.generatedGlobs,
-          triviaExtensions: limits.triviaExtensions,
-          triviaMaxFileBytes: limits.triviaMaxFileBytes,
-          ...(ignoreRules ? { ignoreRules } : {}),
-        },
-      });
+      const input = { fromSha: payload2.fromSha, toSha: payload2.toSha, full: diffView.diff, options: {
+        maxFileLines: limits.maxFileLines, generatedGlobs: limits.generatedGlobs,
+        triviaExtensions: limits.triviaExtensions, triviaMaxFileBytes: limits.triviaMaxFileBytes,
+        ...(ignoreRules ? { ignoreRules } : {}),
+      } };
+      const currentRefs = { ...diffView.diff, lineage: undefined };
+      const native = deps.nativeViewDiff;
+      if (native?.supports(diffTask) && isComparableSha(currentRefs, input.fromSha) && isComparableSha(currentRefs, input.toSha)) {
+        await ctx.markExecuting();
+        const result = await native.run(ctx, input);
+        if (ctx.signal.aborted) return { endedElsewhere: true };
+        return result.status === "ready" ? { status: "COMPLETED", summary: `${result.fileCount} files` }
+          : { status: "FAILED", reason: "比较差异计算失败" };
+      }
+      const diffSnapshot = await ctx.snapshotWorkspace({ shas: [...viewShas(diffView), payload2.fromSha, payload2.toSha], readOnly: true });
+      await ctx.markExecuting();
+      const computed = await computeComparisonDiff({ ...input, cwd: diffSnapshot.path });
       await store.saveReviewViewDiff({ viewId: diffView.id, key: payload2.key, fromSha: payload2.fromSha, toSha: payload2.toSha, status: "READY", diff: computed.diff, map: computed.map });
       return { status: "COMPLETED", summary: `${computed.diff.files.length} files` };
     } catch (error) {
@@ -176,7 +182,7 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
     backendSupport: () => ({ status: "supported" }),
     lane: "background",
     // Hover computation and pre-warm watch for cancellation (console cancel, head change); the on-demand diff never did.
-    watchCancellation: (task) => !reviewViewDiffTaskPayloadOf(task.payload),
+    watchCancellation: (task) => !reviewViewDiffTaskPayloadOf(task.payload) || Boolean(deps.nativeViewDiff?.supports(task)),
 
     async precheck(task): Promise<TaskPrecheck> {
       // review-view-design §19.3.2: a comparison diff computed on demand rides the hover lane under its own payload — checked before the

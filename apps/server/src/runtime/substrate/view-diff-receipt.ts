@@ -96,6 +96,28 @@ export class SubstrateViewDiffReceipts {
     });
   }
 
+  async active(claim: TaskClaim, runId: string): Promise<boolean> {
+    const [row] = await this.db.$queryRaw<{ present: boolean }[]>(Prisma.sql`
+      SELECT TRUE AS present ${savedRange} WHERE ${live} AND task.id = ${claim.taskId}
+        AND task."runOwner" = ${claim.runOwner} AND receipt."runOwner" = task."runOwner" AND receipt."runId" = ${runId}
+    `);
+    return Boolean(row?.present);
+  }
+
+  fail(claim: TaskClaim): Promise<void> {
+    return this.db.$transaction(async tx => {
+      const [row] = await tx.$queryRaw<{ viewId: string; key: string }[]>(Prisma.sql`
+        SELECT view.id AS "viewId", diff.key ${viewRange} WHERE ${live}
+          AND task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND diff.status = 'PENDING'
+          FOR UPDATE OF task, view, diff
+      `);
+      if (row) await tx.reviewViewDiff.update({
+        where: { viewId_key: { viewId: row.viewId, key: row.key } },
+        data: { status: "FAILED", error: "比较差异计算失败" },
+      });
+    });
+  }
+
   async outcome(claim: TaskClaim, runId: string) {
     const [row] = await this.db.$queryRaw<{ fileCount: number | null }[]>(Prisma.sql`
       SELECT receipt."fileCount" ${savedRange} WHERE ${live}
