@@ -1497,7 +1497,7 @@ export class Worker {
       // verified the GitLab head. Native tasks skip the retained workspace step
       // that normally establishes this row for approval and publication.
       if (task.mergeRequest && task.headSha && task.generation === 1 &&
-          (isMergeRequestPlanTask(task) || taskWritesToRepo(task))) {
+          (task.trigger === "SLASH_REVIEW" || isMergeRequestPlanTask(task) || taskWritesToRepo(task))) {
         await this.store.upsertMergeRequestLifecycle({
           projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid,
           generation: task.generation, headSha: task.headSha, status: "OPEN",

@@ -119,6 +119,22 @@ describePrisma("Substrate Actor run reservations", () => {
     expect(await reopened.get(intent.runId)).toEqual(planned);
   });
 
+  it("does not report an old slash review into a reopened generation even at the same HEAD", async () => {
+    const tasks = new PrismaTaskStore(await freshPrismaClient());
+    const project = { id: 9, pathWithNamespace: "sample/first-slash" };
+    const headSha = "a".repeat(40);
+    const task = await tasks.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      generation: 1, headSha, payload: { runnerSubstrateReview: true } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const reopened = await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: 17,
+      generation: 2, headSha, status: "OPEN", containerId: "", workspacePath: "" });
+    expect(await tasks.finalizeMergeRequestReviewTask({ taskId: task.id, runOwner: "owner",
+      status: "COMPLETED", completedAt: new Date().toISOString() }))
+      .toMatchObject({ task: { status: "SUPERSEDED" }, shouldReport: false });
+    expect(await tasks.getMergeRequestLifecycle(project.id, 17)).toEqual(reopened);
+  });
+
   it("hands a completed stateless review to exactly one new HEAD and preserves the old epoch", async () => {
     const db = await freshPrismaClient();
     const store = new PrismaActorRunStore(db);

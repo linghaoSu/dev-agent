@@ -803,7 +803,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           ? sessionOpenContext.generation
           : lifecycle?.status === "OPEN"
           ? lifecycle.generation
-          : undefined,
+          : requireNativeHead ? 1 : undefined,
         containerId: sessionOpenContext?.ok ? sessionOpenContext.containerId : undefined,
         workspacePath: sessionOpenContext?.ok ? sessionOpenContext.workspacePath : undefined,
         ...(reviewHead ? { headSha: reviewHead } : {}),

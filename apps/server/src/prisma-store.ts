@@ -2,7 +2,7 @@ import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECE
 import type { ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
-import { isPublicMergeRequestAsk } from "./runner-route.ts";
+import { isPinnedSubstrateReview, isPublicMergeRequestAsk } from "./runner-route.ts";
 import { REPORT_FAILURE_STATUSES } from "./worker-support/report-status.ts";
 import { bindDockerLiveTurnNote, type DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
@@ -6059,6 +6059,13 @@ export async function finalizeMergeRequestReviewInTransaction(
 
   if (taskRow.status !== "PENDING" && taskRow.status !== "RUNNING") {
     return { task: summarizeTask(task), shouldReport: false };
+  }
+
+  // A close/reopen may win between the Worker's last check and this transaction.
+  if (lifecycle && task.trigger === "SLASH_REVIEW" && isPinnedSubstrateReview(task) &&
+      lifecycle.generation !== (task.generation ?? 1)) {
+    const superseded = await supersedeTask(tx, taskRow, input);
+    return { task: summarizeTask(taskFromRow(superseded)), shouldReport: false };
   }
 
   // Scoped public questions own their answer, independent of the MR review slot.
