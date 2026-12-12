@@ -2,7 +2,8 @@ import { createHash, sign } from "node:crypto";
 import { poll, request } from "./actor-io.mjs";
 
 export async function deliverManagerResult(runPath, key, input, result, cancellation) {
-  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(60_000)]);
+  // Allow one 60 s reclaim sweep after the 28 s shutdown budget and normal startup.
+  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(120_000)]);
   const { status, ...candidate } = result;
   const kind = status === "git-candidate" ? "git-candidate" : "result";
   const body = JSON.stringify(kind === "git-candidate" ? candidate : result);

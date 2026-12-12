@@ -42,14 +42,14 @@ describe("signed Substrate Manager delivery", () => {
     const cancellation = new AbortController();
     const deadline = new AbortController();
     const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms =>
-      ms === 60_000 ? deadline.signal : new AbortController().signal);
+      ms === 120_000 ? deadline.signal : new AbortController().signal);
     const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
       (cause === "cancel" ? cancellation : deadline).abort();
       return new Response(null, { status: 404 });
     });
     await expect(deliverManagerResult(path, privateKey, input, answer, cancellation.signal))
       .rejects.toMatchObject({ name: "AbortError" });
-    expect(timeout).toHaveBeenCalledWith(60_000);
+    expect(timeout).toHaveBeenCalledWith(120_000);
     expect(send).toHaveBeenCalledTimes(1);
   });
 });
