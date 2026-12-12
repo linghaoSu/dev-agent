@@ -2632,7 +2632,9 @@ describe("Worker", () => {
     expect(stageInput).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("publishes only the archived approved MR candidate (approved: %s)", async approved => {
+  it.each(["approved", "unapproved", "lost push response"] as const)(
+    "publishes only the archived approved MR candidate (%s)", async mode => {
+    const approved = mode !== "unapproved";
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-approved-mr-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -2680,21 +2682,30 @@ describe("Worker", () => {
       }));
       const push = vi.fn(async (input: { headSha: string }) => {
         remoteHead = input.headSha;
+        if (mode === "lost push response") {
+          await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+            generation: 1, status: "OPEN", headSha: remoteHead, containerId: "", workspacePath: "" });
+          throw new Error("GitLab stored the ref before disconnecting");
+        }
         return { headSha: remoteHead };
       });
       const prepareMergeRequest = vi.fn();
       const createCommit = vi.fn(async () => ({ headSha: candidateSha }));
       const executePrompt = vi.fn();
       const reportSuccess = vi.fn();
+      const enqueueTask = vi.fn(async () => undefined);
       const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
         { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          enqueueTask,
           substrateReview: { supports: () => true, requiresApprovedMrImplementation: () => true, modelProvider: "codex-native-oauth",
             dispatch: async (current, _owner, buildPrompt) => {
               expect(current.headSha).toBe(base);
-              const rendered = await buildPrompt();
-              expect(rendered).toContain(markdown);
-              expect(rendered).toContain("实施候选已准备:");
-              expect(rendered).not.toContain("synthetic-approver-token");
+              if (remoteHead === base) {
+                const rendered = await buildPrompt();
+                expect(rendered).toContain(markdown);
+                expect(rendered).toContain("实施候选已准备:");
+                expect(rendered).not.toContain("synthetic-approver-token");
+              }
               return { status: "git-candidate", targetSha: base, candidate: { candidateSha, candidateTree, bundleSha256, bytes } };
             },
           },
@@ -2706,6 +2717,16 @@ describe("Worker", () => {
           } : undefined },
         });
       await worker.processTask(task.id);
+      if (mode === "lost push response") {
+        expect(await store.getTask(task.id)).toMatchObject({
+          status: "RUNNING",
+          payload: { substrateApprovedMrPublication: { published: false, headSha: candidateSha } },
+        });
+        expect(enqueueTask).toHaveBeenCalledWith(task.id, { delayMs: 30_000 });
+        expect(reportSuccess).not.toHaveBeenCalled();
+        await store.updateTask(task.id, { processAfter: undefined });
+        await worker.processTask(task.id);
+      }
       expect(prepareMergeRequest).not.toHaveBeenCalled();
       expect(executePrompt).not.toHaveBeenCalled();
       const saved = await store.getTask(task.id);
@@ -2716,6 +2737,7 @@ describe("Worker", () => {
         return;
       }
       expect(saved, saved?.errorMessage).toMatchObject({ status: "COMPLETED", reportableHeadSha: candidateSha, reportableGeneration: 1 });
+      expect(createCommit).toHaveBeenCalledOnce();
       expect(createCommit).toHaveBeenCalledWith(expect.objectContaining({ baseSha: base, candidateTree,
         identity: expect.objectContaining({ name: approver.name, email: approver.email }) }));
       expect(push).toHaveBeenCalledOnce();

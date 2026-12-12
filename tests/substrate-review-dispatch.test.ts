@@ -116,7 +116,11 @@ describe("native approved MR dispatch", () => {
       outputKind: "approved-mr-implementation", targetSha: head, baseSha: head, sourceBranch: "topic",
       approvedPlan: { ...approvedPlan, approverUserId: 77 },
     }));
+    gitlab.getMergeRequest.mockResolvedValue({ ...direct, sha: candidate.candidateSha,
+      diff_refs: { ...direct.diff_refs, head_sha: candidate.candidateSha } });
+    gitlab.getMergeRequest.mockClear();
     await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(gitlab.getMergeRequest).not.toHaveBeenCalled();
     expect(prompt).toHaveBeenCalledOnce();
     expect(start).not.toHaveBeenCalled();
   });
