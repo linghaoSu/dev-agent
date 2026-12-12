@@ -99,8 +99,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     buildReviewActorTemplate({ ...plainTemplate,
       modelGateway: { model: "claude", claudeImage: review.claude.image } });
   }
+  const usesPlaywright = (task: Task | undefined) => Boolean(browser && task?.agent === "codex" &&
+    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW"));
   return {
     gitlabOrigin,
+    usesPlaywright,
     plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
@@ -134,9 +137,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error("Substrate approved implementation is outside its configured Codex project");
       }
       const projectNotice = task?.trigger === "PROFILE_CHANGE_NOTICE" ? review.changeNotice : undefined;
-      const browserForTask = task?.agent === "codex" &&
-        (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW")
-        ? browser : undefined;
+      const browserForTask = usesPlaywright(task) ? browser : undefined;
       const templateInput = browserForTask ?? plainTemplate;
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
       const selectedImages = approvedImplementation?.images ?? templateInput.images;

@@ -321,7 +321,7 @@ export interface WorkerPreparationDependencies {
    */
   axRollout?: WorkerAxRuntime;
   substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
-    "skillStore" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
+    "skillStore" | "usesPlaywright" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
     | "requiresInitialReview" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
@@ -1469,9 +1469,12 @@ export class Worker {
         });
       }
       if (rebase) return "Rebase the frozen source onto the frozen target using Git.";
-      const resolved = await this.refreshSkills(task);
+      // Change notices use the signed project input only, as in the ordinary workspace path.
+      const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
+      if (notice) await this.store.setSkills(task.id, []);
+      const resolved = notice ? undefined : await this.refreshSkills(task);
       skillPackages = resolved?.packages ?? [];
-      if ((skillPackages.length && (!substrateReview?.skillStore || prepared.projectReferenceInput))
+      if ((skillPackages.length && !substrateReview?.skillStore)
         || this.unavailableRoleSkills.has(task.id) || hasIntegrationEnvironment) {
         throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
       }
@@ -1485,6 +1488,7 @@ export class Worker {
       const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
         incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
+        playwrightBrowser: substrateReview?.usesPlaywright?.(task) ?? false,
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
