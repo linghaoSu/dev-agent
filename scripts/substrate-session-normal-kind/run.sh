@@ -109,12 +109,21 @@ if [[ ! -s "$result" ]]; then
   exit 1
 fi
 docker logs kind-session-cold-registry > "$work/registry-proof.log"
-test "$(grep -cFx cold-session-blob-initial-wait "$work/registry-proof.log")" -eq 1
-test "$(grep -cFx cold-session-blob-initial-canceled "$work/registry-proof.log")" -eq 1
-test "$(grep -cFx cold-session-blob-served "$work/registry-proof.log")" -ge 1
-kubectl -n ate-system logs daemonset/atelet -c atelet | jq -Rse '
-  split("\n") | map(fromjson?) | any(.[]; .method == "/atelet.Atelet/Run"
-    and ((.err // .error // "") | contains("context canceled")))
-' >/dev/null
+delayed=$(grep -cFx cold-session-blob-initial-wait "$work/registry-proof.log" || true)
+served=$(grep -cFx cold-session-blob-served "$work/registry-proof.log" || true)
+canceled=$(grep -cFx cold-session-blob-initial-canceled "$work/registry-proof.log" || true)
+# The native image cache detaches a shared registry pull from the first
+# caller's context. Only the first Atelet.Run waiter should reach its deadline.
+kubectl -n ate-system logs daemonset/atelet -c atelet | jq -Rse   --argjson delayed "$delayed" --argjson served "$served" --argjson canceled "$canceled" '
+  split("\n") | map(fromjson?) | map(select(.msg == "Handle RPC" and .method == "/atelet.Atelet/Run")) as $runs
+  | [$runs[] | (.err // .error // "") as $error |
+    {waitingForPull: ($error | contains("while waiting for pull")),
+     expired: ($error | test("context (canceled|deadline exceeded)")),
+     success: ($error == "")}] as $observed
+  | {registry: {$delayed,$served,$canceled}, ateletRun: $observed}
+' | tee "$RUNNER_TEMP/substrate-session-cold-observation.json"
+jq -e '.registry.delayed == 1 and .registry.served >= 1 and
+  (.ateletRun | map(select(.waitingForPull and .expired)) | length) == 1 and
+  (.ateletRun | length) == 2 and .ateletRun[1].success'   "$RUNNER_TEMP/substrate-session-cold-observation.json" >/dev/null
 jq -e '.coldResumeReusedActorAndWorker and .normalOpening and .signedAlias and .foreignDenied and .terminal and .separateModelLanes and .model.childSeen and .childObservedActiveThenIdle and .proxyPing and
   .confirmedIdleWarning and .warningResetByAcceptedInput and .ownerClosed' "$result"
