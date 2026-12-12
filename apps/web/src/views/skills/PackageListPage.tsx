@@ -1,5 +1,5 @@
 import { AlertTriangle, Boxes, ChevronDown, Download, GitBranch, Package, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import {
@@ -51,6 +51,13 @@ export function marketplaceSyncNotice(summary: SkillMarketplaceSync): PageNotice
 
 type Tab = "packages" | "discover" | "deleted";
 
+export interface CatalogReturn {
+  owner: OwnerFilter;
+  text: string;
+  attentionOnly: boolean;
+  target: "register" | `${"package" | "bindings" | "attention"}:${string}`;
+}
+
 const COLLAPSED_KEY = "ci-agent.skill-marketplaces-collapsed";
 
 function readCollapsed(): Set<string> {
@@ -72,10 +79,14 @@ export function PackageListPage({
   userId,
   canAdmin,
   onUnauthorized,
+  catalog,
+  remember,
 }: {
   userId: number;
   canAdmin: boolean;
   onUnauthorized: () => void;
+  catalog?: CatalogReturn;
+  remember: (next: CatalogReturn) => void;
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -90,13 +101,42 @@ export function PackageListPage({
     return typeof message === "string" ? { tone: "success", message } : null;
   });
   const [syncing, setSyncing] = useState<ReadonlySet<string>>(new Set());
-  const [owner, setOwner] = useState<OwnerFilter>("all");
-  const [text, setText] = useState("");
-  const [attentionOnly, setAttentionOnly] = useState(false);
+  const [owner, setOwner] = useState<OwnerFilter>(catalog?.owner ?? "all");
+  const [text, setText] = useState(catalog?.text ?? "");
+  const [attentionOnly, setAttentionOnly] = useState(catalog?.attentionOnly ?? false);
+  const [target] = useState(catalog?.target);
+  const pendingFocus = useRef(Boolean(target));
+  const returnLink = useRef<HTMLAnchorElement>(null);
+  const register = useRef<HTMLButtonElement>(null);
+  const filter = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
   const [action, setAction] = useState<PackageActionTarget | null>(null);
   const [importing, setImporting] = useState<{ name: string; pinsOnBind: boolean } | null>(null);
   const [branching, setBranching] = useState<SkillPackage | null>(null);
+
+  useLayoutEffect(() => {
+    if (tab !== "packages" || error) pendingFocus.current = false;
+    if (!pendingFocus.current || !packages) return;
+    pendingFocus.current = false;
+    // A slow response must not move focus away from a control the user has reached.
+    if (document.activeElement !== document.body) return;
+    const control = target === "register" ? register.current : returnLink.current ?? filter.current;
+    control?.focus();
+  }, [packages, error, tab, target]);
+
+  const catalogLink = (id: CatalogReturn["target"]) => ({
+    ref: target === id ? returnLink : undefined,
+    onClick(event: MouseEvent<HTMLAnchorElement>) {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      // Chromium can still send a click after dragging across a link's text.
+      const selection = event.detail ? window.getSelection() : null;
+      if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) {
+        event.preventDefault();
+        return;
+      }
+      remember({ owner, text, attentionOnly, target: id });
+    },
+  });
 
   const handleError = useCallback((caught: unknown) => {
     if (caught instanceof ApiError && caught.status === 401) {
@@ -191,12 +231,7 @@ export function PackageListPage({
       <li className={item.status === "delisted" ? "skill-pkg-row is-delisted" : "skill-pkg-row"} data-testid="skill-package-row" key={item.name}>
         <Link className="skill-pkg-name" to={`/skills/${encodeURIComponent(item.name)}`}
           aria-labelledby={`skill-title-${item.name}`} draggable={false}
-          onClick={event => {
-            // Chromium can still send a click after dragging across a link's text.
-            if (!event.detail || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            const selection = window.getSelection();
-            if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) event.preventDefault();
-          }}>
+          {...catalogLink(`package:${item.name}`)}>
           <div className="skill-pkg-main">
             <div className="skill-pkg-title">
               <span className="skill-pkg-label" id={`skill-title-${item.name}`}>
@@ -247,7 +282,7 @@ export function PackageListPage({
         </Link>
         <div className="skill-pkg-bindings">
           {(item.referenceCount ?? 0) > 0
-            ? <Link to={`/skills/${encodeURIComponent(item.name)}?tab=bindings`}>{item.referenceCount} 处</Link>
+            ? <Link {...catalogLink(`bindings:${item.name}`)} to={`/skills/${encodeURIComponent(item.name)}?tab=bindings`}>{item.referenceCount} 处</Link>
             : <span className="muted">—</span>}
         </div>
         <div className="skill-pkg-actions">
@@ -329,7 +364,8 @@ export function PackageListPage({
           </ul>
         ) : (
           <div className="skill-mkt-collapsed" id={bodyId}>
-            {members.map((item) => <Link className="as-alias" key={item.name} to={`/skills/${encodeURIComponent(item.name)}`}>{item.name}</Link>)}
+            {members.map((item) => <Link className="as-alias" key={item.name} {...catalogLink(`package:${item.name}`)}
+              to={`/skills/${encodeURIComponent(item.name)}`}>{item.name}</Link>)}
           </div>
         )}
       </li>
@@ -337,7 +373,7 @@ export function PackageListPage({
   };
 
   return (
-    <div className="skill-packages-view">
+    <div className="skill-packages-view" onFocusCapture={() => { pendingFocus.current = false; }}>
       <div aria-label="技能包页签" className="skill-page-tabs" role="tablist">
         <button aria-selected={tab === "packages"} className="detail-tab" onClick={() => setTab("packages")} role="tab" type="button">
           技能包 <span className="tab-count">{totals.packages}</span>
@@ -414,7 +450,10 @@ export function PackageListPage({
       ) : (
         <>
           <div className="skill-toolbar">
-            <button className="btn btn-primary" onClick={() => navigate("/skills/new")} type="button">
+            <button className="btn btn-primary" ref={register} onClick={() => {
+              remember({ owner, text, attentionOnly, target: "register" });
+              navigate("/skills/new");
+            }} type="button">
               <Plus aria-hidden="true" size={13} />
               登记技能包
             </button>
@@ -423,6 +462,7 @@ export function PackageListPage({
               <input
                 aria-label="过滤技能包"
                 className="input"
+                ref={filter}
                 onChange={(event) => setText(event.target.value)}
                 placeholder="过滤包名、技能名、描述"
                 type="search"
@@ -457,7 +497,7 @@ export function PackageListPage({
                         : item.status === "delisted"
                           ? ` 已被管理员下架，仍被 ${item.referenceCount ?? 0} 处绑定，那些槽位现在使用通用方法`
                           : ` 有新版本 ${item.currentSha ? shortVersion(item.currentSha) : ""}，${item.outdatedPinCount} 处还锁定在旧版本`}
-                      <Link to={`/skills/${encodeURIComponent(item.name)}${item.lastError ? "" : "?tab=bindings"}`}>
+                      <Link {...catalogLink(`attention:${item.name}`)} to={`/skills/${encodeURIComponent(item.name)}${item.lastError ? "" : "?tab=bindings"}`}>
                         {item.lastError ? "查看错误" : item.status === "delisted" ? "去换绑" : "去升级"}
                       </Link>
                     </li>

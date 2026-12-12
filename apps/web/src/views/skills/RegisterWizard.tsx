@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowLeft, Boxes, Check, Info, Package, X } from "lucide-react";
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import {
@@ -63,8 +63,17 @@ type GroupCheck = { state: "checking" } | { state: "ok" | "denied" | "error"; me
  * under one prefix, all or none, and later syncs add new plugins (D18), so
  * the prefix is what is edited, not single rows.
  */
-export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean; onUnauthorized: () => void }) {
+export function RegisterWizard({ canAdmin, onUnauthorized, onRegistered }: {
+  canAdmin: boolean;
+  onUnauthorized: () => void;
+  onRegistered: (name?: string) => void;
+}) {
   const navigate = useNavigate();
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [address, setAddress] = useState("");
   const [ref, setRef] = useState("");
@@ -82,6 +91,7 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
   const kind: Kind = detected?.kind ?? "git";
 
   const fail = useCallback((caught: unknown) => {
+    if (!active.current) return;
     if (caught instanceof ApiError && caught.status === 401) {
       onUnauthorized();
       return;
@@ -134,11 +144,13 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
     setGroupCheck({ state: "checking" });
     try {
       const view = await fetchSkillBinding({ kind: "group", ref: path });
+      if (!active.current) return;
       setGroupCheck(view.canManagePackages
         ? { state: "ok", message: `你是 group ${path} 的 Maintainer，可以登记` }
         : { state: "denied", message: `你在 group ${path} 不是 Maintainer，登记会被拒绝；可以改为个人包，或请该 group 的 Maintainer 登记` });
       if (view.canManagePackages && inspection) await inspect(name, { scope: "group", groupPath: path });
     } catch (caught) {
+      if (!active.current) return;
       if (caught instanceof ApiError && caught.status === 401) {
         onUnauthorized();
         return;
@@ -173,6 +185,7 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
     try {
       // Re-check under the chosen owner: availability and "already registered" depend on it.
       const fresh = await inspectSkillSource({ ...sourceInput(), name });
+      if (!active.current) return;
       setInspection(fresh);
       if (!fresh.registrable) {
         setInspectedOwner(ownerKeyOf(owner));
@@ -182,10 +195,13 @@ export function RegisterWizard({ canAdmin, onUnauthorized }: { canAdmin: boolean
       // Registering publishes the first version from the same fetch: there
       // is no separate sync step before the skills can be bound.
       const created = await registerSkillPackage({ ...sourceInput(), name });
+      if (!active.current) return;
       if (isMarketplaceRegistration(created)) {
-        navigate("/skills", { state: { notice: `已登记 marketplace ${created.marketplace.name}：${created.sources.map((source) => source.name).join("、")}` } });
+        onRegistered();
+        navigate("/skills", { replace: true, state: { notice: `已登记 marketplace ${created.marketplace.name}：${created.sources.map((source) => source.name).join("、")}` } });
       } else {
-        navigate(`/skills/${encodeURIComponent(created.name)}`);
+        onRegistered(created.name);
+        navigate(`/skills/${encodeURIComponent(created.name)}`, { replace: true });
       }
     } catch (caught) {
       fail(caught);
