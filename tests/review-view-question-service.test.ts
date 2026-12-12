@@ -17,7 +17,7 @@ import type { CredentialResolution } from "../apps/server/src/credential-resolve
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>,
-  http?: Pick<ReviewViewQuestionRoutesDeps, "config" | "tasks" | "docker">) {
+  http?: Pick<ReviewViewQuestionRoutesDeps, "tasks" | "docker">) {
   const store = new InMemoryStore();
   const projectId = 3;
   const mergeRequestIid = 7;
@@ -68,7 +68,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   });
   if (http) {
     const privateQuestionsAvailable = registerReviewViewQuestionRoutes(app, {
-      ...http, views: store, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
+      ...http, views: store, questions,
       gitlab: { asUser: gitlabForUser, projectAccess: (user, id) => projectAccess(id, user.id) },
       expiresAt: () => new Date(Date.now() + 60_000),
     });
@@ -148,11 +148,10 @@ it("resolves retained-view fork routing only with the authorized requester's Git
 
 
 it("requires actual Docker admission before writing or enqueueing a private review question", async () => {
-  const config: ReviewViewQuestionRoutesDeps["config"] = { runnerBackend: "docker", axProjects: [] };
   const create = vi.fn(async () => ({ questionId: "private-question", taskId: "hidden-task" }));
   const submitTask = vi.fn(async () => {});
   let enabled = false;
-  const test = await fixture(undefined, { config, tasks: { enqueue: submitTask }, docker: {
+  const test = await fixture(undefined, { tasks: { enqueue: submitTask }, docker: {
     create, available: async () => enabled, allowNativeOAuth: true, preferences: new InMemoryStore(),
     resolveOwnerCredential: async (scope): Promise<CredentialResolution> => ({
       ok: true, credentialId: "bound-credential", ownerGitlabUserId: scope.gitlabUserId, ownerUsername: "viewer",
@@ -223,7 +222,6 @@ it("requires actual Docker admission before writing or enqueueing a private revi
 
 it("uses the same owner and selection to admit only a ready Docker Responses choice", async () => {
   const preferences = new InMemoryStore();
-  const config: ReviewViewQuestionRoutesDeps["config"] = { runnerBackend: "docker", axProjects: [] };
   const createDocker = vi.fn(async () => ({ questionId: "private-docker", taskId: "hidden-docker" }));
   const enqueue = vi.fn(async () => {});
   let method: "apikey" | "oauth" | "copilot" = "apikey";
@@ -232,7 +230,7 @@ it("uses the same owner and selection to admit only a ready Docker Responses cho
       ok: true, credentialId: "bound-credential", ownerGitlabUserId: 21, ownerUsername: "viewer",
       bindingId: "project-binding", label: "Fixture binding", method, source: "project", exclusions: [],
     } : { ok: false, reason: "explicit_not_allowed", retryable: false, exclusions: [] });
-  const test = await fixture(undefined, { config, tasks: { enqueue },
+  const test = await fixture(undefined, { tasks: { enqueue },
     docker: { preferences, resolveOwnerCredential, create: createDocker } });
   const submit = (user: number, startSha = test.view.startSha) => test.app.inject({
     method: "POST", url: `/api/review-views/${test.view.id}/questions`,
@@ -276,13 +274,6 @@ it("uses the same owner and selection to admit only a ready Docker Responses cho
     );
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledWith("hidden-docker");
-
-    config.axProjects = ["sample/review"];
-    resolveOwnerCredential.mockClear();
-    expect(await capability(21)).toBeUndefined();
-    expect((await submit(21)).statusCode).toBe(422);
-    expect(createDocker).toHaveBeenCalledOnce();
-    expect(resolveOwnerCredential).not.toHaveBeenCalled();
   } finally {
     await test.app.close();
   }

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { mergeRunnerContextReusePayload, runnerContextReuseEnabled } from "../apps/server/src/context-reuse.ts";
-import { decideRunnerRoute } from "../apps/server/src/runner-route.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
@@ -627,7 +626,7 @@ describe("operator review rerun API", () => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const app = await createEnforceServerApp({
-      config: { ...createConfig(), axProjects: ["123"] },
+      config: createConfig(),
       store,
       queue,
       runner: createRunner() as unknown as DockerAgentRunner,
@@ -683,9 +682,7 @@ describe("operator review rerun API", () => {
       trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
       issue: sourceTask.issue,
       payload: {
-        runnerRoute: "ax",
-        approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, previousTaskId: sourceTask.id },
-        runnerContextReuse: { target: "issue_plan", previous: { taskId: sourceTask.id } },
+        approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash },
       },
       rerunReason: "manual_task_rerun",
     });
@@ -695,7 +692,7 @@ describe("operator review rerun API", () => {
       approvedByUsername: "alice",
     });
     expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
-    expect(decideRunnerRoute(task!, { primary: "docker", axProjects: ["123"] }, { forTrigger: () => undefined }, sourceTask).route).toBe("ax");
+    expect(task?.payload).not.toHaveProperty("runnerRoute");
 
     await store.updateTask(body.taskId, { status: "FAILED", completedAt: new Date(30_000).toISOString() });
     const stale = await app.inject({
@@ -776,7 +773,7 @@ describe("operator review rerun API", () => {
       await store.approveIssuePlanArtifact({ artifactId: artifact.id, approvalNoteId: "455", implementationTaskId: source.id });
       const preflight = vi.fn(async (_intent: { payload?: unknown }) => ({ admit: true as const, payload: {} }));
       const app = await createEnforceServerApp({
-        config: { ...createConfig(), ...(legacyFlag === "docker" ? {} : { axProjects: ["123"] }) }, store, queue, runner: createRunner() as unknown as DockerAgentRunner, launchGate: { preflight, resolvePreferredAgent: async () => undefined },
+        config: createConfig(), store, queue, runner: createRunner() as unknown as DockerAgentRunner, launchGate: { preflight, resolvePreferredAgent: async () => undefined },
       });
       try {
         const response = await app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun` });
@@ -785,16 +782,9 @@ describe("operator review rerun API", () => {
         const task = await store.getTask(response.json<{ taskId: string }>().taskId);
         const beforeLaunch = preflight.mock.calls[0]![0].payload as Record<string, unknown>;
         const persisted = task?.payload as Record<string, unknown>;
-        if (legacyFlag === "docker") {
-          expect(beforeLaunch.runnerContextReuse).toBeUndefined();
-          expect(beforeLaunch.approvedPlan).toEqual({ artifactId: artifact.id, planHash: artifact.planHash });
-        } else {
-          expect(beforeLaunch.runnerContextReuse).toEqual({
-            target: "issue_plan", inheritContext: false, disabledReason: "no_inherit_context_flag",
-          });
-          expect(beforeLaunch.approvedPlan).toMatchObject({ artifactId: artifact.id, planHash: artifact.planHash, inheritContext: false });
-          expect(beforeLaunch.approvedPlan).not.toHaveProperty("previousTaskId", expect.any(String));
-        }
+        expect(beforeLaunch.runnerContextReuse).toEqual(legacyFlag === "runnerContextReuse" ? { inheritContext: false } : undefined);
+        expect(beforeLaunch.approvedPlan).toEqual({ artifactId: artifact.id, planHash: artifact.planHash,
+          ...(legacyFlag === "approvedPlan" ? { inheritContext: false } : {}) });
         expect(persisted.runnerContextReuse).toEqual(beforeLaunch.runnerContextReuse);
         expect(persisted.approvedPlan).toEqual(beforeLaunch.approvedPlan);
       } finally {
@@ -803,7 +793,7 @@ describe("operator review rerun API", () => {
     },
   );
 
-  it("keeps the selected AX route while replacing historical ancestry with the current failed task", async () => {
+  it("drops the historical route and resets the issue context after an explicit clear", async () => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const ancestor = await store.createTask(createIssueInput({ payload: { runnerRoute: "ax" } }));
@@ -821,19 +811,17 @@ describe("operator review rerun API", () => {
     await store.approveIssuePlanArtifact({ artifactId: artifact.id, approvalNoteId: "approval", implementationTaskId: source.id });
     const preflight = vi.fn(async (_intent: { payload?: unknown }) => ({ admit: true as const, payload: {} }));
     const app = await createEnforceServerApp({
-      config: { ...createConfig(), axProjects: ["0"] }, store, queue,
+      config: createConfig(), store, queue,
       runner: createRunner() as unknown as DockerAgentRunner, launchGate: { preflight, resolvePreferredAgent: async () => undefined },
     });
     try {
       const response = await app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun` });
       expect(response.statusCode).toBe(200);
       const next = await store.getTask(response.json<{ taskId: string }>().taskId);
-      const pin = { runnerRoute: "ax", approvedPlan: { previousTaskId: source.id }, runnerContextReuse: { previous: { taskId: source.id } } };
+      const pin = { approvedPlan: { artifactId: artifact.id }, runnerContextReuse: { previous: { taskId: ancestor.id } } };
       expect(preflight.mock.calls[0]?.[0].payload).toMatchObject(pin);
       expect(next?.payload).toMatchObject(pin);
-      expect(decideRunnerRoute(next!, { primary: "docker", axProjects: ["0"] }, { forTrigger: () => undefined }, source).route).toBe("ax");
-      // The project is out of rollout. The previous saved AX rerun carried a
-      // Docker source, so both route calculations now choose Docker after clear.
+      expect(next?.payload).not.toHaveProperty("runnerRoute");
       await store.updateTask(next!.id, { status: "FAILED", completedAt: new Date(20_000).toISOString() });
       await store.createContextClearMarker({ projectId: 123, issueIid: 7, scope: "fix", actorUsername: "alice", gitlabNoteId: "clear" });
       const cold = await app.inject({ method: "POST", url: `/api/tasks/${next!.id}/rerun` });

@@ -30,8 +30,7 @@ import { commentMatchesCurrentDiff, createUnsignedMrSessionAdmission, handleSubs
 import { queueSubstratePublicMrQuestion } from "./substrate-public-mr-question.ts";
 import { bindCanonicalDockerLiveQuestion } from "./docker-live-question-note.ts";
 import { readDockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
-import { launchRouteConfig } from "../launch-runner-support.ts";
-import { decideRunnerRoute, isPinnedSubstrateReview } from "../runner-route.ts";
+import { isPinnedSubstrateReview } from "../runner-route.ts";
 
 const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
 
@@ -183,8 +182,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       release();
     }
   };
-  const replayDockerAsk = async (task: Task, routesToDocker: boolean) => {
-    if (routesToDocker && task.status === "PENDING" && task.mergeRequest) {
+  const replayDockerAsk = async (task: Task) => {
+    if (task.status === "PENDING" && task.mergeRequest) {
       const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
       if (!lifecycle || (lifecycle.status === "OPEN" && lifecycle.generation === (task.generation ?? 1))) {
         await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter, { updateExistingQueuedNote: false });
@@ -640,27 +639,25 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         const project = projectFromPayload(payload);
         const mergeRequest = helpMergeRequestFromPayload(payload);
         const nativeQuestion = sessions.substrateSessionsAvailable(project.id);
-        const route = decideRunnerRoute({ trigger: "SESSION_ASK", project, payload: {} },
-          launchRouteConfig(config), { forTrigger: () => undefined }).route;
         const noteId = gitLabWebhookNoteId(payload);
         const prior = mergeRequest && noteId !== undefined
           ? await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId)) : undefined;
-        if (mergeRequest && ((!nativeQuestion && route === "docker" && command.message.startsWith("approved-terminal-turn=")) ||
+        if (mergeRequest && ((!nativeQuestion && command.message.startsWith("approved-terminal-turn=")) ||
             (prior && readDockerLiveQuestionPin(prior)))) {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedDockerAskNote();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
             return commandReply.send(await bindCanonicalDockerLiveQuestion({ project, mergeRequest, command, payload,
               webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory, launchGate,
-              queue, statusReporter, workerAvailable: Boolean(dockerLiveQuestionWorker && route === "docker") }));
+              queue, statusReporter, workerAvailable: Boolean(dockerLiveQuestionWorker) }));
           } finally { release?.(); }
         }
         if (mergeRequest && noteId !== undefined) {
-          // A verified replay follows its original Docker task even if dispatch now selects AX.
-          const verified = payload.object_attributes?.system !== true && (prior || (!nativeQuestion && route === "docker")) && (webhookAuthenticated ||
+          // A verified replay follows its original Docker task even if dispatch now selects Substrate.
+          const verified = payload.object_attributes?.system !== true && (prior || !nativeQuestion) && (webhookAuthenticated ||
             await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId));
           if (prior) {
-            return commandReply.send(verified ? await replayDockerAsk(prior, route === "docker") :
+            return commandReply.send(verified ? await replayDockerAsk(prior) :
               { status: "ask_skipped", reason: "ask_note_unverified" });
           }
           if (verified) verifiedDockerAskNoteId = noteId;
@@ -926,7 +923,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       }
 
       if (verifiedDockerAskNoteId !== undefined && !createResult.created) {
-        return commandReply.send(await replayDockerAsk(task, true));
+        return commandReply.send(await replayDockerAsk(task));
       }
       if ((verifiedReviewNote || priorReview) && !createResult.created) {
         if (verifiedReviewNote && task.status === "PENDING") await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter,

@@ -408,7 +408,6 @@ const app = await createServerApp({
   ...(privateReviewQuestions.docker ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
     docker: privateReviewQuestions.docker,
-    handlers: taskHandlerRegistry,
     expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),
   } } : {}),
   hoverDiffPostgres,

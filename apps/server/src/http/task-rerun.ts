@@ -24,8 +24,7 @@ import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, Trigger
 
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
-import { launchRouteConfig } from "../launch-runner-support.ts";
-import { decideRunnerRoute, payloadWithRunnerRoute } from "../runner-route.ts";
+import { payloadWithRunnerRoute } from "../runner-route.ts";
 
 export interface ReviewRerunOptions {
   agent?: AgentName;
@@ -291,14 +290,8 @@ export async function rerunTask(input: {
 
   const noPlan = isNoPlanTask(sourceTask);
   const createInput = rerunTaskInput(sourceTask, config, generation, input.options);
-  const routeConfig = launchRouteConfig(config);
-  const axEnabled = routeConfig.primary === "ax" || routeConfig.axProjects.length > 0;
   const priorContext = approvedPlan ? runnerContextReuseFromPayload(createInput.payload)?.previous : undefined;
-  if (approvedPlan && approvedPlanArtifact && sourceTask.issue && (axEnabled || priorContext)) {
-    const handlers = { forTrigger: () => undefined };
-    const previousId = priorContext?.taskId;
-    const previous = previousId ? await store.getTask(previousId) : undefined;
-    const oldRoute = decideRunnerRoute(createInput, routeConfig, handlers, previous);
+  if (approvedPlan && approvedPlanArtifact && sourceTask.issue && priorContext) {
     const reuse = await buildIssueImplementationRetryContext(store, sourceTask, sourceTask.issue.iid);
     const payload = mergeRunnerContextReusePayload({
       ...(isRecord(createInput.payload) ? createInput.payload : {}),
@@ -311,13 +304,7 @@ export async function rerunTask(input: {
         inheritContext: reuse.inheritContext,
       },
     }, reuse);
-    const currentRoute = decideRunnerRoute({ ...createInput, payload }, routeConfig, handlers, sourceTask);
-    // An AX rerun either follows the current implementation or keeps an AX
-    // route already selected by the console. Freeze that route before replacing
-    // ancestry. A cold retry follows the route without inherited context.
-    if (axEnabled && (currentRoute.route === "ax" || (reuse.previous && oldRoute.route === "ax"))) {
-      createInput.payload = payloadWithRunnerRoute(payload, "ax");
-    } else if (!reuse.previous && (oldRoute.route === "ax" || priorContext)) {
+    if (!reuse.previous) {
       createInput.payload = payloadWithRunnerRoute(payload, "docker");
     }
   }

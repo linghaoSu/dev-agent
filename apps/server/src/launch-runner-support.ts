@@ -1,7 +1,5 @@
 import type { MergeRequestRef, ProjectRef, TriggerType } from "@ci-agent/shared";
 
-import type { AppConfig } from "./config.ts";
-import type { RunnerRouteConfig } from "./runner-route.ts";
 import type { BackendSupport } from "./ports/task-handler.ts";
 
 export interface LaunchRunnerSupportInput {
@@ -13,7 +11,3 @@ export interface LaunchRunnerSupportInput {
 }
 
 export type LaunchRunnerSupport = (input: LaunchRunnerSupportInput) => Promise<BackendSupport>;
-
-export function launchRouteConfig(config: Pick<AppConfig, "runnerBackend" | "axProjects">): RunnerRouteConfig {
-  return { primary: config.runnerBackend === "ax" ? "ax" : "docker", axProjects: config.axProjects ?? [] };
-}

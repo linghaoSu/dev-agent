@@ -26,7 +26,7 @@ export interface ReviewViewModuleDeps {
   config: AppConfig;
   userAuth: GitLabUserAuth;
   hasProjectAccess: (request: FastifyRequest, projectId: number, minimumAccessLevel: number) => Promise<boolean>;
-  privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "handlers" | "expiresAt" | "docker">;
+  privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "expiresAt" | "docker">;
   /** Tells a merged MR from a closed one on the read-only banner; optional. */
   getMergeRequest?: (projectId: number, mergeRequestIid: number) => Promise<GitLabMergeRequestDetails>;
 }
@@ -73,7 +73,7 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
         : undefined;
       const privateQuestionsAvailable = deps.privateQuestions
         ? registerReviewViewQuestionRoutes(fastify, {
-          ...deps.privateQuestions, views: store, config, gitlab: ports.gitlab, tasks: ports.tasks,
+          ...deps.privateQuestions, views: store, gitlab: ports.gitlab, tasks: ports.tasks,
         })
         : undefined;
       registerReviewViewSettingsRoutes(fastify, { store, config, userAuth: deps.userAuth });
