@@ -839,7 +839,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           const errorMessage = "No resumable Codex session context for this merge request";
           await store.addLog(task.id, "system", errorMessage);
           // Checked only on this failure path. The lifecycle cannot tell (a reserved review creates it with no
-          // container or workspace, and the AX Worker leaves an existing row alone), so read the last task's runner record.
+          // container or workspace), so read the last task's runner record.
           await store.updateTask(task.id, {
             status: "FAILED",
             completedAt: new Date().toISOString(),
