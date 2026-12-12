@@ -99,6 +99,35 @@ integration("Substrate idle close against the owned Session", () => {
     expect((await store.getSession(task.id))?.status).toBe("CLOSED");
   });
 
+  it.each([true, false])("recovers only an expired observer on a matching boot (reserved=%s)", async reserved => {
+    const { owner, gate, peer, seedWarning, seedActor, now } = await fixture();
+    await seedActor();
+    await seedWarning(now - 4 * minute);
+    const reservation = reserved ? await gate.reserveSuspension(owner, idle(2), minute) : undefined;
+    if (reserved) expect(reservation).toBeDefined();
+    const stale = { ...owner, reservationId: reservation?.reservationId ?? null };
+    expect(await peer.detachedObservers("fixture")).toHaveLength(0);
+    expect(await peer.recoverObserver(stale, idle(3))).toBeUndefined();
+    await db.$executeRawUnsafe(`UPDATE "SubstrateSessionIdle" SET "runClaimUntil" = $1 WHERE "sessionId" = $2`,
+      new Date(now - minute), owner.sessionId);
+    expect(await peer.detachedObservers("fixture")).toContainEqual(expect.objectContaining(stale));
+    expect(await peer.recoverObserver(stale, { ...idle(3), generation: "stale" })).toBeUndefined();
+    expect(await peer.recoverObserver(stale, idle(3, 4))).toBeUndefined();
+    expect(await peer.recoverObserver({ ...stale, reservationId: "wrong" }, idle(3))).toBeUndefined();
+    const recovered = await gate.recoverObserver(stale, { ...idle(3), descendants: "active" });
+    expect(recovered).toBeDefined();
+    expect(await peer.recoverObserver(stale, idle(4))).toBeUndefined();
+    expect(await gate.suspension(owner)).toBeUndefined();
+    expect(await gate.view(owner)).toEqual({ phase: "unconfirmed-or-active" });
+    expect(await gate.closeWhenIdle(recovered!, idle(4), minute)).toBe(false);
+    expect(await gate.view(owner)).toMatchObject({ phase: "waiting" });
+    const attached = { ...owner, runOwner: "new-browser" };
+    expect(await peer.claim(attached, generation, minute)).toBe(true);
+    expect(await gate.claim(recovered!, generation, minute)).toBe(false);
+    expect(await gate.closeWhenIdle(recovered!, idle(5), minute)).toBeUndefined();
+    expect(await peer.acceptInput(attached)).toBe(1);
+  });
+
   it("fences concurrent wakes and keeps the deadline after the exact Actor boots again", async () => {
     const { owner, gate, peer, now, seedWarning, seedActor } = await fixture();
     await seedWarning(now - 4 * minute);

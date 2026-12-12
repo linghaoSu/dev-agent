@@ -32,6 +32,12 @@ If all terminals disconnect during the countdown, the Actor can release its
 worker after saving the workspace and Codex thread. Reconnecting before the
 deadline resumes that same Actor. Once the countdown expires, the session
 closes even when no browser is connected.
+
+If the server loses contact before the Actor actually suspends, it verifies
+the same running Actor and Codex instance before resuming idle checks. It
+starts a fresh 15-minute idle period after the gap. Reconnecting takes priority
+over this background observer. A confirmed suspension keeps its original deadline.
+
 Attachments without resize share that countdown, and a second resizing
 attachment takes over terminal geometry from the first.
 

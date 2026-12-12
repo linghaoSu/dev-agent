@@ -10,6 +10,7 @@ import type { ActorRunStore } from "./actor-run-store.ts";
 import { deriveSessionIngressCapability, type SessionBootIdentity } from "./session-boot-proof.ts";
 import { SessionActorChannel, type SessionActorEndpoint } from "./session-actor-channel.ts";
 import { SubstrateSessionProcess } from "./session-process.ts";
+import { monitorSubstrateSessionIdle } from "./session-idle-monitor.ts";
 import type { SubstrateSessionIdleStore } from "./session-idle-store.ts";
 import type { SessionModelBinding } from "./session-model-store.ts";
 import type { SessionTeardownOwner } from "./session-teardown.ts";
@@ -44,6 +45,7 @@ interface NativeSessionRuntimeDeps {
 }
 
 export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessions {
+  private readonly detached = new AbortController();
   private readonly handles = new Set<SubstrateSessionProcess>();
 
   constructor(private readonly deps: NativeSessionRuntimeDeps) {}
@@ -151,8 +153,45 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     return { process, redactor: createSecretRedactor([]) };
   }
 
+  /** Recover activity reads only. No WebTTY transport, user identity or model grant is created. */
+  private async observeDetached(atespace: string, owner: Awaited<ReturnType<SubstrateSessionIdleStore["detachedObservers"]>>[number]) {
+    const signal = AbortSignal.any([this.detached.signal, AbortSignal.timeout(5000)]);
+    const actor = await this.deps.control.getActor({ atespace, name: owner.actorName }, signal);
+    if (actor?.status.state !== 2 || actor.metadata.uid !== owner.actorUid) return;
+    const [boot, task] = await Promise.all([
+      this.deps.currentBoot(owner.taskId, owner.sessionId, owner.actorUid), this.deps.sessions.getTask(owner.taskId),
+    ]);
+    if (!boot || boot.gitlabUserId !== owner.gitlabUserId || !task || task.project.id !== this.deps.project.id ||
+        task.project.pathWithNamespace !== this.deps.project.pathWithNamespace || boot.headSha !== task.headSha) return;
+    const opening = { id: owner.sessionId, createdAt: owner.openedAt };
+    const channel = await this.channel(task, opening, actor, boot, async () => {
+      const current = await this.deps.sessions.getSession(owner.taskId);
+      if (!current || current.status !== "OPEN" || !sameSessionOpening(current, opening) ||
+          current.gitlabUserId !== owner.gitlabUserId) throw new Error("Detached Session changed");
+    });
+    let started = false;
+    try {
+      const activity = await channel.activity(signal);
+      const recovered = await this.deps.idle.recoverObserver(owner, activity);
+      if (!recovered) return;
+      started = true;
+      void monitorSubstrateSessionIdle({
+        store: this.deps.idle, owner: recovered, generation: boot.bootId, signal: this.detached.signal,
+        readActivity: pulse => channel.activity(pulse), publish: () => {},
+        prepareIdleClose: () => this.deps.reserveTeardown(recovered),
+        finishIdleClose: async () => {
+          const stop = AbortSignal.timeout(90_000);
+          await channel.stop(stop);
+          await this.deps.control.checkpointActor(actor.metadata, stop);
+        },
+      }).catch(() => { /* Expired leases are reclaimed on the next sweep. */ }).finally(() => channel.close());
+    } finally { if (!started) channel.close(); }
+  }
+
   /** Reconcile a lost suspend acknowledgement without issuing another stop or resume. */
   async reconcileSuspensions(atespace: string): Promise<void> {
+    const orphans = await this.deps.idle.detachedObservers(atespace);
+    await Promise.allSettled(orphans.map(owner => this.observeDetached(atespace, owner)));
     const pending = await this.deps.idle.pendingSuspensions(atespace);
     await Promise.all(pending.map(async owner => {
       if (!owner.snapshotUid) {
@@ -196,6 +235,7 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
   }
 
   async detachAll(): Promise<void> {
+    this.detached.abort();
     await Promise.all([...this.handles].map(process => process.detach()));
     this.handles.clear();
   }
