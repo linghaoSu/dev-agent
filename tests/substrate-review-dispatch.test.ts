@@ -103,6 +103,24 @@ describe("opt-in native Substrate review dispatcher", () => {
     expect(start).toHaveBeenCalledTimes(1);
   });
 
+  it("allows only a matching explicit agent on a native slash review", () => {
+    const { dispatcher } = fixture({ claudeEnabled: true, allowUpdatedReview: true, modelProvider: "codex-native-oauth" });
+    const slash: Task = { ...task, trigger: "SLASH_REVIEW", payload: { providerRequest: { agent: "codex" } } };
+    expect(dispatcher.supports(slash)).toBe(true);
+    expect(dispatcher.supports({ ...slash, headSha: undefined })).toBe(false);
+    expect(dispatcher.supports({ ...slash, trigger: "MR_ASSIGNED_REVIEW" })).toBe(false);
+    expect(dispatcher.supports({ ...slash, trigger: "MR_UPDATED_REVIEW" })).toBe(false);
+    const claude: Task = { ...slash, agent: "claude", payload: { providerRequest: { agent: "claude" } } };
+    expect(dispatcher.supports(claude)).toBe(true);
+    expect(fixture().dispatcher.supportsScope(claude)).toBe(false);
+    for (const providerRequest of [
+      {}, { agent: "claude" }, { agent: "codex", model: "custom" }, { agent: "codex", effort: "high" },
+      { agent: "codex", credentialId: "owner" }, { agent: "codex", provider: "other" }, { agent: "codex", extra: true },
+    ]) {
+      expect(dispatcher.supportsScope({ ...slash, payload: { providerRequest } })).toBe(false);
+    }
+  });
+
   it("admits configured Claude reviews while retaining Codex-only updated reviews and plans", () => {
     const { dispatcher } = fixture({ claudeEnabled: true, allowUpdatedReview: true, allowMrFixPlan: true,
       allowIssuePlan: true, modelProvider: "codex-native-oauth" });

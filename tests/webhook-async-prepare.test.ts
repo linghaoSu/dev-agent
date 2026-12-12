@@ -99,7 +99,7 @@ describe("first unsigned native slash review", () => {
 });
 
 describe("authenticated native slash review", () => {
-  it("pins the delivered HEAD and reaches the normal native Worker without opening a Docker workspace", async () => {
+  it.each(["/review", "/review --agent codex"])("pins the delivered HEAD for %s and reaches the native Worker without opening a Docker workspace", async command => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const config = ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" });
@@ -131,7 +131,7 @@ describe("authenticated native slash review", () => {
       launchGate: { preflight, resolvePreferredAgent: vi.fn(async () => undefined) },
       nativeReviewScope: dispatcher.supportsScope.bind(dispatcher), gitlabClient: { getMergeRequest } });
     try {
-      const payload = reviewNotePayload("/review");
+      const payload = reviewNotePayload(command);
       payload.object_attributes!.id = 417;
       payload.merge_request!.last_commit = { id: headSha };
       const request = { method: "POST" as const, url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload };
@@ -141,8 +141,11 @@ describe("authenticated native slash review", () => {
       expect(response.statusCode).toBe(200);
       expect(body.status).toBe("queued");
       expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
-      expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ headSha, trigger: "SLASH_REVIEW" }));
-      expect(await store.getTask(body.taskId)).toMatchObject({ headSha, generation: 1, trigger: "SLASH_REVIEW" });
+      const explicit = command === "/review" ? undefined : { agent: "codex" };
+      expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ headSha, trigger: "SLASH_REVIEW", explicit: explicit ?? {} }));
+      const queued = await store.getTask(body.taskId);
+      expect(queued).toMatchObject({ headSha, generation: 1, trigger: "SLASH_REVIEW", agent: "codex" });
+      expect((queued?.payload as { providerRequest?: unknown })?.providerRequest).toEqual(explicit);
 
       for (const lastCommit of [undefined, { id: "bad-head" }]) {
         const rejected = await app.inject({ ...request, payload: { ...payload, merge_request: { ...payload.merge_request!, last_commit: lastCommit } } });
@@ -164,6 +167,7 @@ describe("authenticated native slash review", () => {
       expect(await store.getMergeRequestLifecycle(project.id, 45)).toMatchObject({ generation: 1, headSha, status: "OPEN" });
       expect(stageInput).toHaveBeenCalledWith(body.taskId, expect.any(String), body.taskId,
         expect.objectContaining({ targetSha: headSha, baseSha }));
+      expect(start).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: headSha, taskId: body.taskId }), expect.any(AbortSignal), expect.any(Function));
       expect(getMergeRequest).toHaveBeenCalledWith(project.id, 45, expect.any(AbortSignal));
       expect(prepareMergeRequest).not.toHaveBeenCalled();

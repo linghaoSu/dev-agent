@@ -74,6 +74,8 @@
 
 ### `/review`
 
+启用 Substrate 原生评审后，如果任务选用 Codex，`/review --agent codex` 与 `/review` 会按相同规则核实 MR 提交。已启用并选用 Claude 时，`/review --agent claude` 也遵循这条规则。只指定 Agent 不会覆盖模型或凭证设置。
+
 增量重审遇到索引未覆盖的 JSON 改动时会改用全量审查，以便检查读取该文件的调用方。
 
 ```text

@@ -78,6 +78,8 @@ To clear it once and stop inheriting from then on: `/clear-context` (everything)
 
 For projects and agents explicitly configured for native Substrate review, a new assignment or review command requires a verified MR commit. If the commit is missing or the execution context is unsupported, the task fails before starting a Docker workspace.
 
+When the selected agent is Codex, `/review --agent codex` uses the same commit verification as `/review`. The same applies to `/review --agent claude` when Claude is selected and enabled for native review. Choosing an agent alone does not override the model or credential.
+
 A first native `/review` also establishes the MR generation for review views, even when no reviewer was assigned before the command.
 
 After a successful stateless Codex review, Substrate can keep the Actor identity suspended for up to an hour. A new commit on the same MR can reuse it when the requester, credential and template still match. Each run starts with a clean checkout, a new manager key and its own authorization. This does not reset a private terminal session or restore the previous review workspace.
