@@ -6,7 +6,7 @@ import { parseSubstrateViewHoverInput, supportsGoHover } from "../../apps/server
 import { VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES } from "../../apps/server/src/ports/review-view-hover.ts";
 import { prewarmGoSnapshots } from "./prewarm.ts";
 import { extractPreparedGoHover } from "./extract.ts";
-import { materializeGoHoverSnapshots } from "./snapshots.ts";
+import { materializeHoverSnapshots } from "../substrate-review/hover-snapshots.ts";
 
 const signal = AbortSignal.timeout(10 * 60_000);
 const origin = actorOrigin(process.env.CI_AGENT_VIEW_HOVER_ORIGIN ?? "");
@@ -37,7 +37,7 @@ try {
       const config = { snapshotRoot: workspace, cache: join(workspace, "go-cache"), tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
         sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE };
       const baseSha = input.targets.some(target => target.oldPath) ? input.baseSha : undefined;
-      await materializeGoHoverSnapshots({ headSha: input.headSha, baseSha, repositoryUrl: input.repositoryUrl },
+      await materializeHoverSnapshots({ headSha: input.headSha, baseSha, repositoryUrl: input.repositoryUrl },
         repositoryOrigin, workspace, AbortSignal.any([signal, AbortSignal.timeout(input.budgetMs)]));
       const modules = new Map<string, { side: "head" | "base"; path: string }>();
       for (const target of input.targets) {

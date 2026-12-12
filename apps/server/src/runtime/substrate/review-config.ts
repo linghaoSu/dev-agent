@@ -98,7 +98,7 @@ const viewDiffOptions = dependencyScanOptions.pick({
 }).extend({ viewDiffOrigin: z.string() });
 export type SubstrateViewDiffOptions = z.infer<typeof viewDiffOptions>;
 const viewHoverOptions = viewDiffOptions.omit({ viewDiffOrigin: true }).extend({
-  viewHoverOrigin: z.string(), language: z.enum(["ts", "go"]).optional(),
+  viewHoverOrigin: z.string(), language: z.enum(["ts", "go", "vue"]).optional(), vueRegistry: z.string().optional(),
 });
 export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
 

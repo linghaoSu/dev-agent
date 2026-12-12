@@ -1,0 +1,91 @@
+import { execFile } from "node:child_process";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import { hasPnpmConfigDependencies } from "../../packages/shared/src/pnpm-workspace.ts";
+
+const exec = promisify(execFile);
+const imagePnpm = "/opt/ci-agent-hover/node_modules/.bin/pnpm";
+const sourceScope = (root: string, path: string) => path === root || path.startsWith(root + sep);
+
+interface Options {
+  root: string;
+  registry: string;
+  cache: string;
+  files: string[];
+  deadline: number;
+  caFile?: string;
+}
+
+type Install = (directory: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) => Promise<void>;
+const install: Install = async (cwd, args, env, timeoutMs) => {
+  await exec("timeout", ["--kill-after=2s", `${timeoutMs / 1000}s`, imagePnpm, ...args], {
+    cwd, env, maxBuffer: 512 * 1024,
+  });
+};
+
+async function readConfig(path: string, maximum: number) {
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (!info) return undefined;
+  if (!info.isFile() || info.size > maximum) throw new Error("Invalid native Vue package configuration");
+  return readFile(path, "utf8");
+}
+
+export async function prepareVueWorkspace(options: Options, run: Install = install): Promise<{ roots: string[] }> {
+  const registry = URL.parse(options.registry);
+  if (!registry || registry.protocol !== "https:" || registry.username || registry.password || registry.search || registry.hash) {
+    throw new Error("Native Vue preparation requires an approved HTTPS package registry");
+  }
+  if (options.files.length === 0 || options.files.length > 256) throw new Error("Invalid native Vue workspace targets");
+  const root = await realpath(options.root);
+  const roots = new Set<string>();
+  const validated = new Set<string>();
+  for (const file of options.files) {
+    if (!file || file.split("/").some(segment => !segment || segment === "." || segment === "..") || /[\\\x00-\x1f\x7f]/.test(file)) {
+      throw new Error("Invalid native Vue workspace target");
+    }
+    const absolute = resolve(root, file);
+    if (await realpath(absolute).catch(() => undefined) !== absolute || !(await lstat(absolute)).isFile()) {
+      throw new Error("Native Vue target escapes the pinned workspace");
+    }
+    let directory = dirname(absolute);
+    for (;;) {
+      if (!sourceScope(root, directory)) throw new Error("Native Vue workspace requires a pinned pnpm lockfile");
+      if (validated.has(directory)) break;
+      const lockfile = await readConfig(join(directory, "pnpm-lock.yaml"), 16 * 1024 * 1024);
+      if (lockfile !== undefined) {
+        const workspace = await readConfig(join(directory, "pnpm-workspace.yaml"), 128 * 1024);
+        if (workspace !== undefined && hasPnpmConfigDependencies(workspace)) {
+          throw new Error("Native Vue preparation does not load package-manager config dependencies");
+        }
+        if (!await readConfig(join(directory, "package.json"), 128 * 1024)) throw new Error("Native Vue pnpm workspace needs a package manifest");
+        validated.add(directory);
+        roots.add(directory);
+        break;
+      }
+      directory = dirname(directory);
+      if (!sourceScope(root, directory)) throw new Error("Native Vue workspace requires a pinned pnpm lockfile");
+    }
+  }
+  if (roots.size > 16) throw new Error("Native Vue workspace has too many independent package roots");
+  await mkdir(options.cache, { mode: 0o700, recursive: true });
+  const args = ["install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile", "--prefer-offline",
+    "--config.manage-package-manager-versions=false", "--config.package-manager-strict=false",
+    "--config.package-manager-strict-version=false", "--config.engine-strict=false", "--config.confirmModulesPurge=false",
+    "--store-dir", join(options.cache, "store"), "--registry", registry.href];
+  const env = {
+    PATH: "/usr/local/bin:/usr/bin:/bin", HOME: options.cache, CI: "1",
+    NPM_CONFIG_USERCONFIG: "/dev/null", NPM_CONFIG_GLOBALCONFIG: "/dev/null",
+    ...(options.caFile ? { NODE_EXTRA_CA_CERTS: options.caFile } : {}),
+  };
+  for (const directory of roots) {
+    const remaining = Math.floor(options.deadline - performance.now());
+    if (remaining < 1000 || remaining > 10 * 60_000) throw new Error("Native Vue preparation exceeded its time budget");
+    try { await run(directory, args, env, remaining); }
+    catch { throw new Error("Native Vue dependency preparation failed"); }
+  }
+  return { roots: [...roots] };
+}

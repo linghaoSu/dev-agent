@@ -243,3 +243,35 @@ describe("§18.8.20 component library tags (Volar / vue-tsc declarations)", () =
     expect(tag(9).def).toEqual(tag(6).def);
   });
 });
+
+describe("native Vue workspace uses the image's Volar with project dependencies as data", () => {
+  it("reads the pinned Vue project and rejects a custom plugin declaration in an extended config", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "native-hover-vue-"));
+    try {
+      for (const [file, content] of Object.entries({
+        "node_modules/vue/package.json": JSON.stringify({ name: "vue", version: "3.5.42", types: "index.d.ts" }),
+        "node_modules/vue/index.d.ts": "export declare const ref: <T>(value: T) => { value: T }",
+        "tsconfig.json": JSON.stringify({ extends: "./shared.json", include: ["src"], compilerOptions: {
+          strict: true, jsx: "preserve", module: "ESNext", moduleResolution: "Bundler",
+        } }),
+        "shared.json": "{}",
+        "src/App.vue": "<script setup lang=\"ts\">\nimport { ref } from 'vue'\nconst count = ref(1)\n</script>\n<template>{{ count }}</template>\n",
+      })) {
+        await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+        await writeFile(path.join(dir, file), content);
+      }
+      const { Side, parseNativeVueConfig } = extractor as {
+        Side: new (dir: string, tools: string, wantVue: boolean, bundledOnly: boolean, nativeVue: boolean) => {
+          ts: unknown; vue: { core: unknown }; sys: unknown; parse: (file: string) => { fileNames: string[] };
+        };
+        parseNativeVueConfig: (ts: unknown, core: unknown, sys: unknown, file: string, target: number) => unknown;
+      };
+      const workspace = new Side(dir, repoRoot, true, false, true);
+      const config = path.join(await realpath(dir), "tsconfig.json");
+      expect(workspace.parse(config).fileNames).toContain(path.join(await realpath(dir), "src/App.vue"));
+      await writeFile(path.join(dir, "shared.json"), JSON.stringify({ vueCompilerOptions: { plugins: ["custom-language-plugin"] } }));
+      expect(() => parseNativeVueConfig(workspace.ts, workspace.vue.core, workspace.sys, config, 3.5))
+        .toThrow("不支持项目加载自定义语言服务插件");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+});

@@ -11,7 +11,7 @@
  * interruptModuleBackfills 由 index.ts 在原来的时机调用。
  */
 import type { NativeHoverProtocol, NativeViewHoverPort } from "../ports/review-view-hover.ts";
-import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsGoHover } from "./review-view/hover-workload-contract.ts";
+import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsGoHover, supportsNativeVueWorkspace } from "./review-view/hover-workload-contract.ts";
 import type { ModuleSettingsResolver } from "../http/settings-effective.ts";
 import { reviewViewEffectiveSettings, type ReviewViewSettingsRoutesDeps } from "./review-view/http/settings.ts";
 import { createReviewViewModule, type ReviewViewModuleDeps } from "./review-view/index.ts";
@@ -69,7 +69,8 @@ import { reviewViewConsoleHooks, type ReviewViewConsoleDeps } from "./review-vie
 
 export const moduleNativeHoverProtocol: NativeHoverProtocol = {
   parseInput: (value, origin) => parseSubstrateViewHoverInput(value, origin)
-    ?? parseSubstrateViewHoverInput(value, origin, supportsGoHover),
+    ?? parseSubstrateViewHoverInput(value, origin, supportsGoHover)
+    ?? parseSubstrateViewHoverInput(value, origin, supportsNativeVueWorkspace),
   parseResult: parseSubstrateViewHoverResult,
 };
 

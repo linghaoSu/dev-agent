@@ -32,7 +32,7 @@ export interface NativeHoverProtocol {
 }
 
 export interface NativeViewHoverPort {
-  readonly language?: "ts" | "go";
+  readonly language?: "ts" | "go" | "vue";
   supports(task: import("@ci-agent/shared").Task): boolean;
   run(context: import("./task-handler.ts").TaskExecutionContext, input: {
     diff: import("@ci-agent/shared").DiffSnapshot;
