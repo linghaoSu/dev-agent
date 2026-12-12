@@ -16,7 +16,7 @@ import { readSubstrateDeploymentConfig, reviewEgressSettings, type InFlightCodex
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
-import { SubstrateReviewDispatcher } from "./review-dispatch.ts";
+import { SubstrateReviewDispatcher, type ReviewLaunchPlan } from "./review-dispatch.ts";
 import { SubstrateReviewReceipts } from "./review-receipt.ts";
 import { SubstrateViewDiffDispatcher } from "./view-diff-dispatch.ts";
 import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
@@ -141,7 +141,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     gitlabOrigin,
     usesPlaywright,
     previewOriginFor: (task: Task) => playwright && usesPlaywright(task) ? new URL(playwright.previewOrigin).origin : undefined,
-    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal) => {
+    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal): Promise<ReviewLaunchPlan> => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;

@@ -15,7 +15,7 @@ import { nativeApprovalBinding } from "./approved-implementation.ts";
 import type { SubstrateGitCandidate } from "./git-candidate.ts";
 import { substrateViewRoundRunId, type SubstrateReviewInput, type SubstrateReviewReceipts, type SubstrateReviewResult } from "./review-receipt.ts";
 
-type ReviewLaunchPlan = Omit<ActorRunPlan, "taskId" | "runId" | "targetSha"> & {
+export type ReviewLaunchPlan = Omit<ActorRunPlan, "taskId" | "runId" | "targetSha"> & {
   continuation?: { original: ActorRun; assertApproved: () => Promise<void> };
 };
 
