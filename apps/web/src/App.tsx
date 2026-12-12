@@ -695,7 +695,7 @@ export function App() {
           <div className="topbar-copy">
             {groupPath && <GroupBreadcrumbs path={groupPath} />}
             {personalSettings && <span className="personal-crumb">我的设置<ChevronRight aria-hidden="true" size={14} /></span>}
-            <h1 title={instanceCrumb(auth.user)}>{personalSettings ? (inPreferences ? "偏好" : "凭证") : activeCopy.title}</h1>
+              <h1 title={groupPath ?? instanceCrumb(auth.user)}>{personalSettings ? (inPreferences ? "偏好" : "凭证") : activeCopy.title}</h1>
             {activeView === "settings" && !personalSettings
               ? <Link className="settings-return" to={settingsReturn}>返回</Link>
               : null}

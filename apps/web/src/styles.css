@@ -5139,6 +5139,8 @@ a.actor-badge:hover .actor-name {
 .group-children a { display: flex; width: fit-content; align-items: center; gap: 6px; min-height: 30px; }
 @media (max-width: 900px) {
   .group-settings { gap: 16px; }
+  .topbar:has(.group-crumbs), .topbar:has(.group-crumbs) .topbar-actions { flex-wrap: nowrap; }
+  .topbar:has(.group-crumbs) .topbar-actions { flex-shrink: 0; }
   .group-crumbs { display: none; }
   .group-settings .settings-label { flex-wrap: wrap; gap: 6px; }
   .group-settings .settings-label p { flex-basis: 100%; }

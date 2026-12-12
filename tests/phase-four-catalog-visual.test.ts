@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -35,6 +35,7 @@ const scenarios = [
   })),
   { area: "groups", name: "group-edit", route: "/settings/project", width: 390, height: 844 },
   { area: "groups", name: "group-navigation", route: "/projects", width: 1440, height: 900 },
+  { area: "groups", name: "group-navigation-narrow", route: "/projects", width: 390, height: 844 },
 ] as const;
 
 const actor = {
@@ -217,8 +218,23 @@ const directoryFits = `(() => {
     && group.getAttribute("aria-expanded") === "true";
 })()`;
 
+const groupFits = (edit: boolean) => `(() => {
+  const heading = document.querySelector("#group-title");
+  const topbar = document.querySelector(".topbar");
+  const agent = document.querySelector('[data-testid="run-preference-default-agent"]');
+  const slot = document.querySelector('[data-skill-slot="review"].skill-slot-focus select');
+  const area = ${edit} ? agent : heading;
+  const rect = area?.getBoundingClientRect();
+  return document.readyState === "complete" && heading?.textContent === "frontend-engineering"
+    && document.querySelectorAll(".group-setting-row").length >= 10
+    && area?.checkVisibility() && rect.width > 0 && rect.top >= 0 && rect.bottom <= innerHeight
+    && topbar.scrollWidth <= topbar.clientWidth + 1 && (innerWidth !== 390 || topbar.offsetHeight <= 46)
+    && (!${edit} || (agent.value === "claude" && slot?.value === "fe-review:ts-review"))
+    || "Group capture is missing its heading, active editor or unsaved skill";
+})()`;
+
 const browserScript = String.raw`
-const scenario = new URLSearchParams(location.search).get("visual");
+const scenario = new URLSearchParams(location.search).get("visual") ?? sessionStorage.checkedGroupNavigation;
 const find = (selector) => document.querySelector(selector);
 const byText = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
 async function waitFor(check, description) {
@@ -242,7 +258,8 @@ async function waitFor(check, description) {
           throw new Error("Group link did not navigate through the app router");
         }
       };
-      if (scenario === "group-navigation") {
+      const navigate = scenario.startsWith("group-navigation") && !sessionStorage.checkedGroupNavigation;
+      if (navigate) {
         const folder = () => byText(".project-table-group button", "ndx / frontend-engineering");
         await waitFor(folder, "Directory did not render namespace");
         go(folder().parentElement.querySelector("a"));
@@ -269,7 +286,7 @@ async function waitFor(check, description) {
         await waitFor(() => agent.value === "claude", "Agent draft not selected");
         find('[data-testid="run-preference-save"]').click();
         await waitFor(() => byText(".group-setting-row", "Claude Code 默认模型"), "Saved source was not refreshed");
-      } else if (scenario === "group-navigation") {
+      } else if (navigate) {
         find(".group-inheritance summary").click();
         if (find(".group-inheritance a")?.textContent !== "ndx") throw new Error("Missing ancestor");
         go(byText(".group-children a", "vue-cli-plugins"));
@@ -280,9 +297,14 @@ async function waitFor(check, description) {
         history.back();
         await checkParent();
         if (find(".group-inheritance").open || find(".group-editor[open]")) throw new Error("Stale settings editor");
-        document.activeElement?.blur();
-        find(".view-scroll").scrollTop = 0;
-        window.scrollTo(0, 0);
+        // Back restores the parent in-app. A fresh request must also restore
+        // the same group from the real URL, without its old editor state.
+        sessionStorage.checkedGroupNavigation = scenario;
+        location.reload();
+        return;
+      } else if (scenario.startsWith("group-navigation") &&
+          (find(".group-inheritance").open || find(".group-editor[open]"))) {
+        throw new Error("A reload reopened the previous editor");
       }
       if (document.documentElement.dataset.theme !== (scenario.endsWith("-light") ? "light" : "dark")) {
         throw new Error("Wrong group theme");
@@ -392,20 +414,16 @@ async function waitFor(check, description) {
 })();
 `;
 
-it.skipIf(!chrome || !visual)("captures the connected project directory and onboarding dialog in CI with synthetic responses", async () => {
-  // Use the app's actual Vite entry, router, components and processed CSS.
-  const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
-  // Parallel browser suites start independent Vite optimizers. Keep their
-  // dependency bundles separate while the first document is loading.
-  const cacheDir = await mkdtemp(path.join(webRoot, "node_modules", ".vite-catalog-"));
-  const vite = await createViteServer({
-    root: webRoot,
-    cacheDir,
-    // Vite middleware still binds a standalone HMR socket unless WS itself is disabled.
-    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
-    appType: "custom",
-  });
-  const html = (await readFile(path.join(webRoot, "index.html"), "utf8"))
+it.skipIf(!chrome || !visual)("captures the connected project directory, onboarding and group settings in CI with synthetic responses", async () => {
+  // The validation job has no web dist. Serve a single in-memory bundle so
+  // dev-server reloads cannot replace the page between Back and the capture.
+  const { build } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
+  const { output } = await build({ root: webRoot, logLevel: "error",
+    build: { write: false, minify: false, reportCompressedSize: false } });
+  const assets = new Map<string, string | Uint8Array>();
+  for (const file of output) assets.set("/" + file.fileName, file.type === "chunk" ? file.code : file.source);
+  const entrypoint = assets.get("/index.html");
+  const html = (typeof entrypoint === "string" ? entrypoint : new TextDecoder().decode(entrypoint))
     .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
   let receive: ((value: unknown) => void) | undefined;
   let geometry: unknown;
@@ -445,9 +463,13 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
     } else if (url.pathname === "/projects" || url.pathname === "/settings/project") {
       const entry = activeScenario.endsWith("-light")
         ? html.replace("<head>", '<head><script>localStorage.setItem("ci-agent.theme","light")</script>') : html;
-      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, entry));
+      response.writeHead(200, { "content-type": "text/html" }).end(entry);
+    } else if (assets.has(url.pathname)) {
+      const mime = url.pathname.endsWith(".css") ? "text/css" : url.pathname.endsWith(".js")
+        ? "application/javascript" : "application/octet-stream";
+      response.writeHead(200, { "content-type": mime }).end(assets.get(url.pathname));
     } else {
-      vite.middlewares(request, response);
+      response.writeHead(404).end();
     }
   });
   server.listen(0, "127.0.0.1");
@@ -481,7 +503,9 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
         }
         expect(observed).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, ...(name.startsWith("project-") ? { check: directoryFits }
+          width, height, ...(name.startsWith("group-") ? { check: groupFits(name === "group-edit"),
+            ...(name === "group-edit" ? { scrollTo: '[data-testid="run-preference-default-agent"]' } : {}),
+          } : name.startsWith("project-") ? { check: directoryFits }
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
@@ -502,9 +526,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
       }
     }
   } finally {
-    await vite.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(cacheDir, { force: true, recursive: true, maxRetries: 5 });
   }
 }, 150_000);
