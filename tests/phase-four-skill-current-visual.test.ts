@@ -220,6 +220,10 @@ async function pointer(x, y, end = x) {
 }
 async function checkPackageRow() {
   const bounds = selector => find(".skill-pkg-row " + selector).getBoundingClientRect();
+  const row = find(".skill-pkg-row");
+  const link = row.querySelector("a.skill-pkg-name");
+  if (link?.pathname !== "/skills/fe-review" || row.querySelectorAll('a[href="/skills/fe-review"]').length !== 1 ||
+      link.querySelector("button, a, [tabindex]")) throw new Error("Package row needs one native link with independent actions");
   const description = bounds(".skill-pkg-desc");
   const x = description.left + 1;
   const y = description.top + description.height / 2;
@@ -235,6 +239,14 @@ async function checkPackageRow() {
     throw new Error("Package row hit test: " + JSON.stringify({ hit, cells, selected, path: location.pathname }));
   }
   window.getSelection().removeAllRanges();
+  for (const selector of [".skill-pkg-source .path", ".skill-pkg-version code", ".skill-pkg-skills .count", ".skill-pkg-status span"]) {
+    const box = bounds(selector);
+    if (document.elementFromPoint(box.left + 2, box.top + box.height / 2)?.closest("a") !== link)
+      throw new Error("Missing native package link at " + selector);
+  }
+  const sync = bounds(".skill-pkg-actions > button");
+  if (!document.elementFromPoint(sync.left + sync.width / 2, sync.top + sync.height / 2)?.closest("button"))
+    throw new Error("The package link covers the sync button");
   const actions = bounds(".skill-row-menu button");
   await pointer(actions.left + actions.width / 2, actions.top + actions.height / 2);
   await waitFor(() => find(".skill-row-menu [role=menu]"), "Row menu was covered by the package link");

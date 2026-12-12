@@ -189,53 +189,56 @@ export function PackageListPage({
     const failed = Boolean(item.lastError) && !syncing.has(item.name);
     return (
       <li className={item.status === "delisted" ? "skill-pkg-row is-delisted" : "skill-pkg-row"} data-testid="skill-package-row" key={item.name}>
-        <div className="skill-pkg-main">
-          <div className="skill-pkg-title">
-            <Link className="skill-pkg-name" to={`/skills/${encodeURIComponent(item.name)}`}>
-              {failed ? <AlertTriangle aria-label="同步失败" className="skill-pkg-alert" size={13} /> : <Package aria-hidden="true" size={13} />}
-              {item.name}
-            </Link>
-            {inGroup ? null : <span className={`skill-owner ${item.scope}`} title={item.scope === "group" ? `@${item.owner} 登记` : undefined}>{skillOwnerLabel(item)}</span>}
-            {item.scope === "personal" && !item.canManage ? <span className="skill-owner imported">已引入</span> : null}
-          </div>
-          <div className={item.description ? "skill-pkg-desc" : "skill-pkg-desc muted"} title={item.description ?? undefined}>
-            {item.description ?? "（没有描述）"}
-          </div>
-          <div className="skill-pkg-source">
-            {inGroup ? (
-              <span className="path">插件 {item.marketplace?.plugin ?? "—"}{item.subdir ? ` · /${item.subdir}` : ""}</span>
-            ) : (
-              <>
-                <span className={`skill-kind ${item.kind}`}>{item.kind}</span>
-                <span className="path" title={item.location}>{compactLocation(item)}</span>
-                {item.ref ? <span className="ref">@{item.ref}</span> : null}
-                {item.subdir ? <span className="path">/{item.subdir}</span> : null}
-              </>
-            )}
-          </div>
-        </div>
-        <div className="skill-pkg-skills">
-          {item.skills.length > 0 ? (
-            <>
-              <span className="count">{item.skills.length} 个技能</span>
-              <span className="chips">
-                {preview.map((skill) => <span className="as-alias" key={skill.name} title={skill.description ?? skill.name}>{skill.name}</span>)}
+        <Link className="skill-pkg-name" to={`/skills/${encodeURIComponent(item.name)}`}
+          aria-labelledby={`skill-title-${item.name}`} draggable={false}>
+          <div className="skill-pkg-main">
+            <div className="skill-pkg-title">
+              <span className="skill-pkg-label" id={`skill-title-${item.name}`}>
+                {failed ? <AlertTriangle aria-label="同步失败" className="skill-pkg-alert" size={13} /> : <Package aria-hidden="true" size={13} />}
+                {item.name}
               </span>
-              {item.skills.length > preview.length ? <span className="more">+{item.skills.length - preview.length}</span> : null}
-            </>
-          ) : <span className="count muted">同步后显示</span>}
-        </div>
-        <div className="skill-pkg-version">
-          {item.currentSha ? <code>{shortVersion(item.currentSha)}</code> : <span className="muted">—</span>}
-          <span>{versionRule(item)}</span>
-        </div>
-        <div className="skill-pkg-status">
-          <span className={`status-chip ${state.tone}`}>{state.label}</span>
-          <span className={state.tone === "sync_failed" ? "err-line" : undefined} title={item.lastError ?? undefined}>
-            {state.tone === "sync_failed" && item.lastError ? firstLine(item.lastError) : state.detail}
-          </span>
-          {item.warnings.length > 0 ? <span className="warn-line">{item.warnings.length} 条警告</span> : null}
-        </div>
+              {inGroup ? null : <span className={`skill-owner ${item.scope}`} title={item.scope === "group" ? `@${item.owner} 登记` : undefined}>{skillOwnerLabel(item)}</span>}
+              {item.scope === "personal" && !item.canManage ? <span className="skill-owner imported">已引入</span> : null}
+            </div>
+            <div className={item.description ? "skill-pkg-desc" : "skill-pkg-desc muted"} title={item.description ?? undefined}>
+              {item.description ?? "（没有描述）"}
+            </div>
+            <div className="skill-pkg-source">
+              {inGroup ? (
+                <span className="path">插件 {item.marketplace?.plugin ?? "—"}{item.subdir ? ` · /${item.subdir}` : ""}</span>
+              ) : (
+                <>
+                  <span className={`skill-kind ${item.kind}`}>{item.kind}</span>
+                  <span className="path" title={item.location}>{compactLocation(item)}</span>
+                  {item.ref ? <span className="ref">@{item.ref}</span> : null}
+                  {item.subdir ? <span className="path">/{item.subdir}</span> : null}
+                </>
+              )}
+            </div>
+          </div>
+          <div className="skill-pkg-skills">
+            {item.skills.length > 0 ? (
+              <>
+                <span className="count">{item.skills.length} 个技能</span>
+                <span className="chips">
+                  {preview.map((skill) => <span className="as-alias" key={skill.name} title={skill.description ?? skill.name}>{skill.name}</span>)}
+                </span>
+                {item.skills.length > preview.length ? <span className="more">+{item.skills.length - preview.length}</span> : null}
+              </>
+            ) : <span className="count muted">同步后显示</span>}
+          </div>
+          <div className="skill-pkg-version">
+            {item.currentSha ? <code>{shortVersion(item.currentSha)}</code> : <span className="muted">—</span>}
+            <span>{versionRule(item)}</span>
+          </div>
+          <div className="skill-pkg-status">
+            <span className={`status-chip ${state.tone}`}>{state.label}</span>
+            <span className={state.tone === "sync_failed" ? "err-line" : undefined} title={item.lastError ?? undefined}>
+              {state.tone === "sync_failed" && item.lastError ? firstLine(item.lastError) : state.detail}
+            </span>
+            {item.warnings.length > 0 ? <span className="warn-line">{item.warnings.length} 条警告</span> : null}
+          </div>
+        </Link>
         <div className="skill-pkg-bindings">
           {(item.referenceCount ?? 0) > 0
             ? <Link to={`/skills/${encodeURIComponent(item.name)}?tab=bindings`}>{item.referenceCount} 处</Link>

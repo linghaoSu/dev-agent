@@ -9560,23 +9560,35 @@ a.actor-badge:hover .actor-name {
 
 .skill-pkg-row { position: relative; transition: background 0.12s ease; }
 .skill-pkg-row:hover { background: var(--panel-hi); }
-.skill-pkg-row.is-delisted .skill-pkg-name,
+.skill-pkg-row.is-delisted .skill-pkg-label,
 .skill-pkg-row.is-delisted .skill-pkg-desc { color: var(--text-faint); }
 
 .skill-pkg-main { display: grid; gap: 2px; min-width: 0; }
 .skill-pkg-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
-.skill-packages-view .skill-pkg-name {
+.skill-discover-list .skill-pkg-name,
+.skill-pkg-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--text);
   font: 500 13px/1.5 var(--mono);
 }
-.skill-packages-view .skill-pkg-name > svg { color: var(--text-faint); }
-.skill-packages-view .skill-pkg-name > .skill-pkg-alert { color: var(--danger-fg); }
-/* The whole row opens the package; the row's buttons and links sit above it. */
-.skill-pkg-row .skill-pkg-name::after { content: ""; position: absolute; inset: 0; }
-.skill-pkg-row .skill-pkg-name:hover { color: var(--accent-strong); text-decoration: none; }
+.skill-pkg-label > svg { color: var(--text-faint); }
+.skill-pkg-label > .skill-pkg-alert { color: var(--danger-fg); }
+/* Stretch the native link through row padding, behind selectable text and independent actions. */
+.skill-pkg-row .skill-pkg-name {
+  display: grid;
+  grid-column: span 4;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-width: 0;
+  color: inherit;
+  user-select: text;
+}
+.skill-pkg-row .skill-pkg-name::before { content: ""; position: absolute; inset: 0; }
+.skill-pkg-row .skill-pkg-name > div { position: relative; }
+.skill-pkg-row .skill-pkg-name:hover { text-decoration: none; }
+.skill-pkg-name:hover .skill-pkg-label { color: var(--accent-strong); }
 .skill-pkg-name-static { color: var(--text); font-size: 12.5px; font-weight: 500; }
 
 .skill-pkg-desc {
@@ -9606,8 +9618,12 @@ a.actor-badge:hover .actor-name {
 .skill-pkg-status span:not(.status-chip) { overflow: hidden; color: var(--text-faint); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .skill-pkg-status .err-line { color: var(--danger-fg); font-family: var(--mono); font-size: 11px; }
 .skill-pkg-status .warn-line { color: var(--warn-fg); }
-.skill-pkg-bindings { position: relative; z-index: 1; font: 12px var(--mono); }
-.skill-pkg-actions { position: relative; z-index: 1; display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.skill-pkg-bindings,
+.skill-pkg-actions { position: relative; z-index: 1; pointer-events: none; }
+.skill-pkg-bindings a,
+.skill-pkg-actions > * { pointer-events: auto; }
+.skill-pkg-bindings { font: 12px var(--mono); }
+.skill-pkg-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
 
 .skill-kind {
   flex: none;
@@ -10029,6 +10045,7 @@ a.actor-badge:hover .actor-name {
   .skill-pkg-cols,
   .skill-plugin-cols { display: none; }
   .skill-pkg-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .skill-pkg-row .skill-pkg-name { grid-column: 1 / -1; }
   .skill-pkg-skills,
   .skill-pkg-version,
   .skill-pkg-bindings { display: none; }
