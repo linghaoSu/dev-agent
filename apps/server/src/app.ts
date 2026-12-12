@@ -97,8 +97,6 @@ export interface ServerAppDependencies {
   queue: TaskQueueAdapter;
   runner: AgentRunner;
   dockerLiveQuestionWorker?: boolean;
-  /** AX assembly only. Omitted by Docker; native writers then keep their existing path. */
-  axCredentialDb?: PrismaClient;
   /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
   axBrowserSessions?: { previewStatus(task: Task): Promise<"pending" | "ready" | undefined> };
   nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
@@ -107,16 +105,7 @@ export interface ServerAppDependencies {
   /** An independent AX browser publisher. The Agent's Guest is not a publisher. */
   axPlaywrightPreview?: PlaywrightPreviewFrameSource & { previewUrl(task: Task): string | undefined };
   hoverDiffPostgres?: Parameters<typeof moduleTaskConsoleHooks>[0]["hoverDiffPostgres"];
-  /**
-   * consolidation-plan-2026-11 2.9 R4a: the AX credential lock for console credential writes whenever AX is loaded, the
-   * rollout under docker included (an AX task of a listed project may hold the credential). Defaults to `axCredentialDb`.
-   * Interactive logins and verification probes keep reading `axCredentialDb` (they run on the main backend).
-   */
-  axCredentialLockDb?: PrismaClient;
   dockerCredentialProbeOwner?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerCredentialProbeOwner>;
-  axConfirmLoginStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
-  axNativeCredentialAgents?: readonly ("codex" | "claude" | "opencode")[];
-  axConfirmProbeStopped?: (resourceName: string) => Promise<void>;
   /** Skill package registry; absent only when SKILL_REGISTRY_ENABLED=0. */
   skillRegistry?: SkillRegistry;
   /** Published skill versions; binding saves read pinned manifests from it, and the binding preview checks versions in it. */
@@ -259,17 +248,12 @@ export async function createServerApp({
   queue,
   runner,
   dockerLiveQuestionWorker,
-  axCredentialDb,
   dockerCredentialProbeOwner,
   axBrowserSessions,
   nativeWorkers,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
   axPlaywrightPreview: suppliedAxPlaywrightPreview,
   hoverDiffPostgres,
-  axCredentialLockDb,
-  axConfirmLoginStopped,
-  axNativeCredentialAgents,
-  axConfirmProbeStopped,
   skillRegistry,
   skillStore,
   skillResolver,
@@ -300,7 +284,6 @@ export async function createServerApp({
   modulePorts: injectedModulePorts,
   gitlabBot,
 }: ServerAppDependencies): Promise<FastifyInstance> {
-  const credentialLockDb = axCredentialLockDb ?? axCredentialDb;
   if (!launchGate) {
     // `preflightLaunch(undefined, ...)` admits unconditionally, so an assembly
     // path that forgets the gate turns a scoped deployment into one
@@ -312,7 +295,7 @@ export async function createServerApp({
     );
   }
   const fastify = Fastify({ logger: true });
-  if (credentialLockDb) {
+  if (dockerCredentialProbeOwner) {
     const defaultErrorHandler = fastify.errorHandler;
     fastify.setErrorHandler((error, request, reply) => {
       if (error.code === "credential_in_use" || error.code === "probe_completion_unconfirmed") {
@@ -460,8 +443,7 @@ export async function createServerApp({
   });
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
-    config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
-    axCredentialDb, axConfirmLoginStopped, axNativeCredentialAgents, axConfirmProbeStopped, dockerCredentialProbeOwner,
+    config, store, runner, copilotAuth, credentialEncryptionKey, dockerCredentialProbeOwner,
   });
   registerCredentialVerifyRoutes(fastify, { store, userAuth, interactiveLogin, verifyCredentialById });
 
@@ -538,7 +520,6 @@ export async function createServerApp({
     store,
     config,
     userAuth,
-    ...(credentialLockDb ? { axCredentialDb: credentialLockDb } : {}),
     copilot: copilotAuth,
     credentialContainers,
     interactiveLogin,
