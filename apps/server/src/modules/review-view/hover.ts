@@ -16,7 +16,6 @@ import {
   NodeModulesCache,
   type InstallRoot,
 } from "./hover-cache.ts";
-import { AxHoverExtractorUnavailableError } from "./hover-ax.ts";
 import { runGoHover } from "./hover-go.ts";
 import { gitArchive } from "../../git-archive.ts";
 import { HOVER_EXTRACTOR_PATH, HOVER_FALLBACK_TYPESCRIPT_DIR } from "../../runner-image-paths.ts";
@@ -177,7 +176,6 @@ export interface ReviewViewHoverDeps {
   /** argv of the extractor inside the container; tests point it at the repo's copy. */
   extractorCommand?: (requestPath: string) => string[];
   scopedExtract?: (targets: readonly HoverTarget[], remainingMs: number) => Promise<ExtractorResult>;
-  scopedFallbackWorkspace?: () => Promise<string>;
   fallbackTypescriptDir?: string;
   log?: (message: string) => unknown;
   /** Injectable for tests (git archive of one sha into `dir`). */
@@ -533,17 +531,8 @@ async function runHoverWork(
     const remaining = deadlines.cap - Date.now();
     if (remaining <= 0 || state.expired) throw new HoverUnavailableError("超时");
     state.stage = "extract";
-    try {
-      const result = await deps.scopedExtract(targets, remaining);
-      return { result, partialReasons: [] };
-    } catch (error) {
-      if (!(error instanceof AxHoverExtractorUnavailableError) || !deps.scopedFallbackWorkspace) throw error;
-      if (state.expired || deadlines.cap <= Date.now() || deps.signal?.aborted) throw new HoverUnavailableError("超时");
-      const current = await currentViewCheck(deps.store, input.viewId);
-      if (current) throw new StaleViewError(current);
-      input = { ...input, workspacePath: await deps.scopedFallbackWorkspace() };
-      if (state.expired || deadlines.cap <= Date.now() || deps.signal?.aborted) throw new HoverUnavailableError("超时");
-    }
+    const result = await deps.scopedExtract(targets, remaining);
+    return { result, partialReasons: [] };
   }
   if (!input.workspacePath) throw new Error("Review view hover workspace is unavailable");
   const workRoot = path.join(config.root, "work");

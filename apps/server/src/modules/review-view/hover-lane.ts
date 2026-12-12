@@ -14,7 +14,6 @@ import { reviewViewConfig, reviewViewHoverConfig, type AppConfig } from "../../c
 import type { NativeViewDiffPort } from "../../ports/review-view-diff.ts";
 import type { ModulePorts } from "../../ports/capability-module.ts";
 import type { LaneTaskHandler, TaskExecutionContext, TaskPrecheck, TaskSettlement } from "../../ports/task-handler.ts";
-import { savedRunnerRoute } from "../../runner-route.ts";
 import type { ReviewViewRecord, TaskStore } from "../../store.ts";
 import { computeComparisonDiff, isComparableSha } from "./commits.ts";
 import { computeDiffSnapshot } from "./diff.ts";
@@ -39,7 +38,6 @@ import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import type { ExtractorResult } from "./hover-index.ts";
 import { supportsGoHover, supportsNativeVueWorkspace } from "./hover-workload-contract.ts";
 import { parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
-import { extractAxTypescriptHover, supportsAxTypescriptHover } from "./hover-ax.ts";
 import { planHoverTargets } from "./hover-index.ts";
 import { resolveProjectIgnoreRules } from "./ignore-rules.ts";
 import { reviewViewHoverDiffRef, type ReviewViewHoverDiffStore } from "./hover-diff-store.ts";
@@ -72,7 +70,7 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
     store.saveReviewViewDiff({ viewId: payload.viewId, key: payload.key, fromSha: payload.fromSha, toSha: payload.toSha, status: "FAILED", error: message }).catch(() => undefined);
 
   /** review-view-design §18.8.5: computes a view's hover index; resolves once the prepare budget is over (was worker.ts computeReviewViewHoverIn). */
-  const computeIn = async (task: Task, input: ReviewViewHoverInput, extra: Pick<ReviewViewHoverDeps, "signal" | "run" | "scopedExtract" | "scopedFallbackWorkspace">) => {
+  const computeIn = async (task: Task, input: ReviewViewHoverInput, extra: Pick<ReviewViewHoverDeps, "signal" | "run" | "scopedExtract">) => {
     await compute()(input, hoverDeps(task, extra)).catch((error: unknown) =>
       store.addLog(task.id, "system", `类型信息计算失败：${messageOf(error)}`).catch(() => undefined),
     );
@@ -86,15 +84,13 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
     task: Task,
     input: ReviewViewHoverInput,
     extra: Pick<ReviewViewHoverDeps, "signal" | "run">,
-    resolveWorkspacePath: () => Promise<string>,
+    workspacePath: string,
   ) => {
     // The index covers TS / Vue only: a Go-only diff has nothing to build it for.
     if (!input.diff.files.some((file) => !file.generated && file.newPath && /\.(?:[cm]?tsx?|vue)$/.test(file.newPath))) return;
     try {
       const built = hoverDeps(task, extra);
       if (!built.codeIndex || (await built.codeIndex.store.has(input.projectId, input.diff.headSha)) || extra.signal?.aborted) return;
-      const workspacePath = await resolveWorkspacePath();
-      if (extra.signal?.aborted) return;
       await prewarm()({ ...input, workspacePath, key: `index-${task.id}` }, built);
     } catch (error) {
       await store.addLog(task.id, "system", `代码索引：补建失败（${messageOf(error)}）`).catch(() => undefined);
@@ -198,7 +194,6 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
   return {
     kind: "lane",
     triggers: ["MR_REVIEW_VIEW_HOVER"],
-    // The server owns the lane. Scoped AX extraction does not use the view producer's sandbox.
     backendSupport: () => ({ status: "supported" }),
     lane: "background",
     // Hover computation and pre-warm watch for cancellation (console cancel, head change); the on-demand diff never did.
@@ -309,43 +304,17 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
         const final = await runningReviewViewHover(view.id, payload.viewTaskId);
         return { status: "COMPLETED", ...(final ? { summary: final.status } : {}) };
       }
-      const producer = payload.handoff === "published" && payload.viewTaskId ? await store.getTask(payload.viewTaskId) : undefined;
-      const fromAx = payload.handoff === "postgres" || (producer !== undefined && savedRunnerRoute(producer) === "ax");
-      const run = ports.containers.scopedAxRun;
-      const mergeRequest = task.mergeRequest;
-      const scopedInput = fromAx && mergeRequest && supportsAxTypescriptHover(planHoverTargets(diff).targets);
-      if (scopedInput && (task.headSha !== view.headSha || task.generation !== view.generation ||
+      if (payload.handoff === "postgres" && (task.headSha !== view.headSha || task.generation !== view.generation ||
           diff.headSha !== view.headSha || diff.baseSha !== view.baseSha || diff.startSha !== view.startSha ||
           ![diff.headSha, diff.baseSha].every(sha => /^[a-f0-9]{40}$/.test(sha)))) {
-        return { status: "FAILED", reason: "AX 类型信息任务的差异提交或视图版本不匹配" };
+        return { status: "FAILED", reason: "类型信息任务的差异提交或视图版本不匹配" };
       }
-      let workspacePath: string | undefined;
-      const prepareWorkspacePath = async () => (await ctx.snapshotWorkspace({ shas: viewShas(view), readOnly: false })).path;
-      if (scopedInput && run && (ports.containers.canRunScopedAxTool?.(task.project) ?? true)) {
-        const hoverConfig = reviewViewHoverConfig(config)!;
-        await ctx.markExecuting();
-        await computeIn(task, input, {
-          ...extra,
-          scopedFallbackWorkspace: async () => {
-            workspacePath = await prepareWorkspacePath();
-            return workspacePath;
-          },
-          scopedExtract: (targets, remainingMs) => {
-            return extractAxTypescriptHover(run, {
-              project: task.project, mergeRequest, headSha: input.diff.headSha, baseSha: input.diff.baseSha, targets,
-              maxTokensPerFile: hoverConfig.maxTokensPerFile, fullFileMaxLines: hoverConfig.fullFileMaxLines,
-              budgetMs: remainingMs, timeoutMs: remainingMs, signal: ctx.signal,
-            });
-          },
-        });
-      } else {
-        workspacePath = await prepareWorkspacePath();
-        await ctx.markExecuting();
-        await computeIn(task, { ...input, workspacePath }, extra);
-      }
+      const workspacePath = (await ctx.snapshotWorkspace({ shas: viewShas(view), readOnly: false })).path;
+      await ctx.markExecuting();
+      await computeIn(task, { ...input, workspacePath }, extra);
       const final = await runningReviewViewHover(view.id, payload.viewTaskId);
       if (ctx.signal.aborted) return { endedElsewhere: true };
-      await backfillCodeIndex(task, input, extra, async () => workspacePath ?? await prepareWorkspacePath());
+      await backfillCodeIndex(task, input, extra, workspacePath);
       if (ctx.signal.aborted) return { endedElsewhere: true };
       return { status: "COMPLETED", ...(final ? { summary: final.status } : {}) };
     },
