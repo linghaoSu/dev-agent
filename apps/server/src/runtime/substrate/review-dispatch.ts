@@ -203,6 +203,14 @@ export class SubstrateReviewDispatcher {
       && ((approvedMr || approvedIssue || rebase) ? !reuse?.previous?.sessionId : supportsTaskContext(task, reuse));
   }
 
+  /** Select a configured route independently of whether the incoming task is valid for execution. */
+  requiresViewTask(task: SubstrateReviewScope): boolean {
+    return task.agent === "codex" && this.modelProvider === "codex-native-oauth"
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
+      && ((task.trigger === "MR_REVIEW_VIEW" && this.deps.allowViewGeneration === true)
+        || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && this.deps.allowViewExplanation === true));
+  }
+
   supportsViewGeneration(task: Task): boolean {
     const payload = task.payload as Record<string, unknown> | undefined;
     const source = task.mergeRequest?.sourceProject;

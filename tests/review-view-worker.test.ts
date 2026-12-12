@@ -133,6 +133,7 @@ async function setup(
     onViewRun?: () => Promise<void>;
     failHoverEnqueue?: boolean;
     nativeViewHover?: HoverPrewarmTestHook["nativeViewHover"];
+    substrateReview?: WorkerPreparationDependencies["substrateReview"];
     hoverDiffPostgres?: HoverPrewarmTestHook["hoverDiffPostgres"];
   } = {},
 ) {
@@ -206,6 +207,7 @@ async function setup(
       if (options.failHoverEnqueue && reviewViewHoverTaskPayloadOf((await store.getTask(taskId))?.payload)) throw new Error("queue unavailable");
     },
     ...(options.nativeViewHover ? { nativeViewHover: options.nativeViewHover } : {}),
+    ...(options.substrateReview ? { substrateReview: options.substrateReview } : {}),
     ...(options.hoverDiffPostgres ? { hoverDiffPostgres: options.hoverDiffPostgres } : {}),
     ...(options.reviewViewHover ? { reviewViewHover: options.reviewViewHover } : {}),
     ...(options.reviewViewHoverPrewarm ? { reviewViewHoverPrewarm: options.reviewViewHoverPrewarm } : {}),
@@ -224,6 +226,22 @@ async function setup(
 }
 
 describe("review view through the worker", () => {
+  it("does not execute a Docker view prompt when its configured native route rejects the context", async () => {
+    const dispatch = vi.fn();
+    const { store, worker, reviewTaskId, prompts } = await setup(0, {}, { substrateReview: {
+      requiresViewTask: task => task.trigger === "MR_REVIEW_VIEW", supportsViewGeneration: () => false,
+      supports: () => false, dispatch,
+    } });
+    await worker.processTask(reviewTaskId);
+    const view = (await store.getLatestReviewView(123, 7))!;
+    const before = prompts.length;
+    await worker.processTask(view.viewTaskId!);
+    expect(await store.getTask(view.viewTaskId!)).toMatchObject({ status: "FAILED",
+      errorMessage: expect.stringContaining("原生审查视图") });
+    expect(prompts).toHaveLength(before);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("links the view in the review's status note and queues the view task after the writeback", async () => {
     const { store, worker, notes, enqueued, reviewTaskId, head } = await setup();
 
