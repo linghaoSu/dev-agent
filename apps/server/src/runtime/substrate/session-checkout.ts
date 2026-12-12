@@ -36,7 +36,7 @@ export function registerSubstrateSessionCheckout(app: FastifyInstance, store: Su
   const verify = substrateActorVerifier(issuer, undefined, SUBSTRATE_SESSION_AUDIENCE);
   app.get("/internal/substrate/session/checkout", async (request, reply) => {
     const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(request.headers.authorization ?? "")?.[1];
-    const actor = token && await verify(token);
+    const actor = token && await verify(token, reply.raw);
     if (!actor) return reply.code(401).send();
     const input = await store.input(actor);
     if (!input) return reply.code(404).send();

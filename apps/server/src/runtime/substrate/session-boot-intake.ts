@@ -25,7 +25,7 @@ export function registerSubstrateSessionBoot(app: FastifyInstance, deps: BootDep
     route.setErrorHandler((_error, _request, reply) => reply.code(503).send({ error: "Session bootstrap unavailable" }));
     route.post(SUBSTRATE_SESSION_BOOT_PATH, { bodyLimit: 4096 }, async (request, reply) => {
       const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(request.headers.authorization ?? "")?.[1];
-      const actor = token && await verify(token);
+      const actor = token && await verify(token, reply.raw);
       if (!actor) return reply.code(401).send();
       const boot = sessionBootRequest.safeParse(request.body);
       if (!boot.success) return reply.code(400).send();
