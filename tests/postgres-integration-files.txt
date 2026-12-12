@@ -7,7 +7,7 @@ run tests/prisma-migration-shadow.integration.test.ts
 run tests/checkpoint-database-clock.integration.test.ts
 run tests/webhook-concurrency.integration.test.ts
 run tests/credential-scope-schema.integration.test.ts
-run tests/ax-credential-reservation.integration.test.ts
+run tests/native-credential-reservation.integration.test.ts
 run tests/review-view-hover-ax-cache-postgres.integration.test.ts
 run tests/ax-tool-sandbox-store.integration.test.ts
 run tests/codex-gateway-history.integration.test.ts
