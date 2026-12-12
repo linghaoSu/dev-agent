@@ -497,6 +497,8 @@ MR 每次推送新提交都会生成一版新的视图，与 GitLab 的 version 
 
 ### 个人设置
 
+头像菜单中可用上下方向键选择「偏好」或「凭证」，按 Esc 关闭菜单。进入个人设置后，可以在侧栏切换页面。点击侧栏左箭头会返回之前的页面并保留筛选条件。通过链接直接进入设置时，左箭头返回任务页。
+
 - **我的凭证**：录入你自己的 agent 凭证——API Key、登录产物 JSON（例如 Codex 的 `auth.json`、Claude 的 `~/.claude/.credentials.json`）、交互式登录，或连接 GitHub Copilot。凭证只属于你，别人看不到密钥内容。
   - Claude 的 `claude setup-token` 只在终端输出令牌、不写文件，所以不能用「交互式登录」，请粘贴登录产物 JSON。
   - 一条 Copilot 凭证的 agent 字段为空，codex 和 claude 都能用。
