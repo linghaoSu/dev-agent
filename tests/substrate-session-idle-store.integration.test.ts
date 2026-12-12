@@ -44,11 +44,102 @@ integration("Substrate idle close against the owned Session", () => {
     await store.bindSessionUser(task.id, 7, "fixture");
     const owner = { taskId: task.id, sessionId: session.id, openedAt: session.createdAt, gitlabUserId: 7, actorUid: "actor-one", runOwner: "replica-one" };
     expect(await gate.claim(owner, generation, 2 * minute)).toBe(true);
-    const seedWarning = () => db.$executeRawUnsafe(`UPDATE "SubstrateSessionIdle" SET "checkpointJson" = $1::jsonb WHERE "sessionId" = $2`,
-      JSON.stringify({ generation, inputRevision: 0, idleSince: now - 21 * minute, warnedAt: now - 6 * minute,
+    const seedWarning = (warnedAt = now - 6 * minute) => db.$executeRawUnsafe(`UPDATE "SubstrateSessionIdle" SET "checkpointJson" = $1::jsonb WHERE "sessionId" = $2`,
+      JSON.stringify({ generation, inputRevision: 0, idleSince: warnedAt - 15 * minute, warnedAt,
         observed: { sequence: 1, at: now - 1000, validUntil: now + minute } }), session.id);
-    return { owner, gate, peer, store, task, now, seedWarning };
+    const seedActor = async (status: "COMPLETED" | "CANCELLED" | "FAILED" = "COMPLETED") => {
+      const headSha = "a".repeat(40);
+      await db.$transaction(async tx => {
+        const review = await tx.substrateReviewReceipt.create({ data: { runId: `review-${owner.sessionId}`,
+          taskId: task.id, targetSha: headSha, input: {}, result: { status: "completed" }, managerKey: "fixture-manager-key" } });
+        await tx.task.update({ where: { id: task.id }, data: { status, headSha, substrateReviewRunId: review.runId } });
+        await tx.substrateActorRun.create({ data: { runId: owner.sessionId, sessionId: owner.sessionId,
+          taskId: task.id, actorUid: owner.actorUid, actorName: "fixture-session", atespace: "fixture",
+          sessionBootId: generation, targetSha: headSha, templateSpace: "fixture", templateName: "session-fixture",
+          templateVersion: "fixture", planHash: "fixture", state: "running" } });
+      });
+    };
+    return { owner, gate, peer, store, task, now, seedActor, seedWarning };
   }
+
+  it("reserves only the exact quiescent Actor and opening with the original warning deadline", async () => {
+    const { owner, gate, peer, store, task, now, seedActor, seedWarning } = await fixture();
+    await seedWarning(now - 4 * minute);
+    await expect(gate.reserveSuspension(owner, idle(2), minute)).resolves.toBeUndefined();
+    await seedActor();
+    await expect(gate.reserveSuspension(owner, { ...idle(2), descendants: "active" }, minute)).resolves.toBeUndefined();
+    await expect(peer.reserveSuspension({ ...owner, gitlabUserId: 8 }, idle(2), minute)).resolves.toBeUndefined();
+    const reservation = await gate.reserveSuspension(owner, idle(2), minute);
+    expect(reservation).toMatchObject({ closeAt: new Date(now + minute), generation, inputRevision: 0 });
+    expect(reservation?.reservationId).toBeTruthy();
+    expect(await peer.view(owner)).toEqual({ phase: "warning", closeAt: now + minute });
+    expect(await peer.acceptInput(owner)).toBeUndefined();
+    expect(await peer.claim(owner, "different-generation", minute)).toBe(false);
+    expect(await peer.reserveSuspension(owner, idle(3), minute)).toBeUndefined();
+    expect((await store.getSession(task.id))?.status).toBe("OPEN");
+    const suspension = { ...owner, reservationId: reservation!.reservationId };
+    expect(await peer.confirmSuspension({ ...owner, actorUid: "wrong-actor" }, suspension.reservationId, "snapshot-one")).toBe(false);
+    expect(await gate.confirmSuspension(owner, suspension.reservationId, "snapshot-one")).toBe(true);
+    expect(await peer.confirmSuspension(owner, suspension.reservationId, "other-snapshot")).toBe(false);
+    expect(await peer.view(owner)).toEqual({ phase: "warning", closeAt: now + minute });
+    expect(await peer.suspension(owner)).toEqual({ reservationId: suspension.reservationId,
+      closeAt: new Date(now + minute), snapshotUid: "snapshot-one" });
+    expect(await peer.suspension({ ...owner, actorUid: "wrong-actor" })).toBeUndefined();
+    expect(await peer.suspension({ ...owner, gitlabUserId: 8 })).toBeUndefined();
+    expect(await peer.closeSuspended(suspension)).toBe(false);
+    await db.$executeRawUnsafe(`UPDATE "SubstrateSessionIdle" SET "suspendCloseAt" = $1 WHERE "sessionId" = $2`,
+      new Date(now - minute), owner.sessionId);
+    expect(await peer.closeSuspended({ ...suspension, reservationId: "old-reservation" })).toBe(false);
+    expect(await gate.closeSuspended(suspension)).toBe(true);
+    expect(await peer.closeSuspended(suspension)).toBe(false);
+    expect((await store.getSession(task.id))?.status).toBe("CLOSED");
+  });
+
+  it("fences concurrent wakes and keeps the deadline after the exact Actor boots again", async () => {
+    const { owner, gate, peer, now, seedWarning, seedActor } = await fixture();
+    await seedWarning(now - 4 * minute);
+    await seedActor();
+    const reservation = await gate.reserveSuspension(owner, idle(2), minute);
+    const suspension = { ...owner, reservationId: reservation!.reservationId };
+    expect(await gate.beginSuspendedWake(suspension, minute)).toBeUndefined();
+    expect(await gate.confirmSuspension(owner, suspension.reservationId, "owned-snapshot")).toBe(true);
+    expect(await peer.beginSuspendedWake({ ...suspension, actorUid: "replacement" }, minute)).toBeUndefined();
+    const competing = await Promise.all([gate.beginSuspendedWake(suspension, minute), peer.beginSuspendedWake(suspension, minute)]);
+    const admitted = competing.filter(wake => wake !== undefined);
+    expect(admitted).toHaveLength(1);
+    const [wake] = admitted;
+    expect(wake?.snapshotUid).toBe("owned-snapshot");
+    expect(await gate.completeSuspendedWake(wake!, idle(3), minute)).toBe(false);
+    const boot = "resumed-boot";
+    await db.$transaction(tx => tx.substrateActorRun.update({ where: { runId: owner.sessionId }, data: { sessionBootId: boot } }));
+    const observation = { ...idle(1), generation: boot };
+    expect(await peer.completeSuspendedWake({ ...wake!, snapshotUid: "stale-snapshot" }, observation, minute)).toBe(false);
+    expect(await gate.completeSuspendedWake(wake!, { ...observation, descendants: "unknown" }, minute)).toBe(false);
+    expect(await gate.completeSuspendedWake(wake!, observation, minute)).toBe(true);
+    expect(await peer.completeSuspendedWake(wake!, observation, minute)).toBe(false);
+    expect(await peer.view(owner)).toEqual({ phase: "warning", closeAt: now + minute });
+    expect(await gate.acceptInput({ ...owner, runOwner: wake!.wakeOwner })).toBe(1);
+    expect(await peer.view(owner)).toEqual({ phase: "unconfirmed-or-active" });
+  });
+
+  it("keeps user close terminal even when the previous checkpoint arrives late", async () => {
+    const { owner, gate, peer, now, store, seedWarning, seedActor } = await fixture();
+    await seedActor();
+    await seedWarning(now - 4 * minute);
+    const reservation = await gate.reserveSuspension(owner, idle(2), minute);
+    expect(reservation).toBeDefined();
+    const suspension = { ...owner, reservationId: reservation!.reservationId };
+    expect(await store.closeSession(owner.taskId, owner.sessionId, owner.gitlabUserId)).toMatchObject({ status: "CLOSED" });
+    expect(await gate.confirmSuspension(owner, suspension.reservationId, "late-snapshot")).toBe(false);
+    expect(await peer.beginSuspendedWake(suspension, minute)).toBeUndefined();
+  });
+
+  it.each(["CANCELLED", "FAILED"] as const)("does not allow a %s task to retain work even if a completed receipt exists", async status => {
+    const { owner, gate, now, seedWarning, seedActor } = await fixture();
+    await seedActor(status);
+    await seedWarning(now - 4 * minute);
+    expect(await gate.reserveSuspension(owner, idle(2), minute)).toBeUndefined();
+  });
 
   it("rejects other actors, owners and openings while two replicas see the same warning", async () => {
     const { owner, gate, peer, now, seedWarning } = await fixture();

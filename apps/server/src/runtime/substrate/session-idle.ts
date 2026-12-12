@@ -35,6 +35,8 @@ export interface SessionIdleCloseGuard {
   warnedAt: number;
 }
 
+export interface SessionIdleSuspendGuard extends SessionIdleCloseGuard { closeAt: number; }
+
 export function startSessionIdle(generation: string, inputRevision = 0): SessionIdleState {
   return { generation, inputRevision };
 }
@@ -86,10 +88,40 @@ export function confirmSessionIdleClose(state: SessionIdleState, observation: Se
     observationSequence: next.observed.sequence, warnedAt: next.warnedAt } };
 }
 
+/** A detached Session may suspend only during its existing five-minute warning. */
+export function confirmSessionIdleSuspend(state: SessionIdleState, observation: SessionIdleObservation, now: number, validUntil: number):
+{ state: SessionIdleState; guard?: SessionIdleSuspendGuard } {
+  const next = observeSessionIdle(state, observation, now, validUntil);
+  const view = sessionIdleView(next, now);
+  if (next === state || !next.observed || next.warnedAt === undefined || view.phase !== "warning" || now >= view.closeAt) return { state: next };
+  return { state: next, guard: { generation: next.generation, inputRevision: next.inputRevision,
+    observationSequence: next.observed.sequence, warnedAt: next.warnedAt, closeAt: view.closeAt } };
+}
+
 /** Compare the guard inside the same write that changes the owned Session to closing. */
 export function sessionIdleGuardMatches(state: SessionIdleState, guard: SessionIdleCloseGuard, now: number): boolean {
+  return sessionIdleObservationMatches(state, guard, now) && now >= guard.warnedAt + WARNING_GRACE_MS;
+}
+
+/** A fresh input, new boot, or expired warning invalidates a pending suspension. */
+export function sessionIdleSuspendGuardMatches(state: SessionIdleState, guard: SessionIdleSuspendGuard, now: number): boolean {
+  return sessionIdleObservationMatches(state, guard, now) && guard.closeAt === guard.warnedAt + WARNING_GRACE_MS && now < guard.closeAt;
+}
+
+/** Apply only after the waking owner verifies the stored Actor snapshot and the authenticated new boot. */
+export function restoreSuspendedSessionWarning(previous: SessionIdleState, closeAt: number, generation: string,
+  activity: SessionIdleObservation, now: number, validUntil: number): SessionIdleState | undefined {
+  if (!generation || generation === previous.generation || previous.idleSince === undefined ||
+    previous.warnedAt === undefined || closeAt !== previous.warnedAt + WARNING_GRACE_MS || now >= closeAt) return;
+  const restarted = startSessionIdle(generation, previous.inputRevision);
+  const current = observeSessionIdle(restarted, activity, now, validUntil);
+  if (current.idleSince === undefined) return;
+  return { ...current, idleSince: previous.idleSince, warnedAt: previous.warnedAt };
+}
+
+function sessionIdleObservationMatches(state: SessionIdleState, guard: SessionIdleCloseGuard, now: number): boolean {
   const observed = state.observed;
   return state.generation === guard.generation && state.inputRevision === guard.inputRevision &&
     observed !== undefined && observed.sequence === guard.observationSequence && state.warnedAt === guard.warnedAt &&
-    now < observed.validUntil && now >= guard.warnedAt + WARNING_GRACE_MS;
+    now < observed.validUntil;
 }
