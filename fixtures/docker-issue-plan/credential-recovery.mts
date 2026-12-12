@@ -6,9 +6,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
-import {
-  acquireAxManualCredentialReservation, axNativeCredentialKey, AxCredentialBusyError, releaseAxManualCredentialReservation,
-} from "../../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
+import { competingProbe } from "./competing-probe.mts";
+import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import {
   createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations,
@@ -29,7 +28,7 @@ const credentialHome = await mkdtemp(join(tmpdir(), "docker-credential-recovery-
 const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
   project: { id: 1002, pathWithNamespace: "synthetic/credential-recovery" }, payload: { runnerRoute: "docker" } });
 const credentialId = `disposable-fixture-${task.id}`;
-const key = axNativeCredentialKey("codex", credentialId);
+const key = nativeCredentialKey("codex", credentialId);
 const runOwner = `credential-fixture-${task.id}`;
 const now = await databaseClock(db);
 const claimed = await store.claimProcessTask({ taskId: task.id, runOwner, now: now.toISOString(),
@@ -59,12 +58,12 @@ try {
     UPDATE "Task" SET "runClaimUntil" = clock_timestamp() - interval '1 second'
     WHERE id = ${task.id} AND "runOwner" = ${runOwner}
   `, 1);
-  await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+  await assert.rejects(competingProbe(db, credentialId), { code: "credential_in_use" });
   await reconcileDockerCredentialReservations(db);
   assert.equal(execFileSync("docker", ["ps", "-aq", "--no-trunc", "--filter", `id=${containerId}`], { encoding: "utf8" }).trim(), "");
   assert.notEqual(await writer, 0);
-  const successor = await acquireAxManualCredentialReservation(db, key);
-  await releaseAxManualCredentialReservation(db, successor);
+  const successor = await competingProbe(db, credentialId);
+  assert.equal(await successor.releaseUnbound(), true);
   console.log("Docker credential stayed occupied after claim expiry until the running container was removed");
 
   const sessionExpiry = new Date((await databaseClock(db)).getTime() + 120_000).toISOString();
@@ -92,19 +91,19 @@ try {
     const identity = row?.executionJson;
     assert(identity && typeof identity === "object" && !Array.isArray(identity) && typeof identity.containerId === "string");
     await reconcileDockerCredentialReservations(db);
-    await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+    await assert.rejects(competingProbe(db, credentialId), { code: "credential_in_use" });
 
     await store.closeSession(task.id, opening.id, undefined, opening.createdAt);
     const replacement = await store.createSession(task.id, "codex", undefined, sessionExpiry);
     assert.equal(replacement.id, opening.id);
     assert.notEqual(replacement.createdAt, opening.createdAt);
-    await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+    await assert.rejects(competingProbe(db, credentialId), { code: "credential_in_use" });
     await reconcileDockerCredentialReservations(db);
     assert.equal(execFileSync("docker", ["ps", "-aq", "--no-trunc", "--filter", `id=${identity.containerId}`], { encoding: "utf8" }).trim(), "");
     assert.equal((await store.getSession(task.id))?.createdAt, replacement.createdAt);
-    const next = await acquireAxManualCredentialReservation(db, key);
-    await releaseAxManualCredentialReservation(db, next);
-    console.log("Docker WebTTY blocked AX until cleanup of the exact previous session opening");
+    const next = await competingProbe(db, credentialId);
+    assert.equal(await next.releaseUnbound(), true);
+    console.log("Docker WebTTY blocked a competing probe until cleanup of the exact previous session opening");
   } finally {
     await terminal.terminate();
     await store.closeSession(task.id);
@@ -134,15 +133,15 @@ try {
     const close = await runner.startRetainedCredentialContainer(options, reserve);
     const containerId = docker("inspect", "--format", "{{.Id}}", containerName);
     try {
-      await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+      await assert.rejects(competingProbe(db, credentialId), { code: "credential_in_use" });
       docker("exec", containerId, "touch", "/tmp/retained-credential-fixture");
     } finally {
       await close();
     }
     assert.equal(docker("inspect", "--format", "{{.State.Running}}", containerId), "false");
-    const axOwner = await acquireAxManualCredentialReservation(db, key);
+    const probeOwner = await competingProbe(db, credentialId);
     await assert.rejects(runner.startRetainedCredentialContainer(options, reserve), /already in use/);
-    await releaseAxManualCredentialReservation(db, axOwner);
+    assert.equal(await probeOwner.releaseUnbound(), true);
     const closeAgain = await runner.startRetainedCredentialContainer(options, reserve);
     try {
       assert.equal(docker("inspect", "--format", "{{.Id}}", containerName), containerId);
@@ -163,7 +162,7 @@ try {
     });
     try {
       await retainedTerminal.waitForExecutable(AbortSignal.timeout(30_000));
-      await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+      await assert.rejects(competingProbe(db, credentialId), { code: "credential_in_use" });
       docker("exec", containerId, "test", "-f", "/tmp/retained-credential-fixture");
     } finally {
       await retainedTerminal.terminate();
