@@ -4,7 +4,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { fetchConnectedProjects } from "../../api.ts";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
-import { GroupDefaultRows } from "../../components/GroupEditor.tsx";
+import { GroupRows } from "../../components/GroupEditor.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
@@ -69,6 +69,8 @@ export function GroupSettingsPage({ path }: { path: string }) {
   const { state, hash } = useLocation();
   const [revision, setRevision] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
+  const activeField = useState("");
+  const [showMore, setShowMore] = useState(false);
   const auth = onUnauthorized ? { onUnauthorized } : {};
   const scope = { kind: "group", ref: path } as const;
 
@@ -88,14 +90,19 @@ export function GroupSettingsPage({ path }: { path: string }) {
       </div>)}
       <div><span>系统级</span>由管理员设置</div>
     </details>
+    <GroupRows value={activeField}>
     <section>
-      <h3>默认行为</h3>
-      <GroupDefaultRows>
-        <RunPreferenceSection scope={scope} scopeLabel={path} refreshToken={runnersRefreshToken + revision}
-          opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models} {...auth} />
-        <ReviewViewSettingSection scope="group" groupPath={path} compact {...auth} />
-        <ReviewAutoResolveSettingSection scope="group" groupPath={path} {...auth} />
-      </GroupDefaultRows>
+      <h3 className="group-default-heading">默认行为
+        <button type="button" className="text-button group-preference-more" aria-expanded={showMore}
+          onClick={() => {
+            if (showMore && activeField[0].startsWith("more.")) activeField[1]("");
+            setShowMore(!showMore);
+          }}>{showMore ? "收起其他模型与推理设置" : "其他模型与推理设置"}</button>
+      </h3>
+      <RunPreferenceSection scope={scope} scopeLabel={path} refreshToken={runnersRefreshToken + revision} showMoreAgents={showMore}
+        opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models} {...auth} />
+      <ReviewViewSettingSection scope="group" groupPath={path} compact {...auth} />
+      <ReviewAutoResolveSettingSection scope="group" groupPath={path} {...auth} />
       {skillRegistryEnabled && <SkillBindingSection scope={scope} scopeLabel={path} openBinding={hash === "#skill-binding"}
         {...skillBindingFocus(params)} {...auth} />}
       <ReviewViewIgnoreRulesSection scope={{ kind: "group", groupPath: path }} {...auth} />
@@ -107,6 +114,7 @@ export function GroupSettingsPage({ path }: { path: string }) {
         onChanged={() => setRevision(value => value + 1)}
         {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})} />
     </section>
+    </GroupRows>
     <ChildGroups path={path} />
   </article>;
 }

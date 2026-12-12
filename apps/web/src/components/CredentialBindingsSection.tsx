@@ -216,12 +216,12 @@ export function CredentialBindingsSection({
     );
   }
 
-  const editor = (
+  const editor = (onlyRunner?: RunnerAgent) => (
     <div className="settings-card runner-routes" data-testid="credential-bindings">
-      <div className="binding-head">
+      {!onlyRunner && <div className="binding-head">
         <strong>{heading}</strong>
         <span>{targetLabel}</span>
-      </div>
+      </div>}
       {hint ? <p className="binding-hint">{hint}</p> : null}
 
       {bindingsError ? (
@@ -236,7 +236,7 @@ export function CredentialBindingsSection({
 
       {!bindingsLoading && !bindingsError ? <>
       <div className="runner-route-list">
-        {RUNNER_AGENTS.map((runner) => {
+        {(onlyRunner ? [onlyRunner] : RUNNER_AGENTS).map((runner) => {
           const runnerBindings = bindings.filter((binding) => bindingMatchesRunner(binding, runner));
           const current = selectedRunnerBinding(bindings, runner);
           const boundIds = new Set(runnerBindings.map((binding) => binding.credentialId));
@@ -246,11 +246,11 @@ export function CredentialBindingsSection({
             !boundIds.has(credential.id));
           return (
             <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`} key={runner}>
-              <span aria-hidden="true" className="runner-route-rail" />
-              <div className="runner-route-name">
+              {!onlyRunner && <span aria-hidden="true" className="runner-route-rail" />}
+              {!onlyRunner && <div className="runner-route-name">
                 <strong>{labelForAgent(runner)}</strong>
                 <span className="mono">ci/{runner === "claude" ? "claude-runner" : `${runner}-runner`}</span>
-              </div>
+              </div>}
               <div className="runner-route-control">
                 <label>
                   <span className="runner-route-control-label">当前凭证</span>
@@ -355,12 +355,19 @@ export function CredentialBindingsSection({
         })}
       </div>
 
-      {credentialsError ? (
+      </> : null}
+      {!onlyRunner && feedback}
+    </div>
+  );
+
+  // A credential request can finish after another row has opened. Keep the
+  // response, confirmation and required mapping outside the collapsible row.
+  const feedback = <>
+      {!bindingsLoading && !bindingsError && (credentialsError ? (
         <InlineNotice title="无法读取你的凭证" tone="error">{credentialsError}</InlineNotice>
       ) : credentials.length === 0 && bindings.length === 0 ? (
         <InlineNotice tone="info">还没有可选凭证，请先到「个人设置」创建。</InlineNotice>
-      ) : null}
-      </> : null}
+      ) : null)}
       {error && error !== credentialsError ? <InlineNotice title="操作失败" tone="error">{error}</InlineNotice> : null}
       {success && !bindingsLoading && !bindingsError ? <InlineNotice tone="success">{success}</InlineNotice> : null}
 
@@ -391,16 +398,19 @@ export function CredentialBindingsSection({
           target={target}
         />
       ) : null}
-    </div>
-  );
-  if (target.kind !== "group" || bindingsLoading || bindingsError) return editor;
-  const rows = RUNNER_AGENTS.map(runner => {
+  </>;
+  if (target.kind !== "group" || bindingsLoading || bindingsError) return editor();
+  return <>{RUNNER_AGENTS.map(runner => {
     const current = selectedRunnerBinding(bindings, runner);
     const hasBindings = bindings.some(binding => bindingMatchesRunner(binding, runner));
-    return { label: labelForAgent(runner) + " 凭证", value: current?.label ?? (hasBindings ? "本群组暂无可用凭证" : "本群组未绑定"),
+    const row = { label: labelForAgent(runner) + " 凭证", value: current?.label ?? (hasBindings ? "本群组暂无可用凭证" : "本群组未绑定"),
       source: current ? "本群组 · @" + current.ownerUsername : "按上级群组和系统路由查找" };
-  });
-  return <GroupEditor expanded={Boolean(mapping || success || error || credentialsError)} rows={rows}>{editor}</GroupEditor>;
+    return <GroupEditor key={runner} field={"credential." + runner} rows={[row]} onSelect={() => {
+      if (busy || confirming || mapping) return false;
+      setError(null);
+      setSuccess(null);
+    }}>{() => editor(runner)}</GroupEditor>;
+  })}{feedback}</>;
 }
 
 function ModelMappingDialog({

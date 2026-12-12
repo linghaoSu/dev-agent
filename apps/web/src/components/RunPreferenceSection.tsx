@@ -246,6 +246,7 @@ export function preferenceDraftFromLoad(result: PreferenceLoadResult): Preferenc
 export function RunPreferenceSection({
   scope,
   scopeLabel,
+  showMoreAgents = true,
   providerRoutedAgents,
   groupPath,
   effortCatalog,
@@ -258,6 +259,7 @@ export function RunPreferenceSection({
 }: {
   scope: PreferenceScope;
   scopeLabel: string;
+  showMoreAgents?: boolean;
   /** System overview; project/group reads carry their own scope-resolved routes. */
   providerRoutedAgents?: readonly AgentName[];
   /** project: the parent group, so the effective read covers that layer too. */
@@ -391,7 +393,8 @@ export function RunPreferenceSection({
       const agent = "agent" in patch ? patch.agent : null;
       const routed = Boolean(agent && view.providerRoutedAgents?.includes(agent));
       const fixed = routed && patch.field === "model";
-      const key = agent ? agent + "." + patch.field : patch.field;
+      const extra = agent && (agent !== active || patch.field === "effort");
+      const key = agent ? (extra ? "more." : "") + agent + "." + patch.field : patch.field;
       const saved = patch.field === "defaultAgent" ? view.defaultAgent : view.perAgent?.[patch.agent]?.[patch.field];
       const update = (value: string) => {
         if (patch.field === "defaultAgent") setDraft({ ...draft, defaultAgent: value as AgentName | "" });
@@ -418,7 +421,11 @@ export function RunPreferenceSection({
           )}
           <div className="group-preference-actions">
             {!fixed && <button className="text-button" type="button" disabled={disabled || !patch.value}
-              data-testid="run-preference-clear" onClick={() => update("")}>清除本项</button>}
+              data-testid="run-preference-clear" onClick={event => {
+                update("");
+                event.currentTarget.closest(".group-preference-field")
+                  ?.querySelector<HTMLElement>("select:enabled, input:enabled")?.focus({ preventScroll: true });
+              }}>清除本项</button>}
             <button className="btn" type="button" disabled={saving} onClick={() => { reset(); close(); }}>取消</button>
             {!fixed && <button className="btn btn-primary" type="button" data-testid="run-preference-save"
               disabled={disabled || (saved ?? null) === patch.value} onClick={() => save(patch)}>{saving ? "保存中…" : "保存"}</button>}
@@ -445,13 +452,10 @@ export function RunPreferenceSection({
           : active && current ? source(current.defaultAgent.source) : "展开查看已保存的设置",
       }, { field: "defaultAgent", value: draft.defaultAgent || null })}
       {active && agentRow(active, "model")}
-      <details className="group-preference-more">
-        <summary>其他模型与推理设置</summary>
-        {PREFERENCE_AGENTS.map(agent => <div key={agent}>
-          {active !== agent && agentRow(agent, "model")}
-          {agentRow(agent, "effort")}
-        </div>)}
-      </details>
+      {showMoreAgents && PREFERENCE_AGENTS.map(agent => <div key={agent}>
+        {active !== agent && agentRow(agent, "model")}
+        {agentRow(agent, "effort")}
+      </div>)}
     </div>;
   }
   return (
@@ -767,7 +771,7 @@ function AgentPreferenceRow({
   // opencode rejects a bare model id; the example is the only place that says so.
   const modelPlaceholder = agent === "opencode"
     ? OPENCODE_MODEL_PLACEHOLDER
-    : inheritOptionLabel(modelSource, scopeKind);
+    : inlineField ? "输入本群组的模型" : inheritOptionLabel(modelSource, scopeKind);
 
   return (
     <div className={inlineField ? "group-agent-field" : "pref-row run-pref-row run-pref-agent"}>
@@ -790,7 +794,7 @@ function AgentPreferenceRow({
               required={modelRequired}
               value={inlineField && providerRouted ? "" : draft.model}
             />
-            {!(inlineField && providerRouted) &&
+            {!inlineField &&
               <FieldSourceChip scopeKind={scopeKind} source={modelSource} testId={`run-preference-effective-${agent}-model`} />}
           </div>
           {listId ? (
@@ -816,7 +820,7 @@ function AgentPreferenceRow({
                 title={options.length === 0 ? NO_EFFORT_TIERS_TEXT : undefined}
                 value={draft.effort}
               >
-                <option value="">{inheritOptionLabel(effortSource, scopeKind)}</option>
+                <option value="">{inlineField ? "沿用上层" : inheritOptionLabel(effortSource, scopeKind)}</option>
                 {options.map((option) => (
                   <option key={option} value={option}>{option}</option>
                 ))}
@@ -828,11 +832,11 @@ function AgentPreferenceRow({
                 data-testid={`run-preference-effort-${agent}`}
                 disabled={disabled}
                 onChange={(event) => onChange({ ...draft, effort: event.currentTarget.value })}
-                placeholder={inheritOptionLabel(effortSource, scopeKind)}
+                placeholder={inlineField ? "输入本群组的 variant" : inheritOptionLabel(effortSource, scopeKind)}
                 value={draft.effort}
               />
             )}
-            <FieldSourceChip scopeKind={scopeKind} source={effortSource} testId={`run-preference-effective-${agent}-effort`} />
+            {!inlineField && <FieldSourceChip scopeKind={scopeKind} source={effortSource} testId={`run-preference-effective-${agent}-effort`} />}
           </div>
           {options?.length === 0 ? <span className="run-pref-effective">{NO_EFFORT_TIERS_TEXT}</span> : null}
           {options === undefined

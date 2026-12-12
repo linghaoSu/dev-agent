@@ -5136,10 +5136,21 @@ a.actor-badge:hover .actor-name {
 .group-editor[open] > summary svg { transform: rotate(180deg); }
 .group-editor > summary:hover { background: var(--surface-2); }
 .group-editor > .settings-section, .group-editor > .settings-card { min-width: 0; padding: 12px 0 18px; }
-.group-preference-more > summary { padding: 6px 0 10px; color: var(--text-muted); font-size: 12px; }
+.group-default-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.group-default-heading .group-preference-more {
+  padding: 0 4px; min-height: 22px; color: var(--accent-strong); font-size: 12px; font-weight: 400;
+  border-color: transparent; background: transparent;
+}
+.group-editor .runner-route-list { margin-top: 0; border: none; }
+.group-editor .runner-route { display: block; padding: 0; }
+.group-editor .runner-route-control label { display: block; }
+.group-editor .runner-route-control-label { display: none; }
+.group-editor .runner-route, .group-preference-field {
+  padding-inline-start: clamp(0px, calc(100% - 560px), calc(24% + 12px));
+}
 .group-preference-field {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
-  padding: 4px 0 16px; padding-inline-start: clamp(0px, calc(100% - 560px), 24%);
+  padding-block: 4px 16px;
 }
 .group-preference-field > .agent-select, .group-agent-field { flex: 1 1 220px; min-width: 0; }
 .group-preference-actions { display: flex; gap: 10px; align-items: center; }
