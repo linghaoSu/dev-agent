@@ -152,7 +152,7 @@ index 0000000..1d2d4d8
 +// This hosted-only check uses the public immutable Runner that exposed the
 +// interruption. A new cache forces all AMD64 layers to be downloaded and unpacked.
 +func TestGHCRColdPullReleasedRunner(t *testing.T) {
-+	ref := os.Getenv("AX_GHCR_COLD_PULL_RUNNER")
++	ref := os.Getenv("SUBSTRATE_GHCR_COLD_PULL_RUNNER")
 +	if ref == "" {
 +		t.Skip("only exercised by the hosted OCI pull fixture")
 +	}

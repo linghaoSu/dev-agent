@@ -1,10 +1,10 @@
-name: AX GHCR image cache
+name: Substrate GHCR image cache
 
 on:
   pull_request:
     branches: [main]
     paths:
-      - .github/workflows/ax-ghcr-imagecache.yml
+      - .github/workflows/substrate-ghcr-imagecache.yml
       - scripts/build-substrate-images.sh
       - scripts/substrate-patches/0011-deployment-image-prewarm-lifetime.patch
       - scripts/substrate-patches/0012-private-registry-pull.patch
@@ -41,11 +41,11 @@ jobs:
       - name: Verify redirected layer recovery and cold-unpack the released Runner
         working-directory: substrate
         env:
-          AX_GHCR_COLD_PULL_RUNNER: 'ghcr.io/linghaosu/claude-runner-addon@sha256:a7b70380a3cceb684b3802504b04894a23e25a976d0f53823784357f75cf75a0'
+          SUBSTRATE_GHCR_COLD_PULL_RUNNER: 'ghcr.io/linghaosu/claude-runner-addon@sha256:a7b70380a3cceb684b3802504b04894a23e25a976d0f53823784357f75cf75a0'
         run: |
           set -euo pipefail
           GOFLAGS=-buildvcs=false go test -c -o "$RUNNER_TEMP/oci-pull.test" ./internal/imagecache
-          sudo --preserve-env=AX_GHCR_COLD_PULL_RUNNER "$RUNNER_TEMP/oci-pull.test" \
+          sudo --preserve-env=SUBSTRATE_GHCR_COLD_PULL_RUNNER "$RUNNER_TEMP/oci-pull.test" \
             -test.v -test.count=1 -test.timeout=25m -test.run='^TestGHCR(RedirectedLayerUsesHTTP1|ColdPullReleasedRunner)$' |
             tee "$RUNNER_TEMP/ghcr-imagecache.log"
           grep -F 'cold unpack confirmed index' "$RUNNER_TEMP/ghcr-imagecache.log"
