@@ -234,6 +234,22 @@ describe("normalizeReviewView: V1 structure", () => {
     expect(badTitle.validation.fatal).toEqual([expect.objectContaining({ rule: "V1.schema", path: "units[0].title" })]);
   });
 
+  it("V1.schema: accepts explicitly empty narrative arrays", async () => {
+    const result = await run((raw) => {
+      raw.units[0].narrative.facts = [];
+      raw.units[0].narrative.guided = [];
+    });
+    expect(result.status).toBe("READY");
+    expect(unit(result.content, "u1").narrative).toMatchObject({ facts: [], guided: [] });
+  });
+
+  it.each(["facts", "briefed", "explained", "guided"])("V1.schema: rejects a missing %s narrative array", async (depth) => {
+    const result = await run((raw) => delete raw.units[0].narrative[depth]);
+    expect(result.status).toBe("FAILED");
+    expect(result.content).toBeUndefined();
+    expect(result.validation.fatal).toEqual([expect.objectContaining({ rule: "V1.schema", path: `units[0].narrative.${depth}` })]);
+  });
+
   it("V1.version: only schemaVersion 1 is accepted", async () => {
     const result = await run((raw) => { raw.schemaVersion = 2; });
     expect(result.status).toBe("FAILED");

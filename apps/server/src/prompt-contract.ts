@@ -248,7 +248,8 @@ export const REVIEW_VIEW_RESULT_CONTRACT = [
   "- `run` evidence is a real test run: a JUnit test case of a pipeline on this head (`test`) and/or a screenshot a task of this merge request took in the test browser (`browser`). Copy every id, suite, classname and name verbatim from `context.json` `runs`; never invent one, and give the `status` the report shows, not the one you expect. A job with `parallelJobIds` stands for parallel shards whose cases GitLab merged; cite any one of those ids. Cite it where a test or a screenshot answers a criterion (for example a visual change a person should confirm). A run whose pipeline, job, test case or screenshot does not exist is removed; a test in another state than you claim is turned into a `gap`. With nothing in `runs` for a claim, use a `gap`.",
   "- When there is no evidence, say so with a `gap` evidence (for example \"no test covers the busy branch\") instead of claiming coverage. Every `gap` must be cited at least once.",
   "- `findingIndex` / `findingIndexes` are indexes into `context.json` `review.findings`; link a suggestion item to the findings it answers.",
-  "- Write narrative for a reader who has the diff open next to it: say why the change is made and how the pieces work across files (for example \"the check added in `core.ts` is called by the route added in `routes.ts`\"), not what each line does. One or two sentences per depth.",
+  "- Every unit's `narrative` must include the four arrays `facts`, `briefed`, `explained`, and `guided`. Use `[]` for a layer with no applicable content and keep its key.",
+  "- Write narrative for a reader who has the diff open next to it: say why the change is made and how the pieces work across files (for example \"the check added in `core.ts` is called by the route added in `routes.ts`\"), not what each line does. One or two sentences per non-empty depth.",
   "- Never write evidence ids into text (no `（e3、e4）`, no `见 e14`): cite by splitting the claim into segments, each with its own `evidenceId`. The CI Agent converts or deletes ids it finds in text.",
   "- `batch.title`, `batch.summary` and `intent` describe the change itself, never how this view was produced (how many units or rounds, which review was reused, whether files were modified or pushed, whether HEAD matches).",
   "- Give every unit a `role`: `core` (carries the behaviour change), `wiring` (connects it to callers, routes, configuration), `mechanical` (renames, formatting, moved code, added parameters). A unit that needs a human must not be `mechanical`: mechanical units are shown collapsed.",
@@ -272,7 +273,7 @@ export const REVIEW_VIEW_RESULT_CONTRACT = [
 export const REVIEW_VIEW_DIFF_LAYOUT_LINES = [
   "Small merge request layout:",
   "- The reader reads the full diff first; your units are side notes next to it. Cut units by concern, not by file or layer: if this change does one thing, give exactly one unit, and do not split configuration, types and styles into units of their own just to have more.",
-  "- The diff shows what changed, so `facts` may be empty; `briefed` says why, `explained` says what to watch and what could go wrong.",
+  "- The diff shows what changed, so `facts` may be empty. `briefed` says why, `explained` says what to watch and what could go wrong, and `guided` points to what to check or decide before approval.",
   "- `batch.summary` is the first paragraph the reader sees: one or two sentences on what behaviour changed.",
   "- At most 3 `keyLines` per unit: only lines a person should stop at.",
 ].join("\n");
