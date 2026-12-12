@@ -182,7 +182,7 @@ export function App() {
     : undefined;
   const queueScope = searchParams.get("scope");
   const starredOnly = projectId === undefined && queueScope !== "all";
-  const visibleDetail = projectId === undefined || detail?.task.project.id === projectId ? detail : null;
+  const visibleDetail = detail?.task.id === selectedId && (projectId === undefined || detail.task.project.id === projectId) ? detail : null;
   const filter = readParam(searchParams, "filter", filterValues, "all");
   const approvalProjectFilter = searchParams.get("aproject") ?? "all";
   const approvalTypeFilter = readParam(searchParams, "atype", approvalTypeValues, "all");

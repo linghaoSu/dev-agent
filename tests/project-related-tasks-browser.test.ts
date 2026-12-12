@@ -50,6 +50,8 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
             const panel = document.querySelector(".detail-panel");
             const box = panel.getBoundingClientRect();
             const actions = panel.querySelector(".detail-actions");
+            const names = panel.querySelectorAll(".detail-run-facts > div:is(:first-child,.detail-actor) dd");
+            if ([...names].some(el => el.scrollWidth > el.clientWidth)) return resolve(null);
             if (actions.scrollWidth > actions.clientWidth || !box.width || !box.height) return resolve(null);
             resolve({ x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width),
               height: Math.round(Math.min(box.bottom, innerHeight) - box.y), scale: 1 });
@@ -281,7 +283,7 @@ window.fetch = (input, options) => {
         { id: "third", action: "phase_entered", result: "REPORTING", detail: "生成评审结果", source: "system", createdAt: "2026-12-03T06:05:00Z" },
       ];
       const logs = [{ id: "review-output", taskId: task.id, stream: "stdout", timestamp: task.createdAt,
-        message: JSON.stringify({ type: "item.completed", item: { type: "agent_message",
+        message: JSON.stringify({ type: "item.completed", model: "gpt-5.3-codex", item: { type: "agent_message",
           text: JSON.stringify({ changeSummary: "评审发现 1 处功能问题、1 处清理建议和 1 处测试缺口。", comments: findings }) } }) }];
       return Promise.resolve(Response.json({ task: { ...task, reportStatus: "REPORTED", triggerActor: { username: "bob" },
         authSource: { actual: "default", model: "gpt-5.3-codex", label: "slh-codex", source: "group" } }, logs, auditEvents }));
