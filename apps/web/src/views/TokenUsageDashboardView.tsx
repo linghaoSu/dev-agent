@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useInRouterContext, useSearchParams } from "react-router-dom";
 
 import { formatCostUsd, formatDuration, formatTokenCount } from "../components/shared.ts";
 import { taskStatusLabel } from "../task-status.ts";
@@ -298,8 +298,31 @@ const rangeDimensions = [
   { id: "agent", label: "Agent" }, { id: "actor", label: "触发者" }, { id: "project", label: "项目" },
 ] as const;
 
-export function TokenUsageRangeView({ children, projectId, initialDates, onReset }: {
-  children: ReactNode; projectId?: number; initialDates?: UsageDates; onReset?: () => void;
+type UsageProps = { children: ReactNode; projectId?: number };
+
+export function TokenUsageRangeView(props: UsageProps) {
+  return useInRouterContext() ? <LinkedUsageRange {...props} /> : <UsageRange {...props} />;
+}
+
+function LinkedUsageRange(props: UsageProps) {
+  const [search, setSearch] = useSearchParams();
+  const from = search.get("from") ?? "";
+  const to = search.get("to") ?? "";
+  const valid = /^\d{4}-\d{2}-\d{2}$/;
+  const initialDates = valid.test(from) && valid.test(to) ? { from, to } : undefined;
+  function syncDates(dates?: UsageDates) {
+    const next = new URLSearchParams(search);
+    for (const field of ["from", "to"] as const) {
+      if (dates) next.set(field, dates[field]);
+      else next.delete(field);
+    }
+    if (next.toString() !== search.toString()) setSearch(next, { replace: true });
+  }
+  return <UsageRange {...props} {...(initialDates && { initialDates })} syncDates={syncDates} />;
+}
+
+function UsageRange({ children, projectId, initialDates, syncDates }: UsageProps & {
+  initialDates?: UsageDates; syncDates?: (dates?: UsageDates) => void;
 }) {
   const initialFrom = initialDates?.from;
   const initialTo = initialDates?.to;
@@ -312,7 +335,7 @@ export function TokenUsageRangeView({ children, projectId, initialDates, onReset
   const pending = useRef<AbortController>();
   const loading = requestState.kind === "loading";
 
-  const applyRange = useCallback(async (next: UsageDates) => {
+  const applyRange = useCallback(async (next: UsageDates, applied?: (dates: UsageDates) => void) => {
     pending.current?.abort();
     if (!next.from || !next.to || next.from > next.to) {
       setRequestState({ kind: "error", message: "请输入有效的起止日期，结束日期须等于或晚于开始日期。" });
@@ -325,6 +348,7 @@ export function TokenUsageRangeView({ children, projectId, initialDates, onReset
       const usage = await fetchTokenUsageRange(next.from, next.to, projectId, request.signal);
       if (request.signal.aborted) return;
       setReport({ dates: next, usage });
+      applied?.(next);
       setRequestState({ kind: "idle" });
     } catch {
       if (!request.signal.aborted) setRequestState({ kind: "error", message: "无法读取该日期范围的用量，请重试。" });
@@ -332,59 +356,84 @@ export function TokenUsageRangeView({ children, projectId, initialDates, onReset
   }, [projectId]);
 
   useEffect(() => {
-    if (initialFrom && initialTo) void applyRange({ from: initialFrom, to: initialTo });
+    // URL navigation can change a range without remounting this report.
+    // A successful local submission has already fetched these dates.
+    if (initialFrom && initialTo) {
+      if (report?.dates.from !== initialFrom || report.dates.to !== initialTo) {
+        const linked = { from: initialFrom, to: initialTo };
+        setDates(linked);
+        setReport(undefined);
+        void applyRange(linked);
+      }
+    } else {
+      setReport(undefined);
+      setRequestState({ kind: "idle" });
+    }
     return () => pending.current?.abort();
   }, [applyRange, initialFrom, initialTo]);
 
   function submitRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void applyRange(dates);
+    void applyRange(dates, syncDates);
   }
 
   function applyPreset(days: number) {
     const next = recentUsageDates(days);
     setDates(next);
-    void applyRange(next);
+    void applyRange(next, syncDates);
   }
 
   function resetRange() {
     pending.current?.abort();
     setReport(undefined);
     setRequestState({ kind: "idle" });
-    onReset?.();
+    syncDates?.();
   }
 
   const label = report && `${report.dates.from} 至 ${report.dates.to}`;
+  const invalidOrder = requestState.kind === "error" && dates.from > dates.to;
   const usage = report?.usage;
   const metrics = usage?.operations.range;
-  const rows = usage && (dimension === "trigger" ? usage.byTrigger : usage.period.breakdowns[dimension]);
+  const rows = usage && (dimension === "trigger"
+    ? usage.byTrigger.map((row) => ({ ...row, key: triggerLabels[row.key] ?? row.key }))
+    : usage.period.breakdowns[dimension]);
   const empty = usage && metrics && usage.period.total.totalTokens === 0 &&
     metrics.taskCount + metrics.completed + metrics.failed + metrics.cancelled + metrics.superseded === 0;
 
   return (
-    <div className="token-dashboard">
-      <div className="token-period-card">
+    <div className="token-dashboard token-range-view">
+      <div className="token-range-form">
+        <header>
+          <div>
+            <h2>{projectId === undefined ? "全局用量" : "项目用量"}</h2>
+            <p>Asia/Shanghai · 起止日期均计入</p>
+          </div>
+          <div className="token-trend-ranges" role="group" aria-label="日期快捷范围">
+            {rangeOptions.map((days) => {
+              const preset = recentUsageDates(days);
+              const selected = report?.dates.from === preset.from && report.dates.to === preset.to;
+              return <button aria-pressed={selected} className={selected ? "active" : ""} type="button"
+                key={days} onClick={() => applyPreset(days)}>{days} 日</button>;
+            })}
+          </div>
+        </header>
         <form className="token-custom-range" onSubmit={submitRange}>
           <label>开始日期<input name="from" type="date" value={dates.from} required onChange={({ currentTarget }) => {
             const from = currentTarget.value;
             setDates((current) => ({ ...current, from }));
           }} /></label>
-          <label>结束日期<input name="to" type="date" value={dates.to} required onChange={({ currentTarget }) => {
+          <label>结束日期<input name="to" type="date" aria-invalid={invalidOrder}
+            aria-describedby={invalidOrder ? "usage-range-error" : undefined} value={dates.to} required onChange={({ currentTarget }) => {
             const to = currentTarget.value;
             setDates((current) => ({ ...current, to }));
           }} /></label>
           <button className="text-button primary-button" type="submit">应用</button>
-          <div className="token-custom-presets" role="group" aria-label="日期快捷范围">
-            {rangeOptions.map((days) => <button className="text-button" type="button" key={days} onClick={() => applyPreset(days)}>
-              近 {days} 天
-            </button>)}
-          </div>
           {(report || loading) && <button className="text-button" type="button" onClick={resetRange}>返回周期概览</button>}
         </form>
         <p className="token-tz-note" role="status">
-          {loading ? "正在读取区间用量…" : label ? `统计范围 ${label}` : "按上海时间统计，起止日期均计入。"}
+          {loading ? "正在读取区间用量…" : label ? <>统计范围 <strong>{label}</strong></> : "当前显示周期概览"}
         </p>
-        {requestState.kind === "error" && <p className="token-tz-note" role="alert">{requestState.message}</p>}
+        {requestState.kind === "error" && <p className="token-tz-note" id="usage-range-error" role="alert">{requestState.message}</p>}
       </div>
       {report && usage && rows && metrics && label ? (
         <section className="token-dashboard" aria-label="区间用量">
@@ -396,25 +445,25 @@ export function TokenUsageRangeView({ children, projectId, initialDates, onReset
             </section>
           ) : <>
             <div className="token-kpi-row" aria-label="区间指标">
-              <KpiCard label="Token" value={formatTokenCount(usage.period.total.totalTokens)} hint="按用量记录时间" />
-              <KpiCard label="估算成本" value={costLabel(usage.period.estimatedCostUsd, usage.period.unpricedTokens)
+              <KpiCard label="Token" value={usage.period.total.totalTokens.toLocaleString("zh-CN")} hint="按用量记录时间" />
+              <KpiCard label="估算成本" hint="USD" value={costLabel(usage.period.estimatedCostUsd, usage.period.unpricedTokens)
                 ?? (usage.period.total.totalTokens > 0 ? "无法估算" : "—")} />
               <KpiCard label="任务数" value={String(metrics.taskCount)} hint="按任务创建时间" />
               <KpiCard label="成功率" value={metrics.successRate === undefined ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`}
-                hint={`按完成时间 · ${metrics.completed} 完成 / ${metrics.completed + metrics.failed} 完成或失败`} />
+                hint={`按完成时间 · 完成 ${metrics.completed} /（完成 ${metrics.completed} + 失败 ${metrics.failed}）`} />
             </div>
             <TokenTrendPanel daily={usage.daily} range={report.dates} />
-            <label className="token-custom-range-dimension">用量拆分
-              <select value={dimension} onChange={(event) => {
-                const selected = rangeDimensions.find(({ id }) => id === event.target.value);
-                if (selected) setDimension(selected.id);
-              }}>
-                {rangeDimensions.filter(({ id }) => projectId === undefined || id !== "project")
-                  .map(({ id, label: option }) => <option value={id} key={id}>{option}</option>)}
-              </select>
-            </label>
-            <BreakdownPanel title="用量拆分明细" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens}
-              projectDates={projectId === undefined && dimension === "project" ? report.dates : undefined} />
+            <BreakdownPanel title="用量拆分" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens}
+              projectDates={projectId === undefined && dimension === "project" ? report.dates : undefined}
+              control={<label className="token-custom-range-dimension">维度
+                <select value={dimension} onChange={(event) => {
+                  const selected = rangeDimensions.find(({ id }) => id === event.target.value);
+                  if (selected) setDimension(selected.id);
+                }}>
+                  {rangeDimensions.filter(({ id }) => projectId === undefined || id !== "project")
+                    .map(({ id, label: option }) => <option value={id} key={id}>{option}</option>)}
+                </select>
+              </label>} />
             <TopTasksPanel period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" />
           </>}
         </section>
@@ -850,7 +899,7 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
         data: points.map((point) => range ? trendPointLabel(point) : point.date.slice(5)),
         axisLabel: range ? {
           ...chartTheme.axisLabel, hideOverlap: true, showMinLabel: true, showMaxLabel: true,
-          interval: (index: number) => points.length <= 7 || index === 0 || index === points.length - 1,
+          interval: (index: number) => index === 0 || index === points.length - 1,
           formatter: (_label: string, index: number) => {
             const point = points[index]!;
             const date = index > 0 && index === points.length - 1 ? point.endDate ?? point.date : point.date;
@@ -878,6 +927,7 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
         range ? {
           name: "Token",
           type: "bar",
+          barWidth: "64%",
           barMaxWidth: 112,
           data: points.map((point) => point.total.totalTokens),
         } : {
@@ -893,7 +943,7 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
           ? [{
             name: "成本",
             type: "line" as const,
-            smooth: true,
+            smooth: !range,
             showSymbol: points.filter((point) => point.estimatedCostUsd !== undefined).length === 1,
             yAxisIndex: 1,
             lineStyle: { width: 2 },
@@ -908,6 +958,7 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
     };
   }, [points, hasCost, chartTheme, range]);
   const chartRef = useEChart(option);
+  const Details = range ? "details" : "div";
 
   return (
     <article className="token-trend-card token-trend-panel">
@@ -915,8 +966,8 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
         <div>
           <h2>Token 与成本趋势</h2>
           <span className="token-tz-note">
-            统计时区 Asia/Shanghai · {rangeLabel ?? `近 ${rangeDays} 天`}共 {formatTokenCount(rangeTotal)} tokens
-            {rangeCost !== undefined && ` · ${costLabel(rangeCost, rangeUnpriced)}`}
+            {rangeLabel ?? <>统计时区 Asia/Shanghai · 近 {rangeDays} 天共 {formatTokenCount(rangeTotal)} tokens
+              {rangeCost !== undefined && ` · ${costLabel(rangeCost, rangeUnpriced)}`}</>}
           </span>
         </div>
         {!rangeLabel && <RangeTabs value={rangeDays} onChange={setRangeDays} />}
@@ -928,16 +979,17 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
             <div className="token-legend">
               <span>
                 <i aria-hidden="true" style={{ backgroundColor: chartTheme.accent }} />
-                token 消耗
+                {range ? (hasCost ? "Token（左轴）" : "Token") : "token 消耗"}
               </span>
               {hasCost ? (
                 <span>
                   <i aria-hidden="true" style={{ backgroundColor: chartTheme.warn }} />
-                  成本（USD）
+                  {range ? "估算成本 USD（右轴）" : "成本（USD）"}
                 </span>
               ) : null}
             </div>
-            <div className="sr-only-table">
+            <Details className={range ? "token-range-data" : "sr-only-table"}>
+              {range && <summary>查看趋势数据</summary>}
               <table>
                 <caption>{rangeLabel ?? `近 ${rangeDays} 天`} Token 消耗</caption>
                 <thead>
@@ -948,7 +1000,7 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
                   {points.map((point) => (
                     <tr key={point.date}>
                       <th scope="row">{trendPointLabel(point)}</th>
-                      <td>{formatTokenCount(point.total.totalTokens)}</td>
+                      <td>{range ? point.total.totalTokens.toLocaleString("zh-CN") : formatTokenCount(point.total.totalTokens)}</td>
                       <td>{point.taskCount}</td>
                       <td>{range ? costLabel(point.estimatedCostUsd, point.unpricedTokens)
                         ?? (point.total.totalTokens > 0 ? "无法估算" : "—")
@@ -957,7 +1009,7 @@ function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; ran
                   ))}
                 </tbody>
               </table>
-            </div>
+            </Details>
           </div>
         )
         : <div className="token-period-empty">{rangeLabel ?? `近 ${rangeDays} 天`}暂无 Token 消耗</div>}
@@ -1149,6 +1201,7 @@ function ReviewViewPanel({
 }
 
 function BreakdownPanel({
+  control,
   mono,
   rows,
   title,
@@ -1158,6 +1211,7 @@ function BreakdownPanel({
   mono: boolean;
   rows: TokenUsageBreakdownRow[];
   title: string;
+  control?: ReactNode;
   projectDates?: UsageDates;
   total: number;
 }) {
@@ -1165,7 +1219,7 @@ function BreakdownPanel({
     <article className="token-breakdown-card">
       <header>
         <h2>{title}</h2>
-        <span className="token-card-subtitle">{rows.length} 项</span>
+        {control ?? <span className="token-card-subtitle">{rows.length} 项</span>}
       </header>
       <div className="token-card-body">
         <BreakdownRows mono={mono} rows={rows} total={total} projectDates={projectDates} />

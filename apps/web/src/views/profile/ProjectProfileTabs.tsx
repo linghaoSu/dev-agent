@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
 import { fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
@@ -30,11 +30,6 @@ export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectPr
 }
 
 export function ProjectUsageTab({ projectId }: { projectId: number }) {
-  const [search, setSearch] = useSearchParams();
-  const from = search.get("from") ?? "";
-  const to = search.get("to") ?? "";
-  const dateFormat = /^\d{4}-\d{2}-\d{2}$/;
-  const linkedDates = dateFormat.test(from) && dateFormat.test(to) ? { from, to } : undefined;
   const [overview, setOverview] = useState<{ projectId: number; usage: TokenUsageDashboard | null }>();
   useEffect(() => {
     let live = true;
@@ -47,13 +42,7 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   const usage = overview?.projectId === projectId ? overview.usage : undefined;
 
   return (
-    <TokenUsageRangeView key={`${projectId}:${from}:${to}`} projectId={projectId} initialDates={linkedDates}
-      onReset={linkedDates ? () => {
-        const next = new URLSearchParams(search);
-        next.delete("from");
-        next.delete("to");
-        setSearch(next, { replace: true });
-      } : undefined}>
+    <TokenUsageRangeView key={projectId} projectId={projectId}>
       {usage ? <ProjectUsageOverview dashboard={usage} projectId={projectId} /> : (
         <section className="pp-card">
           <div className="pp-card-head"><h2>项目 Token 用量</h2></div>
