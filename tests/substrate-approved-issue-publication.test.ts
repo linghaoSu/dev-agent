@@ -48,7 +48,7 @@ async function fixture<T>(run: (state: {
     const approvedPlan = { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" };
     const task = direct ? await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_PLANNED_IMPLEMENTATION",
       headSha: baseSha, triggerActor: actor, payload: payloadWithSubstrateReview({ substrateIssueBranch: "main",
-        issueAutomation: { intent: "implementation", labels: ["copilot/planned"] } }) })
+        issueAutomation: { intent: "implementation", labels: ["priority/mid", "Copilot/Planned"] } }) })
       : await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
       headSha: baseSha, approvalActor: actor,
       payload: payloadWithSubstrateReview({ substrateIssueBranch: "main", approvedPlan }) });
@@ -135,6 +135,7 @@ it("publishes the planned label implementation without recording an approval", a
     await expect(publish()).resolves.toEqual(draft);
     expect(push).toHaveBeenCalledTimes(1);
     expect(createDraft).toHaveBeenCalledTimes(1);
+    expect(createDraft).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining("Trigger: `Copilot/Planned` label") }));
     expect((await readArtifact())?.draftMergeRequestIid).toBeFalsy();
   }, true);
 });

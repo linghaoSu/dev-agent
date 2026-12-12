@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
+import { ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../../config.ts";
+import { issueAutomationLabels } from "../../worker-support/issue-plan.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { isRecord } from "../../worker-support/misc.ts";
 import { loadSubstrateApprovedImplementation, nativeApprovalBinding } from "./approved-implementation.ts";
@@ -28,7 +30,7 @@ export function directWriteBinding(task: Task) {
   const automation = payload?.["issueAutomation"];
   if (task.trigger !== "ISSUE_PLANNED_IMPLEMENTATION" || !task.issue || task.mergeRequest || task.approvalActor
     || !isRecord(automation) || automation["intent"] !== "implementation"
-    || !Array.isArray(automation["labels"]) || !automation["labels"].includes("copilot/planned")) {
+    || !issueAutomationLabels(task).some(label => ISSUE_PLANNED_IMPLEMENTATION_LABELS.includes(label.toLowerCase()))) {
     throw new Error("Native direct Issue implementation requires its original planned label");
   }
   return { directActorId };

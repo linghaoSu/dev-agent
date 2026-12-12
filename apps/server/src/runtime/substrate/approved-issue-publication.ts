@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
+import { ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../../config.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { IssuePlanArtifact, TaskStore } from "../../store.ts";
 import { approvedIssueBranchName, approvedIssueCommitSubject, issueImplementationCommitBody, issueImplementationDraftDescription } from "../../worker-support/issue-plan.ts";
@@ -71,7 +72,7 @@ async function publishSubstrateApprovedIssueBranch(
       await verifyApproval();
       const { headSha } = await deps.workspace.createVerifiedImplementationCommit({
         workspacePath, baseSha: task.headSha, candidateTree, approvedAt: artifact?.approvedAt ?? task.createdAt,
-        identity: auth, subject: approvedIssueCommitSubject(task), body: issueImplementationCommitBody(task, artifact),
+        identity: auth, subject: approvedIssueCommitSubject(task), body: issueImplementationCommitBody(task, artifact, ISSUE_PLANNED_IMPLEMENTATION_LABELS),
       });
       if (knownHead && headSha !== knownHead) throw new Error("Native Issue commit identity changed on retry");
       await save(headSha, false);
@@ -148,7 +149,7 @@ export async function publishSubstrateApprovedIssueDraft(
     try {
       draft = await deps.createDraft({ projectId: task.project.id, sourceBranch: scope.sourceBranch, targetBranch,
         title: `Draft: ${task.issue.title ?? `Resolve issue #${task.issue.iid}`}`,
-        description: issueImplementationDraftDescription(task, artifact, undefined, artifact && deps.annotationUrl(artifact)),
+        description: issueImplementationDraftDescription(task, artifact, ISSUE_PLANNED_IMPLEMENTATION_LABELS, artifact && deps.annotationUrl(artifact)),
         removeSourceBranch: true, ...(reviewerIds ? { reviewerIds } : {}) });
     } catch (error) {
       signal.throwIfAborted();
