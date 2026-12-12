@@ -15,7 +15,7 @@ function fixture() {
   const read = vi.fn(async () => snapshot);
   const runs = vi.fn(async () => ["aa", "bb"].map(id => ({ state: "running", runId: id, actorName: id, actorUid: id,
     taskId: id, sessionId: null, templateName: "standard", templateSpace: atespace, revision: 2, createdAt: new Date() })));
-  const binding = { pod: worker.podUid, generation: 1, claim: "hidden-claim" };
+  const binding = { pod: worker.podUid, generation: 0, claim: "hidden-claim" };
   const source = { read, runs, atespace, control: {
     getActor: async ({ name }: { name: string }) => ({ metadata: { uid: name, atespace, name },
       actorTemplate: { name: "standard", atespace }, status: { state: 2, lastAssignedGeneration: binding.generation,
@@ -60,6 +60,7 @@ describe("native WorkerPool", () => {
       manager = true;
       const rows = (await app.inject(url)).json().workers[0].assignments;
       expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ generation: 0, stopKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
       const key = rows[0].stopKey;
       project = false;
       expect((await stop(key)).statusCode).toBe(409);

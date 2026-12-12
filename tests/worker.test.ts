@@ -697,11 +697,13 @@ describe("Worker", () => {
         },
         plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "profile" }, templateVersion: "v1", rules: [] }),
       }) : undefined;
+      const resolve = vi.fn();
       const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
-        gitlabClient: gitlab as never, substrateReview,
+        gitlabClient: gitlab as never, substrateReview, skillResolver: { resolve },
       });
 
       await worker.processTask(task.id);
+      expect(resolve).not.toHaveBeenCalled();
 
       if (native) {
         expect(workspaces).toEqual([]);

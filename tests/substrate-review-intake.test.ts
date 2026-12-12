@@ -56,6 +56,13 @@ describe("authenticated Substrate review intake", () => {
     expect(await verify(`${header}.${payload}.AAAAAAAAAAAA`)).toBeUndefined();
   });
 
+  it("preserves the signed stateless epoch and refuses ambiguous run audiences", async () => {
+    const verify = substrateActorVerifier(issuer, async () => signing.publicKey);
+    const aud = [SUBSTRATE_REVIEW_AUDIENCE, SUBSTRATE_REVIEW_AUDIENCE + "/second"];
+    expect(await verify(await token({ aud }))).toEqual({ ...identity, epoch: "second" });
+    expect(await verify(await token({ aud: [...aud, SUBSTRATE_REVIEW_AUDIENCE + "/first"] }))).toBeUndefined();
+  });
+
   it("dispatches only authenticated bounded input/result requests and redacts the presented token", async () => {
     const app = Fastify();
     const staged = { runId: "review-run", actorUid: identity.uid, baseSha: "b".repeat(40), targetBranch: "main", targetSha,

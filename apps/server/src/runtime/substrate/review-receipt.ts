@@ -99,20 +99,7 @@ export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan"
   approvedPlan?: Pick<NonNullable<SubstrateReviewInput["approvedPlan"]>, "artifactId" | "planHash">;
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
-
-// The public status and GitLab note must never include Manager exceptions, stderr or model output.
-export function substrateFailureMessage(result: Extract<SubstrateReviewResult, { status: "failed" }>): string {
-  const stages = {
-    checkout: "准备工作区", "runner-start": "启动 Runner", "runner-receipt": "核对 Runner 回执",
-    process: "运行 Agent 进程", model: "调用模型", "final-answer": "读取最终答复",
-    "review-json": "解析评审 JSON 数据", "review-schema": "校验评审结果格式", candidate: "校验候选提交",
-  };
-  const stage = result.stage ? stages[result.stage] : undefined;
-  const reason = stage ? `Substrate 在${stage}时失败` : "Substrate 任务失败，未记录失败阶段";
-  return result.exitCode === undefined ? reason : `${reason}（Runner 退出码 ${result.exitCode}）`;
-}
-
-export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; }
+export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; epoch?: string; }
 export interface SubstrateReviewModelBinding { runId: string; taskId: string; model: string; credentialId: string; }
 type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
 
@@ -188,6 +175,7 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
       AND run."taskId" = task.id AND run."targetSha" = receipt."targetSha"
     WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
+      AND ${actor.epoch === undefined ? Prisma.sql`run."reviewScope" IS NULL` : Prisma.sql`run."runId" = ${actor.epoch}`}
       AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
       AND (task.trigger = 'SESSION_ASK') = COALESCE(receipt.input->>'outputKind' = 'public-answer', FALSE)
       AND (task.trigger = 'MR_UPDATED_REVIEW') = COALESCE(receipt.input->>'reviewMode' = 'updated', FALSE)
@@ -435,4 +423,16 @@ export class SubstrateReviewReceipts {
     const value = substrateReviewResult.safeParse(row.result);
     return value.success ? value.data : undefined;
   }
+}
+
+// The public status and GitLab note must never include Manager exceptions, stderr or model output.
+export function substrateFailureMessage(result: Extract<SubstrateReviewResult, { status: "failed" }>): string {
+  const stages = {
+    checkout: "准备工作区", "runner-start": "启动 Runner", "runner-receipt": "核对 Runner 回执",
+    process: "运行 Agent 进程", model: "调用模型", "final-answer": "读取最终答复",
+    "review-json": "解析评审 JSON 数据", "review-schema": "校验评审结果格式", candidate: "校验候选提交",
+  };
+  const stage = result.stage ? stages[result.stage] : undefined;
+  const reason = stage ? `Substrate 在${stage}时失败` : "Substrate 任务失败，未记录失败阶段";
+  return result.exitCode === undefined ? reason : `${reason}（Runner 退出码 ${result.exitCode}）`;
 }

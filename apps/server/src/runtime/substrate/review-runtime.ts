@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
 import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
@@ -75,7 +77,7 @@ export function viewDiffActorPlan(control: Control, atespace: string, options: S
 }
 
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
-  gitlabBaseUrl: string) {
+  gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>) {
   const { images, playwright } = review;
   const plain = { ...review, playwright: undefined };
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
@@ -99,8 +101,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     buildReviewActorTemplate({ ...plainTemplate,
       modelGateway: { model: "claude", claudeImage: review.claude.image } });
   }
+  const usesPlaywright = (task: Task | undefined) => Boolean(browser && task?.agent === "codex" &&
+    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW"));
   return {
     gitlabOrigin,
+    usesPlaywright,
     plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
@@ -134,9 +139,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error("Substrate approved implementation is outside its configured Codex project");
       }
       const projectNotice = task?.trigger === "PROFILE_CHANGE_NOTICE" ? review.changeNotice : undefined;
-      const browserForTask = task?.agent === "codex" &&
-        (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW")
-        ? browser : undefined;
+      const browserForTask = usesPlaywright(task) ? browser : undefined;
       const templateInput = browserForTask ?? plainTemplate;
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
       const selectedImages = approvedImplementation?.images ?? templateInput.images;
@@ -155,6 +158,20 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error("Substrate review cannot resume startup on a different template version");
       }
       await ensureActorTemplate(control, template, signal);
+      // The template has no external volumes or golden snapshot. Never discard a
+      // private session, a browser profile, or state inherited from another run.
+      if (!browserForTask && task?.agent === "codex" && gateway === "codex-native-oauth" &&
+          task.id && task.mergeRequest?.iid && task.generation && task.triggerActor?.gitlabUserId && !task.privateReviewQuestion &&
+          ["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger) &&
+          !runnerContextReuseFromPayload(task.payload)?.inheritContext) {
+        const reviewScope = createHash("sha256").update(JSON.stringify([
+          task.project.id, task.project.pathWithNamespace, task.mergeRequest.iid, task.generation, task.triggerActor.gitlabUserId,
+          saved?.credentialId, task.mergeRequest.sourceBranch, task.mergeRequest.targetBranch, templateVersion, rules,
+        ])).digest("hex");
+        if (!prior && task.headSha) await park?.(reviewScope, task.headSha, signal);
+        return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
+          rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules };
+      }
       return { atespace, actorTemplate: template.metadata, templateVersion, rules: browserForTask && browserRules ? browserRules : rules };
     },
   };
@@ -215,7 +232,7 @@ export async function loadSubstrateRuntime(input: {
       buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
       allowProjectChangeNotice: review.changeNotice !== undefined,
       claudeEnabled: Boolean(review.claude),
-      ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl),
+      ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor),
     }) : undefined;
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
     const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);

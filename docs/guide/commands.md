@@ -83,6 +83,8 @@ To clear it once and stop inheriting from then on: `/clear-context` (everything)
 
 For projects and agents explicitly configured for native Substrate review, a new assignment or review command requires a verified MR commit. If the commit is missing or the execution context is unsupported, the task fails before starting a Docker workspace.
 
+After a successful stateless Codex review, Substrate can keep the Actor identity suspended for up to an hour. A new commit on the same MR can reuse it when the requester, credential and template still match. Each run starts with a clean checkout, a new manager key and its own authorization. This does not reset a private terminal session or restore the previous review workspace.
+
 An incremental re-review falls back to full review when a changed JSON file is outside the code index. This lets the review examine callers that load the JSON.
 
 ```text
@@ -97,6 +99,7 @@ An incremental re-review falls back to full review when a changed JSON file is o
 
 - `--scope diff` (default) looks only at the MR diff; `--scope full` looks at the full repository context.
 - Integration verification: if the runner environment or the Issue / MR description contains a non-empty parameter matching the deployment's `INTEGRATION_PARAM_PREFIXES`, the review automatically requires integration verification. `--integration` forces it on, `--no-integration` forces it off; the two cannot be written together. With no such parameters and no option, the agent decides based on risk.
+- On Substrate, only Codex reviews using a Playwright template include browser commands. Installing a skill package alone does not attach a browser.
 - Stack-specific validation — driving a browser, visual regression against design files — only happens when the review slot of your project or group is bound to a skill that provides it. Without one, the agent validates with static review and the project's own tests.
 - Review focus (optional): text after the options (it may span several lines) becomes the focus of this review. The agent examines it first and in depth, and still reports other real problems in the diff. Without it, the review is the usual full review. Options must come before the focus: once the focus starts, a later `--scope` is just text. To start the focus with text beginning with `--`, write a standalone `--` first.
 - Rerunning this review from the console keeps its focus.

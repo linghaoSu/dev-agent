@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
-import { SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
+import { REVIEW_EPOCH_PREFIX, SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
 import { playwrightPreviewOrigin } from "./review-template.ts";
 
 const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/);
@@ -144,7 +144,7 @@ function credentialUri(uri: string): string {
   return uri;
 }
 
-export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBaseUrl: string) {
+export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBaseUrl: string, epoch?: string) {
   const intake = httpsOrigin(settings.reviewOrigin);
   const gitlab = httpsOrigin(gitlabBaseUrl);
   const model = settings.model.provider === "openai-api-key-fixture" ? httpsOrigin("https://api.openai.com") : undefined;
@@ -152,7 +152,9 @@ export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBas
   if (new Set(endpoints.map(url => url.host)).size !== endpoints.length) {
     throw new Error("Substrate review intake, GitLab and model endpoints must be distinct");
   }
-  const jwt = { actorJwt: { audiences: [SUBSTRATE_REVIEW_AUDIENCE], expirationSeconds: "300" } };
+  const audiences = [SUBSTRATE_REVIEW_AUDIENCE];
+  if (epoch) audiences.push(REVIEW_EPOCH_PREFIX + epoch);
+  const jwt = { actorJwt: { audiences, expirationSeconds: "300" } };
   const credential = (uri: string) => ({ credentialUri: credentialUri(uri) });
   const authorizationRule = (url: URL, source: typeof jwt | ReturnType<typeof credential>, prefix = "Bearer "): SubstrateEgressRule => ({
     https: {
