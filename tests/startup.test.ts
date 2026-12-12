@@ -366,15 +366,14 @@ it("hands the private question runtime to the queue Worker", async () => {
   const source = await readFile(new URL("../apps/server/src/index.ts", import.meta.url), "utf8");
   const factory = source.slice(source.indexOf("const privateReviewQuestions = "), source.indexOf("const worker = "));
   expect(factory).toContain("db: prisma");
-  expect(factory).toContain("axAvailable: false");
   expect(factory).toContain("gitlab: modulePorts.gitlab");
   const worker = source.slice(source.indexOf("const worker = "), source.indexOf("if (userAuth.enabled)", source.indexOf("const worker = ")));
   expect(worker).toContain("privateQuestions: privateReviewQuestions.worker");
   expect(source).toContain("privateReviewQuestions.questions.retention");
   const app = source.slice(source.indexOf("const app = await createServerApp({"));
-  expect(app).toContain("privateReviewQuestions.privateTasks ? { privateReviewQuestions:");
+  expect(app).toContain("privateReviewQuestions.docker ? { privateReviewQuestions:");
   expect(app).toContain("questions: privateReviewQuestions.questions");
-  expect(app).toContain("privateTasks: privateReviewQuestions.privateTasks");
+  expect(app).toContain("docker: privateReviewQuestions.docker");
 });
 
 describe("review result input hooks (syntax tree)", () => {

@@ -16,7 +16,7 @@ import type { ModulePorts } from "./ports/capability-module.ts";
 import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding, isolatedCodexOAuthIssue } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
-import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
+import type { DispatchDockerPrivateQuestion } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -42,7 +42,7 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
-import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "./review-question-prompt.ts";
+import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewMarkerOf, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
@@ -115,7 +115,6 @@ import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatc
 import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
-import { isTaskExecutionOccupancyWait } from "./runtime/task-execution-pending.ts";
 import { resolveControlledCodexBinding } from "./agents/codex/controlled-launch-options.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
@@ -289,11 +288,7 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
 
 export type { WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 
-type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
-  dispatchDocker?: DispatchDockerPrivateQuestion;
-  axResponses?: import("./runtime/ax/execution/ax-task-agent.ts").AxPrivateQuestionResponses;
-  readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
-};
+type PrivateQuestionRuntime = { dispatchDocker?: DispatchDockerPrivateQuestion };
 
 export interface WorkerPreparationDependencies {
   dockerLiveQuestion?: ReturnType<typeof createDockerLiveQuestionWorker>;
@@ -905,8 +900,9 @@ export class Worker {
       // Only the original Session process can read an undispatched approved turn. Leave it due for that process.
       if (await runtime.shouldDeferToOwner(task, dockerQuestion)) return undefined;
     }
-    const privateQuestion = task.privateReviewQuestion === true;
-    if (privateQuestion && savedRunnerRoute(task) === "docker") {
+    if (task.privateReviewQuestion) {
+      // A private question must never fall through to public execution or reporting.
+      if (savedRunnerRoute(task) !== "docker") return undefined;
       if (task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command &&
           (task.status === "PENDING" || task.runOwner)) {
         const runOwner = processTaskRunOwner();
@@ -922,9 +918,7 @@ export class Worker {
       }
       return undefined;
     }
-    if (privateQuestion && (!this.preparation.privateQuestions || savedRunnerRoute(task) !== "ax" || !this.axFor(task) ||
-        task.trigger !== "SESSION_ASK" || task.agent !== "codex" || task.command !== undefined)) return undefined;
-    const laneHandler = privateQuestion ? undefined : this.preparation.taskHandlers?.registry.forTrigger(task.trigger);
+    const laneHandler = this.preparation.taskHandlers?.registry.forTrigger(task.trigger);
     const agentHandler = laneHandler?.kind === "agent" ? laneHandler : undefined;
     if (laneHandler?.kind === "lane") {
       // consolidation-plan-2026-11「1.3 的 MR 拆分」H1: a module's lane task (no agent, no credentials, no leases).
@@ -957,7 +951,7 @@ export class Worker {
     // that really started on AX is never failed midway.
     const axRecords = task.payload as { runnerSandbox?: unknown; axNativeResult?: unknown } | undefined;
     const startedOnAx = Boolean(task.runnerExecution || axRecords?.runnerSandbox || axRecords?.axNativeResult);
-    if (rollout?.route === "ax" && !startedOnAx && !privateQuestion) {
+    if (rollout?.route === "ax" && !startedOnAx) {
       // decideRolloutRoute decides only under the rollout (a Docker main backend with the list).
       const support = backendSupport(task.trigger, "ax", task.payload, this.preparation.taskHandlers!.registry, { rollout: true });
       if (support.status === "rejected") axRejection = support.reason;
@@ -981,14 +975,14 @@ export class Worker {
       return undefined;
     }
     let credentialScopeOutcome: WorkerCredentialGateOutcome | undefined;
-    if (task.status === "PENDING" || privateQuestion) {
+    if (task.status === "PENDING") {
       const processDelay = processDelayMs(task.processAfter, new Date());
       if (processDelay > 0) {
         if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
         return undefined;
       }
     }
-    if (task.status === "PENDING" && !privateQuestion && !dockerQuestion) {
+    if (task.status === "PENDING" && !dockerQuestion) {
       // H4: a registered agent task handler's precheck (PENDING only; the review view's stand-down since M8d-3).
       if (agentHandler && !(await applyTaskPrecheck(agentHandler, task, { store: this.store, ports: this.preparation.taskHandlers!.ports }))) {
         return undefined;
@@ -1034,7 +1028,7 @@ export class Worker {
       return undefined;
     }
     const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
-    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" &&
+    if (!runnerAbortController.signal.aborted && task.status === "RUNNING" &&
         await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
       if (retainedExecutionUnconfirmed) {
         // A replacement claim has a different owner from the sealed Exec.
@@ -3553,12 +3547,6 @@ export class Worker {
         await this.runDockerLiveQuestion(runningTask, runOwner, runnerAbortController.signal);
         return;
       }
-      if (runningTask.privateReviewQuestion) {
-        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
-          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
-        await this.runPrivateReviewQuestion(runningTask, runOwner, admitted.ax!, this.preparation.privateQuestions!, runnerAbortController.signal);
-        return;
-      }
       if (admitted.ax && runningTask.trigger === "CI_REBASE" && readAxRebasePublication(runningTask)) {
         state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
           runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
@@ -3575,11 +3563,7 @@ export class Worker {
       workspaceExecutionUnconfirmed = error instanceof TaskExecutionUnconfirmedError;
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
-      if (runningTask.privateReviewQuestion) {
-        await this.retainPrivateReviewQuestion(runningTask.id, runOwner, state, error);
-      } else {
-        await this.failRun(state, admitted, error, runnerAbortController);
-      }
+      await this.failRun(state, admitted, error, runnerAbortController);
     } finally {
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
@@ -3627,128 +3611,6 @@ export class Worker {
     } catch (error) {
       state.releaseDockerMrWorkspace = undefined;
       throw error;
-    }
-  }
-
-  private async retainPrivateReviewQuestion(taskId: string, runOwner: string, state: TaskRunState, error: unknown): Promise<void> {
-    const current = await this.store.getTask(taskId);
-    if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return;
-    const message = "Private AX question retained for recovery";
-    if (this.shuttingDown || isTaskExecutionOccupancyWait(error)) {
-      state.axRecovery = { shutdown: this.shuttingDown, message };
-      return;
-    }
-    const retention = nextAxRecoveryRetention(current);
-    if (retention.count < AX_RECOVERY_RETENTION_LIMIT) {
-      await this.store.setTaskPayloadKeyIfStatus({ id: taskId, status: "RUNNING", runOwner,
-        key: AX_RECOVERY_RETENTION_KEY, value: { ...retention, reason: message } });
-      state.axRecovery = { shutdown: false, message };
-      return;
-    }
-    const failed = await this.store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", runOwner, {
-      status: "FAILED", completedAt: new Date().toISOString(), errorMessage: "Private AX question recovery limit reached",
-    });
-    if (failed) await this.cleanupRecoveredAxTerminalTask(taskId, runOwner);
-  }
-
-  private async runPrivateReviewQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime,
-    questions: PrivateQuestionRuntime, signal: AbortSignal): Promise<void> {
-    const { ownAxNativeResult, runTaskAxNativeAgent, runTaskAxPrivateApiKeyQuestion, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
-    const stageId = taskAxAgentExecutionId(task.id, "initial");
-    const known = ownAxNativeResult(task, stageId);
-    const binding = await questions.load(task.id, runOwner);
-    const evidence = binding && await questions.readEvidence(task, runOwner, signal);
-    if (known) {
-      const settled = known.exitCode === 0 && evidence && await questions.settle(task.id, runOwner, known.execution);
-      if (!settled && !await questions.fail(task.id, runOwner, { execution: known.execution })) {
-        throw new Error("Private question settlement requires reconciliation");
-      }
-      return;
-    }
-    if (!binding || !evidence) {
-      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-      throw new Error("Private question authorization or evidence requires reconciliation");
-    }
-    const bound = providerResolvedFromTask(task);
-    const keyRoute = bound?.actual === "custom" && bound.gateway === "codex-apikey";
-    let credentialId = bound?.credentialId;
-    if (!bound) {
-      const user = await this.preparation.userAuth?.authenticateUserId(binding.gitlabUserId);
-      if (!user || user.id !== binding.gitlabUserId) {
-        if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-        throw new Error("Private question owner requires reconciliation");
-      }
-      const outcome = await this.preparation.credentialScopeGate?.({
-        task: { ...task, triggerActor: { gitlabUserId: user.id, username: user.username } }, retryCount: 0,
-      });
-      if (outcome?.kind === "retry") throw new Error("Private question credential lookup is unavailable");
-      if (outcome?.kind !== "allowed" || outcome.resolution.method !== "oauth") {
-        if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-        throw new Error("Private question credential requires reconciliation");
-      }
-      credentialId = outcome.resolution.credentialId;
-      const stamped = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
-        key: "providerResolved", value: { actual: "default", nativeMethod: "oauth", credentialId } });
-      if (!stamped) throw new Error("Private question credential lost its claim");
-      task = stamped;
-    }
-    const injection = !keyRoute && credentialId ? await resolveCredentialInjection({
-      config: this.config, agent: "codex", credentialId, getCredential: id => this.store.getCredential(id),
-    }) : undefined;
-    const native = providerResolvedFromTask(task);
-    if (!keyRoute && (native?.actual !== "default" || native.nativeMethod !== "oauth" ||
-        !injection || injection.method !== "oauth")) {
-      throw new Error("Private question native credential is unavailable");
-    }
-    if (keyRoute && (!questions.axResponses || (task.runnerExecution?.execution.executionId === stageId &&
-        task.runnerExecution.phase === "prepared"))) {
-      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-      throw new Error("Private question relay was unavailable before dispatch");
-    }
-
-    const taskRef = await ax.ensureTaskSandbox({ taskId: task.id, runOwner, signal });
-    const { createAxMrAskWorkspace } = await import("./runtime/ax/review/ax-mr-ask-readonly.ts");
-    let workspacePath = task.workspacePath;
-    if (!workspacePath) {
-      workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
-      if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath })) {
-        throw new Error("Private question workspace lost its claim");
-      }
-    }
-    const currentEvidence = await questions.readEvidence(task, runOwner, signal);
-    if (!currentEvidence) {
-      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-      throw new Error("Private question evidence changed before dispatch");
-    }
-    const prompt = buildPrivateReviewQuestionPrompt(binding, currentEvidence);
-    const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
-    if (keyRoute && questions.axResponses) {
-      await runTaskAxPrivateApiKeyQuestion({
-        store: this.store, db: ax.db, guest: ax.guest, taskRef, task, runOwner, responses: questions.axResponses,
-        questionId: binding.questionId, prompt, stage: questions.stage, workspacePath,
-        timeoutMs: ax.timeoutMs, redactor, signal,
-      });
-    } else {
-      await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-        taskRef, taskId: task.id, runOwner, stage: "initial", evidenceOnly: true,
-        privateQuestion: {
-          stage: questions.stage,
-          stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
-        },
-        options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
-          prompt, runnerImage: ax.image, env: {},
-          executables: runnerExecutables(this.config), abortSignal: signal },
-        timeoutMs: ax.timeoutMs, injection, redactor });
-    }
-    const completed = (await this.store.getTask(task.id))?.runnerExecution;
-    if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
-      throw new Error("Private question execution is not settled");
-    }
-    const stillAuthorized = await questions.readEvidence(task, runOwner, signal);
-    if (completed.exitCode === 0 && stillAuthorized &&
-        await questions.settle(task.id, runOwner, completed.execution)) return;
-    if (!await questions.fail(task.id, runOwner, { execution: completed.execution })) {
-      throw new Error("Private question terminal outcome lost its claim");
     }
   }
 
