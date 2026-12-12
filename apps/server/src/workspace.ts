@@ -504,6 +504,29 @@ export class WorkspaceProvider {
     return { headSha };
   }
 
+  async publishVerifiedIssueImplementationCommit(input: {
+    workspacePath: string; project: ProjectRef; targetBranch: string; branchName: string;
+    baseSha: string; headSha: string; auth: PublishVerifiedRebaseInput["auth"];
+  }): Promise<{ headSha: string }> {
+    const { workspacePath, project, targetBranch, branchName, baseSha, headSha } = input;
+    if (![baseSha, headSha].every(sha => /^[a-f0-9]{40}$/.test(sha)) || !input.auth.token) {
+      throw new Error("Native Issue implementation requires its attributed commit and approver authorization");
+    }
+    const auth = { ...input.auth, isolateConfig: true, hardenPreparation: true };
+    const branchRef = `refs/heads/${branchName}`;
+    const targetRef = `refs/heads/${targetBranch}`;
+    for (const ref of [branchRef, targetRef]) await runGit(["check-ref-format", ref], workspacePath, auth);
+    await assertRemoteTargets(workspacePath, auth, "origin", repoUrl(this.config.gitlabUrl, project.pathWithNamespace));
+    const parent = (await runGit(["show", "--no-patch", "--format=%P", headSha], workspacePath, auth)).trim();
+    const target = (await runGit(["ls-remote", "--exit-code", "--refs", "origin", targetRef], workspacePath, auth)).trim();
+    if (parent !== baseSha || target !== `${baseSha}\t${targetRef}`) {
+      throw new Error("Native Issue implementation base no longer matches the original default branch");
+    }
+    await runGit(["push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${branchRef}:`,
+      "origin", `${headSha}:${branchRef}`], workspacePath, auth);
+    return { headSha };
+  }
+
   /** Publish only a recorded rebase candidate to the frozen source ref. */
   async publishVerifiedRebase(input: PublishVerifiedRebaseInput): Promise<{ headSha: string; alreadyPublished: boolean }> {
     const { workspacePath, sourceProject, targetProject, sourceBranch, targetBranch,

@@ -2,24 +2,22 @@ import { open } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { ActorIdentity, Task } from "@ci-agent/shared";
 import { planHash } from "../../plan-artifacts.ts";
+import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { IssuePlanArtifact, MergeRequestPlanArtifact, TaskStore } from "../../store.ts";
 import { approvedPlanPayload } from "../../worker-support/issue-plan.ts";
 import { requireApprovedIssuePlanArtifact } from "../../worker-support/issue-plan-text-source.ts";
 import { isRecord } from "../../worker-support/misc.ts";
 
 type ApprovedStore = Pick<TaskStore, "getTask" | "getIssuePlanArtifact" | "getMergeRequestPlanArtifact" | "getMergeRequestLifecycle">;
-type Artifact = MergeRequestPlanArtifact | IssuePlanArtifact;
+type ApprovedArtifact =
+  | { kind: "merge-request"; artifact: MergeRequestPlanArtifact }
+  | { kind: "issue"; artifact: IssuePlanArtifact };
 type ApprovedTask = Task & { approvalActor: ActorIdentity; runOwner: string; headSha: string };
 
 const maxPlanBytes = 256 * 1024;
 const sha = /^[a-f0-9]{40}$/;
 
-export interface SubstrateApprovedImplementation {
-  kind: "merge-request" | "issue";
-  task: ApprovedTask;
-  artifact: Artifact;
-  markdown: string;
-}
+export type SubstrateApprovedImplementation = ApprovedArtifact & { task: ApprovedTask; markdown: string };
 
 /** Load the actual source approved for this Task. Reuse the same guard before publishing its candidate. */
 export async function loadSubstrateApprovedImplementation(
@@ -34,11 +32,8 @@ export async function loadSubstrateApprovedImplementation(
   if (expected && !isDeepStrictEqual(approved, expected)) {
     throw new Error("Native implementation no longer has the authorization bound to the candidate");
   }
-  let artifact: Artifact;
-  let kind: SubstrateApprovedImplementation["kind"];
-
+  let scope: ApprovedArtifact;
   if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && task.mergeRequest) {
-    kind = "merge-request";
     const saved = await store.getMergeRequestPlanArtifact(approved.artifactId);
     const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
     if (!saved || saved.projectId !== task.project.id || saved.mergeRequestIid !== task.mergeRequest.iid
@@ -48,14 +43,14 @@ export async function loadSubstrateApprovedImplementation(
       || (lifecycle.headSha !== saved.headSha && (!knownPublishedHead || lifecycle.headSha !== knownPublishedHead))) {
       throw new Error("Approved MR plan no longer matches the original merge request");
     }
-    artifact = saved;
+    scope = { kind: "merge-request", artifact: saved };
   } else if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.issue && !task.mergeRequest) {
-    kind = "issue";
-    artifact = await requireApprovedIssuePlanArtifact(store, task);
+    scope = { kind: "issue", artifact: await requireApprovedIssuePlanArtifact(store, task) };
   } else {
     throw new Error("Native implementation requires a separately approved plan task");
   }
 
+  const { artifact } = scope;
   if (artifact.approvalStatus !== "APPROVED" || artifact.implementationTaskId !== task.id
     || artifact.approvalActor?.gitlabUserId !== approved.approverUserId || artifact.approvalNoteId !== approved.approvalNoteId
     || artifact.id !== approved.artifactId || artifact.planHash !== approved.planHash || !artifact.approvedAt) {
@@ -66,7 +61,26 @@ export async function loadSubstrateApprovedImplementation(
   if (planHash(markdown) !== artifact.planHash) {
     throw new Error("Approved plan source does not match the approved hash");
   }
-  return { kind, task: { ...task, approvalActor: task.approvalActor, runOwner: owner, headSha: task.headSha }, artifact, markdown };
+  return { ...scope, task: { ...task, approvalActor: task.approvalActor, runOwner: owner, headSha: task.headSha }, markdown };
+}
+
+/** The approved Issue artifact is tied to the source plan's fixed native checkout. */
+export async function readApprovedSubstrateIssueTarget(
+  store: Pick<ApprovedStore, "getTask" | "getIssuePlanArtifact">, task: Task,
+): Promise<{ targetBranch: string; targetSha: string }> {
+  const approval = nativeApprovalBinding(task);
+  const artifact = await requireApprovedIssuePlanArtifact(store, task);
+  const planned = await store.getTask(artifact.taskId);
+  const payload = isRecord(planned?.payload) ? planned.payload : undefined;
+  const branch = payload?.["substrateIssueBranch"];
+  if (artifact.approvalNoteId !== approval.approvalNoteId || artifact.approvalActor?.gitlabUserId !== approval.approverUserId
+    || !planned || planned.status !== "COMPLETED" || !isPinnedSubstrateReview(planned)
+    || (planned.trigger !== "ISSUE_ASSIGNED_PLAN" && planned.trigger !== "ISSUE_PLAN_REVISED")
+    || planned.project.id !== task.project.id || planned.project.pathWithNamespace !== task.project.pathWithNamespace
+    || planned.issue?.iid !== task.issue?.iid || !planned.headSha || !sha.test(planned.headSha) || typeof branch !== "string" || !branch) {
+    throw new Error("Approved Issue plan has no matching fixed native checkout");
+  }
+  return { targetBranch: branch, targetSha: planned.headSha };
 }
 
 /** Server-side receipt pin, sourced only from the captured GitLab approval. */

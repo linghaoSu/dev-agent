@@ -855,6 +855,37 @@ describePrisma("Substrate approved Issue implementation stage", () => {
     expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, issueIid: 99 })).toBe(false);
     expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
     expect(await receipts.stagedInput(task.id, "owner", task.id)).toEqual(input);
+
+    const actor = { atespace: "ci", name: "approved-issue-producer", uid: randomUUID() };
+    const runs = new PrismaActorRunStore(db);
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash, templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    const manager = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const candidate = (body: string) => {
+      const bytes = Buffer.from(body);
+      return { baseSha: headSha, targetSha: headSha, candidateSha: "d".repeat(40), candidateTree: "e".repeat(40),
+        bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
+    };
+    const proof = (value: ReturnType<typeof candidate>) => {
+      const rawBody = Buffer.from(JSON.stringify(value));
+      const context = Buffer.from(`ci-agent.substrate.review.git-candidate.v1\n${task.id}\n${actor.uid}\n`);
+      return { rawBody, signature: sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
+        manager.privateKey).toString("base64url") };
+    };
+    const original = candidate("first signed Issue candidate");
+    expect(await receipts.recordGitCandidate(task.id, actor, original, proof(original))).toBe("accepted");
+    const originalSaved = await receipts.gitCandidate(task.id, "owner", task.id);
+    expect(originalSaved?.bundleSha256).toBe(original.bundleSha256);
+    expect(Buffer.from(originalSaved?.bytes ?? [])).toEqual(Buffer.from(original.bundle, "base64url"));
+    await tasks.updateTask(task.id, { payload: { ...payload, substrateIssueBranch: "advanced-target" } });
+    expect(await receipts.gitCandidate(task.id, "owner", task.id)).toBeUndefined();
+    const crossed = candidate("other bytes while Issue target changed");
+    expect(await receipts.recordGitCandidate(task.id, actor, crossed, proof(crossed))).toBe("missing");
+    await tasks.updateTask(task.id, { payload });
+    expect(await receipts.gitCandidate(task.id, "owner", task.id)).toEqual(originalSaved);
+
     await tasks.updateTask(task.id, { status: "FAILED" });
     const nextApproval = { ...approvedPlan, approvalNoteId: "43" };
     const retry = await tasks.createTask({ project, issue, headSha, approvalActor, trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
@@ -864,6 +895,8 @@ describePrisma("Substrate approved Issue implementation stage", () => {
     })).resolves.toMatchObject({ id: plan.id, planHash, implementationTaskId: retry.id });
     await tasks.updateTask(retry.id, { status: "RUNNING", runOwner: "retry-owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
+    expect(await receipts.gitCandidate(task.id, "owner", task.id)).toBeUndefined();
+    expect(await receipts.gitCandidate(retry.id, "retry-owner", retry.id)).toBeUndefined();
     expect(await receipts.stageInput(retry.id, "retry-owner", retry.id, input)).toBe(false);
     expect(await receipts.stageInput(retry.id, "retry-owner", retry.id,
       { ...input, approvedPlan: { ...input.approvedPlan, approvalNoteId: nextApproval.approvalNoteId } })).toBe(true);
