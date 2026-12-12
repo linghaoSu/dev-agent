@@ -4615,12 +4615,10 @@ export class PrismaTaskStore implements TaskStore {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         skip: page * RETENTION_BATCH_SIZE,
         take: RETENTION_BATCH_SIZE,
-        select: { id: true, payloadJson: true, runnerExecutionJson: true },
+        select: { id: true, payloadJson: true, runnerExecutionJson: true, taskControl: { select: { taskId: true } } },
       });
       if (candidates.length === 0) break;
-      // A task that still records an AX route is the only pointer to its remote
-      // sandbox; AX retirement strips the route first. Docker tasks never carry
-      // one, so for them this keeps every candidate.
+      // Skip stranded runtime evidence before it can fill a page of otherwise eligible candidates.
       const unrouted = candidates.flatMap((task) => toRetentionCandidate(task) ?? []);
       const held = new Set(unrouted.length === 0 ? [] : (await this.prisma.reviewView.findMany({
         where: { status: { in: ["DEFERRED", "GENERATING"] }, reviewTaskId: { in: unrouted.map((task) => task.id) } },
@@ -6202,16 +6200,24 @@ export type RetentionCandidate = { id: string; controlled: boolean };
 /**
  * Classifies a terminal-retention candidate as soon as its page is read, so the
  * sweep holds only ids and a flag rather than every collected row's payload:
- * an AX-routed row yields `undefined` (it is kept, see applyRetention), any
- * other row records whether it carries controlled-runtime markers.
+ * any retained control row still needs a complete proof under lock before deletion.
  */
 export function toRetentionCandidate(task: {
   id: string;
   payloadJson: Prisma.JsonValue;
   runnerExecutionJson: Prisma.JsonValue | null;
+  taskControl?: { taskId: string } | null;
 }): RetentionCandidate | undefined {
   if (hasAxRuntimeState({ payload: task.payloadJson, runnerExecution: task.runnerExecutionJson })) return undefined;
-  return { id: task.id, controlled: hasTaskControlledRetentionState(task.payloadJson) };
+  const controlled = hasTaskControlledRetentionState(task.payloadJson);
+  // An independently retained aggregate would block a bulk Task delete (ON DELETE RESTRICT).
+  // Route only plausible retirements to the locked verifier. Never infer release from age.
+  if (task.taskControl && !controlled) return undefined;
+  if (controlled) {
+    const receipt = (task.payloadJson as { runnerControlledRetirement?: { remoteDeletion?: unknown } }).runnerControlledRetirement;
+    if (receipt?.remoteDeletion !== "CONFIRMED") return undefined;
+  }
+  return { id: task.id, controlled };
 }
 
 /**
