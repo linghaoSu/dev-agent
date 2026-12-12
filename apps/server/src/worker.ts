@@ -132,6 +132,7 @@ import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from ".
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
 import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
+import { isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
 import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr } from "./runtime/substrate/approved-mr-publication.ts";
 import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
 import { readPinnedIssuePlanMarkdown, requireApprovedIssuePlanArtifact, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
@@ -1252,7 +1253,7 @@ export class Worker {
       if (plannedIssue && savedIssueBranch && (savedIssueBranch !== plannedIssue.targetBranch || runningTask.headSha !== plannedIssue.targetSha)) {
         throw new Error("Native Issue implementation no longer matches the archived plan checkout");
       }
-      if ((isIssuePlanTask(runningTask) || approvedIssue) && !savedIssueBranch) {
+      if ((isIssuePlanTask(runningTask) || isIssueImplementationTask(runningTask)) && !savedIssueBranch) {
         if (!admitted.substrateReview.resolveIssueHead) throw new Error("Substrate Issue target resolver is unavailable");
         const target = await admitted.substrateReview.resolveIssueHead(runningTask, runnerAbortController.signal);
         if (plannedIssue && (target.targetBranch !== plannedIssue.targetBranch || target.targetSha !== plannedIssue.targetSha)) {
@@ -1351,7 +1352,7 @@ export class Worker {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
     const substrateIssueContext = admitted.substrateReview &&
-      (isIssuePlanTask(runnableTask) || isApprovedIssueImplementationTask(runnableTask));
+      (isIssuePlanTask(runnableTask) || isIssueImplementationTask(runnableTask));
     const savedIssueContext = substrateIssueContext ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
     const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined
       : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
@@ -1404,8 +1405,9 @@ export class Worker {
     let task = prepared.executionTask;
     const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
     const isNativePlan = substrateReview?.requiresPlan?.(task);
-    const approvedMr = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
-    const approvedIssue = isApprovedIssueImplementationTask(task);
+    const directWrite = isNativeDirectMr(task) || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION";
+    const approvedMr = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task);
+    const approvedIssue = isIssueImplementationTask(task);
     const hasIntegrationEnvironment = Object.keys(this.config.integrationParams ?? {}).length > 0;
     substrateReview?.assertPlanPrerequisites?.(task, hasIntegrationEnvironment);
     if (approvedMr && (!substrateReview?.requiresApprovedMrImplementation?.(task) || !substrateReview.supports(task) || hasIntegrationEnvironment)) {
@@ -1473,7 +1475,7 @@ export class Worker {
         || this.unavailableRoleSkills.has(task.id) || hasIntegrationEnvironment) {
         throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
       }
-      const approved = approvedMr || approvedIssue ? await loadSubstrateApprovedImplementation(this.store, task.id, runOwner) : undefined;
+      const approved = !directWrite && (approvedMr || approvedIssue) ? await loadSubstrateApprovedImplementation(this.store, task.id, runOwner) : undefined;
       const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
@@ -1487,7 +1489,7 @@ export class Worker {
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
         roleSkillText: this.roleSkillTexts.get(task.id),
-        nativeApprovedPlanMarkdown: approved?.markdown,
+        nativeApprovedPlanMarkdown: approved?.markdown, nativeDirectWrite: directWrite,
       });
       if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
       await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
@@ -2911,7 +2913,7 @@ export class Worker {
     if (runnableTask.mergeRequest && isMergeRequestPlanTask(runnableTask) && this.config.plannotatorExecutable) {
       await this.publishMergeRequestPlanArtifact(runnableTask);
     }
-    if (runnableTask.issue && !(admitted.substrateReview && isApprovedIssueImplementationTask(runnableTask))) {
+    if (runnableTask.issue && !(admitted.substrateReview && isIssueImplementationTask(runnableTask))) {
       if (isIssueImplementationTask(runnableTask)) {
         state.preserveIssueWorkspaceOnFailure = true;
         await this.finalizeIssueImplementation(runnableTask, runOwner, runnerAbortController.signal);
@@ -6966,7 +6968,7 @@ export class Worker {
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.candidateSha;
     }
-    if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && input.status === "COMPLETED" && isPinnedSubstrateReview(task)) {
+    if ((task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && input.status === "COMPLETED" && isPinnedSubstrateReview(task)) {
       const latest = await this.store.getTask(task.id);
       const publication = latest && readPublishedSubstrateApprovedMr(latest);
       if (!publication) throw new Error("Native implementation cannot complete before confirming its published commit");
@@ -8469,7 +8471,7 @@ export class Worker {
       }
       return undefined;
     }
-    if (task.status === "COMPLETED" && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isPinnedSubstrateReview(task)) {
+    if (task.status === "COMPLETED" && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && isPinnedSubstrateReview(task)) {
       const published = readPublishedSubstrateApprovedMr(task);
       if (!published || task.reportableHeadSha !== published.headSha || task.reportableGeneration !== published.generation ||
         lifecycle?.status !== "OPEN" || lifecycle.generation !== published.generation) {
