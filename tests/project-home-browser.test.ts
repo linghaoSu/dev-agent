@@ -81,6 +81,14 @@ window.fetch = (input, options) => {
       const to = url.searchParams.get("to");
       reads.push(["usage-range", id, from, to]);
       const totalTokens = from === "2026-11-22" || from === "2026-11-25" ? 0 : id === "123" ? 19 : 24;
+      if (id === null && totalTokens > 0) {
+        const key = "sample/frontend/project-123";
+        breakdowns.project.push(
+          { key, projectId: 123, ...totals(19), unpricedTokens: 19 },
+          { key, projectId: 456, ...totals(4), unpricedTokens: 4 },
+          { key: "sample/legacy", ...totals(1), unpricedTokens: 1 },
+        );
+      }
       const failedWithoutUsage = from === "2026-11-25";
       const total = totals(totalTokens);
       const day = { date: from === to ? from : from === "2026-01-01" ? "2026-06-15" : "2026-11-19", total, unpricedTokens: totalTokens, taskCount: 2 };
@@ -237,10 +245,31 @@ try {
   await capture("empty-usage");
   await applyDates("2026-11-25", "2026-11-26");
   await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("0.0%"), "A failure without usage disappeared into the empty state");
+  await applyDates("2026-11-18", "2026-11-21");
+  const projectUsageLink = (id) => document.querySelector('.token-project-usage-link[href^="/profile/' + id + '/usage?"]');
+  await waitFor(() => projectUsageLink(123) && projectUsageLink(456), "The dated project links were not rendered");
+  const fromGlobal = projectUsageLink(123);
+  const originalRange = "?from=2026-11-18&to=2026-11-21";
+  if (fromGlobal.search !== originalRange || projectUsageLink(456).search !== originalRange ||
+      !fromGlobal.textContent.includes("#123") || !projectUsageLink(456).textContent.includes("#456") ||
+      [...document.querySelectorAll('.token-breakdown-card li')].find((row) => row.textContent.includes("legacy"))?.querySelector("a")) {
+    throw new Error("A reused project path or a legacy row lost its link identity");
+  }
+  await capture("dated-project-link");
+  const entriesBeforeProject = reads.length;
+  fromGlobal.click();
+  await waitFor(() => location.pathname === "/profile/123/usage" && location.search === originalRange &&
+    document.querySelector('[aria-label="区间指标"]')?.textContent.includes("19"), "The link did not auto-load the same dates for project 123");
+  const linkedDates = [...document.querySelectorAll('.token-custom-range input[type="date"]')].map((input) => input.value);
+  const linkedReads = reads.slice(entriesBeforeProject).sort(([kindA], [kindB]) => kindA.localeCompare(kindB));
+  await capture("dated-project-report");
+  [...document.querySelectorAll('.token-custom-range button')].find((item) => item.textContent === "返回周期概览").click();
+  await waitFor(() => location.search === "" && document.body.textContent.includes("37") &&
+    !document.querySelector('[aria-label="区间用量"]'), "Reset did not return the deep-linked project to the overview");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
+    linkedDates, linkedReads, tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
     catalogSharedStar, starRemoved,
-    source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
+    source: first.textContent.includes("群组 sample"), repositoryRequests, reads: reads.slice(0, entriesBeforeProject),
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -302,6 +331,24 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       } catch (error) {
         response.writeHead(500).end(String(error));
       }
+    } else if (request.url === "/star-visual/dated-project-link" || request.url === "/star-visual/dated-project-report") {
+      const name = request.url.split("/").at(-1);
+      const link = name === "dated-project-link";
+      const scrollTo = link ? ".token-project-usage-link" : ".token-custom-range";
+      const check = `(() => {
+        const target = document.querySelector(${JSON.stringify(scrollTo)});
+        const box = target?.getBoundingClientRect();
+        return Boolean(box && box.left >= 0 && box.right <= document.documentElement.clientWidth &&
+          box.top >= 0 && box.bottom <= innerHeight && document.scrollingElement.scrollWidth === document.scrollingElement.clientWidth);
+      })()`;
+      try {
+        for (const [size, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
+          await captureConsoleVisual(profile, origin, "usage", `${name}-${size}.png`, undefined, { width, height, scrollTo, check });
+        }
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
     } else if (request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage" || request.url === "/star-visual/empty-usage") {
       const name = request.url.split("/").at(-1);
       try {
@@ -351,6 +398,8 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
+      linkedDates: ["2026-11-18", "2026-11-21"],
+      linkedReads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"]],
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
       scoped: true, catalog: true, hasRange: true, unknownPrice: true, keepsValidReport: true, isolatedEmpty: true,
       sparseTrend: [["2026-11-18", "0", "—"], ["2026-11-19", "24", "无法估算"], ["2026-11-20", "0", "—"], ["2026-11-21", "0", "—"]],
@@ -359,7 +408,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"],
         ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-12-15", "2026-12-15"],
         ["usage-range", null, "2026-01-01", "2026-12-31"], ["usage-range", null, "2026-11-22", "2026-11-23"],
-        ["usage-range", null, "2026-11-25", "2026-11-26"]],
+        ["usage-range", null, "2026-11-25", "2026-11-26"], ["usage-range", null, "2026-11-18", "2026-11-21"]],
     });
   } finally {
     clearTimeout(timer);

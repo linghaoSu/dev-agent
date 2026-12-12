@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import { formatCostUsd, formatDuration, formatTokenCount } from "../components/shared.ts";
 import { taskStatusLabel } from "../task-status.ts";
@@ -246,19 +247,21 @@ const rangeDimensions = [
   { id: "agent", label: "Agent" }, { id: "actor", label: "触发者" }, { id: "project", label: "项目" },
 ] as const;
 
-export function TokenUsageRangeView({ children, projectId }: { children: ReactNode; projectId?: number }) {
-  const [dates, setDates] = useState(() => recentUsageDates(30));
+export function TokenUsageRangeView({ children, projectId, initialDates, onReset }: {
+  children: ReactNode; projectId?: number; initialDates?: UsageDates; onReset?: () => void;
+}) {
+  const initialFrom = initialDates?.from;
+  const initialTo = initialDates?.to;
+  const [dates, setDates] = useState(() => initialDates ?? recentUsageDates(30));
   const [report, setReport] = useState<{ dates: typeof dates; usage: TokenUsageRange }>();
-  const [dimension, setDimension] = useState<(typeof rangeDimensions)[number]["id"]>("trigger");
+  const [dimension, setDimension] = useState<(typeof rangeDimensions)[number]["id"]>(projectId === undefined ? "project" : "trigger");
   const [requestState, setRequestState] = useState<
     { kind: "idle" | "loading" } | { kind: "error"; message: string }
   >({ kind: "idle" });
   const pending = useRef<AbortController>();
   const loading = requestState.kind === "loading";
 
-  useEffect(() => () => pending.current?.abort(), []);
-
-  async function applyRange(next: typeof dates) {
+  const applyRange = useCallback(async (next: UsageDates) => {
     pending.current?.abort();
     if (!next.from || !next.to || next.from > next.to) {
       setRequestState({ kind: "error", message: "请输入有效的起止日期，结束日期须等于或晚于开始日期。" });
@@ -275,7 +278,12 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
     } catch {
       if (!request.signal.aborted) setRequestState({ kind: "error", message: "无法读取该日期范围的用量，请重试。" });
     }
-  }
+  }, [projectId]);
+
+  useEffect(() => {
+    if (initialFrom && initialTo) void applyRange({ from: initialFrom, to: initialTo });
+    return () => pending.current?.abort();
+  }, [applyRange, initialFrom, initialTo]);
 
   function submitRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -292,6 +300,7 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
     pending.current?.abort();
     setReport(undefined);
     setRequestState({ kind: "idle" });
+    onReset?.();
   }
 
   const label = report && `${report.dates.from} 至 ${report.dates.to}`;
@@ -353,7 +362,8 @@ export function TokenUsageRangeView({ children, projectId }: { children: ReactNo
                   .map(({ id, label: option }) => <option value={id} key={id}>{option}</option>)}
               </select>
             </label>
-            <BreakdownPanel title="用量拆分明细" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens} />
+            <BreakdownPanel title="用量拆分明细" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens}
+              projectDates={projectId === undefined && dimension === "project" ? report.dates : undefined} />
             <TopTasksPanel period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" />
           </>}
         </section>
@@ -1085,11 +1095,13 @@ function BreakdownPanel({
   mono,
   rows,
   title,
+  projectDates,
   total,
 }: {
   mono: boolean;
   rows: TokenUsageBreakdownRow[];
   title: string;
+  projectDates?: UsageDates;
   total: number;
 }) {
   return (
@@ -1099,24 +1111,34 @@ function BreakdownPanel({
         <span className="token-card-subtitle">{rows.length} 项</span>
       </header>
       <div className="token-card-body">
-        <BreakdownRows mono={mono} rows={rows} total={total} />
+        <BreakdownRows mono={mono} rows={rows} total={total} projectDates={projectDates} />
       </div>
     </article>
   );
 }
 
 /** The design's `.tk-rows`: label · proportional bar · amount · percentage. */
-function BreakdownRows({ mono, rows, total }: { mono: boolean; rows: TokenUsageBreakdownRow[]; total: number }) {
+function BreakdownRows({ mono, rows, total, projectDates }: {
+  mono: boolean; rows: TokenUsageBreakdownRow[]; total: number; projectDates?: UsageDates;
+}) {
   const visible = rows.slice(0, 8);
   if (total <= 0 || visible.length === 0) {
     return <div className="token-period-empty">该周期暂无 Token 消耗</div>;
   }
   const max = Math.max(...visible.map((row) => row.totalTokens), 1);
+  const query = projectDates && new URLSearchParams(projectDates);
+  const repeatedPaths = new Set(visible.map(({ key }) => key).filter((key, index, paths) => paths.indexOf(key) !== index));
   return (
     <ul className="token-rows">
       {visible.map((row) => (
-        <li key={row.key}>
-          <BreakdownLabel mono={mono} value={row.key} />
+        <li key={row.projectId === undefined ? row.key : `project:${row.projectId}`}>
+          {query && row.projectId !== undefined ? (
+            <Link className="token-project-usage-link" to={`/profile/${row.projectId}/usage?${query}`}
+              aria-label={`查看项目用量：${row.key}（#${row.projectId}）`}>
+              <BreakdownLabel mono={mono} value={row.key} />
+              {repeatedPaths.has(row.key) && <small>#{row.projectId}</small>}
+            </Link>
+          ) : <BreakdownLabel mono={mono} value={row.key} />}
           <span aria-hidden="true" className="token-row-bar">
             <i style={{ width: `${Math.max(2, row.totalTokens / max * 100)}%` }} />
           </span>

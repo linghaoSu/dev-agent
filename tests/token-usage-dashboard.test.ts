@@ -40,6 +40,35 @@ describe("token usage dashboard", () => {
     }
   });
 
+  it("keeps reused project paths separate and combines renamed paths by GitLab project ID", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = new InMemoryStore();
+      const [oldPath, newPath, reusedPath] = await Promise.all(([
+        [17, "group/shared", 11],
+        [17, "group/renamed", 12],
+        [28, "group/shared", 13],
+      ] as const).map(([id, path, iid]) => store.createTask({
+        trigger: "ISSUE_PLAN_REVISED",
+        project: { id, pathWithNamespace: path },
+        issue: { iid },
+        agent: "codex",
+        payload: {},
+      })));
+      await addUsage(store, oldPath!.id, "2026-07-23T01:00:00Z", "old", 10);
+      await addUsage(store, newPath!.id, "2026-07-23T02:00:00Z", "new", 20);
+      await addUsage(store, reusedPath!.id, "2026-07-23T03:00:00Z", "reused", 7);
+
+      const report = await getTokenUsageRange(store, parseShanghaiUsageRange("2026-07-23", "2026-07-23")!);
+      expect(report.period.breakdowns.project).toMatchObject([
+        { projectId: 17, key: "group/renamed", totalTokens: 30 },
+        { projectId: 28, key: "group/shared", totalTokens: 7 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["2026-02-29", "2026-03-02"],
     ["2026-07-24", "2026-07-23"],

@@ -1452,6 +1452,19 @@ a:focus-visible {
   white-space: nowrap;
 }
 
+.token-project-usage-link {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--accent-strong);
+}
+.token-project-usage-link .token-row-label { color: inherit; white-space: normal; overflow-wrap: anywhere; }
+.token-project-usage-link .token-row-label-leaf { text-decoration: underline; text-underline-offset: 2px; }
+.token-project-usage-link small { color: var(--text-muted); }
+
 /* Identifier-shaped dimensions (project / model / agent) read as code; human
    actor names stay in the body font. */
 .token-row-label-mono {
@@ -6922,7 +6935,8 @@ a.actor-badge:hover .actor-name {
     row-gap: 6px;
   }
 
-  .token-row-bar {
+  .token-row-bar,
+  .token-project-usage-link {
     grid-column: 1 / -1;
   }
 
