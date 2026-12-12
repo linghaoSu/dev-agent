@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { get } from "node:https";
 import { dirname, join } from "node:path";
+import type { ConnectionOptions } from "node:tls";
 import { z } from "zod";
 import type { PrismaClient } from "@prisma/client";
 import type { TaskStore } from "../../store.ts";
@@ -66,9 +67,9 @@ export function workerPoolReader(connection: Omit<ReturnType<typeof parseSubstra
   return async () => {
     const signal = AbortSignal.timeout(3_000);
     const [ca, cert, key] = await Promise.all([readFile(caFile, { signal }), readFile(certFile, { signal }), readFile(keyFile, { signal })]);
+    const tls = { ca, cert, key, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] } satisfies ConnectionOptions;
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      get({ hostname, port, path: "/internal/worker-pool", agent: false, signal,
-        ca, cert, key, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] }, resolve).on("error", reject);
+      get({ hostname, port, path: "/internal/worker-pool", agent: false, signal, ...tls }, resolve).on("error", reject);
     });
     if (response.statusCode !== 200) {
       response.destroy();
