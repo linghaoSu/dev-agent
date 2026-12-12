@@ -25,6 +25,7 @@ const reviewOptions = z.object({
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
   playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string() }).strict().optional(),
   gitlabCredentialUri: z.string(),
+  skillCheckoutImage: pinnedImage.optional(),
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
   approvedMrImplementation: approvedImplementationOptions.optional(),

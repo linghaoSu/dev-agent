@@ -17,7 +17,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -235,4 +235,19 @@ describe("native initial Issue plan", () => {
     gitlab.getIssue.mockResolvedValue({ iid: 9, state: "closed" });
     await expect(dispatcher.dispatch(prepared, "owner", prompt, claim, signal)).rejects.toThrow("no longer matches");
   });
+});
+
+
+it("freezes the selected native skill trees with the prompt and reuses them on reclaim", async () => {
+  const { dispatcher, receipts, prompt } = fixture({ skillStore: true });
+  const files = [{ path: "review/SKILL.md", content: "YWJj", executable: false }];
+  const skillPackages = [{ name: "review-kit", sha: head, files }];
+  const readSkills = vi.fn(async () => skillPackages);
+  const dispatch = () => dispatcher.dispatch(task, "owner", prompt, async () => undefined,
+    new AbortController().signal, undefined, readSkills);
+  await dispatch();
+  await dispatch();
+  expect(receipts.stageInput).toHaveBeenCalledWith(task.id, "owner", task.id, expect.objectContaining({ skillPackages }));
+  expect(readSkills).toHaveBeenCalledTimes(1);
+  expect(prompt).toHaveBeenCalledTimes(1);
 });
