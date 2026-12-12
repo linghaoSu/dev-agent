@@ -1,6 +1,6 @@
 # Deployment environment variable reference
 
-Controlled Codex tasks require AX as the primary backend or Docker with explicit AX rollout projects. The Docker rollout offers control only for listed projects whose tasks were claimed on AX. Configure the controlled Codex model and the read-only Substrate address, and use an immutable AX runner image digest. Finish any controlled tasks before removing the last rollout project.
+Docker is the default backend. Configure the project scope, images and authentication separately for direct Substrate execution.
 
 ## Environment Variables
 
@@ -9,36 +9,6 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `AGENT_AUTH_MANAGER_USERS` | kernel.credential |
 | `AUTO_ASSIGN_BOT_REVIEWER` | review |
 | `AUTO_ASSIGN_BOT_REVIEWER_PROJECTS` | review |
-| `AX_ADDRESS` | kernel.runner |
-| `AX_ATESPACE` | kernel.runner |
-| `AX_AUTHORITY` | kernel.runner |
-| `AX_BACKEND_STOP_ENABLED` | kernel.runner |
-| `AX_CA_FILE` | kernel.runner |
-| `AX_CLIENT_CERT_FILE` | kernel.runner |
-| `AX_CLIENT_KEY_FILE` | kernel.runner |
-| `AX_CPU_LIMIT` | kernel.runner |
-| `AX_CPU_REQUEST` | kernel.runner |
-| `AX_GUEST_ADDRESS` | kernel.runner |
-| `AX_GUEST_AUTHORITY` | kernel.runner |
-| `AX_GUEST_CA_FILE` | kernel.runner |
-| `AX_GUEST_CLIENT_CERT_FILE` | kernel.runner |
-| `AX_GUEST_CLIENT_KEY_FILE` | kernel.runner |
-| `AX_GUEST_UNAUTHENTICATED` | kernel.runner |
-| `AX_HTTP_PROXY` | kernel.runner |
-| `AX_INSECURE` | kernel.runner |
-| `AX_MEMORY_LIMIT` | kernel.runner |
-| `AX_MEMORY_REQUEST` | kernel.runner |
-| `AX_RUNNER_IMAGE` | kernel.runner |
-| `AX_SESSION_LEGACY_IMAGE` | kernel.runner |
-| `AX_SESSION_WORKER_OPT_IN` | kernel.runner |
-| `AX_SOCKS_PROXY_FILE` | kernel.runner |
-| `AX_SUBSTRATE_ADDRESS` | kernel.runner |
-| `AX_SUBSTRATE_AUTHORITY` | kernel.runner |
-| `AX_SUBSTRATE_CA_FILE` | kernel.runner |
-| `AX_SUBSTRATE_INSECURE` | kernel.runner |
-| `AX_SUBSTRATE_TOKEN_FILE` | kernel.runner |
-| `AX_TASK_WORKER_OPT_IN` | kernel.runner |
-| `AX_TIMEOUT_MS` | kernel.runner |
 | `BROWSER_ARTIFACT_RETENTION_DAYS` | kernel.runner |
 | `BROWSER_ARTIFACT_ROOT` | kernel.runner |
 | `BROWSER_RECORDING_ENABLED` | kernel.runner |
@@ -177,7 +147,6 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `REVIEW_VIEW_TRIVIA_EXTENSIONS` | reviewView |
 | `REVIEW_VIEW_TRIVIA_MAX_CHANGED_LINES` | reviewView |
 | `REVIEW_VIEW_TRIVIA_MAX_FILE_BYTES` | reviewView |
-| `RUNNER_AX_PROJECTS` | kernel.runner |
 | `RUNNER_BACKEND` | kernel.runner |
 | `RUNNER_DOCKER_NETWORK` | kernel.runner |
 | `RUNNER_IMAGE` | kernel.runner |
@@ -210,8 +179,6 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS` | kernel.workspace |
 | `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` | kernel.runner |
 | `SUBSTRATE_ACTOR_JWT_ISSUER` | kernel.runner |
-| `TASK_CONTROL_CODEX_MODEL` | kernel.task |
-| `TASK_CONTROL_ENABLED` | kernel.task |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |
 | `TASK_STORE` | kernel.storage |
 | `WEBHOOK_INBOX_MAX_ATTEMPTS` | kernel.gitlab |

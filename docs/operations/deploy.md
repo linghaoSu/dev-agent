@@ -12,7 +12,6 @@ additional settings.
 - [Tasks and sessions](./task-control)
 - [Webhook deliveries](./webhook-inbox)
 - [Browser preview](./selenium-preview)
-- [AX connectivity](./ax-guest-channel)
 
 ## Deploy images from a release
 
@@ -110,12 +109,7 @@ console, using two separate pending plans:
    decision outcomes. Leave the test deployment intact until these results can
    be checked. Keep private links and reports off public release assets.
 
-
-AX is optional. Use the independently verified AX image digest and supply
-the AX endpoint, guest endpoint, AteSpace, TLS settings and an explicit project
-allow-list for your own cluster. Do not reuse a previously created actor for a
-new image. A private deployment system may verify and consume the release
-manifest outside this GitHub repository.
+For direct Substrate execution, see the [environment variable reference](./environment-variables).
 
 For a deployment that selects Claude Code, see
 [operator-built agent images](agent-addons.md) before changing runner digests.

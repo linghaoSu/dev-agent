@@ -43,25 +43,9 @@ const DEFAULT_NOT_COMPARED: Record<string, string> = {
   PROVIDER_PROXY_BASE_URL: "read outside loadConfig (provider-config.ts)",
 };
 
-/**
- * Two baselines: an empty environment, and one that turns on the AX backend
- * and controlled tasks, so the variables loadConfig() reads only there are
- * compared too. A variable the baseline itself sets is not compared on it.
- */
 const BASELINES: Record<string, NodeJS.ProcessEnv> = {
   empty: {},
-  ax: {
-    RUNNER_BACKEND: "ax",
-    DATABASE_URL: "postgresql://registry-test/db",
-    AX_ADDRESS: "ax.test:443",
-    AX_GUEST_ADDRESS: "ax-guest.test:443",
-    AX_ATESPACE: "registry-test",
-    AX_RUNNER_IMAGE: "runner.test/image:tag",
-    AX_GUEST_UNAUTHENTICATED: "isolated-network",
-    TASK_CONTROL_ENABLED: "true",
-    TASK_CONTROL_CODEX_MODEL: "registry-test-model",
-    AX_SUBSTRATE_ADDRESS: "substrate.test:7443",
-  },
+  docker: { RUNNER_BACKEND: "docker", DATABASE_URL: "postgresql://registry-test/db" },
 };
 
 describe("registered defaults", () => {
