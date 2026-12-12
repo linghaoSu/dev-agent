@@ -179,9 +179,12 @@ preservation. Compare the raw mirrored manifest digest before configuring the
 Actor template images. Configure the verified `review-index` image through
 `review.indexImage` when enabling native incremental review with missing-index
 builds. Verify image availability from the actual Substrate WorkerPool, which
-uses the atelet Actor image cache. For native project change notices, configure
+uses the atelet Actor image cache. For native project change notices and profile harvests, configure
 the verified `profile-checkout` digest in `review.changeNotice.checkoutImage`.
 Use approved Profile-capable Coding Runner and Manager digests for the same release.
+The server collects the evidence window. The read-only Actor receives that input
+and a pinned default branch checkout. Only the server checks the returned evidence,
+records usage and stores proposed rules. Collection with no eligible evidence skips the Actor.
 
 ### Native Substrate Claude review image
 

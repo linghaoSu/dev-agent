@@ -300,6 +300,14 @@ async function runReview(input, token) {
   }
   if (input.workspaceKind === "project-reference") {
     const draft = JSON.parse(json);
+    if (input.profileHarvest) {
+      if ((!Array.isArray(draft?.candidates) && !Array.isArray(draft?.replies))
+        || !Array.isArray(draft.candidates ?? []) || !Array.isArray(draft.replies ?? [])) throw new Error("Invalid harvest JSON");
+      const usage = await reviewExplanationUsage();
+      const result = { targetSha, status: "profile-harvest", draft: json, ...(usage ? { usage } : {}) };
+      if (Buffer.byteLength(JSON.stringify(result)) > 512 * 1024) throw new Error("Harvest result exceeds limit");
+      return result;
+    }
     if (!draft || !Array.isArray(draft.items)) throw new Error("Invalid project notice JSON");
     const result = { targetSha, status: "profile-draft", draft: json };
     if (Buffer.byteLength(JSON.stringify(result)) > 512 * 1024) throw new Error("Project notice result exceeds limit");

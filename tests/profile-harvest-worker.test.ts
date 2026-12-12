@@ -1,3 +1,5 @@
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -75,6 +77,7 @@ function harvestGitLab(noteBody: string): ProfileHarvestGitLab {
 }
 
 async function setup(options: {
+  native?: boolean;
   noteBody?: string;
   answer?: string;
   modelOverride?: { model: string };
@@ -122,21 +125,38 @@ async function setup(options: {
   const workerConfig = config(root);
   const tokens = createProxyTaskTokenService(store);
   const oauthDelivery = createCodexNativeOAuthCredentialDelivery({ config: workerConfig, tokens });
+  const project = { id: PROJECT_ID, pathWithNamespace: "fe/app" };
+  const targetSha = "e".repeat(40);
+  const start = vi.fn();
+  let staged: SubstrateReviewInput | undefined;
+  const substrateReview = options.native ? new SubstrateReviewDispatcher({
+    project, gitlabOrigin: "https://gitlab.example", modelProvider: "codex-native-oauth",
+    allowProjectChangeNotice: true, gitlab: gitlab as never, actors: { start }, runs: { get: async () => undefined },
+    receipts: {
+      stageInput: async (_id, _owner, _run, input) => { staged = input; return true; },
+      stagedInput: async () => staged,
+      result: async () => start.mock.calls.length ? { targetSha, status: "profile-harvest", draft: answer,
+        usage: { input_tokens: 21, cached_input_tokens: 4, output_tokens: 8 } } : undefined,
+    },
+    plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "profile" }, templateVersion: "v1", rules: [] }),
+  }) : undefined;
   const worker = await createEnforceWorker(store, workerConfig, runner, undefined, {
-    harvestGitLab: gitlab, enqueueTask: async () => undefined, ...(options.ax ? { ax: options.ax } : {}),
+    substrateReview, harvestGitLab: gitlab, enqueueTask: async () => undefined, ...(options.ax ? { ax: options.ax } : {}),
     ...(options.oauthGateway ? {
       credentialDelivery: oauthDelivery,
       credentialDeliveries: createCredentialDeliveryRegistry([oauthDelivery]),
     } : {}),
   });
   const queued = await enqueueProfileHarvest(
-    { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined }), config: { defaultAgent: "codex" } },
+    { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined,
+      projectSnapshot: options.native ? { config: workerConfig, substrateChangeNoticeProject: project,
+        gitlab: { getProject: gitlab.getProject, getBranchHeadSha: async () => targetSha } } : undefined }), config: { defaultAgent: "codex" } },
     { state: { projectId: PROJECT_ID, ...(options.modelOverride ? { modelOverride: options.modelOverride } : {}) }, now: new Date() },
   );
   if ("refused" in queued) throw new Error(queued.refused);
   const { task } = queued;
   runningTaskId = task.id;
-  return { store, worker, runner, seen, tokens, taskId: task.id };
+  return { store, worker, runner, seen, tokens, taskId: task.id, start, staged: () => staged };
 }
 
 describe("PROFILE_HARVEST through the worker", () => {
@@ -172,6 +192,23 @@ describe("PROFILE_HARVEST through the worker", () => {
     expect(launch?.env).not.toHaveProperty("CODEX_HOME");
     expect(launch?.commandConfig?.overrides).toEqual(expect.arrayContaining(["model_provider=ci_agent_chatgpt_oauth"]));
     expect(await tokens.resolve(token)).toBeUndefined();
+  });
+
+  it("runs scheduled collection in the pinned profile Actor and applies only evidenced proposals", async () => {
+    const { store, worker, runner, taskId, start, staged } = await setup({ native: true, modelOverride: { model: "fixture-model" } });
+    await worker.processTask(taskId);
+    const task = (await store.getTask(taskId))!;
+    expect(task.status, task.errorMessage).toBe("COMPLETED");
+    expect(runner.executePrompt).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledOnce();
+    expect(staged()).toMatchObject({ workspaceKind: "project-reference", targetSha: "e".repeat(40),
+      targetBranch: "main", prompt: expect.stringContaining("/run/ci-agent-project-input/harvest-input.json") });
+    expect(JSON.parse(staged()!.profileHarvest!.inputJson)).toMatchObject({ window: { mergeRequests: [12] },
+      comments: [expect.objectContaining({ key: "note:12:9912" })] });
+    expect(await store.listProfileRules(projectProfileScope(PROJECT_ID))).toEqual([
+      expect.objectContaining({ status: "candidate", origin: "harvest_comment" }),
+    ]);
+    expect(harvestResultOf(task.payload)).toMatchObject({ candidatesCreated: 1, droppedEntries: 1, agentRan: true });
   });
 
   it("runs the agent on harvest-input.json mounted at /work and folds its candidates in", async () => {

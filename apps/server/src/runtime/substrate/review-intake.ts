@@ -50,7 +50,7 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
   if (result.status === "planned" || result.status === "answered") return { ...result, markdown: redactor.redact(result.markdown) };
   if (result.status === "view-round-completed") return { ...result, answer: redactor.redact(result.answer) };
   if (result.status === "explained") return { ...result, explanation: redactor.redact(result.explanation) };
-  if (result.status === "profile-draft") return { ...result, draft: redactor.redact(result.draft) };
+  if (result.status === "profile-draft" || result.status === "profile-harvest") return { ...result, draft: redactor.redact(result.draft) };
   const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
   const { changeSummary, comments, resolvedDiscussions } = result.review;
   return { ...result, review: {

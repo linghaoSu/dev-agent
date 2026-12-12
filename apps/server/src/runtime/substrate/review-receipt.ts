@@ -47,6 +47,10 @@ const reviewInput = z.object({
     email: z.string().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/),
   }).strict().optional(),
   workspaceKind: z.literal("project-reference").optional(),
+  profileHarvest: z.object({
+    projectId: z.number().int().positive(), projectPath: z.string().min(1).max(1024),
+    inputJson: z.string().min(1).max(2 * 1024 * 1024),
+  }).strict().optional(),
   changeNotice: z.object({
     projectId: z.number().int().positive(), projectPath: z.string().max(1024),
     mergeRequestIid: z.number().int().positive(), inputJson: z.string().max(2 * 1024 * 1024),
@@ -80,12 +84,17 @@ const reviewInput = z.object({
   }, "Candidate tasks require fixed Git input and scoped authorization")
   .refine(({ targetSha, prompt }) =>
   Buffer.byteLength(JSON.stringify({ targetSha, prompt })) <= runnerRequestBytes, "Input exceeds the Coding Runner request limit")
-  .refine(({ workspaceKind, changeNotice, reviewMode, outputKind, targetSha, baseSha }) => {
-    if (!workspaceKind) return changeNotice === undefined;
-    if (!changeNotice || reviewMode || outputKind || targetSha !== baseSha || Buffer.byteLength(changeNotice.inputJson) > 2 * 1024 * 1024) return false;
+  .refine(({ workspaceKind, changeNotice, profileHarvest, reviewMode, outputKind, targetSha, baseSha }) => {
+    if (!workspaceKind) return !changeNotice && !profileHarvest;
+    const profile = changeNotice ?? profileHarvest;
+    if (!profile || (changeNotice && profileHarvest) || reviewMode || outputKind || targetSha !== baseSha
+      || Buffer.byteLength(profile.inputJson) > 2 * 1024 * 1024) return false;
     try {
-      const value = JSON.parse(changeNotice.inputJson);
-      return value && value.mergeRequest?.iid === changeNotice.mergeRequestIid && Array.isArray(value.changes);
+      const value = JSON.parse(profile.inputJson);
+      if (profileHarvest) return value?.version === 1 && value.project?.id === profileHarvest.projectId
+        && value.project.path === profileHarvest.projectPath && Array.isArray(value.window?.mergeRequests)
+        && ["rules", "comments", "rejectedFindings", "fixRewrites", "repliesToClassify"].every(key => Array.isArray(value[key]));
+      return !!changeNotice && value && value.mergeRequest?.iid === changeNotice.mergeRequestIid && Array.isArray(value.changes);
     } catch { return false; }
   }, "Invalid project reference input");
 
@@ -114,6 +123,7 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   }).strict(),
   z.object({ targetSha: sha, status: z.literal("answered"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("planned"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
+  z.object({ targetSha: sha, status: z.literal("profile-harvest"), draft: z.string().trim().min(1).max(512 * 1024), usage: nativeUsage }).strict(),
   z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), exitCode: z.number().int().min(1).max(255).optional(),
     stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate"]).optional() }).strict(),
@@ -258,8 +268,12 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
       AND (task.trigger = 'CI_REBASE') = COALESCE(receipt.input->>'outputKind' = 'rebase', FALSE)
       AND (task.trigger <> 'CI_REBASE' OR (${rebaseReceipt}))
       ${approvedReceiptMatches}
-      AND (task.trigger = 'PROFILE_CHANGE_NOTICE') = COALESCE(receipt.input->>'workspaceKind' = 'project-reference', FALSE)
-      AND CASE WHEN task.trigger = 'PROFILE_CHANGE_NOTICE' THEN task."projectDefaultBranch" = receipt.input->>'targetBranch'
+      AND (task.trigger IN ('PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST')) = COALESCE(receipt.input->>'workspaceKind' = 'project-reference', FALSE)
+      AND CASE WHEN task.trigger = 'PROFILE_HARVEST' THEN task."projectDefaultBranch" = receipt.input->>'targetBranch'
+        AND task."projectId"::text = receipt.input#>>'{profileHarvest,projectId}'
+        AND task."projectPath" = receipt.input#>>'{profileHarvest,projectPath}'
+        AND jsonb_typeof(task."payloadJson"#>'{profileHarvest,manual}') = 'boolean'
+      WHEN task.trigger = 'PROFILE_CHANGE_NOTICE' THEN task."projectDefaultBranch" = receipt.input->>'targetBranch'
         AND task."projectId"::text = receipt.input#>>'{changeNotice,projectId}'
         AND task."projectPath" = receipt.input#>>'{changeNotice,projectPath}'
         AND task."payloadJson"#>>'{changeNotice,mergeRequestIid}' = receipt.input#>>'{changeNotice,mergeRequestIid}'
@@ -282,7 +296,7 @@ export class SubstrateReviewReceipts {
     const triggerScope = claude
       ? Prisma.sql`task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`
       : Prisma.sql`(
-        task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE')
+        task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST')
         OR receipt.input->>'outputKind' = 'view-round'
         OR (receipt.input->>'outputKind' = 'view-explanation'  AND (${savedExplanationScope}))
         OR (task.trigger = 'SESSION_ASK' AND task."payloadJson"#>>'{axPublicMrQuestion,credentialId}' = task."payloadJson"#>>'{providerResolved,credentialId}')
@@ -314,7 +328,11 @@ export class SubstrateReviewReceipts {
     const round = input.viewRound;
     if (round && runId !== substrateViewRoundRunId(taskId, round.attempt)) return Promise.resolve(false);
     const notice = input.changeNotice;
-    const target = notice ? Prisma.sql`trigger = 'PROFILE_CHANGE_NOTICE' AND "projectDefaultBranch" = ${input.targetBranch}
+    const harvest = input.profileHarvest;
+    const target = harvest ? Prisma.sql`trigger = 'PROFILE_HARVEST' AND "projectDefaultBranch" = ${input.targetBranch}
+      AND "projectId" = ${harvest.projectId} AND "projectPath" = ${harvest.projectPath}
+      AND jsonb_typeof("payloadJson"#>'{profileHarvest,manual}') = 'boolean'`
+      : notice ? Prisma.sql`trigger = 'PROFILE_CHANGE_NOTICE' AND "projectDefaultBranch" = ${input.targetBranch}
       AND "projectId" = ${notice.projectId} AND "projectPath" = ${notice.projectPath}
       AND "payloadJson"#>>'{changeNotice,mergeRequestIid}' = ${String(notice.mergeRequestIid)}`
       : input.outputKind === "direct-issue-implementation"
@@ -439,7 +457,7 @@ export class SubstrateReviewReceipts {
       const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
         SELECT receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
-        AND (task.trigger NOT IN ('MR_REVIEW_VIEW', 'MR_REVIEW_VIEW_COMPARE', 'SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'CI_REBASE', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
+        AND (task.trigger NOT IN ('MR_REVIEW_VIEW', 'MR_REVIEW_VIEW_COMPARE', 'SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST', 'CI_REBASE', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
           OR task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         FOR UPDATE OF task, run, receipt
       `);
@@ -448,6 +466,7 @@ export class SubstrateReviewReceipts {
       if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase"
         || row.outputKind === "direct-mr-implementation" || row.outputKind === "direct-issue-implementation"
         || row.outputKind === "approved-mr-implementation" || row.outputKind === "approved-issue-implementation"))) return "conflict";
+      if (result.status !== "failed" && (row.trigger === "PROFILE_HARVEST") !== (result.status === "profile-harvest")) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
       if (result.status !== "failed" && (result.status === "view-round-completed") !== (row.outputKind === "view-round")) return "conflict";
       if (result.status !== "failed" && (result.status === "explained") !== (row.outputKind === "view-explanation")) return "conflict";
