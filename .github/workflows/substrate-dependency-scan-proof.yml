@@ -1,0 +1,26 @@
+name: Substrate Go dependency scan image proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/substrate-dependency-scan-proof.yml'
+      - 'fixtures/substrate-dependency-scan/**'
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-go-symbols:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/substrate-dependency-scan-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: docker build -t substrate-go-scan -f docker/substrate-dependency-scan.Dockerfile .
+      - run: node fixtures/substrate-dependency-scan/smoke.mjs
