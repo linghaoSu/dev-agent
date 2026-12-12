@@ -228,6 +228,8 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 
 See the Compose deployment guide and the example environment files.
 
+A configured `dependencyScan` may include an optional `index` object with a digest-pinned `image` and its own resource limits for native TypeScript and mixed symbol indexing for that project. Go-only scans still use the configured Go image and resources.
+
 The private Substrate `review.allowUpdatedReview` setting enables new Codex MR update reviews for the configured project. It requires `codex-native-oauth` and a manager image that signs updated-review discussion verdicts.
 
 When `review.indexImage` is set, use a verified code-index workload image pinned by digest. An independent read-only Actor builds missing indexes for the current and last-reviewed commits. The review gateway must forward `GET /internal/substrate/review-index/input` and `PUT /internal/substrate/review-index/review-index-<run-hash>/result` with the Actor authorization header. Set the result request limit to 10 MiB.

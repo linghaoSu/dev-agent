@@ -1,6 +1,6 @@
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
-import { REVIEW_INDEX_AUDIENCE, type Task } from "@ci-agent/shared";
+import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
 import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
@@ -38,10 +38,14 @@ async function ensureActorTemplate(control: Control, template: SubstrateActorTem
 }
 
 export function dependencyScanActorPlan(control: Control, atespace: string, scan: SubstrateDependencyScanOptions,
-  gitlabBaseUrl: string) {
+  gitlabBaseUrl: string, analysis?: IndexScanAnalysis) {
   const gitlab = new URL(gitlabBaseUrl);
   if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for dependency scan");
-  const { template, templateVersion, rules } = buildDependencyScanActorTemplate({ atespace, ...scan, repositoryOrigin: gitlab.origin });
+  const runtime = analysis ? scan.index : scan;
+  if (!runtime) throw new Error("Substrate index scan requires a separately pinned image and resources");
+  const { template, templateVersion, rules } = buildDependencyScanActorTemplate({
+    atespace, ...scan, ...runtime, repositoryOrigin: gitlab.origin, ...(analysis ? { analysis } : {}),
+  });
   return {
     repositoryOrigin: gitlab.origin,
     plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
@@ -194,9 +198,14 @@ export async function loadSubstrateRuntime(input: {
     }) : undefined;
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
     const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);
+    const indexPlans = dependencyScan?.index && {
+      typescript: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "typescript"),
+      mixed: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "mixed"),
+    };
     const dependencyGoScan = dependencyScan && scanPlan && scanReceipts && new SubstrateDependencyScanDispatcher({
       project: dependencyScan.project, gitlabBaseUrl: input.gitlabBaseUrl, gitlab: input.gitlab, runs, actors,
       receipts: scanReceipts, plan: scanPlan.plan,
+      ...(indexPlans ? { indexPlan: (analysis, prior, signal) => indexPlans[analysis].plan(prior, signal) } : {}),
     });
     const viewPlan = viewDiff && viewDiffActorPlan(control, atespace, viewDiff, input.gitlabBaseUrl);
     const viewDiffReceipts = viewPlan && new SubstrateViewDiffReceipts(input.db, viewPlan.repositoryOrigin);
