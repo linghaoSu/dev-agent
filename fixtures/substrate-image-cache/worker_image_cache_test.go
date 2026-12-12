@@ -19,13 +19,13 @@ import (
 )
 
 func TestWorkerImageCachePrewarm(t *testing.T) {
-	image := os.Getenv("AX_CACHE_FIXTURE_IMAGE")
-	origin := os.Getenv("AX_CACHE_ORIGIN_IMAGE")
-	if e2e.KubeContext != "kind-ax-image-cache" || !regexp.MustCompile(`^localhost:5001/ax-cache-probe@sha256:[0-9a-f]{64}$`).MatchString(image) {
+	image := os.Getenv("SUBSTRATE_CACHE_FIXTURE_IMAGE")
+	origin := os.Getenv("SUBSTRATE_CACHE_ORIGIN_IMAGE")
+	if e2e.KubeContext != "kind-substrate-image-cache" || !regexp.MustCompile(`^localhost:5001/substrate-cache-probe@sha256:[0-9a-f]{64}$`).MatchString(image) {
 		t.Fatal("image-cache fixture requires its own Kind context and local immutable image")
 	}
 	_, digest, _ := strings.Cut(image, "@")
-	if origin != "ax-cache-origin.invalid:5000/ax-cache-probe@"+digest {
+	if origin != "substrate-cache-origin.invalid:5000/substrate-cache-probe@"+digest {
 		t.Fatal("origin and mirror must use different fixture hosts and the same top-level digest")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)

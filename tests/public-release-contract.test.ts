@@ -34,7 +34,7 @@ describe("public release workflow", () => {
     expect(checks.jobs["isolated-data-cache"].strategy).toBeUndefined();
     expect(cache).toContain("TestPrivateDataTagReuse");
     expect(cache).not.toContain("ax-runner.Dockerfile");
-    const images = read(".github/workflows/ax-worker-image-cache.yml");
+    const images = read(".github/workflows/substrate-worker-image-cache.yml");
     expect(images).toContain("TestWorkerImageCachePrewarm");
     expect(images).not.toContain("AX_RELEASED_RUNNER");
     const vue = read(".github/workflows/ax-reference-vue-index.yml");
