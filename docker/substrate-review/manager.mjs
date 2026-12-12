@@ -240,6 +240,7 @@ async function runReview(input, token) {
   }
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
+  if (input.outputKind === "rebase") return { status: "resolved", proposal: JSON.parse(answer) };
   if (input.outputKind === "view-round") {
     const usage = await reviewExplanationUsage();
     const result = { targetSha, status: "view-round-completed", answer, ...(usage ? { usage } : {}) };
@@ -295,7 +296,7 @@ async function runReview(input, token) {
 try {
   const origin = actorOrigin();
   const rebaseRole = process.env.CI_AGENT_TRUSTED_REBASE_ROLE === "1";
-  const token = rebaseRole ? undefined : await provisionToken();
+  const token = await provisionToken();
   const input = await discoverReview(origin, signal);
   const rebase = input.outputKind === "rebase";
   const implementation = implementationInput(input);
@@ -330,19 +331,22 @@ try {
   try {
     if (rebase) {
       const { buildCleanRebaseCandidate } = await import("./trusted-rebase.mjs");
-      result = { status: "git-candidate", ...await buildCleanRebaseCandidate(input, keyDirectory, signal) };
+      result = { status: "git-candidate", ...await buildCleanRebaseCandidate(input, keyDirectory, signal, async prompt => {
+        const answer = await runReview({ ...input, prompt }, token);
+        if (answer.status !== "resolved") throw new Error("No verified conflict proposal");
+        return answer.proposal;
+      }) };
     } else {
       result = await runReview(input, token);
     }
   }
-  catch {
-    if (!rebase) {
-      const cancelSignal = AbortSignal.timeout(5000);
-      await request(`${runnerUrl}/runs/${input.runId}`, { method: "DELETE", signal: cancelSignal, token, codeOnly: true })
-        .catch(() => undefined);
-    }
+  catch (error) {
+    const cancelSignal = AbortSignal.timeout(5000);
+    await request(`${runnerUrl}/runs/${input.runId}`, { method: "DELETE", signal: cancelSignal, token, codeOnly: true })
+      .catch(() => undefined);
     if (controller.signal.aborted) throw new Error("Review manager cancelled");
-    result = { targetSha: input.targetSha, status: "failed" };
+    result = { targetSha: input.targetSha, status: "failed",
+      ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
   }
   const resultSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
   const { status, ...candidate } = result;

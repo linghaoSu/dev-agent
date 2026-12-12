@@ -37,8 +37,9 @@ async function checkout(input) {
     await git(["remote", "add", "origin", repositoryUrl]);
     await git(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
       "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Bearer substrate-egress-placeholder",
-      "fetch", "--no-tags", "--", repositoryUrl, targetSha]);
-    await git(["merge-base", "--is-ancestor", baseSha, targetSha]);
+      "fetch", "--no-tags", "--", repositoryUrl, targetSha, ...(input.outputKind === "rebase" ? [baseSha] : [])]);
+    if (input.outputKind === "rebase") await git(["merge-base", baseSha, targetSha]);
+    else await git(["merge-base", "--is-ancestor", baseSha, targetSha]);
     await git(["checkout", "--quiet", "--detach", targetSha]);
     await git(["update-ref", targetRef, baseSha]);
     if ((await git(["rev-parse", "--verify", "HEAD"])).stdout.trim() !== targetSha) throw new Error("Checkout HEAD differs");
