@@ -18,6 +18,7 @@ const sessionCheckout = "/internal/substrate/session/checkout";
 const sessionModel = "/internal/substrate/session/model/v1/responses";
 const indexInput = "/internal/substrate/review-index/input";
 const indexResult = "/internal/substrate/review-index/review-index-" + "a".repeat(40) + "/result";
+const prewarmResult = "/internal/substrate/view-hover/view-prewarm-" + "a".repeat(40) + "/result";
 const viewHoverInput = "/internal/substrate/view-hover/input";
 const viewHoverResult = "/internal/substrate/view-hover/view-hover-" + "a".repeat(40) + "/result";
 const viewHoverBodyLimit = 9 * 1024 * 1024;
@@ -103,6 +104,9 @@ http {
     assert.equal((await call(url, { method: "PUT", headers, body: "a".repeat(9 * 1024 * 1024 + 1) })).status, 413);
     assert.equal((await call(url, { headers })).status, 404);
   }
+  assert.equal((await call(prewarmResult, { method: "PUT", headers, body: "a".repeat(4096) })).status, 204);
+  assert.deepEqual(received.at(-1), { url: prewarmResult, method: "PUT", authorization, bodyBytes: 4096 });
+  assert.equal((await call(prewarmResult, { method: "PUT", headers, body: "a".repeat(4097) })).status, 413);
   assert.equal((await call(viewHoverInput, { headers })).status, 204);
   assert.deepEqual(received.at(-1), { url: viewHoverInput, method: "GET", authorization, bodyBytes: 0 });
   assert.equal((await call(viewHoverResult, { method: "PUT", headers, body: "a".repeat(viewHoverBodyLimit) })).status, 204);
