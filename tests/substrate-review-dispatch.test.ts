@@ -127,6 +127,20 @@ describe("opt-in native Substrate review dispatcher", () => {
 
 
 describe("native approved MR dispatch", () => {
+  it("rejects a moved source branch even when GitLab still returns the approved diff", async () => {
+    const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth" });
+    const approved = { ...task, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", generation: 1,
+      mergeRequest: { ...task.mergeRequest!, sourceBranch: "topic" }, approvalActor: { gitlabUserId: 77, username: "approver" },
+      payload: { approvedPlan: { artifactId: "approved-record", planHash: "f".repeat(64), approvalNoteId: "42" } } } as Task;
+    gitlab.getBranchHeadSha.mockResolvedValue(base);
+    await expect(dispatcher.dispatch(approved, "owner", prompt, async () => undefined, new AbortController().signal))
+      .rejects.toThrow("source branch no longer matches");
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledWith(project.id, "topic");
+    expect(prompt).not.toHaveBeenCalled();
+    expect(receipts.stageInput).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it("stages the exact approval for a direct MR and retrieves only its live signed candidate", async () => {
     const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth" });
     const approvedPlan = { artifactId: "approved-record", planHash: "f".repeat(64), approvalNoteId: "42" };
