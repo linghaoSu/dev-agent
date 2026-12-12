@@ -81,7 +81,6 @@ import { registerProjectPromptRoutes } from "./http/project-prompt.ts";
 import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
 import { registerSystemVersionRoutes } from "./http/system-version.ts";
 import { registerSubstrateWorkers } from "./http/substrate-workers.ts";
-import { registerAxWorkerPoolRoutes, type AxWorkerPoolOperator } from "./http/ax-worker-pools.ts";
 import { createSystemVersionReader } from "./system-version.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
 import type { ReviewViewProfileFiltered } from "@ci-agent/shared";
@@ -103,7 +102,6 @@ export interface ServerAppDependencies {
   /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
   axBrowserSessions?: { previewStatus(task: Task): Promise<"pending" | "ready" | undefined> };
   nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
-  axWorkerPoolOperator?: AxWorkerPoolOperator;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
   /** An independent AX browser publisher. The Agent's Guest is not a publisher. */
@@ -265,7 +263,6 @@ export async function createServerApp({
   dockerCredentialProbeOwner,
   axBrowserSessions,
   nativeWorkers,
-  axWorkerPoolOperator,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
   axPlaywrightPreview: suppliedAxPlaywrightPreview,
   hoverDiffPostgres,
@@ -461,7 +458,6 @@ export async function createServerApp({
     cancel: (id, owner) => cancelTaskIfActive(id, store, "Stopped by Substrate administrator",
       queue, statusReporter, undefined, config, REVOKE_PROXY_TASK_TOKENS, owner),
   });
-  registerAxWorkerPoolRoutes(fastify, { isSystemManager, hasProjectAccess }, axWorkerPoolOperator);
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
     config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
