@@ -2356,7 +2356,8 @@ describe("Worker", () => {
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
   });
 
-  it.each(["initial", "revised", "changed archive"] as const)("routes the native %s MR fix plan through OAuth before any approval", async mode => {
+  it.each(["initial", "revised", "changed archive", "failed receipt"] as const)("routes the native %s MR fix plan through OAuth before any approval", async scenario => {
+    const mode = scenario === "failed receipt" ? "initial" : scenario;
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-plan-"));
     const store = new InMemoryStore();
     const headSha = "a".repeat(40);
@@ -2409,6 +2410,7 @@ describe("Worker", () => {
       receipts: { stageInput, stagedInput: async () => staged, result: async () => {
         if (!start.mock.calls.length) return undefined;
         if (mode === "changed archive") await writeFile(previousSource, "# Replaced archive");
+        if (scenario === "failed receipt") return { status: "failed", targetSha: headSha, stage: "final-answer" };
         return { status: "planned", targetSha: headSha, markdown };
       } },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
@@ -2434,6 +2436,13 @@ describe("Worker", () => {
       expect(stageInput).toHaveBeenCalledWith(task.id, expect.any(String), task.id, expect.objectContaining({
         outputKind: "mr-fix-plan", targetSha: headSha,
       }));
+      if (scenario === "failed receipt") {
+        const message = "Substrate 在读取最终答复时失败";
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: message });
+        expect(reporter.reportFailure).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }), message);
+        expect(reportSuccess).not.toHaveBeenCalled();
+        return;
+      }
       if (previousPlan) {
         expect(staged?.prompt).toContain(previousMarkdown);
         expect(staged?.prompt).toContain("Keep empty groups visible");

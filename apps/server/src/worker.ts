@@ -1519,7 +1519,11 @@ export class Worker {
         default: throw new Error("无法安全 rebase: 未生成可验证的候选提交，请检查源分支和目标分支后重试。");
       }
     }
-    if (result.status === "failed") return result.exitCode ?? 1;
+    if (result.status === "failed") {
+      if (!result.stage && result.exitCode !== undefined) return result.exitCode;
+      const { substrateFailureMessage } = await import("./runtime/substrate/review-receipt.ts");
+      throw new Error(substrateFailureMessage(result));
+    }
     const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
     if (isNativePlan) {
       if (!substrateReview?.requiresPlan?.(current) || current.headSha !== task.headSha

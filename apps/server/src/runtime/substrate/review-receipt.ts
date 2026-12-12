@@ -79,7 +79,8 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("answered"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("planned"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
-  z.object({ targetSha: sha, status: z.literal("failed"), exitCode: z.number().int().min(1).max(255).optional() }).strict(),
+  z.object({ targetSha: sha, status: z.literal("failed"), exitCode: z.number().int().min(1).max(255).optional(),
+    stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate"]).optional() }).strict(),
 ]);
 
 const candidateCommit = z.string().regex(/^[a-f0-9]{40}$/);
@@ -422,4 +423,16 @@ export class SubstrateReviewReceipts {
     const value = substrateReviewResult.safeParse(row.result);
     return value.success ? value.data : undefined;
   }
+}
+
+// The public status and GitLab note must never include Manager exceptions, stderr or model output.
+export function substrateFailureMessage(result: Extract<SubstrateReviewResult, { status: "failed" }>): string {
+  const stages = {
+    checkout: "准备工作区", "runner-start": "启动 Runner", "runner-receipt": "核对 Runner 回执",
+    process: "运行 Agent 进程", model: "调用模型", "final-answer": "读取最终答复",
+    "review-json": "解析评审 JSON 数据", "review-schema": "校验评审结果格式", candidate: "校验候选提交",
+  };
+  const stage = result.stage ? stages[result.stage] : undefined;
+  const reason = stage ? `Substrate 在${stage}时失败` : "Substrate 任务失败，未记录失败阶段";
+  return result.exitCode === undefined ? reason : `${reason}（Runner 退出码 ${result.exitCode}）`;
 }
