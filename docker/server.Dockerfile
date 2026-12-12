@@ -55,4 +55,5 @@ RUN if [ -n "$BUILD_SHA" ]; then \
 
 EXPOSE 8787
 
-CMD ["pnpm", "--filter", "@ci-agent/server", "start"]
+# Keep /app for operator commands. Run the server itself as PID 1 so TERM reaches its lease drain.
+CMD ["sh", "-c", "cd /app/apps/server && export PATH=/app/apps/server/node_modules/.bin:/app/node_modules/.bin:$PATH && exec node --import tsx src/index.ts"]

@@ -39,6 +39,8 @@ services:
       - ${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}:${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}
 
   server:
+    # app.close has a total 28s deadline, including the 15s Worker drain.
+    stop_grace_period: 35s
     image: ${SERVER_IMAGE:?SERVER_IMAGE is required}
     restart: unless-stopped
     depends_on:

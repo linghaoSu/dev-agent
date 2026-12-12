@@ -226,6 +226,55 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>, tim
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
+async function verifyNativeShutdown() {
+  assert(workerImage && /^dev-agent-retained-server:[a-f0-9]{40}$/.test(workerImage));
+  const { task } = await store.reserveMergeRequestReviewTask({
+    trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+    project: { id: 27, pathWithNamespace: "synthetic/shutdown", defaultBranch: "main" },
+    mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main", title: "Synthetic shutdown" },
+    triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: {}, headSha: "a".repeat(40),
+  });
+  const now = new Date().toISOString();
+  assert(await store.claimProcessTask({ taskId: task.id, now, runOwner: "expired", workerPhase: "PREPARING",
+    substrateReview: true, claimUntil: now }));
+  const adapter = resolve("fixtures/docker-retained-worker/detach-runtime.mjs");
+  const id = docker("run", "--detach", "--network", "host", "-e", "DATABASE_URL",
+    "-e", "CREDENTIALS_ROOT=/tmp/fixture-creds", "-e", "CREDENTIALS_ROOT_HOST=/tmp/fixture-creds",
+    "-e", "WORKSPACE_ROOT=/tmp/workspaces", "-e", "GITLAB_URL=http://127.0.0.1:19998",
+    "-e", "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=/fixture", "-e", "PORT=19997",
+    "-v", adapter + ":/app/apps/server/src/runtime/substrate/review-runtime.ts:ro", workerImage);
+  try {
+    await observe("live native dispatch", async () => {
+      assert.equal(docker("inspect", "-f", "{{.State.Running}}", id), "true");
+      const current = await store.getTask(task.id);
+      const logs = await store.getLogs(task.id);
+      assert.equal(current?.status, "RUNNING", logs.map(log => log.message).join(" | "));
+      if (!logs.some(log => log.message === "Fixture waiting for native dispatch")) return;
+      assert(current?.runOwner && current.runOwner !== "expired" && current.runClaimUntil);
+      return true;
+    });
+    docker("exec", id, "curl", "-fsS", "http://127.0.0.1:19997/healthz");
+    assert.equal(docker("exec", id, "readlink", "/proc/1/cwd"), "/app/apps/server");
+    assert.equal(docker("exec", id, "cat", "/proc/1/cmdline").split("\0").slice(1, 4).join(" "), "--import tsx src/index.ts");
+    docker("kill", "--signal=TERM", id);
+    assert.equal(execFileSync("docker", ["wait", id], { encoding: "utf8", timeout: 35_000 }).trim(), "0");
+    const released = await store.getTask(task.id);
+    assert.equal(released?.status, "RUNNING");
+    assert.equal(released?.runOwner, undefined);
+    assert.equal(released?.runClaimUntil, undefined);
+    assert.equal(released?.workerPhase, undefined);
+    assert((await store.getLogs(task.id)).some(log => log.message === "Substrate Worker detached for shutdown"));
+    assert((await store.listRecoverableProcessTasks(new Date().toISOString())).some(row => row.id === task.id));
+    console.log("Server TERM released the native lease in PostgreSQL before exit 0");
+    await store.updateTask(task.id, { status: "CANCELLED" });
+  } catch (error) {
+    execFileSync("docker", ["logs", "--tail=30", id], { stdio: "inherit", timeout: 5_000 });
+    throw error;
+  } finally {
+    docker("rm", "-f", id);
+  }
+}
+
 async function scenario(
   mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed" | "capture-recover",
   loseCancellationReply = false,
@@ -584,6 +633,7 @@ try {
   const [root, origin, image, taskId, mode] = process.argv.slice(2);
   if (root && origin && image && taskId && mode) await runWorker(root, origin, image, taskId, mode);
   else {
+    await verifyNativeShutdown();
     await scenario("complete");
     await scenario("caller-loss");
     await scenario("stream-loss");
