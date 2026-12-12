@@ -30,6 +30,7 @@ export default defineConfig({
    * set their own budget explicitly.
    */
   test: {
+    globalSetup: process.env.CONSOLE_VISUAL_ARTIFACTS ? ["./tests/helpers/console-visual-comparison.ts"] : [],
     testTimeout: 15_000,
     hookTimeout: 15_000,
     slowTestThreshold: SLOW_TEST_THRESHOLD_MS,
