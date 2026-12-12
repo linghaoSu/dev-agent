@@ -167,7 +167,7 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
   }
 }
 
-async function pressEnter(profile: string, origin: string): Promise<void> {
+async function dispatchInput(profile: string, origin: string, mouse?: { x: number; y: number; end: number }): Promise<void> {
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
   const debuggerOrigin = `http://127.0.0.1:${Number(port)}`;
   const targets = await (await fetch(`${debuggerOrigin}/json/list`, { signal: AbortSignal.timeout(5_000) })).json() as Array<{
@@ -175,23 +175,30 @@ async function pressEnter(profile: string, origin: string): Promise<void> {
   }>;
   const target = targets.find(item => item.type === "page" && item.url.startsWith(`${origin}/`));
   if (!target?.webSocketDebuggerUrl || new URL(target.webSocketDebuggerUrl).host !== new URL(debuggerOrigin).host) {
-    throw new Error("No connected fixture page to receive the keyboard action");
+    throw new Error("No connected fixture page to receive input");
   }
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   // A native <button> activates on the printable Enter keypress. rawKeyDown alone only activates links.
-  const send = (id: number, type: "keyDown" | "keyUp") => socket.send(JSON.stringify({ id, method: "Input.dispatchKeyEvent",
-    params: { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) } }));
+  const method = mouse ? "Input.dispatchMouseEvent" : "Input.dispatchKeyEvent";
+  const inputs = mouse ? [
+    { type: "mousePressed", x: mouse.x, y: mouse.y, button: "left", buttons: 1, clickCount: 1 },
+    ...(mouse.end === mouse.x ? [] : [{ type: "mouseMoved", x: mouse.end, y: mouse.y, button: "left", buttons: 1 }]),
+    { type: "mouseReleased", x: mouse.end, y: mouse.y, button: "left", buttons: 0, clickCount: 1 },
+  ] : ["keyDown", "keyUp"].map(type => ({
+    type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}),
+  }));
+  const send = (index: number) => socket.send(JSON.stringify({ id: index + 1, method, params: inputs[index] }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await new Promise<void>((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("Chromium did not receive Enter")), 5_000);
-      socket.addEventListener("error", () => reject(new Error("Chromium keyboard connection failed")), { once: true });
-      socket.addEventListener("open", () => send(1, "keyDown"), { once: true });
+      timer = setTimeout(() => reject(new Error("Chromium did not receive input")), 5_000);
+      socket.addEventListener("error", () => reject(new Error("Chromium input connection failed")), { once: true });
+      socket.addEventListener("open", () => send(0), { once: true });
       socket.addEventListener("message", event => {
         const result = JSON.parse(String(event.data)) as { id?: number; error?: { message?: string } };
-        if (result.error) return reject(new Error(result.error.message ?? "Chromium rejected Enter"));
-        if (result.id === 1) send(2, "keyUp");
-        if (result.id === 2) resolve();
+        if (result.error) return reject(new Error(result.error.message ?? "Chromium rejected input"));
+        if (result.id === inputs.length) resolve();
+        else if (result.id) send(result.id);
       });
     });
   } finally { clearTimeout(timer); socket.close(); }
@@ -207,6 +214,46 @@ async function openWithEnter(node) {
   const event = await fetch("/visual-enter", { method: "POST" });
   if (!event.ok) throw new Error(await event.text());
 }
+async function pointer(x, y, end = x) {
+  const result = await fetch("/visual-pointer?x=" + x + "&y=" + y + "&end=" + end, { method: "POST" });
+  if (!result.ok) throw new Error(await result.text());
+}
+async function checkPackageRow() {
+  const bounds = selector => find(".skill-pkg-row " + selector).getBoundingClientRect();
+  const description = bounds(".skill-pkg-desc");
+  const x = description.left + 1;
+  const y = description.top + description.height / 2;
+  const cells = [".skill-pkg-bindings", ".skill-pkg-actions"].map(selector => {
+    const cell = bounds(selector);
+    const hit = document.elementFromPoint(selector.endsWith("actions") ? cell.left + 1 : cell.right - 1, cell.top + cell.height / 2);
+    return hit.closest("a")?.pathname ?? hit.className;
+  });
+  const hit = document.elementFromPoint(x, y).className;
+  await pointer(x, y, x + 80);
+  const selected = window.getSelection().toString();
+  if (!selected.includes("评审方法") || location.pathname !== "/skills" || cells.some(cell => cell !== "/skills/fe-review")) {
+    throw new Error("Package row hit test: " + JSON.stringify({ hit, cells, selected, path: location.pathname }));
+  }
+  window.getSelection().removeAllRanges();
+  const actions = bounds(".skill-row-menu button");
+  await pointer(actions.left + actions.width / 2, actions.top + actions.height / 2);
+  await waitFor(() => find(".skill-row-menu [role=menu]"), "Row menu was covered by the package link");
+  find(".skill-row-menu button").click();
+  const catalog = () => location.pathname === "/skills" && byText(".skill-pkg-name", "fe-review");
+  for (const target of ["description", "blank", "bindings"]) {
+    const box = target === "description" ? bounds(".skill-pkg-desc") : target === "blank"
+      ? find(".skill-pkg-row").getBoundingClientRect() : bounds(".skill-pkg-bindings a");
+    await pointer(box.left + 6, box.top + box.height / 2);
+    await waitFor(() => location.pathname === "/skills/fe-review" && byText(".skill-item-name", "vue-strict"),
+      "Could not open package from " + target);
+    if (target === "bindings") {
+      await waitFor(() => location.search === "?tab=bindings" && document.querySelectorAll(".skill-bind-entry").length === 5,
+        "Bindings link did not open the five destinations");
+    } else if (location.search) throw new Error("Metadata opened a different destination");
+    history.back();
+    await waitFor(catalog, "Back did not restore the skill catalog");
+  }
+}
 async function waitFor(check, description) {
   const deadline = performance.now() + 12000;
   while (!check()) {
@@ -221,6 +268,7 @@ async function waitFor(check, description) {
     } else if (scenario.includes("-detail-") || scenario.includes("readonly")) {
       if (!scenario.includes("readonly")) {
         await waitFor(() => byText(".skill-pkg-name", "fe-review"), "Catalog package did not render");
+        if (scenario === "skills-detail-desktop") await checkPackageRow();
         await openWithEnter(byText(".skill-pkg-name", "fe-review"));
       }
       await waitFor(() => byText(".skill-item-name", "vue-strict"), "Package detail did not render");
@@ -370,9 +418,11 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
       for await (const chunk of request) requestBody += chunk;
       const fixture = fixtureApi(url, request.method ?? "GET", requestBody);
       response.writeHead(fixture.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(fixture.value));
-    } else if (url.pathname === "/visual-enter" && request.method === "POST" && activeProfile) {
+    } else if (["/visual-enter", "/visual-pointer"].includes(url.pathname) && request.method === "POST" && activeProfile) {
       try {
-        await pressEnter(activeProfile, origin);
+        const coordinate = (key: string) => Number(url.searchParams.get(key));
+        await dispatchInput(activeProfile, origin, url.pathname === "/visual-pointer"
+          ? { x: coordinate("x"), y: coordinate("y"), end: coordinate("end") } : undefined);
         response.writeHead(204).end();
       } catch (error) { response.writeHead(500).end(String(error)); }
     } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
