@@ -772,7 +772,19 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("missing");
     await tasks.updateTask(task.id, { payload: { substrateIssueBranch: "main" }, runClaimUntil: "2000-01-01T00:00:00.000Z" });
     expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("missing");
-    await tasks.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    // A shutdown detaches the Worker, not the signed receipt or its Actor.
+    await tasks.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "owner", {
+      runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined,
+      payload: { substrateIssueBranch: "main", runnerSubstrateReview: true },
+    });
+    expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("missing");
+    expect(await receipts.result(task.id, task.id)).toBeUndefined();
+    expect(await tasks.claimProcessTask({
+      taskId: task.id, now: new Date().toISOString(), claimUntil: "2100-01-01T00:00:00.000Z",
+      runOwner: "replacement", workerPhase: "PREPARING", substrateReview: true,
+    })).toMatchObject({ runOwner: "replacement" });
+    expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("accepted");
+    // A lost response may cause another identical PUT.
     expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("accepted");
     expect(await receipts.result(task.id, task.id)).toEqual(result);
   });

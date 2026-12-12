@@ -1,8 +1,9 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { finalReviewJson, parseReviewPayload } from "./review-payload.ts";
+import { deliverManagerResult } from "./manager-result.mjs";
 import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
@@ -45,11 +46,6 @@ async function managerPrivateKey() {
     try { await directory.sync(); } finally { await directory.close(); }
     return await readManagerKey();
   } finally { await unlink(temporaryPath); }
-}
-
-function resultSignature(key, input, body, kind) {
-  const context = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${input.runId}\n${input.actorUid}\n`);
-  return sign(null, Buffer.concat([context, createHash("sha256").update(body).digest()]), key).toString("base64url");
 }
 
 async function provisionToken() {
@@ -400,12 +396,5 @@ try {
     console.error("Native task failed at " + stage);
     if (input.supportsFailureStage === true) result.stage = stage;
   }
-  const resultSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-  const { status, ...candidate } = result;
-  const kind = status === "git-candidate" ? "git-candidate" : "result";
-  const body = JSON.stringify(kind === "git-candidate" ? candidate : result);
-  const signature = resultSignature(key, input, body, kind);
-  await poll(() => request(`${runPath}/${kind}`, {
-    method: "PUT", body, signature, signal: resultSignal, codeOnly: true,
-  }), resultSignal);
+  await deliverManagerResult(runPath, key, input, result, controller.signal);
 } catch { console.error("Review manager failed"); process.exitCode = 1; }
