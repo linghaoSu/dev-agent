@@ -37,8 +37,8 @@ describe("public release workflow", () => {
     const images = read(".github/workflows/substrate-worker-image-cache.yml");
     expect(images).toContain("TestWorkerImageCachePrewarm");
     expect(images).not.toContain("AX_RELEASED_RUNNER");
-    const vue = read(".github/workflows/ax-reference-vue-index.yml");
-    expect(vue).toContain("bash fixtures/ax-reference-index/run.sh");
+    const vue = read(".github/workflows/substrate-reference-vue-index.yml");
+    expect(vue).toContain("bash fixtures/substrate-reference-index/run.sh");
     expect(vue).not.toContain("AX_REFERENCE_PROFILE_WORKER");
   });
 

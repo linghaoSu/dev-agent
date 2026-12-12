@@ -1,10 +1,10 @@
-name: Verify the AX preparer router image
+name: Verify the Substrate preparer router image
 
 on:
   pull_request:
     branches: [main]
     paths:
-      - '.github/workflows/ax-preparer-router.yml'
+      - '.github/workflows/substrate-preparer-router.yml'
       - 'scripts/build-substrate-images.sh'
       - 'scripts/verify-substrate-reference-oci.sh'
       - 'scripts/substrate-patches/0002-guest-output-stream-timeout.patch'
@@ -47,11 +47,11 @@ jobs:
           printf 'upstream=https://github.com/agent-substrate/substrate/tree/%s\nsource_commit=%s\n' \
             "$revision" "$GITHUB_SHA" > substrate-build/SOURCE
           sed -i -E 's|  .*/|  |' substrate-build/patch.sha256
-          tar -cf "$RUNNER_TEMP/ax-preparer-router.tar" -C substrate-build .
+          tar -cf "$RUNNER_TEMP/substrate-preparer-router.tar" -C substrate-build .
           digest=$(jq -er .manifestDigest substrate-build/atenet.oci.json)
           printf 'Verified router manifest `%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verified-ax-preparer-router
-          path: ${{ runner.temp }}/ax-preparer-router.tar
+          name: verified-substrate-preparer-router
+          path: ${{ runner.temp }}/substrate-preparer-router.tar
           if-no-files-found: error

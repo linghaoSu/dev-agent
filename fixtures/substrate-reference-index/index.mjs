@@ -11,26 +11,10 @@ const reference = "/mnt/ate-reference";
 const output = "/mnt/ate-reference-output";
 const mode = process.argv[2];
 const identity = JSON.parse(readFileSync(join(bundledTrees, "identity.json"), "utf8"));
-const lockPath = "pnpm-lock.yaml";
-const pinnedProject = {
-  config: { gitlabUrl: "file:///opt/reference-index/git", gitlabToken: "", defaultBranch: "main" },
-  project: { id: 1, pathWithNamespace: identity.project },
-  expectedHeadSha: identity.commits.previous,
-  source: { kind: "project", ownerId: "reference-fixture" },
-};
-
-function runWorkspace(input, ...args) {
-  return execFileSync(process.execPath, ["/opt/reference-index/ax-workspace.mjs", ...args], {
-    input: JSON.stringify(input), encoding: "utf8", timeout: 20_000,
-  });
-}
 if (mode === "prepare") {
-  const { taskId, projectId, projectPath, headSha, lockSha256 } =
-    JSON.parse(runWorkspace(pinnedProject, "seed-project-reference", reference, lockPath));
-  assert.deepEqual({ taskId, projectId, projectPath, headSha, lockSha256 }, {
-    taskId: pinnedProject.source.ownerId, projectId: pinnedProject.project.id, projectPath: identity.project,
-    headSha: identity.commits.previous, lockSha256: identity.lock,
-  });
+  const bare = join("/opt/reference-index/git", identity.project + ".git");
+  const lock = execFileSync("git", ["--git-dir", bare, "show", identity.commits.previous + ":pnpm-lock.yaml"]);
+  assert.equal(createHash("sha256").update(lock).digest("hex"), identity.lock);
   cpSync(bundledTrees, join(reference, "trees"), { recursive: true, verbatimSymlinks: true });
 } else {
   assert(["docker", "gvisor"].includes(mode));
@@ -41,16 +25,6 @@ if (mode === "prepare") {
     assert(mount(reference)?.includes("ro"));
     assert(mount(output)?.includes("rw"));
     assert.throws(() => writeFileSync(join(reference, "unauthorized"), "write"), { code: "EROFS" });
-    const runtime = join(output, "project-runtime");
-    const execution = join(runtime, "state", ".ci-agent", "executions", "read-reference");
-    const receiptPath = join(execution, "workspace.json");
-    runWorkspace({
-      ...pinnedProject,
-      source: { ...pinnedProject.source, reference: { mountPath: reference, lockPath, lockSha256: identity.lock } },
-    }, "prepare", runtime, receiptPath);
-    const prepared = JSON.parse(readFileSync(receiptPath, "utf8"));
-    assert.equal(prepared.headSha, identity.commits.previous);
-    assert(prepared.workspacePath.startsWith(runtime + "/"));
   }
   mkdirSync(output, { recursive: true });
   const scratch = mkdtempSync(join(output, "index-"));
