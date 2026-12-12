@@ -146,6 +146,17 @@ export function reviewViewSourceText(
   }
 }
 
+// A missing project path means there was no group lookup. A project
+// override or a hard lock still has an authoritative source.
+export function unresolvedInheritance(settings: {
+  scope: "project" | "group"; mode: ReviewViewScopeMode; lock: string | null; groupPathMissing?: true;
+}): boolean {
+  return settings.scope === "project" && settings.groupPathMissing === true && settings.mode === "inherit" && !settings.lock;
+}
+
+export const UNKNOWN_PARENT = "所属群组未确认";
+export const UNKNOWN_EFFECTIVE = "生效值未确认";
+
 /** 「当前生效：开启（来自 group org/team）」 */
 export function reviewViewEffectiveText(
   decision: ReviewViewDecision,
@@ -383,13 +394,15 @@ export function ReviewViewSettingSection(
   const state = useReviewViewSettings<GroupReviewViewSettings | ProjectReviewViewSettings, ReviewViewScopeMode, ReviewViewTimingScopeMode>(
     () => fetchReviewViewSettings(scope),
     (mode) => saveReviewViewSettings(scope, mode),
-    (next) => reviewViewSavedText(next, self),
+    (next) => unresolvedInheritance(next) ? "已保存 · " + UNKNOWN_EFFECTIVE : reviewViewSavedText(next, self),
     [key],
     props.onUnauthorized,
     undefined,
     {
       save: (timing) => saveReviewViewTiming(scope, timing),
-      savedText: (next) => `已保存 · ${next.effectiveTiming ? reviewViewTimingEffectiveText(next.effectiveTiming, self) : "生成时机"} · 从下一次 bot review 起生效`,
+      savedText: (next) => next.scope === "project" && next.groupPathMissing && next.timing === "inherit"
+        ? "已保存 · " + UNKNOWN_EFFECTIVE
+        : `已保存 · ${next.effectiveTiming ? reviewViewTimingEffectiveText(next.effectiveTiming, self) : "生成时机"} · 从下一次 bot review 起生效`,
     },
   );
 
@@ -418,7 +431,7 @@ export function ReviewViewSettingSection(
   const card = (inline?: "mode" | "timing") => (
     <ReviewViewScopeCard
       {...(inline ? { inline } : {})}
-      feedback={!inline || lastChange === inline ? state.feedback : null}
+      feedback={!inline || (props.scope === "group" && lastChange === inline) ? state.feedback : null}
       loadError={state.loadError}
       loadState={state.loadState}
       onChange={mode => { setLastChange("mode"); state.choose(mode); }}
@@ -427,7 +440,7 @@ export function ReviewViewSettingSection(
       saving={state.saving}
       self={self}
       settings={state.settings}
-      {...(props.scope === "project" ? { usage: { summary: usage, failed: usageFailed } } : {})}
+      {...(props.scope === "project" && inline !== "timing" ? { usage: { summary: usage, failed: usageFailed } } : {})}
     />
   );
   if (!props.compact) return card();
@@ -435,12 +448,23 @@ export function ReviewViewSettingSection(
     ? <LoadErrorRow loadError={state.loadError} onRetry={state.retry} />
     : <p role="status">正在读取审查视图设置…</p>;
   const { effective, effectiveTiming, timing } = state.settings;
+  const project = props.scope === "project";
+  const unknown = unresolvedInheritance(state.settings);
+  const timingUnknown = state.settings.scope === "project" && state.settings.groupPathMissing && timing === "inherit";
+  const field = (kind: "mode" | "timing", close: () => void) => <>
+    {card(kind)}
+    {project && <button type="button" className="btn" disabled={state.saving} onClick={close}>收起本项</button>}
+  </>;
   return <>
-    <GroupEditor field="review-view" rows={[{ label: "审查视图", value: effective.enabled ? "开启" : "关闭",
-      source: reviewViewSourceText(effective, self) }]}>{card("mode")}</GroupEditor>
+    <GroupEditor field="review-view" rows={[{ label: "审查视图",
+      value: unknown ? UNKNOWN_EFFECTIVE : effective.enabled ? "开启" : "关闭",
+      source: unknown ? UNKNOWN_PARENT : reviewViewSourceText(effective, self),
+    }]}>{close => field("mode", close)}</GroupEditor>
     {timing && <GroupEditor field="review-timing" rows={[{ label: "审查视图生成时机",
-      value: effectiveTiming ? TIMING_LABEL[effectiveTiming.timing] : "生效值未确认",
-      ...(effectiveTiming ? { source: reviewViewTimingSourceText(effectiveTiming, self) } : {}) }]}>{card("timing")}</GroupEditor>}
+      value: effectiveTiming && !timingUnknown ? TIMING_LABEL[effectiveTiming.timing] : UNKNOWN_EFFECTIVE,
+      ...(timingUnknown ? { source: UNKNOWN_PARENT } : effectiveTiming ? { source: reviewViewTimingSourceText(effectiveTiming, self) } : {}),
+    }]}>{close => field("timing", close)}</GroupEditor>}
+    {project && <FeedbackLine feedback={state.feedback} />}
   </>;
 }
 
@@ -475,6 +499,8 @@ export function ReviewViewScopeCard({
   const isProject = self.projectId !== undefined;
   const lockText = reviewViewLockText(settings?.lock ?? null);
   const timingDisabledText = reviewViewTimingDisabledText(settings);
+  const missing = settings?.scope === "project" && settings.groupPathMissing;
+
   return (
     <section className="settings-section" data-testid="review-view-setting">
       {!inline && <div className="settings-label">
@@ -502,8 +528,8 @@ export function ReviewViewScopeCard({
         {inline !== "timing" && settings ? (
           <div className="pref-row review-view-effective" data-testid="review-view-effective">
             <div className="pref-label">
-              <strong>{reviewViewEffectiveText(settings.effective, self)}</strong>
-              <span>{reviewViewInheritText(settings.inherited)}。{REVIEW_VIEW_SCOPE_HINT}</span>
+              <strong>{unresolvedInheritance(settings) ? UNKNOWN_EFFECTIVE : reviewViewEffectiveText(settings.effective, self)}</strong>
+              <span>{missing ? UNKNOWN_PARENT : reviewViewInheritText(settings.inherited)}。{REVIEW_VIEW_SCOPE_HINT}</span>
             </div>
           </div>
         ) : null}
@@ -525,8 +551,8 @@ export function ReviewViewScopeCard({
             {settings.effectiveTiming && settings.inheritedTiming ? (
               <div className="pref-row review-view-effective" data-testid="review-view-timing-effective">
                 <div className="pref-label">
-                  <strong>{reviewViewTimingEffectiveText(settings.effectiveTiming, self)}</strong>
-                  <span>{reviewViewTimingInheritText(settings.inheritedTiming)}。</span>
+                  <strong>{missing && settings.timing === "inherit" ? UNKNOWN_EFFECTIVE : reviewViewTimingEffectiveText(settings.effectiveTiming, self)}</strong>
+                  <span>{missing ? UNKNOWN_PARENT : reviewViewTimingInheritText(settings.inheritedTiming)}。</span>
                 </div>
               </div>
             ) : null}
@@ -545,7 +571,7 @@ export function ReviewViewScopeCard({
         ) : null}
         {settings && "groupPathMissing" in settings && settings.groupPathMissing ? (
           <div className="pref-row">
-            <InlineNotice tone="warning">没有项目路径，无法读取所属 group 的设置，「继承」按系统设置显示。</InlineNotice>
+            <InlineNotice tone="warning">没有项目路径，无法读取所属 group 的设置。继承值待确认。</InlineNotice>
           </div>
         ) : null}
         {usage ? <UsageRow failed={usage.failed} summary={usage.summary} /> : null}

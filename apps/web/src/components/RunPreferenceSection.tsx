@@ -246,6 +246,7 @@ export function preferenceDraftFromLoad(result: PreferenceLoadResult): Preferenc
 export function RunPreferenceSection({
   scope,
   scopeLabel,
+  children,
   projectCredentials,
   showMoreAgents = true,
   providerRoutedAgents,
@@ -259,6 +260,7 @@ export function RunPreferenceSection({
 }: {
   scope: PreferenceScope;
   scopeLabel: string;
+  children?: ReactNode;
   projectCredentials?: (agent?: AgentName) => ReactNode;
   showMoreAgents?: boolean;
   /** System overview; project/group reads carry their own scope-resolved routes. */
@@ -383,7 +385,7 @@ export function RunPreferenceSection({
 
   if (scope.kind !== "system") {
     const renderScope = (content: ReactNode, active?: AgentName) => scope.kind === "project"
-      ? <GroupRows value={projectField}>{content}{projectCredentials?.(active)}</GroupRows>
+      ? <GroupRows value={projectField}>{content}{projectCredentials?.(active)}{children}</GroupRows>
       : content;
     if (!view) return renderScope(<div className="run-pref-note" data-testid="run-preference">
       <span className={loadError ? "run-pref-note err" : ""} role={loadError ? "alert" : "status"}>{loadError ?? LOADING_TEXT}</span>

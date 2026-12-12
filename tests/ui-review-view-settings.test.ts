@@ -321,7 +321,15 @@ describe("project / group card", () => {
   });
 
   it("warns when the project's path was not available", () => {
-    expect(renderScope({ settings: project({ groupPathMissing: true }) })).toContain("无法读取所属 group 的设置");
+    const unknown = renderScope({ settings: project({ groupPathMissing: true }) });
+    expect(unknown).toContain("无法读取所属 group 的设置");
+    expect(unknown).toContain("生效值未确认");
+    expect(unknown).not.toContain("来自系统设置");
+    const locked = renderScope({ settings: project({ groupPathMissing: true, lock: "operator",
+      effective: { enabled: false, source: { layer: "operator" } },
+    }) });
+    expect(locked).toContain("运维强制关闭名单");
+    for (const tag of Object.values(buttons(locked))) expect(tag).toContain("disabled");
   });
 });
 
