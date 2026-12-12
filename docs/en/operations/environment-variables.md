@@ -235,3 +235,5 @@ When `review.indexImage` is set, use a verified code-index workload image pinned
 The optional private `review.changeNotice` object selects verified checkout and manager image digests for native project change notices. Use native Codex OAuth and a Coding Runner built for the fixed read-only reference. Existing draft review by a Maintainer still applies.
 
 The profile ActorTemplate sets `CI_AGENT_CODEX_PROJECT_REFERENCE` for its Coding Runner and `CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN` for its read-only checkout. The configured GitLab origin supplies the latter.
+
+An optional `viewDiff` object enables deterministic comparison diffs for one exact `project` (`id` and `pathWithNamespace`). Set `viewDiffOrigin`, a digest-pinned `image`, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`) and a project-scoped `gitlabReadCredentialUri`. Set `SUBSTRATE_ACTOR_JWT_ISSUER` for authenticated inputs and results.
