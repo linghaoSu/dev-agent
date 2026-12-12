@@ -15,6 +15,8 @@ export interface ViewDiffTemplateOptions {
 }
 
 const trust = "/run/ci-agent-trust";
+// materializeHoverSnapshots constructs a clean Git environment from SSL_CERT_FILE.
+const snapshotTrust = { name: "SSL_CERT_FILE", value: `${trust}/roots.pem` };
 
 function origin(value: string) {
   const url = new URL(value);
@@ -50,7 +52,7 @@ export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOption
         capabilities: ["CHOWN", "SETGID", "SETUID"],
         cacheMount: { name: "vue-cache", mountPath: "/run/ci-agent-vue-cache" },
       }),
-      extraEnv: [{ name: "CI_AGENT_VUE_REGISTRY", value: registry.href },
+      extraEnv: [{ name: "CI_AGENT_VUE_REGISTRY", value: registry.href }, { ...snapshotTrust },
         ...(options.durableVueCache ? [{ name: "CI_AGENT_VUE_CACHE", value: "/run/ci-agent-vue-cache" }] : [])],
       networkRules: [{ https: { hostnames: [registry.hostname], ports: { numbers: [Number(registry.port || 443)] } } }],
     });
@@ -83,7 +85,7 @@ export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOption
       cacheMount: { name: "go-cache", mountPath: "/run/ci-agent-go-cache" },
     }),
     extraEnv: [{ name: "CI_AGENT_GO_PROXY", value: proxies.join(",") }, { name: "CI_AGENT_GO_SUMDB", value: sumDb },
-      { name: "SSL_CERT_FILE", value: `${trust}/roots.pem` },
+      { ...snapshotTrust },
       ...(options.durableGoCache ? [{ name: "CI_AGENT_GO_CACHE", value: "/run/ci-agent-go-cache" }] : [])],
   });
 }
