@@ -273,6 +273,14 @@ An optional `viewHover` object uses `viewHoverOrigin` and the same project, imag
 
 ### Substrate WorkerPool observation
 
+With a private `caFile`, client `certFile` and `keyFile` and no `tokenFile`,
+the application reads the same snapshot over mutual TLS from the configured
+Control host and port. Serve `GET /internal/worker-pool` there over HTTP/1.1
+alongside gRPC over HTTP/2. Require the scoped client certificate. The server
+certificate must cover the configured hostname. Return HTTP 200 with at most
+1 MiB of JSON within three seconds. Redirects and other unsuccessful responses
+leave the observation unavailable. No bearer token is sent.
+
 For token-file deployments, a trusted operator may atomically publish a read-only
 `worker-pool.json` beside the control token. Keep the global Worker listing
 credential outside the application. Supply the configured `atespace`, UTC

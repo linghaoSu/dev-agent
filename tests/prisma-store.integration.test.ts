@@ -271,7 +271,8 @@ describePrisma("Substrate Actor run reservations", () => {
         } } }),
       getActorTemplate: async () => ({ resources: { limits: { cpuMillicores: "1500", memoryBytes: "2000" } } }),
     } as unknown as NativeWorkers["control"];
-    const source = workerPoolSource("ci", "/unused", db, control, store, {});
+    const source = workerPoolSource("ci", async () => ({ atespace: "ci", pool, workers: [worker], observedAt: new Date().toISOString() }),
+      db, control, store, {});
     const app = Fastify();
     let manager = false;
     let level = 20;
@@ -280,7 +281,7 @@ describePrisma("Substrate Actor run reservations", () => {
     registerSubstrateWorkers(app, {
       isSystemManager: () => manager,
       hasProjectAccess: async (_request, projectId, required) => projectId === 7 && level >= required,
-    }, { ...source, read: async () => ({ atespace: "ci", pool, workers: [worker], observedAt: new Date().toISOString() }) }, {
+    }, source, {
       gitlabUrl: "https://git.example.org", store, cancel: async (id, owner) => {
         if (replace) await store.updateTask(id, { runOwner: "replacement" });
         return cancelTaskIfActive(id, store, "Stopped by administrator", undefined, undefined, undefined, undefined, {}, owner);

@@ -5,7 +5,7 @@ import type { PrismaClient } from "@prisma/client";
 import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
 import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
-import { workerPoolSource } from "./worker-pool.ts";
+import { workerPoolReader, workerPoolSource } from "./worker-pool.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
@@ -325,10 +325,11 @@ export async function loadSubstrateRuntime(input: {
           vueRegistry: mixed.vueRegistry, durableVueCache: mixed.durableVueCache }, "vue"),
       }) : dispatch(viewHover);
     }
+    const readPool = workerPoolReader(connection);
     return {
       dispatcher,
-      workers: connection.tokenFile && input.store
-        ? workerPoolSource(atespace, connection.tokenFile, input.db, control, input.store, {
+      workers: readPool && input.store
+        ? workerPoolSource(atespace, readPool, input.db, control, input.store, {
           review, session: interactive && review, reviewIndex: index && review,
           playwright: review?.playwright && review, claude: review?.claude && review,
           rebase: review?.rebaseManagerImage ? review : undefined,

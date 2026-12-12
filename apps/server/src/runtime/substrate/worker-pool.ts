@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
+import { get } from "node:https";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { PrismaClient } from "@prisma/client";
 import type { TaskStore } from "../../store.ts";
 import type { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
+import type { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
 
 const count = z.number().int().safe().nonnegative();
 const name = z.string().min(1).max(253);
@@ -51,14 +54,44 @@ interface Inputs {
   store: Pick<TaskStore, "getTask" | "getSession">;
 }
 
+/** Only the validated Control host:port can publish this read-only snapshot.
+ * Token deployments keep their local file and never forward the token. */
+export function workerPoolReader(connection: Omit<ReturnType<typeof parseSubstrateCleanupConfig>, "atespace">): Inputs["read"] | undefined {
+  const { address, tokenFile, caFile, certFile, keyFile } = connection;
+  if (tokenFile) return async () => JSON.parse(await readFile(join(dirname(tokenFile), "worker-pool.json"), "utf8")) as unknown;
+  if (!caFile || !certFile || !keyFile) return;
+  const separator = address.lastIndexOf(":");
+  const hostname = address.slice(0, separator).replace(/^\[|\]$/g, "");
+  const port = Number(address.slice(separator + 1));
+  return async () => {
+    const signal = AbortSignal.timeout(3_000);
+    const [ca, cert, key] = await Promise.all([readFile(caFile, { signal }), readFile(certFile, { signal }), readFile(keyFile, { signal })]);
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      get({ hostname, port, path: "/internal/worker-pool", agent: false, signal,
+        ca, cert, key, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] }, resolve).on("error", reject);
+    });
+    if (response.statusCode !== 200) {
+      response.destroy();
+      throw new Error("Worker observation unavailable");
+    }
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for await (const chunk of response) {
+      bytes += chunk.length;
+      if (bytes > 1024 * 1024) throw new Error("Worker observation too large");
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  };
+}
+
 /** Never grant global Substrate viewer to the application. Only its scoped Actors are queried live. */
-export function workerPoolSource(atespace: string, tokenFile: string,
+export function workerPoolSource(atespace: string, read: Inputs["read"],
   db: Pick<PrismaClient, "substrateActorRun">, control: Inputs["control"], store: TaskStore, templates: Templates) {
   return {
-    atespace, control, store,
+    atespace, control, store, read,
     templates: Object.fromEntries(Object.entries(templates).map(([name, spec]) =>
       [name, spec && { resources: spec.resources, workerSelector: spec.workerSelector }] as const)),
-    read: async () => JSON.parse(await readFile(join(dirname(tokenFile), "worker-pool.json"), "utf8")) as unknown,
     runs: () => db.substrateActorRun.findMany({
       where: { atespace, actorUid: { not: null }, state: { in: ["starting", "running", "cleanup"] } },
       select: { state: true, runId: true, actorName: true, actorUid: true, taskId: true, sessionId: true, templateName: true,
