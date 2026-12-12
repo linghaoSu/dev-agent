@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -36,6 +36,7 @@ const scenarios = [
   { area: "groups", name: "group-edit", route: "/settings/project", width: 390, height: 844 },
   { area: "groups", name: "group-agent-desktop", route: "/settings/project", width: 1440, height: 900 },
   { area: "groups", name: "group-model-desktop", route: "/settings/project", width: 1440, height: 900 },
+  { area: "groups", name: "group-credential-desktop", route: "/settings/project", width: 1440, height: 900 },
   { area: "groups", name: "group-navigation", route: "/projects", width: 1440, height: 900 },
   { area: "groups", name: "group-navigation-narrow", route: "/projects", width: 390, height: 844 },
 ] as const;
@@ -228,12 +229,12 @@ const directoryFits = `(() => {
     && group.getAttribute("aria-expanded") === "true";
 })()`;
 
-const groupFits = (edit: boolean) => `(() => {
+const groupFits = (edit: boolean, credential: boolean) => `(() => {
   const heading = document.querySelector("#group-title");
   const topbar = document.querySelector(".topbar");
   const agent = document.querySelector('[data-testid="run-preference-default-agent"]');
   const slot = document.querySelector('[data-skill-slot="review"].skill-slot-focus select');
-  const area = ${edit} ? agent : heading;
+  const area = ${edit} ? agent : ${credential} ? document.querySelector('[data-testid="runner-credential-claude"]') : heading;
   const rect = area?.getBoundingClientRect();
   return document.readyState === "complete" && heading?.textContent === "frontend-engineering"
     && [...document.querySelectorAll(".group-setting-row")].filter(row => row.checkVisibility()).length >= 10
@@ -298,7 +299,8 @@ async function waitFor(check, description) {
         await waitFor(() => agent.value === "claude", "Agent draft not selected");
         find('[data-testid="run-preference-save"]').click();
         await waitFor(() => mainRow("Claude Code 默认模型")?.checkVisibility(), "Saved source was not refreshed");
-      } else if (scenario === "group-agent-desktop" || scenario === "group-model-desktop") {
+      } else if (["group-agent-desktop", "group-model-desktop", "group-credential-desktop"].includes(scenario)) {
+        await waitFor(() => find(".brand-mark img")?.naturalWidth > 0, "Group sidebar logo failed to load");
         const open = async (label, selector) => {
           const summary = [...document.querySelectorAll(".group-setting-row")].find(el =>
             el.firstElementChild.textContent === label && el.checkVisibility()).closest("summary");
@@ -308,19 +310,33 @@ async function waitFor(check, description) {
           if (document.querySelectorAll(".group-editor[open]").length !== 1 ||
             editor.querySelectorAll("summary .group-setting-row, input, select, [role=radiogroup]").length !== 2 ||
             editor.querySelector(".run-pref-card")) throw new Error("Shared editor opened for " + label);
-          return editor.querySelector(selector);
+          const control = editor.querySelector(selector);
+          if (control.matches("input:enabled, select:enabled") && document.activeElement !== control) {
+            throw new Error("Active field did not receive focus for " + label);
+          }
+          return control;
         };
         const agentSelector = '[data-testid="run-preference-default-agent"]';
         const modelSelector = '[data-testid="run-preference-model-codex"]';
         const select = await open("默认 Agent", agentSelector);
-        if (scenario === "group-model-desktop") {
+        if (scenario === "group-credential-desktop") {
+          const codex = await open("Codex 凭证", '[data-testid="runner-credential-codex"]');
+          if (codex.value || find('[data-testid="unbind-b1"]')) throw new Error("Leaked another Runner's binding");
+          const claude = await open("Claude Code 凭证", '[data-testid="runner-credential-claude"]');
+          if (claude.value !== "binding:b1" || document.querySelectorAll(".runner-route").length !== 1
+              || !find('[data-testid="unbind-b1"]')?.checkVisibility() || find(".runner-routes .binding-head")) {
+            throw new Error("Incorrect active credential route or unbind permission");
+          }
+        } else if (scenario === "group-model-desktop") {
           select.value = "claude";
           select.dispatchEvent(new Event("change", { bubbles: true }));
           const model = await open("Codex 默认模型", modelSelector);
           if (model.value !== "gpt-5") throw new Error("Missing saved model");
           find('[data-testid="run-preference-clear"]').click();
+          await waitFor(() => !model.value && model === document.activeElement, "Clear lost model focus");
           byText(".group-preference-actions button", "取消").click();
           await waitFor(() => !find(modelSelector), "Cancel kept the model editor open");
+          if (document.activeElement !== mainRow("Codex 默认模型").closest("summary")) throw new Error("Cancel lost focus");
           if ((await open("默认 Agent", agentSelector)).value !== "") throw new Error("Leaked unsaved Agent");
           if ((await open("Codex 默认模型", modelSelector)).value !== "gpt-5") throw new Error("Cancel lost saved model");
           find('[data-testid="run-preference-clear"]').click();
@@ -331,13 +347,19 @@ async function waitFor(check, description) {
           const timing = await open("审查视图生成时机", '[role="radiogroup"][aria-label="生成时机"]');
           if (!timing.querySelector("button:disabled")) throw new Error("Timing was editable while disabled");
           await open("评审讨论自动 resolve", '[role="radiogroup"]');
-          find(".group-preference-more summary").click();
+          find(".group-preference-more").click();
+          await waitFor(() => byText(".group-setting-row", "Codex 推理强度"), "Missing other preferences");
           if ((await open("Codex 推理强度", '[data-testid="run-preference-effort-codex"]')).value !== "high")
             throw new Error("Unrelated reasoning effort not retained");
           const routed = await open("opencode 默认模型", '[data-testid="run-preference-model-opencode"]');
           if (!routed.disabled || find('[data-testid="run-preference-save"]')) throw new Error("Provider model editable");
-          find(".group-preference-more summary").click();
-          if ((await open("Codex 默认模型", modelSelector)).value !== "") throw new Error("Inherited value became explicit");
+          find(".group-preference-more").click();
+          await waitFor(() => !find('[data-testid="run-preference-model-opencode"]'), "Hidden provider editor retained");
+          const inherited = await open("Codex 默认模型", modelSelector);
+          if (inherited.value !== "" || !find('[data-testid="run-preference-save"]').disabled ||
+              !find('[data-testid="run-preference-clear"]').disabled) throw new Error("Inherited value became explicit");
+          if (inherited.placeholder.includes("gpt-5-mini") || find('[data-testid="run-preference-effective-codex-model"]')
+              || !mainRow("Codex 默认模型").textContent.includes("来源为群组 ndx")) throw new Error("Repeated or missing source");
         }
       } else if (navigate) {
         find(".group-inheritance summary").click();
@@ -475,6 +497,9 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
     build: { write: false, minify: false, reportCompressedSize: false } });
   const assets = new Map<string, string | Uint8Array>();
   for (const file of output) assets.set("/" + file.fileName, file.type === "chunk" ? file.code : file.source);
+  for (const name of ["logo.svg", "logo-dark.svg"]) {
+    assets.set("/" + name, await readFile(path.join(webRoot, "public", name)));
+  }
   const entrypoint = assets.get("/index.html");
   const html = (typeof entrypoint === "string" ? entrypoint : new TextDecoder().decode(entrypoint))
     .replace("</body>", '<script defer src="/visual-fixture.js"></script></body>');
@@ -519,7 +544,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
       response.writeHead(200, { "content-type": "text/html" }).end(entry);
     } else if (assets.has(url.pathname)) {
       const mime = url.pathname.endsWith(".css") ? "text/css" : url.pathname.endsWith(".js")
-        ? "application/javascript" : "application/octet-stream";
+        ? "application/javascript" : url.pathname.endsWith(".svg") ? "image/svg+xml" : "application/octet-stream";
       response.writeHead(200, { "content-type": mime }).end(assets.get(url.pathname));
     } else {
       response.writeHead(404).end();
@@ -557,8 +582,9 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
         }
         expect(observed).toEqual({ scenario: name });
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, ...(name.startsWith("group-") ? { check: groupFits(name === "group-edit"),
+          width, height, ...(name.startsWith("group-") ? { check: groupFits(name === "group-edit", name === "group-credential-desktop"),
             ...(name === "group-edit" ? { scrollTo: '[data-testid="run-preference-default-agent"]' } : {}),
+            ...(name === "group-credential-desktop" ? { scrollTo: '[data-testid="runner-credential-claude"]' } : {}),
           } : name.startsWith("project-") ? { check: directoryFits }
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
