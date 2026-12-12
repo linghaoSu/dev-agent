@@ -138,8 +138,8 @@ its publisher. The verifier does not run the add-on.
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
 Dev Agent release. Select `codex`, `codex-session`, `manager`, `checkout`,
-`review-index`, `playwright`, `codex-playwright`, `profile-checkout`, `claude-review`, `view-diff`, `dependency-scan`, `dependency-index`, `rebase-manager`, or `view-hover`.
-Use the digest-pinned `view-hover` image in `viewHover.image` for TypeScript hover extraction.
+`review-index`, `playwright`, `codex-playwright`, `profile-checkout`, `claude-review`, `view-diff`, `dependency-scan`, `dependency-index`, `rebase-manager`, `view-hover`, `go-hover`, or `vue-hover`.
+Use the digest-pinned `view-hover` image in `viewHover.image` for TypeScript hover extraction. Use `go-hover` or `vue-hover` for the corresponding `viewHover.language` value (`go` or `vue`).
 Use `dependency-scan` for Go references and `dependency-index` for TypeScript or mixed references. The workflow signs the two build targets independently.
 Set `review.rebaseManagerImage` to the independently verified `rebase-manager` digest to enable
 same-project rebases. Pair this role with a dual-ref `review.skillCheckoutImage` and the Codex OAuth gateway. The dedicated Actor runs Git in a private volume with read-only

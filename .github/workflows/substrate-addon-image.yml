@@ -7,7 +7,7 @@ on:
         description: Substrate image to publish
         required: true
         type: choice
-        options: [codex, codex-session, manager, checkout, review-index, playwright, profile-checkout, claude-review, codex-playwright, view-diff, dependency-scan, dependency-index, rebase-manager, view-hover]
+        options: [codex, codex-session, manager, checkout, review-index, playwright, profile-checkout, claude-review, codex-playwright, view-diff, dependency-scan, dependency-index, rebase-manager, view-hover, go-hover, vue-hover]
       release-tag:
         description: Published Dev Agent release to receive the image receipt
         required: true

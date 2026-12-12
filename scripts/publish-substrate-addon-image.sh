@@ -71,6 +71,18 @@ case "$COMPONENT" in
     image_version=$RELEASE_TAG
     build_args=()
     ;;
+  go-hover)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/substrate-go-hover-prewarm.Dockerfile
+    image_version=$RELEASE_TAG
+    build_args=()
+    ;;
+  vue-hover)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/substrate-vue-hover.Dockerfile
+    image_version=$RELEASE_TAG
+    build_args=()
+    ;;
   playwright)
     [[ -z "$CODEX_VERSION" ]]
     recipe=docker/runner.Dockerfile
