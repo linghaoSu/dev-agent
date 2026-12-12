@@ -132,6 +132,7 @@ import {
   isSubstrateSessionSource,
   newProfileBackfill,
   PROFILE_REVIEW_TRIGGERS,
+  processClaimRoute,
   type ClaimProcessTaskInput,
   type ProjectTaskSummary,
   type CancelMergeRequestReviewTaskInput,
@@ -1711,9 +1712,12 @@ export class PrismaTaskStore implements TaskStore {
         if (!row || !isClaimableForProcessRow(row, input.now)) {
           return undefined;
         }
+        const route = processClaimRoute(input, row.status, row.payloadJson);
+        if (!route) return undefined;
         const claimed = await tx.task.update({
           where: { id: input.taskId },
           data: taskPatchData({
+            ...route,
             status: "RUNNING",
             startedAt: optionalIso(row.startedAt) ?? input.now,
             runOwner: input.runOwner,

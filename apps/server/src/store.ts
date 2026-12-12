@@ -5,7 +5,7 @@ import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-not
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstrateReview } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 
 import type {
@@ -267,7 +267,19 @@ export interface ClaimProcessTaskInput {
   claimUntil: string;
   workerPhase: WorkerPhase;
   preserveDockerRetainedPhase?: boolean;
+  /** Agent dispatch only. Lanes have no runner selection. */
+  substrateReview?: boolean;
   now: string;
+}
+
+// Read the current payload under the same lock as the lease. A stale claimant
+// must not change an expired RUNNING task from Docker to Substrate or vice versa.
+export function processClaimRoute(input: ClaimProcessTaskInput, status: string, payload: unknown): { payload?: unknown } | undefined {
+  if (input.substrateReview === undefined) return {};
+  const pinned = isPinnedSubstrateReview({ payload });
+  if (pinned === input.substrateReview) return {};
+  if (pinned || status !== "PENDING" || savedRunnerRoute({ payload })) return undefined;
+  return { payload: payloadWithSubstrateReview(payload) };
 }
 
 export interface ApplyRetentionInput {
@@ -3492,8 +3504,11 @@ export class InMemoryStore implements TaskStore {
     if (!task || !isClaimableForProcess(task, input.now)) {
       return undefined;
     }
+    const route = processClaimRoute(input, task.status, task.payload);
+    if (!route) return undefined;
     const next: Task = {
       ...task,
+      ...route,
       status: "RUNNING",
       startedAt: task.startedAt ?? input.now,
       runOwner: input.runOwner,
