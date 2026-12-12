@@ -1,5 +1,4 @@
 import { gzipSync } from "node:zlib";
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +16,6 @@ import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { Worker } from "../apps/server/src/worker.ts";
 import type { Task } from "../packages/shared/src/index.ts";
 import { CodeIndex, CodeIndexStore, CODE_INDEX_VERSION } from "../apps/server/src/services/code-index/code-index.ts";
 import { DEFAULT_REVIEW_INCREMENTAL_CONFIG, loadConfig } from "../apps/server/src/config.ts";

@@ -1068,7 +1068,6 @@ export class Worker {
         runningTask,
         runOwner,
         credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined,
-        runnerAbortController.signal,
         credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.admittedCredential : undefined,
         (close) => { state.closeRetainedCredential = close; },
       );
@@ -1589,7 +1588,7 @@ export class Worker {
    */
   private async executeRun(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, runnerAbortController: AbortController): Promise<number> {
     if (admitted.substrateReview) return this.executeSubstrateReview(state, admitted, prepared, runnerAbortController.signal);
-    const { task, runOwner, credentialScopeOutcome } = admitted;
+    const { runOwner, credentialScopeOutcome } = admitted;
     const { rebuildPersistRedactor, sweepAfterRun, recordRunnerLog, drainRunnerLogs, flushRunnerLogs } = state;
     const { gitLabContextSnapshot, runnerContextPreparation } = prepared;
     let { executionTask } = prepared;
@@ -1986,7 +1985,6 @@ export class Worker {
         }
         const browserPolicy = this.config.playwrightBrowser;
         const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
-        const browserGateway = providerResolvedFromTask(executionTask)?.gateway;
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
         if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
           playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
@@ -2369,7 +2367,7 @@ export class Worker {
             }
           }) as AgentRoundRunner["runMain"],
           // The group round's attempt and the comparison round's runRound: options, held output, one block in the log.
-          runRound: async ({ taskView, attempt, session, tokenPhase, parallel }) => {
+          runRound: async ({ taskView, session, tokenPhase, parallel }) => {
             const options: BatchExecutionOptions = {
               ...buildRunnerOptions(taskView, session.kind === "resume" ? session.id : undefined),
               ...(session.kind === "fork" ? { continuation: { kind: "fork", id: session.id } } : {}),
@@ -2504,7 +2502,7 @@ export class Worker {
     if (runnableTask.issue && !(admitted.substrateReview && isIssueImplementationTask(runnableTask))) {
       if (isIssueImplementationTask(runnableTask)) {
         state.preserveIssueWorkspaceOnFailure = true;
-        await this.finalizeIssueImplementation(runnableTask, runOwner, runnerAbortController.signal);
+        await this.finalizeIssueImplementation(runnableTask, runOwner);
         state.preserveIssueWorkspaceOnFailure = false;
         await this.discardIssueWorkspaceBeforeWriteback(runnableTask, runOwner, runnerAbortController.signal);
       } else {
@@ -2715,7 +2713,7 @@ export class Worker {
       await this.recordPreservedIssueWorkspace(currentTask);
     } else if (currentTask?.issue) {
       try {
-        await this.discardIssueWorkspaceBeforeWriteback(currentTask, runOwner, undefined, true);
+        await this.discardIssueWorkspaceBeforeWriteback(currentTask, runOwner);
       } catch (cleanupError) {
         message = messageFromError(cleanupError);
         policyFailure = true;
@@ -4507,7 +4505,7 @@ export class Worker {
     });
   }
 
-  private async finalizeIssueImplementation(task: Task, runOwner: string, signal?: AbortSignal): Promise<void> {
+  private async finalizeIssueImplementation(task: Task, runOwner: string): Promise<void> {
     if (!task.issue || !task.workspacePath) {
       throw new IssuePolicyError("issue implementation requires issue workspace metadata");
     }
@@ -4631,7 +4629,7 @@ export class Worker {
     }
   }
 
-  private async discardIssueWorkspaceBeforeWriteback(task: Task, runOwner: string, signal?: AbortSignal, releaseWriter = false): Promise<void> {
+  private async discardIssueWorkspaceBeforeWriteback(task: Task, runOwner: string, signal?: AbortSignal): Promise<void> {
     if (!task.issue || !task.workspacePath) {
       return;
     }
@@ -4853,7 +4851,6 @@ export class Worker {
     task: Task,
     runOwner: string,
     credential?: CredentialAttributionWithMethod,
-    signal?: AbortSignal,
     admittedCredential?: AdmittedCredential,
     onRetainedCredential?: (close: () => Promise<void>) => void,
   ): Promise<Task> {
@@ -5536,7 +5533,7 @@ export class Worker {
     };
     if (task.trigger === "CI_REBASE" && input.status === "COMPLETED" && (isPinnedSubstrateReview(task))) {
       const latest = await this.store.getTask(task.id);
-      const publication = latest && isPinnedSubstrateReview(latest) && readPublishedSubstrateRebase(latest);
+      const publication = latest && isPinnedSubstrateReview(latest) ? readPublishedSubstrateRebase(latest) : undefined;
       if (!publication?.published) throw new Error("Rebase cannot complete before GitLab confirms its candidate");
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.candidateSha;
