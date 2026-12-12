@@ -73,7 +73,7 @@ export function TaskQueuePanel({
   const [attentionOpen, setAttentionOpen] = useState(false);
   const attentionId = useId();
   const known = state === "ready" || groups.length > 0;
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const allProjects = new URLSearchParams(searchParams);
   allProjects.delete("project");
   allProjects.set("scope", "all");
@@ -85,6 +85,10 @@ export function TaskQueuePanel({
   }, [projectId]);
   const projectPath = projectId === undefined ? undefined
     : groups.find((group) => group.project.id === projectId)?.project.pathWithNamespace || `项目 #${projectId}`;
+  const clearProject = () => {
+    restoreFocus.current = true;
+    setSearchParams(allProjects);
+  };
   return (
     <div className="queue-panel">
       <div className="panel-head queue-panel-head">
@@ -143,7 +147,8 @@ export function TaskQueuePanel({
 
       <TaskTable
         emptyAction={filter === "all" ? undefined : () => onFilterChange("all")}
-        onShowAllProjects={projectScope?.starredOnly ? () => projectScope.change(false) : undefined}
+        showAllProjects={projectPath ? { from: "project", onClick: clearProject }
+          : projectScope?.starredOnly ? { from: "starred", onClick: () => projectScope.change(false) } : undefined}
         expanded={expanded}
         groups={groups}
         hasMore={hasMore}

@@ -329,7 +329,8 @@ window.fetch = (input, options) => {
       : starred ? galleryGroups.filter((group) => scopeScenario.stars.includes(group.project.id)) : galleryGroups;
     const response = Response.json({
       groups,
-      statusCounts: project ? { all: 4, failed: 1, running: 0, blocked: 0, completed: 2 }
+      statusCounts: project === "201" ? { all: 1, failed: 0, running: 1, blocked: 0, completed: 0 }
+        : project ? { all: 4, failed: 1, running: 0, blocked: 0, completed: 2 }
         : starred ? { all: 0, failed: 0, running: 0, blocked: 0, completed: 0 }
         : { all: 7, failed: 1, running: 1, blocked: 1, completed: 3 },
     });
@@ -538,22 +539,26 @@ try {
   // The desktop capture presses Enter via CDP. Without a capture target exercise the same link by click.
   if (projectAction.status === 204) clearProject.click();
   await waitFor(() => scope() === "all" && !new URL(location.href).searchParams.has("project") &&
-    !projectLabel() && parents().length === 4 && scopeButton("全部项目")?.getAttribute("aria-pressed") === "true",
+    !projectLabel() && parents().length === 4 && report() && scopeButton("全部项目")?.getAttribute("aria-pressed") === "true",
     "Leaving the project did not restore the full queue");
   const restored = new URL(location.href).searchParams;
   if (document.activeElement !== scopeButton("全部项目") || restored.get("task") !== "gallery-review" ||
-    restored.get("q") !== "table" || !report() || headerGeometry() !== allHeader) {
+    restored.get("q") !== "table" || headerGeometry() !== allHeader) {
     throw new Error("Leaving the project lost focus, query or selected review geometry");
   }
   filter("失败").click();
   await waitFor(() => headReads.some(([name, starred, status]) => name === "new-user" && !starred && status === "failed"),
     "Status filtering changed the automatic all-project scope");
-  go("?project=203&filter=failed");
-  await waitFor(() => projectLabel() && filter("失败").getAttribute("aria-pressed") === "true",
-    "Project did not open with the requested status");
-  document.querySelector(".queue-project a").click();
+  go("?project=201&filter=failed");
+  await waitFor(() => projectLabel() && filter("失败").getAttribute("aria-pressed") === "true" &&
+    document.querySelector(".queue-empty button")?.textContent === "查看全部项目", "Missing project empty-state action");
+  if (new URL(document.querySelector(".queue-project a").href).searchParams.get("filter") !== "failed") {
+    throw new Error("The project return link dropped the active status filter");
+  }
+  document.querySelector(".queue-empty button").click();
   await waitFor(() => scope() === "all" && !projectLabel() && new URL(location.href).searchParams.get("filter") === "failed" &&
-    filter("失败").getAttribute("aria-pressed") === "true", "Leaving the project cleared the failed filter");
+    filter("失败").getAttribute("aria-pressed") === "true" && document.activeElement === scopeButton("全部项目"),
+    "Leaving the empty project lost the failed filter or scope focus");
   scopeScenario = { name: "empty-stars", stars: [999] };
   go();
   await waitFor(() => scope() === "all" && parents().length === 4, "Starred projects without tasks did not fall back");
