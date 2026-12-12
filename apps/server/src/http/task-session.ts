@@ -1,11 +1,11 @@
-// Console task session routes: open / close an AX OAuth session, the CLI attach
+// Console task session routes: open / close an OAuth session, the CLI attach
 // token, the session terminal websocket, and the terminal page with its xterm
 // assets. Moved out of createServerApp (app.ts) (consolidation-plan-2026-11 §5 1.1).
 import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyReply } from "fastify";
 // The `{ websocket: true }` route option and its socket handler come from this plugin's type augmentation.
 import type {} from "@fastify/websocket";
-import { openAxTaskSession } from "./ax-session-open.ts";
+import { openSubstrateTaskSession } from "./substrate-session-open.ts";
 import type { ServerAppDependencies } from "../app.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 import { type TaskStore, SessionActionError } from "../store.ts";
@@ -34,7 +34,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     : reply.code(503).send({ error: "Session operation is unavailable", reason: "session_unavailable" });
 
   fastify.post("/api/tasks/:taskId/session/open", async (request, reply) => {
-    if (!userAuth.enabled) return reply.code(503).send({ error: "AX OAuth Sessions are required", reason: "oauth_ax_required" });
+    if (!userAuth.enabled) return reply.code(503).send({ error: "OAuth Sessions are required", reason: "session_unavailable" });
     const user = oauthUserFromRequest(request);
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
     if (request.body !== undefined && (!request.body || typeof request.body !== "object" || Array.isArray(request.body) || Object.keys(request.body).length)) {
@@ -43,11 +43,11 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, DEVELOPER_ACCESS);
     if (!task) return reply;
-    if (!sessions.axSessionsAvailable() && !sessions.acceptsSubstrateSession(task)) {
-      return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "oauth_ax_required" });
+    if (!sessions.acceptsSubstrateSession(task)) {
+      return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "session_unavailable" });
     }
     try {
-      const { current } = await openAxTaskSession({ store, sessions, gitlabUserClientFactory }, task, user);
+      const { current } = await openSubstrateTaskSession({ store, sessions, gitlabUserClientFactory }, task, user);
       return { session: sessionSummary(current) };
     } catch (error) {
       return sessionActionFailure(reply, error);
@@ -55,7 +55,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
   });
 
   fastify.post("/api/tasks/:taskId/session/close", async (request, reply) => {
-    if (!userAuth.enabled) return reply.code(503).send({ error: "AX OAuth Sessions are required", reason: "oauth_ax_required" });
+    if (!userAuth.enabled) return reply.code(503).send({ error: "OAuth Sessions are required", reason: "session_unavailable" });
     const user = oauthUserFromRequest(request);
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
     const body = request.body as { sessionId?: unknown } | undefined;
@@ -66,8 +66,8 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, DEVELOPER_ACCESS);
     if (!task) return reply;
-    if (!isPinnedSubstrateReview(task) && !sessions.axSessionsAvailable() && !sessions.substrateSessionsAvailable(task.project.id)) {
-      return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "oauth_ax_required" });
+    if (!isPinnedSubstrateReview(task)) {
+      return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "session_unavailable" });
     }
     try {
       await sessions.closeForUser(taskId, body.sessionId, user);
@@ -75,15 +75,6 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!current || current.id !== body.sessionId) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
       return { session: sessionSummary(current) };
     } catch (error) {
-      if (!(error instanceof SessionActionError)) {
-        const current = await store.getSession(taskId).catch(() => undefined);
-        if (current?.id === body.sessionId && current.gitlabUserId === user.id && current.status === "CLOSED" &&
-            await store.hasAxSessionRuntime(taskId, current.id).catch(() => false)) {
-          return reply.code(409).send({
-            error: "Session is closed; AX cleanup is pending confirmation", reason: "cleanup_pending",
-          });
-        }
-      }
       return sessionActionFailure(reply, error);
     }
   });
@@ -165,10 +156,9 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
         .type("text/html")
         .send(renderTerminalLinkErrorPage(linkError.title, linkError.message));
     }
-    const geometry = task && userAuth.enabled ? await sessions.webTerminalGeometry(task, userId) : undefined;
     return reply
       .header("Cache-Control", "no-store")
       .type("text/html")
-      .send(renderTerminalPage(taskId, token, geometry));
+      .send(renderTerminalPage(taskId, token));
   });
 }

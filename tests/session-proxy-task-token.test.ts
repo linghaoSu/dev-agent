@@ -1,5 +1,3 @@
-import { createSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
-import type { InteractiveSessionRuntime, InteractiveSessionLaunch } from "../apps/server/src/ports/interactive-session-runtime.ts";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,7 +30,6 @@ import { copilotModelsForAgent } from "../apps/server/src/provider-config.ts";
 import {
   PROXY_TOKEN_CONTAINER_PATH, PROXY_TOKEN_ENV_NAME_ENV, PROXY_TOKEN_FILE_ENV, RUNNER_PROXY_TOKEN_FILE_LABEL,
 } from "../apps/server/src/proxy-token-file.ts";
-import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
 import { SessionManager } from "../apps/server/src/session.ts";
 import { workerCredentialHooks } from "../apps/server/src/startup-steps.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -239,7 +236,7 @@ describe("Codex OAuth WebTTY gateway", () => {
     expect(await authorize({ taskId: task.id, sessionId: opening.id, gitlabUserId: owner.id })).toBe(pinned);
   });
 
-  it.each([["docker", false], ["docker", true], ["ax", false]] as const)
+  it.each([["docker", false], ["docker", true]] as const)
     ("binds ordinary %s OAuth WebTTY to the current Session (owns credential: %s)", async (backend, ownsCredential) => {
     const store = new InMemoryStore();
     const owner = oauthUser(7, "alice");
@@ -247,7 +244,7 @@ describe("Codex OAuth WebTTY gateway", () => {
     const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "Synthetic Codex credential",
       ownerGitlabUserId: credentialOwner.id, ownerUsername: credentialOwner.username });
     await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: String(PROJECT_ID), boundByUserId: owner.id });
-    const task = backend === "ax" ? await confirmedAxBusinessTask(store) : await store.createTask({
+    const task = await store.createTask({
       ...sessionTaskInput(), agent: "codex", trigger: "SESSION_OPEN", payload: {},
     });
     await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: task.mergeRequest!.iid,
@@ -259,13 +256,8 @@ describe("Codex OAuth WebTTY gateway", () => {
     const runner = interactiveRunner();
     vi.spyOn(runner, "imageLabels").mockResolvedValue({ [DOCKER_NATIVE_TERMINAL_IMAGE_LABEL]: "1",
       [DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL]: "2", "io.dev-agent.codex-cli.version": "0.174.0" });
-    let axLaunch: InteractiveSessionLaunch | undefined;
-    const startAx = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
-      axLaunch = await input.resolveLaunch();
-      return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(axLaunch.env)) };
-    });
     const sessions = new SessionManager(store, config, runner, undefined, undefined,
-      createCredentialScopeGateRunner(gateDeps(store)), custom, backend === "ax" ? { start: startAx } : undefined,
+      createCredentialScopeGateRunner(gateDeps(store)), custom,
       createCredentialDeliveryRegistry([custom, createCodexNativeOAuthCredentialDelivery({ tokens, config })]), undefined,
       async () => { throw new Error("runner fixture must not start Docker"); });
     const app = Fastify();
@@ -282,24 +274,20 @@ describe("Codex OAuth WebTTY gateway", () => {
       },
     });
     try {
-      await sessions.open(task, backend === "ax" ? owner : undefined);
+      await sessions.open(task, undefined);
       await sessions.attach(task.id, owner, new FakeSocket());
-      const env = backend === "ax" ? axLaunch?.env : interactiveCall(runner)?.env;
+      const env = interactiveCall(runner)?.env;
       const token = env?.CODEX_API_KEY;
       expect(token).toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
       expect(Object.values(env ?? {})).not.toContain("synthetic-server-only-access");
-      if (backend === "ax") {
-        expect(axLaunch?.nativeMethod).toBe("unknown");
-        expect(axLaunch?.injection).not.toHaveProperty("hostDir");
-        expect(axLaunch?.injection).not.toHaveProperty("serverDir");
-      } else {
+      {
         expect(interactiveCall(runner)?.volumeMounts).toEqual([]);
         expect(interactiveCall(runner)).toMatchObject({ fenceDockerWorkspace: true, reserveDisposableCredential: expect.any(Function) });
         if (ownsCredential) expect(interactiveCall(runner)).toHaveProperty("ownedNativeCodexPeer", true);
         else expect(interactiveCall(runner)).not.toHaveProperty("ownedNativeCodexPeer");
         expect(interactiveCall(runner)).not.toHaveProperty("captureDockerCodexAccess");
       }
-      const launch = backend === "ax" ? axLaunch?.command.commandConfig : interactiveCall(runner)?.command;
+      const launch = interactiveCall(runner)?.command;
       expect(JSON.stringify(launch)).toContain("model_provider=ci_agent_chatgpt_oauth");
       expect(await tokens.resolve(token!)).toEqual({ taskId: task.id, sessionId: (await store.getSession(task.id))?.id, credentialId: credential.id });
       const request = () => app.inject({ method: "POST", url: `/proxy/openai/${credential.id}/v1/responses`,
@@ -311,7 +299,7 @@ describe("Codex OAuth WebTTY gateway", () => {
       expect(upstream.mock.calls[0]?.[0]).toBe("https://chatgpt.com/backend-api/codex/responses");
       expect(new Headers(upstream.mock.calls[0]?.[1]?.headers).get("authorization")).toBe("Bearer synthetic-server-only-access");
       await sessions.attach(task.id, owner, new FakeSocket());
-      const starts = backend === "ax" ? startAx : runner.startInteractive;
+      const starts = runner.startInteractive;
       expect(starts).toHaveBeenCalledTimes(1);
       hasProjectAccess.mockResolvedValue(false);
       expect((await request()).statusCode).toBe(401);
@@ -330,14 +318,14 @@ describe("Codex OAuth WebTTY gateway", () => {
 });
 
 describe("Claude API-key WebTTY gateway", () => {
-  it.each(["docker", "ax"] as const)("delivers and revokes a signed-in %s Session token", async backend => {
+  it.each(["docker"] as const)("delivers and revokes a signed-in %s Session token", async backend => {
     const store = new InMemoryStore();
     const owner = oauthUser(7, "alice");
     const credential = await store.createCredential({ method: "apikey", agent: "claude", label: "Synthetic Claude key",
       ownerGitlabUserId: owner.id, ownerUsername: owner.username });
     await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "claude",
       targetKind: "project", targetRef: String(PROJECT_ID), boundByUserId: owner.id });
-    const task = backend === "ax" ? await confirmedAxBusinessTask(store, "claude") : await store.createTask({
+    const task = await store.createTask({
       ...sessionTaskInput(), agent: "claude", trigger: "SESSION_OPEN", payload: {},
     });
     await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: task.mergeRequest!.iid,
@@ -347,28 +335,20 @@ describe("Claude API-key WebTTY gateway", () => {
     const issue = vi.spyOn(tokens, "issue");
     const custom = createCustomCredentialDelivery({ tokens, config });
     const runner = interactiveRunner();
-    let axLaunch: InteractiveSessionLaunch | undefined;
-    const startAx: InteractiveSessionRuntime["start"] = async input => {
-      axLaunch = await input.resolveLaunch();
-      return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(axLaunch.env)) };
-    };
     const sessions = new SessionManager(store, config, runner, undefined, undefined,
-      createCredentialScopeGateRunner(gateDeps(store)), custom, backend === "ax" ? { start: startAx } : undefined,
+      createCredentialScopeGateRunner(gateDeps(store)), custom,
       createCredentialDeliveryRegistry([custom]));
     try {
-      await sessions.open(task, backend === "ax" ? owner : undefined);
+      await sessions.open(task, undefined);
       await sessions.attach(task.id, owner, new FakeSocket());
       const docker = interactiveCall(runner);
-      const env = backend === "ax" ? axLaunch?.env : docker?.env;
+      const env = docker?.env;
       const { token, tokenHash } = await issue.mock.results[0]!.value;
       expect(env?.ANTHROPIC_API_KEY).toBe(token);
       expect(env?.ANTHROPIC_BASE_URL).toMatch(new RegExp(`/proxy/gateway/${credential.id}/claude$`));
       expect(env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
       expect(env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
-      if (backend === "ax") {
-        expect(axLaunch).toMatchObject({ actualProvider: "custom", nativeMethod: "unknown", proxyTokenHash: tokenHash });
-        expect(axLaunch?.injection).not.toHaveProperty("serverDir");
-      } else expect(docker?.volumeMounts?.some(mount => mount.destination === config.claudeConfigDir)).toBe(false);
+      expect(docker?.volumeMounts?.some(mount => mount.destination === config.claudeConfigDir)).toBe(false);
       expect(await tokens.resolve(token)).toEqual({
         credentialId: credential.id, taskId: task.id, sessionId: (await store.getSession(task.id))?.id,
       });
@@ -381,79 +361,6 @@ describe("Claude API-key WebTTY gateway", () => {
 });
 
 describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
-  it.each([false, true])("AX OAuth Copilot uses Session scoped injection and preserves business tokens (ambiguous=%s)", async ambiguous => {
-    stubCopilotBearer();
-    const store = await seedCopilotWorld();
-    const task = await store.createTask({ ...sessionTaskInput(), workspacePath: undefined });
-    const tokens = createProxyTaskTokenService(store);
-    const business = await tokens.issue({ taskId: task.id, credentialId: CREDENTIAL_ID });
-    let launch: InteractiveSessionLaunch | undefined;
-    const process = new FakeInteractiveProcess();
-    const adapter: InteractiveSessionRuntime = { start: async input => {
-      launch = await input.resolveLaunch();
-      if (ambiguous) throw Object.assign(new Error("synthetic lost AX acknowledgement"), { axSessionRuntimeRetained: true });
-      return { process, redactor: createSecretRedactor(Object.values(launch.env)) };
-    } };
-    const runner = interactiveRunner();
-    const config = baseConfig({ runnerBackend: "ax", providerProxyLegacyToken: false, ...oauthConfigOverrides() });
-    const sessions = new SessionManager(store, config, runner, undefined, undefined,
-      createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
-    await sessions.open(task);
-    const socket = new FakeSocket();
-    if (ambiguous) await expect(sessions.attach(task.id, oauthUser(7, "alice"), socket)).rejects.toThrow("lost AX acknowledgement");
-    else await sessions.attach(task.id, oauthUser(7, "alice"), socket);
-    expect(launch?.actualProvider).toBe("copilot");
-    expect(launch?.proxyTokenHash).toMatch(/^[a-f0-9]{64}$/);
-    const injected = launch!.env.ANTHROPIC_AUTH_TOKEN!;
-    expect(await tokens.resolve(injected)).toEqual({ taskId: task.id, credentialId: CREDENTIAL_ID, sessionId: (await store.getSession(task.id))!.id });
-    expect(await tokens.resolve(business.token)).toBeDefined();
-    expect((await store.getProxyTaskToken(launch!.proxyTokenHash!))?.sessionId).toBe((await store.getSession(task.id))?.id);
-    expect(runner.startInteractive).not.toHaveBeenCalled();
-    await sessions.close(task.id);
-    expect(await tokens.resolve(injected)).toBeUndefined();
-    expect(await tokens.resolve(business.token)).toBeDefined();
-    vi.unstubAllGlobals();
-  });
-
-  it.each([["claude", "ANTHROPIC_AUTH_TOKEN"], ["codex", "OPENAI_API_KEY"]] as const)(
-    "passes the AX %s Session token in the launch environment even if Docker can mount token files", async (agent, tokenKey) => {
-      stubCopilotBearer();
-      const store = await seedCopilotWorld();
-      const task = await confirmedAxBusinessTask(store, agent);
-      const tokens = createProxyTaskTokenService(store);
-      const config = baseConfig({ runnerBackend: "docker", axProjects: [String(PROJECT_ID)],
-        providerProxyLegacyToken: false, ...oauthConfigOverrides() });
-      let launch: InteractiveSessionLaunch | undefined;
-      const adapter: InteractiveSessionRuntime = { start: async input => {
-        launch = await input.resolveLaunch();
-        return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(launch.env)) };
-      } };
-      const runner = interactiveRunner();
-      const labels = vi.spyOn(runner, "imageLabels").mockResolvedValue({ [RUNNER_PROXY_TOKEN_FILE_LABEL]: "1" });
-      const sessions = new SessionManager(store, config, runner, undefined, undefined,
-        createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
-      const user = oauthUser(7, "alice");
-      try {
-        await sessions.open(task, user);
-        await sessions.attach(task.id, user, new FakeSocket());
-        expect(labels).not.toHaveBeenCalled();
-        expect(launch?.actualProvider).toBe("copilot");
-        if (agent === "codex") {
-          expect(launch?.command.commandConfig).toEqual({ agent: "codex", overrides: expect.arrayContaining(["model_provider=ci_agent_copilot"]) });
-        }
-        expect(launch?.env).not.toHaveProperty(PROXY_TOKEN_FILE_ENV);
-        expect(launch?.env).not.toHaveProperty(PROXY_TOKEN_ENV_NAME_ENV);
-        const token = launch?.env[tokenKey];
-        expect(token).toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
-        expect(await tokens.resolve(token!)).toEqual({ taskId: task.id, credentialId: CREDENTIAL_ID,
-          sessionId: (await store.getSession(task.id))?.id });
-      } finally {
-        await sessions.close(task.id);
-        vi.unstubAllGlobals();
-      }
-    },
-  );
-
   it("keeps Copilot file delivery for an ephemeral Docker Session with the labelled image", async () => {
     stubCopilotBearer();
     const root = await mkdtemp(path.join(tmpdir(), "docker-session-token-"));
@@ -479,79 +386,6 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
       vi.unstubAllGlobals();
       await rm(root, { recursive: true, force: true });
     }
-  });
-
-  it("under the rollout an AX Session calls back on PUBLIC_BASE_URL behind the AX egress proxy, a Docker one on the deployment's address (2.9 R5)", async () => {
-    vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
-    stubCopilotBearer();
-    try {
-      const store = await seedCopilotWorld();
-      const tokens = createProxyTaskTokenService(store);
-      const config = baseConfig({ runnerBackend: "docker", axProjects: [String(PROJECT_ID)], providerProxyLegacyToken: false,
-        ...oauthConfigOverrides(), ax: { httpProxy: "http://proxy:3128" } as AppConfig["ax"] });
-      let launch: InteractiveSessionLaunch | undefined;
-      const adapter: InteractiveSessionRuntime = { start: async input => {
-        launch = await input.resolveLaunch();
-        return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(launch.env)) };
-      } };
-      const runner = interactiveRunner();
-      const sessions = new SessionManager(store, config, runner, undefined, undefined,
-        createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
-      // A task routed to AX at its claim (2.9 R2b): its Session runs on AX and calls back where the task's run did.
-      const axInput = sessionTaskInput();
-      const axTask = await store.createTask({ ...axInput, workspacePath: undefined, payload: { ...axInput.payload, runnerRoute: "ax" } });
-      await sessions.open(axTask);
-      await sessions.attach(axTask.id, oauthUser(7, "alice"), new FakeSocket());
-      expect(runner.startInteractive).not.toHaveBeenCalled();
-      expect(launch?.actualProvider).toBe("copilot");
-      expect(launch!.env.ANTHROPIC_BASE_URL).toBe("https://ci-agent.example/proxy/copilot");
-      // The AX egress proxy, as for the rollout's AX tasks (runner-options.ts axProxyEnv); the console host bypasses it.
-      expect(launch!.env).toMatchObject({ HTTP_PROXY: "http://proxy:3128", NO_PROXY: expect.stringContaining("ci-agent.example") });
-      await sessions.close(axTask.id);
-      // A Docker task's Session on the same process keeps the deployment's (Compose-internal) address.
-      const dockerTask = await store.createTask(sessionTaskInput());
-      await sessions.open(dockerTask);
-      await sessions.attach(dockerTask.id, oauthUser(7, "alice"), new FakeSocket());
-      expect(interactiveCall(runner)?.env.ANTHROPIC_BASE_URL).toBe("http://server:8787/proxy/copilot");
-      expect(interactiveCall(runner)?.env).not.toHaveProperty("HTTP_PROXY");
-      await sessions.close(dockerTask.id);
-    } finally {
-      vi.unstubAllEnvs();
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it.each(["before", "after"] as const)("AX attempt that loses the runtime claim revokes only its own Session token (winner issued %s)", async order => {
-    stubCopilotBearer();
-    const store = await seedCopilotWorld();
-    const task = await store.createTask({ ...sessionTaskInput(), workspacePath: undefined });
-    const tokens = createProxyTaskTokenService(store);
-    const user = oauthUser(7, "alice");
-    // The other replica's live startup, issued exactly as SessionManager issues it.
-    let winner: Awaited<ReturnType<ProxyTaskTokenService["issue"]>> | undefined;
-    const issueWinner = async () => {
-      const session = (await store.getSession(task.id))!;
-      winner = await tokens.issue({ taskId: task.id, credentialId: CREDENTIAL_ID, rotate: false,
-        session: { id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt } });
-    };
-    let launch: InteractiveSessionLaunch | undefined;
-    const adapter: InteractiveSessionRuntime = { start: async input => {
-      if (order === "before") await issueWinner();
-      launch = await input.resolveLaunch();
-      if (order === "after") await issueWinner();
-      throw new Error("AX Session preparation is owned by another worker");
-    } };
-    const config = baseConfig({ runnerBackend: "ax", providerProxyLegacyToken: false, ...oauthConfigOverrides() });
-    const sessions = new SessionManager(store, config, interactiveRunner(), undefined, undefined,
-      createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
-    await sessions.open(task);
-    await expect(sessions.attach(task.id, user, new FakeSocket())).rejects.toThrow("owned by another worker");
-    expect(launch?.proxyTokenHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(launch!.proxyTokenHash).not.toBe(winner!.tokenHash);
-    expect((await store.getProxyTaskToken(launch!.proxyTokenHash!))?.revokedAt).toBeDefined();
-    expect(await tokens.resolve(winner!.token)).toEqual({ taskId: task.id, credentialId: CREDENTIAL_ID, sessionId: (await store.getSession(task.id))!.id });
-    expect((await store.getSession(task.id))?.status).toBe("OPEN");
-    vi.unstubAllGlobals();
   });
 
   it("enforce + copilot：注入的是本次签发的任务级令牌，不是部署级静态令牌", async () => {
@@ -776,7 +610,7 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(["docker", "ax"] as const)("closes a bound %s Copilot WebTTY when token issuance fails", async runnerBackend => {
+  it.each(["docker"] as const)("closes a bound %s Copilot WebTTY when token issuance fails", async runnerBackend => {
     stubCopilotBearer();
     const store = await seedCopilotWorld();
     const task = await store.createTask(sessionTaskInput());
@@ -784,14 +618,8 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
     const issue = vi.spyOn(tokens, "issue").mockRejectedValue(new Error("db jitter"));
     const runner = interactiveRunner();
     const config = baseConfig({ runnerBackend, ...oauthConfigOverrides() });
-    const adapter: InteractiveSessionRuntime | undefined = runnerBackend === "ax" ? {
-      start: async input => {
-        await input.resolveLaunch();
-        throw new Error("Expected AX Copilot token issuance to fail before launch");
-      },
-    } : undefined;
     const sessions = new SessionManager(store, config, runner, undefined, undefined,
-      createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
+      createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }));
     try {
       await sessions.open(task);
       const socket = new FakeSocket();

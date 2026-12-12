@@ -274,7 +274,6 @@ const sessions = new SessionManager(
   createCredentialAttributionResolver(credentialGateDeps),
   createCredentialScopeGateRunner(credentialGateDeps),
   credentialDelivery,
-  undefined,
   credentialDeliveries,
   codexGatewayHistory,
   config.runnerBackend === "docker" ? createDockerSessionCredentialOwner(prisma) : undefined,

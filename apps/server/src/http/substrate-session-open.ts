@@ -1,16 +1,16 @@
 import type { Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
-import { SessionActionError, assertAxBusinessTaskSessionAllowed } from "../store.ts";
+import { SessionActionError } from "../store.ts";
 import type { AuthenticatedGitLabUser } from "./gitlab-user-auth.ts";
 
-interface AxSessionOpenDeps {
+interface SessionOpenDeps {
   store: Pick<ServerAppDependencies["store"], "getMergeRequestLifecycle" | "getSession">;
   sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "open"> & Partial<Pick<NonNullable<ServerAppDependencies["sessions"]>, "acceptsSubstrateSession">>;
   gitlabUserClientFactory: NonNullable<ServerAppDependencies["gitlabUserClientFactory"]>;
 }
 
-export async function readAxSessionMergeRequest(
-  gitlabUserClientFactory: AxSessionOpenDeps["gitlabUserClientFactory"],
+export async function readSessionMergeRequest(
+  gitlabUserClientFactory: SessionOpenDeps["gitlabUserClientFactory"],
   user: AuthenticatedGitLabUser,
   projectId: number,
   mergeRequestIid: number,
@@ -25,16 +25,16 @@ export async function readAxSessionMergeRequest(
 }
 
 /** The caller authenticates the GitLab user and verifies Developer access to the task's project. */
-export async function openAxTaskSession(
-  { store, sessions, gitlabUserClientFactory }: AxSessionOpenDeps,
+export async function openSubstrateTaskSession(
+  { store, sessions, gitlabUserClientFactory }: SessionOpenDeps,
   task: Task,
   user: AuthenticatedGitLabUser,
   source?: "gitlab",
   beforeOpen?: () => Promise<void>,
 ) {
-  if (!sessions.acceptsSubstrateSession?.(task)) assertAxBusinessTaskSessionAllowed(task);
+  if (!sessions.acceptsSubstrateSession?.(task)) throw new SessionActionError("session_unavailable", 503, "Substrate Session runtime is unavailable");
   if (task.mergeRequest) {
-    const mergeRequest = await readAxSessionMergeRequest(gitlabUserClientFactory, user, task.project.id, task.mergeRequest.iid);
+    const mergeRequest = await readSessionMergeRequest(gitlabUserClientFactory, user, task.project.id, task.mergeRequest.iid);
     if (mergeRequest.state !== "opened" || mergeRequest.iid !== task.mergeRequest.iid || String(mergeRequest.project_id) !== String(task.project.id) ||
         mergeRequest.source_branch !== task.mergeRequest.sourceBranch || mergeRequest.target_branch !== task.mergeRequest.targetBranch ||
         (mergeRequest.sha ?? mergeRequest.diff_refs?.head_sha) !== task.headSha ||
