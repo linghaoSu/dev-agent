@@ -41,6 +41,35 @@ describe("native WorkerPool", () => {
     expect(runs).toHaveBeenCalledOnce();
   });
 
+  it("estimates each matching template separately, including CPU, memory, reserved resources and object limits", async () => {
+    const { source, snapshot } = fixture();
+    const worker = snapshot.workers[0]!;
+    const workerSelector = { role: "native" };
+    source.templates = {
+      review: { workerSelector, resources: { cpuMillicores: 1500, memoryBytes: 2000 } },
+      index: { workerSelector, resources: { cpuMillicores: 250, memoryBytes: 2300 } },
+      session: { workerSelector: { role: "dedicated" }, resources: { cpuMillicores: 250, memoryBytes: 2000 } },
+    };
+    const view = async () => (await workerPoolView(source, async () => true)).workers[0]!;
+    const slots = async () => (await view()).templates.map(row => row.slots);
+    expect(await slots()).toEqual([null, null, null]);
+    Object.assign(worker, { labels: { ...workerSelector, rack: "internal-label" } });
+    expect(await slots()).toEqual([1, 2, 0]);
+    expect(JSON.stringify(await view())).not.toContain("internal-label");
+    worker.reserved.actors = 97;
+    expect(await slots()).toEqual([1, 1, 0]);
+    worker.allocated.cpuMillicores = 5890;
+    expect(await slots()).toEqual([0, 0, 0]);
+    worker.allocated.cpuMillicores = 2999;
+    expect(await slots()).toEqual([null, null, null]);
+    worker.allocated.cpuMillicores = 3000;
+    worker.state = "WORKER_STATE_DRAINING";
+    expect(await slots()).toEqual([null, null, null]);
+    worker.state = "WORKER_STATE_ACTIVE";
+    snapshot.observedAt = new Date(0).toISOString();
+    expect(await slots()).toEqual([null, null, null]);
+  });
+
   it("requires an administrator, live project access and the exact observed assignment before cancelling", async () => {
     const app = Fastify();
     const { source, binding, read } = fixture();

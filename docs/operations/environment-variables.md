@@ -310,7 +310,13 @@ node, native state and capacity, allocated and optionally reserved resources
 in cpuMillicores, memoryBytes and actors. Refresh every minute. After two
 minutes, the manager-only `GET /api/system/substrate/worker-pool` marks
 the observation stale and withholds availability, assignments and stop keys.
-Reported availability is scheduling headroom, not measured host utilization.
+Include the Worker's native `labels` for selector matching. The endpoint omits
+labels from its output. Each `templates` entry gives the configured resource
+request and the estimated additional `slots` on that Worker if only this template
+is scheduled. These estimates share the same capacity and cannot be added.
+Mismatched selectors return zero. Missing labels, stale or inconsistent data and
+inactive Workers yield null. The raw `available.actors` counter describes only the
+object limit. CPU and memory can run out first.
 
 Managers with Reporter access can see linked project tasks. Developer access
 is required to submit the exact observed `stopKey` as JSON to

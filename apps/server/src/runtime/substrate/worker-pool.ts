@@ -15,7 +15,7 @@ const observation = z.object({
   workers: z.array(z.object({
     name, uid: z.string().uuid(), podUid: z.string().uuid(), node: name,
     state: z.enum(["WORKER_STATE_ACTIVE", "WORKER_STATE_DRAINING", "WORKER_STATE_UNAVAILABLE"]),
-    capacity: resources, allocated: resources,
+    capacity: resources, allocated: resources, labels: z.record(z.string(), z.string()).optional(),
     reserved: resources.optional(),
   })).max(256),
 });
@@ -24,7 +24,26 @@ export type WorkerObservation = z.infer<typeof observation>;
 type Run = { state: string; runId: string; actorName: string; actorUid: string | null; taskId: string; sessionId: string | null;
   templateName: string; templateSpace: string; revision: number; createdAt: Date };
 
+interface TemplateRequest {
+  resources: { cpuMillicores: number; memoryBytes: number };
+  workerSelector: Record<string, string>;
+}
+type Templates = Record<string, TemplateRequest | undefined>;
+
+function templateEstimates(templates: Templates, labels: Record<string, string> | undefined,
+  available: z.infer<typeof resources> | null) {
+  return Object.entries(templates).flatMap(([name, template]) => {
+    if (!template) return [];
+    const { cpuMillicores, memoryBytes } = template.resources;
+    const matches = labels && Object.entries(template.workerSelector).every(([key, value]) => labels[key] === value);
+    const slots = !available || matches === undefined ? null : !matches ? 0 :
+      Math.min(available.actors, Math.floor(available.cpuMillicores / cpuMillicores), Math.floor(available.memoryBytes / memoryBytes));
+    return [{ name, request: { cpuMillicores, memoryBytes }, slots }];
+  });
+}
+
 interface Inputs {
+  templates?: Templates;
   atespace: string;
   read(): Promise<unknown>;
   runs(): Promise<Run[]>;
@@ -33,9 +52,12 @@ interface Inputs {
 }
 
 /** Never grant global Substrate viewer to the application. Only its scoped Actors are queried live. */
-export function workerPoolSource(atespace: string, tokenFile: string, db: PrismaClient, control: Inputs["control"], store: TaskStore) {
+export function workerPoolSource(atespace: string, tokenFile: string,
+  db: Pick<PrismaClient, "substrateActorRun">, control: Inputs["control"], store: TaskStore, templates: Templates) {
   return {
     atespace, control, store,
+    templates: Object.fromEntries(Object.entries(templates).map(([name, spec]) =>
+      [name, spec && { resources: spec.resources, workerSelector: spec.workerSelector }] as const)),
     read: async () => JSON.parse(await readFile(join(dirname(tokenFile), "worker-pool.json"), "utf8")) as unknown,
     runs: () => db.substrateActorRun.findMany({
       where: { atespace, actorUid: { not: null }, state: { in: ["starting", "running", "cleanup"] } },
@@ -104,13 +126,17 @@ export async function workerPoolView(source: Inputs, canRead: (projectId: number
     for (const row of await Promise.all(runs.slice(i, i + 8).map(inspect))) if (row) assignments.push(row);
   }
   return { observedAt: snapshot.observedAt, stale, pool: snapshot.pool, workers: snapshot.workers.map(worker => {
+    const { labels, ...publicWorker } = worker;
     const { capacity, allocated, reserved } = worker;
     const remaining = (key: keyof typeof capacity) => Math.max(0, capacity[key] - allocated[key] - (reserved?.[key] ?? 0));
     const linked = assignments.filter(row => row.workerUid === worker.uid);
-    return { ...worker, assignments: linked, available: stale || worker.state !== "WORKER_STATE_ACTIVE"
-      || linked.length > allocated.actors ? null : {
-        actors: remaining("actors"), cpuMillicores: remaining("cpuMillicores"), memoryBytes: remaining("memoryBytes"),
-      } };
+    const inconsistent = linked.length > allocated.actors
+      || linked.reduce((sum, row) => sum + (row.request?.cpuMillicores ?? 0), 0) > allocated.cpuMillicores
+      || linked.reduce((sum, row) => sum + (row.request?.memoryBytes ?? 0), 0) > allocated.memoryBytes;
+    const available = stale || worker.state !== "WORKER_STATE_ACTIVE" || inconsistent ? null : {
+      actors: remaining("actors"), cpuMillicores: remaining("cpuMillicores"), memoryBytes: remaining("memoryBytes"),
+    };
+    return { ...publicWorker, assignments: linked, available, templates: templateEstimates(source.templates ?? {}, labels, available) };
   }) };
 }
 

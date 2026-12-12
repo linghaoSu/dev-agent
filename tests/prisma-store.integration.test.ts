@@ -17,6 +17,9 @@ import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-store.ts";
 import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-postgres.ts";
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
+import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
+import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
 import { postgresAxPrivateQuestionGrants, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
@@ -220,6 +223,76 @@ describePrisma("Substrate Actor run reservations", () => {
     expect((await runs.get("planned"))?.progress.state).toBe("released");
     expect(onError).not.toHaveBeenCalled();
   });
+  it("stops only the observed Worker assignment and preserves other tasks on the same pod", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const pool = { name: "one", namespace: "infra", uid: randomUUID(), readyReplicas: 1, desiredReplicas: 1 };
+    const worker = { name: "worker", uid: randomUUID(), podUid: randomUUID(), node: "node", state: "WORKER_STATE_ACTIVE",
+      capacity: { actors: 100, cpuMillicores: 4500, memoryBytes: 7000 }, allocated: { actors: 2, cpuMillicores: 3000, memoryBytes: 4000 } };
+    const actors = new Map<string, string>();
+    const seed = async (id: number) => {
+      const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
+        project: { id, pathWithNamespace: `sample/project-${id}` }, payload: {} });
+      await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+      const row = await runs.reserve({ ...intent, taskId: task.id, runId: task.id, actor: { atespace: "ci", name: task.id } });
+      const actorUid = randomUUID();
+      actors.set(task.id, actorUid);
+      await runs.compareAndSet(task.id, row.revision, { state: "running", actorUid });
+      return task.id;
+    };
+    const target = await seed(7);
+    const other = await seed(8);
+    const control = {
+      getActor: async ({ name }: { name: string }) => ({ metadata: { uid: actors.get(name), atespace: "ci", name },
+        actorTemplate: intent.actorTemplate, status: { state: 2, lastAssignedGeneration: 0, workerAssignment: {
+          worker: { name: worker.name }, workerPodUid: worker.podUid, workerPool: pool.name, workerNamespace: pool.namespace,
+        } } }),
+      getActorTemplate: async () => ({ resources: { limits: { cpuMillicores: "1500", memoryBytes: "2000" } } }),
+    } as unknown as NativeWorkers["control"];
+    const source = workerPoolSource("ci", "/unused", db, control, store, {});
+    const app = Fastify();
+    let manager = false;
+    let level = 20;
+    let replace = false;
+    app.addHook("onRequest", async request => setOauthUser(request, { id: 1, username: "admin" } as AuthenticatedGitLabUser));
+    registerSubstrateWorkers(app, {
+      isSystemManager: () => manager,
+      hasProjectAccess: async (_request, projectId, required) => projectId === 7 && level >= required,
+    }, { ...source, read: async () => ({ atespace: "ci", pool, workers: [worker], observedAt: new Date().toISOString() }) }, {
+      gitlabUrl: "https://git.example.org", store, cancel: async (id, owner) => {
+        if (replace) await store.updateTask(id, { runOwner: "replacement" });
+        return cancelTaskIfActive(id, store, "Stopped by administrator", undefined, undefined, undefined, undefined, {}, owner);
+      },
+    });
+    const url = "/api/system/substrate/worker-pool";
+    const stop = async (stopKey: string) => (await app.inject({ method: "POST", url: url + "/stop", payload: { stopKey } })).statusCode;
+    const assignments = async () => (await app.inject(url)).json().workers[0].assignments;
+    try {
+      expect(await stop("a".repeat(64))).toBe(403);
+      manager = true;
+      const rows = await assignments();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].task.id).toBe(target);
+      const key = rows[0].stopKey;
+      expect(await stop(key)).toBe(409);
+      expect((await store.getTask(target))?.status).toBe("RUNNING");
+      level = 30;
+      replace = true;
+      expect(await stop(key)).toBe(409);
+      expect(await store.getTask(target)).toMatchObject({ status: "RUNNING", runOwner: "replacement" });
+      replace = false;
+      expect(await stop(key)).toBe(409);
+      const fresh = (await assignments())[0].stopKey;
+      expect(await stop(fresh)).toBe(202);
+      expect(await stop(fresh)).toBe(409);
+      expect((await store.getTask(target))?.status).toBe("CANCELLED");
+      expect((await store.getTask(other))?.status).toBe("RUNNING");
+      const events = await store.listAuditEvents({ taskId: target, actions: ["cancel"] });
+      expect(events.map(row => row.result).sort()).toEqual(["assignment_changed", "substrate_task_cancelled"]);
+    } finally { await app.close(); }
+  });
+
   it("keeps a live Session over its terminal review and retires only closed, expired, or replaced openings", async () => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
