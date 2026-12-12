@@ -131,7 +131,7 @@ window.fetch = (input, options) => {
       }
       const failedWithoutUsage = from === "2026-11-25";
       const total = totals(totalTokens);
-      const day = { date: from === to ? from : from === "2026-01-01" ? "2026-06-15" : "2026-11-19", total, unpricedTokens: totalTokens, taskCount: 2 };
+      const day = { date: from === to || from.startsWith("2026-12-") ? from : from === "2026-01-01" ? "2026-06-15" : "2026-11-19", total, unpricedTokens: totalTokens, taskCount: 2 };
       const outcomes = totalTokens ? { taskCount: 2, completed: 1, failed: 1, successRate: 0.5 }
         : { taskCount: 0, completed: 0, failed: failedWithoutUsage ? 1 : 0, ...(failedWithoutUsage ? { successRate: 0 } : {}) };
       return Promise.resolve(Response.json({
@@ -355,13 +355,19 @@ try {
     ["phase4-global", "2026-12-01", "2026-12-07", "84.2%"],
   ]) {
     if (name === "phase4-global") {
-      document.querySelector('.nav-list a[href="/dashboard"]').click();
-      await waitFor(() => location.pathname === "/dashboard" && document.querySelector('.token-custom-range input[name="from"]') &&
-        !document.querySelector(".project-summary"), "Global usage did not reopen");
+      document.querySelector('.nav-list a[href^="/dashboard"]').click();
+      await waitFor(() => location.pathname === "/dashboard" && !document.querySelector(".project-summary") &&
+        location.search === "?from=2026-12-04&to=2026-12-10" && trendRows()[0]?.[0] === "2026-12-04",
+        "Global usage lost the applied project dates");
     }
     await applyDates(from, to);
     await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes(rate) &&
       trendRows().length === 7 && document.querySelector(".token-trend-panel canvas"), "Expected seven priced days for " + name);
+    if (location.search !== "?from=" + from + "&to=" + to) throw new Error("Applied dates unavailable in the URL");
+    const details = document.querySelector(".token-range-data");
+    details.querySelector("summary").click();
+    if (!details.open || !details.querySelector("td").getBoundingClientRect().width) throw new Error("Trend data did not expand");
+    details.querySelector("summary").click();
     document.querySelector(".view-scroll")?.scrollTo(0, 0);
     await capture(name);
   }
