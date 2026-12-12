@@ -124,11 +124,15 @@ function objectRef({ atespace, name }: SubstrateRef): SubstrateRef {
   return { atespace, name };
 }
 
-function deletionOptions({ uid, version }: SubstrateMetadata): { uid: string; version: string } {
+function resourceVersion({ uid, version }: SubstrateMetadata, message: string): { uid: string; version: string } {
   if (!uuid.test(uid) || typeof version !== "string" || !/^[1-9][0-9]{0,18}$/.test(version) || BigInt(version) > maxVersion) {
-    throw new Error("Substrate deletion requires a UID and positive int64 version");
+    throw new Error(message);
   }
   return { uid, version };
+}
+
+function deletionOptions(identity: SubstrateMetadata): { uid: string; version: string } {
+  return resourceVersion(identity, "Substrate deletion requires a UID and positive int64 version");
 }
 
 export function loadSubstrateControlServiceDefinition(): grpc.ServiceDefinition {
@@ -196,6 +200,37 @@ export class SubstrateControlClient {
 
   getActorEgressPolicy(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateEgressPolicy | undefined> {
     return this.read("GetActorEgressPolicy", { actor: objectRef(ref), name: defaultPolicy }, signal);
+  }
+
+  /** The caller holds the Actor handoff fence; native replacement guards the policy revision. */
+  async replaceSuspendedActorEgressPolicy(identity: SubstrateMetadata, expectedPolicy: SubstrateMetadata,
+    rules: readonly SubstrateEgressRule[], signal?: AbortSignal): Promise<SubstrateEgressPolicy> {
+    const actor = objectRef(identity);
+    const expected = resourceVersion(identity, "Substrate rotation requires the original Actor UID and version");
+    const previous = resourceVersion(expectedPolicy, "Substrate rotation requires the original policy UID and version");
+    if (expectedPolicy.atespace !== actor.atespace || expectedPolicy.name !== defaultPolicy) {
+      throw new Error("Substrate rotation requires the Actor's default policy");
+    }
+
+    const assertSuspended = async () => {
+      const current = await this.getActor(actor, signal);
+      if (current?.metadata?.uid !== expected.uid || current.metadata.version !== expected.version ||
+          current.status?.state !== actorSuspended || current.status.workerAssignment?.workerPodUid) {
+        throw new Error("Substrate rotation requires the same suspended Actor");
+      }
+    };
+    await assertSuspended();
+    signal?.throwIfAborted();
+    const policy = await this.call<SubstrateEgressPolicy>("UpdateActorEgressPolicy", {
+      actor, egressPolicy: { metadata: { atespace: actor.atespace, name: defaultPolicy, ...previous }, rules },
+    }, signal);
+    const committed = resourceVersion(policy.metadata, "Substrate policy rotation was not confirmed");
+    if (policy.metadata.atespace !== actor.atespace || policy.metadata.name !== defaultPolicy ||
+        committed.uid !== previous.uid || BigInt(committed.version) <= BigInt(previous.version)) {
+      throw new Error("Substrate policy rotation was not confirmed");
+    }
+    await assertSuspended();
+    return policy;
   }
 
   /** ResumeActor uses a name-only reference. Allocate a unique name per run and never reuse it. */
