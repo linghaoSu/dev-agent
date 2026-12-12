@@ -3,13 +3,10 @@ import { TaskProfileFiltered } from "./ProfileFilteredList.tsx";
 import { filteredFindingBlobUrl } from "./profile-filtered-shared.ts";
 import {
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   CircleStop,
-  FileText,
-  Gauge,
-  PlaySquare,
   RotateCw,
-  ScrollText,
-  SlidersHorizontal,
   TerminalSquare,
 } from "lucide-react";
 import { Tooltip } from "radix-ui";
@@ -61,6 +58,7 @@ export function TaskDetail({
   onSessionChange,
   currentUsername,
   onSelectTask,
+  onReturnToQueue,
 }: {
   detail: TaskDetailData | null;
   logs: TaskDetailData["logs"];
@@ -74,6 +72,7 @@ export function TaskDetail({
   onSessionChange?: () => Promise<void>;
   currentUsername?: string;
   onSelectTask?: (taskId: string) => void;
+  onReturnToQueue?: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
   // The terminal unmounts on tab navigation; keep the last live confirmation
@@ -134,18 +133,25 @@ export function TaskDetail({
   );
 
   const tabs = [
-    { id: "overview", label: "概览", icon: Gauge },
-    { id: "transcript", label: "运行过程", icon: ScrollText },
-    { id: "terminal", label: "终端", icon: TerminalSquare },
-    { id: "skills", label: "技能", icon: FileText, count: skills.length },
-    { id: "provenance", label: "溯源", icon: SlidersHorizontal, dot: hasProvenance, alert: hasFunnelParseLoss },
-    { id: "recording", label: "录制", icon: PlaySquare, dot: hasRecording },
-  ] satisfies Array<{ id: DetailTab; label: string; icon: typeof Gauge; count?: number; dot?: boolean; alert?: boolean }>;
+    { id: "overview", label: "概览" },
+    { id: "transcript", label: "运行过程" },
+    { id: "terminal", label: "终端" },
+    { id: "skills", label: "技能", count: skills.length },
+    { id: "provenance", label: "溯源", dot: hasProvenance, alert: hasFunnelParseLoss },
+    { id: "recording", label: "录制", dot: hasRecording },
+  ] satisfies Array<{ id: DetailTab; label: string; count?: number; dot?: boolean; alert?: boolean }>;
+
+  const backToQueue = onReturnToQueue && (
+    <button aria-label="返回任务队列" className="task-mobile-return" type="button" onClick={onReturnToQueue}>
+      <ChevronLeft aria-hidden="true" size={14} />任务队列
+    </button>
+  );
 
   if (!selectedTask) {
     return (
       <aside className="detail-panel">
         <div className="panel-head compact">
+          {backToQueue}
           <div>
             <h2>任务详情</h2>
             <p>未选择任务</p>
@@ -164,6 +170,14 @@ export function TaskDetail({
     ? selectedRow?.reviewView
     : undefined;
   const reviewChild = selectedRow?.viewTasks?.find((child) => child.task.id === selectedTask.id);
+  const projectPath = selectedTask.project.pathWithNamespace;
+  const projectLink = (
+    <a className="detail-project" href={`/profile/${selectedTask.project.id}`} title={projectPath}>
+      {projectPath.split("/").at(-1)}
+    </a>
+  );
+  const targetType = selectedTask.mergeRequest ? "MR" : selectedTask.issue ? "Issue" : undefined;
+  const agent = run.agent === "codex" ? "Codex" : run.agent === "claude" ? "Claude Code" : run.agent;
   const model = modelFactFor(run, observedModels)?.value ?? "未记录";
   const credential = credentialAttributionFact(run.authSource)?.value ?? "未记录";
 
@@ -202,69 +216,82 @@ export function TaskDetail({
     <aside className="detail-panel">
       <div className="panel-head compact detail-head">
         <div className="detail-toolbar">
-          <div className="detail-title">
-            <span className="task-target" title={selectedTask.project.pathWithNamespace}>{getTaskTargetLabel(selectedTask)}</span>
-            <Tooltip.Provider delayDuration={250}>
-              <Tooltip.Root>
-                <Tooltip.Trigger asChild>
-                  <h2 tabIndex={0}>{taskTitle}</h2>
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    align="start"
-                    className="task-title-popover"
-                    collisionPadding={12}
-                    side="bottom"
-                    sideOffset={8}
-                  >
-                    {taskTitle}
-                  </Tooltip.Content>
-                </Tooltip.Portal>
-              </Tooltip.Root>
-            </Tooltip.Provider>
-            <StatusChip task={selectedTask} />
+          {backToQueue}
+          <div className="detail-crumb">
+            {projectLink}
+            {targetType && <>
+              <ChevronRight aria-hidden="true" size={13} />
+              <span className="task-target">{targetType} {getTaskTargetLabel(selectedTask)}</span>
+            </>}
           </div>
           <div className="detail-actions">
             <ReviewViewAction task={run} view={reviewView} child={reviewChild} />
-            <select
-              aria-label="重跑使用的 Runner"
-              className="agent-select rerun-agent-select"
-              disabled={!canRerunTask(selectedTask) || rerunInProgress}
-              title="重跑时使用的 Runner；默认沿用原任务"
-              value={rerunAgent ?? selectedTask.agent}
-              onChange={(event) => setRerunChoice({ taskId: selectedTask.id, agent: event.currentTarget.value as Task["agent"] })}
-            >
-              <option value="codex">Codex</option>
-              <option value="claude">Claude Code</option>
-              <option value="opencode">opencode</option>
-            </select>
-            <button
-              aria-label={rerunInProgress ? "触发中" : "重跑"}
-              className="text-button"
-              disabled={!canRerunTask(selectedTask) || rerunInProgress}
-              onClick={() => onRerunTask(selectedTask, rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
-              type="button"
-            >
-              <RotateCw size={15} />
-              <span>{rerunInProgress ? "触发中" : "重跑"}</span>
-            </button>
-            <button
-              aria-label="取消"
-              className="danger-button"
-              disabled={isTerminalStatus(selectedTask.status)}
-              onClick={() => onCancelTask(selectedTask)}
-              type="button"
-            >
-              <CircleStop size={15} />
-              <span>取消</span>
-            </button>
+            {canRerunTask(selectedTask) ? (
+              <>
+                <select
+                  aria-label="重跑使用的 Runner"
+                  className="agent-select rerun-agent-select"
+                  disabled={rerunInProgress}
+                  title="重跑时使用的 Runner；默认沿用原任务"
+                  value={rerunAgent ?? selectedTask.agent}
+                  onChange={(event) => setRerunChoice({ taskId: selectedTask.id, agent: event.currentTarget.value as Task["agent"] })}
+                >
+                  <option value="codex">Codex</option>
+                  <option value="claude">Claude Code</option>
+                  <option value="opencode">opencode</option>
+                </select>
+                <button
+                  aria-label={rerunInProgress ? "触发中" : "重跑"}
+                  className="text-button"
+                  disabled={rerunInProgress}
+                  onClick={() => onRerunTask(selectedTask, rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
+                  type="button"
+                >
+                  <RotateCw size={15} />
+                  <span>{rerunInProgress ? "触发中" : "重跑"}</span>
+                </button>
+              </>
+            ) : !isTerminalStatus(selectedTask.status) ? (
+              <button
+                aria-label="取消"
+                className="danger-button"
+                onClick={() => onCancelTask(selectedTask)}
+                type="button"
+              >
+                <CircleStop size={15} />
+                <span>取消</span>
+              </button>
+            ) : null}
           </div>
         </div>
+        <div className="detail-title">
+          <Tooltip.Provider delayDuration={250}>
+            <Tooltip.Root>
+              <Tooltip.Trigger asChild>
+                <h2 tabIndex={0}>{taskTitle}</h2>
+              </Tooltip.Trigger>
+              <Tooltip.Portal>
+                <Tooltip.Content
+                  align="start"
+                  className="task-title-popover"
+                  collisionPadding={12}
+                  side="bottom"
+                  sideOffset={8}
+                >
+                  {taskTitle}
+                </Tooltip.Content>
+              </Tooltip.Portal>
+            </Tooltip.Root>
+          </Tooltip.Provider>
+          <StatusChip task={selectedTask} />
+        </div>
         <dl aria-label="运行摘要" className="detail-run-facts">
-          <div><dt>Agent</dt><dd>{run.agent}{run.runnerExecution?.backend === "ax" ? " · AX" : ""}</dd></div>
+          <div><dt>Agent</dt><dd>{agent}{run.runnerExecution?.backend && ` · ${run.runnerExecution.backend.toUpperCase()}`}</dd></div>
           <div><dt>模型</dt><dd title={model}>{model}</dd></div>
           <div><dt>凭证</dt><dd title={credential}>{credential}</dd></div>
+          {run.triggerActor && <div className="detail-actor"><dt>触发者</dt><dd title={run.triggerActor.username}>{run.triggerActor.username}</dd></div>}
         </dl>
+        <div className="detail-compact-project">{projectLink}</div>
       </div>
 
       <div className="detail-tabs" role="tablist" aria-label="任务详情视图">
@@ -287,7 +314,7 @@ export function TaskDetail({
               tabIndex={selected ? 0 : -1}
               type="button"
             >
-              <tab.icon size={15} />
+              {tab.id === "terminal" && <TerminalSquare aria-hidden="true" size={14} />}
               <span>{tab.label}</span>
               {typeof tab.count === "number" && tab.count > 0 ? <em className="tab-count">{tab.count}</em> : null}
               {tab.alert ? (

@@ -90,8 +90,8 @@ export function TasksView({
           onRetry={() => void queue.refresh()}
           onSelectTask={(taskId) => { onSelectTask(taskId); setMobileDetail(true); }}
         />
-        <button className="text-button task-mobile-return" type="button" onClick={() => setMobileDetail(false)}>返回任务队列</button>
         <TaskDetail
+          onReturnToQueue={() => setMobileDetail(false)}
           detail={detail}
           loading={detailLoading}
           logs={logs}
