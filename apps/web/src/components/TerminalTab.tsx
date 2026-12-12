@@ -9,7 +9,6 @@ type SessionState = "none" | "open" | "closed";
 
 /** Chinese wording for the machine-readable reasons of /session/open|close (docs/guide/session.md). */
 const SESSION_ACTION_REASONS: Record<string, string> = {
-  oauth_ax_required: "当前部署未启用此任务的终端会话或 GitLab 登录",
   invalid_request: "请求格式不正确",
   merge_request_changed: "MR 已关闭或分支、提交已变化，请刷新任务",
   gitlab_unavailable: "暂时无法向 GitLab 核对 MR，请稍后重试",
@@ -107,11 +106,9 @@ export function TerminalTab({
   const session = freshDetail?.session;
   const state = sessionState(session);
   const task = freshDetail?.task;
-  const sessionControls = freshDetail?.sessionTerminalOpen === true || Boolean(task && ["COMPLETED", "FAILED", "CANCELLED"].includes(task.status) &&
-    task.trigger !== "SESSION_OPEN" && !task.runOwner?.startsWith("ax-retirement-") &&
-    task.runnerExecution?.backend === "ax" && task.runnerExecution.phase === "exited");
+  const sessionControls = freshDetail?.sessionTerminalOpen === true;
   const otherOwner = Boolean(session?.gitlabUsername && currentUsername && session.gitlabUsername !== currentUsername);
-  const oauth = Boolean(currentUsername || session?.gitlabUsername || task?.runnerExecution?.backend === "ax");
+  const oauth = Boolean(currentUsername || session?.gitlabUsername || sessionControls);
   const deadline = sessionDeadline(session, oauth);
   const identity = JSON.stringify([selectedTask.id, session?.id, session?.status, currentUsername]);
   const sessionIdentity = JSON.stringify([selectedTask.id, session?.id, currentUsername]);
@@ -123,7 +120,6 @@ export function TerminalTab({
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const cleanupPending = freshDetail?.sessionCleanupPending === true;
   const currentIdentity = useRef(identity);
   const currentSessionIdentity = useRef(sessionIdentity);
   const tokenRequest = useRef<object | null>(null);
@@ -172,9 +168,8 @@ export function TerminalTab({
     }
   }, [identity, selectedTask.id]);
 
-  const changeSession = useCallback(async (confirmCleanup = false) => {
-    if (!sessionControls || !onSessionChange || needsRefresh || (cleanupPending && !confirmCleanup) || mutationRequest.current ||
-      ((state === "open" || confirmCleanup) && otherOwner) || (confirmCleanup && !session)) return;
+  const changeSession = useCallback(async () => {
+    if (!sessionControls || !onSessionChange || needsRefresh || mutationRequest.current || (state === "open" && otherOwner)) return;
     const request = {};
     mutationRequest.current = request;
     setMutating(true);
@@ -182,14 +177,12 @@ export function TerminalTab({
     const stillCurrent = () => currentSessionIdentity.current === sessionIdentity && mutationRequest.current === request;
     try {
       try {
-        if ((state === "open" || confirmCleanup) && session) await closeTaskSession(selectedTask.id, session.id);
+        if (state === "open" && session) await closeTaskSession(selectedTask.id, session.id);
         else await openTaskSession(selectedTask.id);
       } catch (error) {
         if (!stillCurrent()) return;
-        if (!(error instanceof ApiError && ["cleanup_pending", "session_cleanup_incomplete"].includes(error.reason ?? ""))) {
-          const message = sessionActionMessage(error);
-          setMutationError(`${message}。请确认刷新后的会话状态，再重试。`);
-        }
+        const message = sessionActionMessage(error);
+        setMutationError(`${message}。请确认刷新后的会话状态，再重试。`);
       }
       if (!stillCurrent()) return;
       // Query state after an uncertain reply; never replay a mutation automatically.
@@ -206,7 +199,7 @@ export function TerminalTab({
         setMutating(false);
       }
     }
-  }, [sessionControls, cleanupPending, needsRefresh, onSessionChange, otherOwner, selectedTask.id, session, sessionIdentity, state]);
+  }, [sessionControls, needsRefresh, onSessionChange, otherOwner, selectedTask.id, session, sessionIdentity, state]);
 
   const refreshSessionState = useCallback(async () => {
     if (!onSessionChange || refreshing || mutating) return;
@@ -251,27 +244,19 @@ export function TerminalTab({
         </span>
         {deadline ? <span className="session-expiry">{deadline}</span> : null}
         {sessionControls ? (
-          <button className="text-button" disabled={mutating || needsRefresh || cleanupPending || !onSessionChange || (state === "open" && otherOwner)}
+          <button className="text-button" disabled={mutating || needsRefresh || !onSessionChange || (state === "open" && otherOwner)}
             title={state === "open" && otherOwner ? "只能关闭当前登录用户的会话" : undefined}
             onClick={() => void changeSession()} type="button">
             {mutating ? (state === "open" ? "关闭中…" : "开启中…") : state === "open" ? "关闭会话" : state === "closed" ? "重新开启会话" : "开启会话"}
           </button>
         ) : null}
-        {state === "open" ? <button className="text-button" disabled={generating || mutating || cleanupPending || needsRefresh} onClick={() => void generateToken()} type="button">
+        {state === "open" ? <button className="text-button" disabled={generating || mutating || needsRefresh} onClick={() => void generateToken()} type="button">
           <RefreshCw size={13} />
           {generating ? "生成中" : attach ? "重新生成接入令牌" : "生成 CLI / iTerm 令牌"}
         </button> : null}
       </div>
 
-      {cleanupPending ? <div className="notice error">正在确认远端清理，暂不能重新开启。
-        <button className="text-button" type="button" disabled={mutating || refreshing || needsRefresh || otherOwner} onClick={() => void changeSession(true)}>
-          {mutating ? "确认中…" : "重试确认关闭"}
-        </button>
-        <button className="text-button" type="button" disabled={mutating || refreshing} onClick={() => void refreshSessionState()}>
-          {refreshing ? "刷新中…" : "刷新会话状态"}
-        </button>
-      </div> : null}
-      {mutationError ? <div className="notice error">{mutationError}{needsRefresh && !cleanupPending ? (
+      {mutationError ? <div className="notice error">{mutationError}{needsRefresh ? (
         <button className="text-button" type="button" disabled={mutating || refreshing} onClick={() => void refreshSessionState()}>
           {refreshing ? "刷新中…" : "刷新会话状态"}
         </button>
