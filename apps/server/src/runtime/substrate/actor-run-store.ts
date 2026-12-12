@@ -2,6 +2,11 @@ import { Prisma, type PrismaClient, type SubstrateActorRun } from "@prisma/clien
 
 interface ActorRef { atespace: string; name: string; }
 
+export interface ActorRunCacheSource extends ActorRef {
+  cacheKey: string;
+  uid: string;
+}
+
 export interface ActorRunIntent {
   runId: string;
   taskId: string;
@@ -12,6 +17,7 @@ export interface ActorRunIntent {
   planHash: string;
   templateVersion: string;
   targetSha: string;
+  sourceCache?: ActorRunCacheSource;
 }
 
 export interface ActorRunProgress {
@@ -37,11 +43,31 @@ export class PrismaActorRunStore implements ActorRunStore {
   constructor(private readonly db: ActorRunDb) {}
 
   async reserve(intent: ActorRunIntent): Promise<ActorRun> {
-    const { runId, taskId, sessionId, actor, actorTemplate, planHash, templateVersion, targetSha } = intent;
+    const { runId, taskId, sessionId, actor, actorTemplate, planHash, templateVersion, targetSha, sourceCache } = intent;
     const data = {
       runId, taskId, sessionId: sessionId ?? null, atespace: actor.atespace, actorName: actor.name, templateSpace: actorTemplate.atespace,
       templateName: actorTemplate.name, planHash, templateVersion, targetSha, reviewScope: intent.reviewScope ?? null,
+      sourceCacheKey: sourceCache?.cacheKey ?? null, sourceTagName: sourceCache?.name ?? null, sourceTagUid: sourceCache?.uid ?? null,
     };
+    const matches = (row: SubstrateActorRun) => Object.entries(data).every(([key, value]) => row[key as keyof typeof data] === value);
+    if (sourceCache) {
+      if (!this.db.$transaction || actor.atespace !== sourceCache.atespace) throw new Error("Invalid native Actor cache scope");
+      return this.db.$transaction(async tx => {
+        const [guard] = await tx.$queryRaw<Array<{ key: string }>>(Prisma.sql`
+          SELECT key FROM "SubstrateHoverCache" WHERE key = ${sourceCache.cacheKey} FOR UPDATE
+        `);
+        if (!guard) throw new Error("Native Actor cache is no longer available");
+        const existing = await tx.substrateActorRun.findUnique({ where: { runId } });
+        if (existing) {
+          if (!matches(existing)) throw new Error("Substrate Actor run conflicts with an existing reservation");
+          return toActorRun(existing);
+        }
+        const ready = await tx.substrateHoverCache.findFirst({ where: { key: sourceCache.cacheKey, state: "ready",
+          tagUid: sourceCache.uid, tagName: sourceCache.name, atespace: sourceCache.atespace, expiresAt: { gt: new Date() } } });
+        if (!ready) throw new Error("Native Actor cache is no longer available");
+        return toActorRun(await tx.substrateActorRun.create({ data }));
+      });
+    }
     try {
       if (!intent.reviewScope || sessionId) return toActorRun(await this.db.substrateActorRun.create({ data }));
       return await this.db.$transaction(async tx => {
@@ -102,6 +128,9 @@ function toActorRun(row: SubstrateActorRun): ActorRun {
     actor: { atespace: row.atespace, name: row.actorName },
     actorTemplate: { atespace: row.templateSpace, name: row.templateName },
     planHash: row.planHash, templateVersion: row.templateVersion, targetSha: row.targetSha, revision: row.revision,
+    ...(row.sourceCacheKey && row.sourceTagName && row.sourceTagUid ? { sourceCache: {
+      cacheKey: row.sourceCacheKey, atespace: row.atespace, name: row.sourceTagName, uid: row.sourceTagUid,
+    } } : {}),
     progress: {
       state: row.state,
       ...(row.actorUid !== null && { actorUid: row.actorUid }),

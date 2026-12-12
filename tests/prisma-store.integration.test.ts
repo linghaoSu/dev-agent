@@ -35,6 +35,7 @@ import { SubstrateSessionCheckoutStore } from "../apps/server/src/runtime/substr
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
 import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
+import { hoverPreparedCacheKey, SubstrateHoverPreparedCache } from "../apps/server/src/runtime/substrate/hover-prepared-cache.ts";
 import { SubstrateViewPrewarmReceipts } from "../apps/server/src/runtime/substrate/view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts } from "../apps/server/src/runtime/substrate/view-hover-receipt.ts";
 import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
@@ -69,7 +70,7 @@ const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js"
 type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0]
   & Parameters<typeof createSubstrateActorSweep>[0] & ConstructorParameters<typeof SubstrateReviewReceipts>[0]
   & Parameters<typeof writeReviewModelUsage>[0]
-  & ConstructorParameters<typeof SubstrateViewPrewarmReceipts>[0] & {
+  & ConstructorParameters<typeof SubstrateViewPrewarmReceipts>[0] & ConstructorParameters<typeof SubstrateHoverPreparedCache>[0] & {
   $disconnect(): Promise<void>;
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -3682,5 +3683,50 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
       status: "OPEN", headSha: "d".repeat(40), containerId: "", workspacePath: "" });
     await expect(receipts.read(reclaimed, saved.runId)).resolves.toBeUndefined();
+  });
+});
+
+describePrisma("native dependency cache borrowers", () => {
+  it("holds private cache retirement while a fenced Actor reservation can still borrow it", async () => {
+    const db = await freshPrismaClient();
+    const cache = new SubstrateHoverPreparedCache(db);
+    const runs = new PrismaActorRunStore(db);
+    const scope = { projectId: 71, projectPath: "sample/cache", language: "go" as const, baseSha: "a".repeat(40),
+      startSha: "b".repeat(40), headSha: "c".repeat(40), dependencyDigest: "d".repeat(64),
+      imageDigest: "e".repeat(64), preparerDigest: "f".repeat(64), networkDigest: "0".repeat(64) };
+    const key = hoverPreparedCacheKey(scope);
+    for (const changed of [{ startSha: "1".repeat(40) }, { projectId: 72 }, { dependencyDigest: "1".repeat(64) },
+      { imageDigest: "1".repeat(64) }, { preparerDigest: "1".repeat(64) }, { networkDigest: "1".repeat(64) }]) {
+      expect(hoverPreparedCacheKey({ ...scope, ...changed })).not.toBe(key);
+    }
+    const templateUid = randomUUID(), sourceActorUid = randomUUID();
+    const source = { key, atespace: "ci", sourceRunId: "prewarm-one", sourceActorUid, sourceActorName: "prewarm-one",
+      templateUid, expiresAt: new Date("2099-01-01T00:00:00Z") };
+    const reserved = (await cache.reserve(source))!;
+    await expect(cache.reserve({ ...source, sourceActorUid: randomUUID() })).resolves.toBeUndefined();
+    const tag = { metadata: { atespace: "ci", name: reserved.tagName, uid: randomUUID(), version: "32" },
+      scope: 1, sourceActor: { atespace: "ci", name: source.sourceActorName },
+      status: { actorTemplateUid: templateUid, snapshot: { uuid: "snapshot", generation: 1, owner: 2, fidelity: 1,
+        actorTemplateUid: templateUid, durableSnapshot: { state: 2 } } } };
+    await expect(cache.recordReady(key, sourceActorUid, { ...tag, scope: 2 })).resolves.toBe(false);
+    await expect(cache.recordReady(key, sourceActorUid, { ...tag, sourceActor: { atespace: "ci", name: "substitution" } })).resolves.toBe(false);
+    await expect(cache.get(key, templateUid)).resolves.toBeUndefined();
+    await expect(cache.recordReady(key, sourceActorUid, tag)).resolves.toBe(true);
+    await expect(cache.get(key, randomUUID())).resolves.toBeUndefined();
+    const sourceCache = (await cache.get(key, templateUid))!;
+    const borrower = { runId: "borrowed-one", taskId: "borrower", actor: { atespace: "ci", name: "borrow-one" },
+      targetSha: scope.headSha, actorTemplate: { atespace: "ci", name: "hover-v1" }, planHash: "fixture", templateVersion: "v1", sourceCache };
+    await expect(runs.reserve({ ...borrower, sourceCache: { ...sourceCache, uid: randomUUID() } })).rejects.toThrow("cache is no longer available");
+    await expect(runs.reserve(borrower)).resolves.toMatchObject({ sourceCache, progress: { state: "planned" } });
+    const expired = new Date("2100-01-01T00:00:00Z");
+    await expect(cache.beginRetirement(key, expired)).resolves.toBeUndefined();
+    await expect(runs.reserve(borrower)).resolves.toMatchObject({ sourceCache });
+    await runs.compareAndSet(borrower.runId, 0, { state: "released" });
+    await expect(cache.beginRetirement(key, expired)).resolves.toEqual(tag.metadata);
+    await expect(runs.reserve({ ...borrower, runId: "borrowed-two", actor: { atespace: "ci", name: "borrow-two" } }))
+      .rejects.toThrow("cache is no longer available");
+    await expect(cache.confirmRetirement(key, randomUUID())).resolves.toBe(false);
+    await expect(cache.confirmRetirement(key, tag.metadata.uid)).resolves.toBe(true);
+    await expect(cache.get(key, templateUid)).resolves.toBeUndefined();
   });
 });
