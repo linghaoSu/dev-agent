@@ -2498,9 +2498,6 @@ export interface SessionStore {
     context?: CreateSessionContext,
   ): Promise<AgentSession>;
   getSession(taskId: string): Promise<AgentSession | undefined>;
-  /** Exact durable AX cleanup fence; never infer remote teardown from local maps. */
-  hasAxSessionRuntime(taskId: string, sessionId: string): Promise<boolean>;
-  closeUnclaimedAxSession(taskId: string, sessionId: string, gitlabUserId: number): Promise<AgentSession | undefined>;
   closeSession(taskId: string, expectedSessionId?: string, expectedGitlabUserId?: number, expectedOpenedAt?: string): Promise<AgentSession | undefined>;
   bindSessionUser(taskId: string, gitlabUserId: number, gitlabUsername: string): Promise<AgentSession | undefined>;
   setSessionAttachToken(taskId: string, tokenHash: string, gitlabUserId: number, expiresAt: string): Promise<AgentSession | undefined>;
@@ -3846,15 +3843,6 @@ export class InMemoryStore implements TaskStore {
 
   async getSession(taskId: string): Promise<AgentSession | undefined> {
     return this.sessions.get(taskId);
-  }
-
-  async hasAxSessionRuntime(_taskId: string, _sessionId: string): Promise<boolean> {
-    return false;
-  }
-
-  async closeUnclaimedAxSession(taskId: string, sessionId: string, gitlabUserId: number): Promise<AgentSession | undefined> {
-    if (this.sessions.get(taskId)?.status !== "OPEN") return undefined;
-    return this.closeSession(taskId, sessionId, gitlabUserId);
   }
 
   async closeSession(taskId: string, expectedSessionId?: string, expectedGitlabUserId?: number, expectedOpenedAt?: string): Promise<AgentSession | undefined> {

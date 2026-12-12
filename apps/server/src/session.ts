@@ -671,7 +671,7 @@ export class SessionManager {
   private async issueSessionProxyToken(
     task: Task,
     credential: SessionCredentialResolution,
-    options: { retained: boolean; session?: { id: string; gitlabUserId: number; accessTokenExpiresAt: string; renewableOAuth?: true } },
+    options: { retained: boolean; session?: { id: string; gitlabUserId: number; accessTokenExpiresAt: string } },
   ): Promise<SessionProxyToken> {
     const outcome = credential.outcome;
     if (outcome.kind !== "allowed") return NO_SESSION_PROXY_TOKEN;

@@ -2280,29 +2280,6 @@ export class PrismaTaskStore implements TaskStore {
     return row ? sessionFromRow(row) : undefined;
   }
 
-  async hasAxSessionRuntime(taskId: string, sessionId: string): Promise<boolean> {
-    const row = await this.prisma.agentSession.findUnique({
-      where: { taskId }, select: { id: true, axRuntime: { select: { sessionId: true } } },
-    });
-    if (!row || row.id !== sessionId) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
-    return Boolean(row.axRuntime);
-  }
-
-  async closeUnclaimedAxSession(taskId: string, sessionId: string, gitlabUserId: number): Promise<AgentSession | undefined> {
-    return this.prisma.$transaction(async (tx) => {
-      // Serialize with claimAxSessionRuntime, which takes Task and then Session.
-      await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`);
-      await tx.$queryRaw(Prisma.sql`SELECT id FROM "AgentSession" WHERE "taskId" = ${taskId} FOR UPDATE`);
-      const changed = await tx.agentSession.updateMany({
-        where: { taskId, id: sessionId, gitlabUserId, status: "OPEN", axRuntime: { is: null } },
-        data: { status: "CLOSED" },
-      });
-      if (changed.count !== 1) return undefined;
-      const row = await tx.agentSession.findUnique({ where: { id: sessionId } });
-      return row ? sessionFromRow(row) : undefined;
-    });
-  }
-
   async closeSession(taskId: string, expectedSessionId?: string, expectedGitlabUserId?: number, expectedOpenedAt?: string): Promise<AgentSession | undefined> {
     if (expectedSessionId !== undefined) {
       const changed = await this.prisma.agentSession.updateMany({ where: { taskId, id: expectedSessionId,

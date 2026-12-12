@@ -23,18 +23,6 @@ export async function developerOAuthExpiry(userAuth: Pick<GitLabUserAuth, "authe
       Date.parse(user.accessTokenExpiresAt) > Date.now()) return user.accessTokenExpiresAt;
 }
 
-export function authorizeAxSessionModel(store: Pick<TaskStore, "getTask" | "getMergeRequestLifecycle" | "hasAxSessionRuntime">,
-  userAuth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess">) {
-  return async ({ taskId, sessionId, gitlabUserId }: { taskId: string; sessionId: string; gitlabUserId: number }) => {
-    const task = await store.getTask(taskId);
-    if (!task || !await store.hasAxSessionRuntime(taskId, sessionId) ||
-        !await developerOAuthExpiry(userAuth, gitlabUserId, task.project.id)) return false;
-    if (!task.mergeRequest) return true;
-    const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-    return !lifecycle || (lifecycle.status === "OPEN" && (task.generation ?? 1) === lifecycle.generation);
-  };
-}
-
 export function authorizeChatGptSessionModel(store: Pick<TaskStore, "getTask" | "getSession" | "getMergeRequestLifecycle">,
   userAuth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess">,
   lane: "existing" | "substrate" = "existing") {
