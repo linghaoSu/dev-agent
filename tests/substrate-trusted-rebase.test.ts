@@ -20,7 +20,7 @@ it("exports only a verified linear rebase from two frozen HTTPS refs and rejects
   const store = await mkdtemp(join(tmpdir(), "manager-private-"));
   const key = join(root, "tls.key");
   const cert = join(root, "tls.crt");
-  const signal = AbortSignal.timeout(14_000);
+  const signal = AbortSignal.timeout(39_000);
   try {
     await exec("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
       "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert]);
@@ -68,6 +68,35 @@ it("exports only a verified linear rebase from two frozen HTTPS refs and rejects
       await expect(buildCleanRebaseCandidate(input, store, signal)).rejects.toThrow("frozen rebase ref");
       await expect(buildCleanRebaseCandidate({ ...input, targetSha: changed }, store, signal))
         .rejects.toThrow("could not perform a clean rebase");
+      const last = await commit("feature2", "later feature");
+      const conflict = { ...input, targetSha: last };
+      const blobs = await Promise.all([baseSha + "^:base", baseSha + ":base", changed + ":base"]
+        .map(ref => git(root, "rev-parse", ref)));
+      const fix = () => ({ commit: changed, path: "base", blobs, parts: ["main edit and conflicting edit\n"] });
+      await expect(buildCleanRebaseCandidate(conflict, store, signal, async () => ({ refuse: true })))
+        .rejects.toMatchObject({ refusal: 71 });
+      await expect(buildCleanRebaseCandidate(conflict, store, signal, async () => ({
+        resolutions: [{ ...fix(), blobs: [...blobs].reverse() }],
+      }))).rejects.toMatchObject({ refusal: 71 });
+      await expect(buildCleanRebaseCandidate(conflict, store, signal, async () => ({
+        resolutions: [fix(), { ...fix(), path: "feature" }],
+      }))).rejects.toMatchObject({ refusal: 71 });
+      const propose = vi.fn(async (prompt: string) => {
+        expect(prompt).toContain(last);
+        expect(prompt).toContain(baseSha);
+        return { resolutions: [fix()] };
+      });
+      const resolved = await buildCleanRebaseCandidate(conflict, store, signal, propose);
+      expect(propose).toHaveBeenCalledOnce();
+      await withVerifiedSubstrateGitCandidate({ ...resolved, bytes: Buffer.from(resolved.bundle, "base64url") },
+        { kind: "rebase", sourceSha: last, targetSha: baseSha },
+        async cwd => { await git(cwd, "fetch", "--no-tags", "--", root, last, baseSha); },
+        async ({ workspacePath, candidateSha }) => {
+          expect(await git(workspacePath, "rev-parse", candidateSha + "~3")).toBe(baseSha);
+          expect(await git(workspacePath, "show", candidateSha + ":feature")).toBe("feature edit");
+          expect(await git(workspacePath, "show", candidateSha + ":base")).toBe("main edit and conflicting edit");
+          expect(await git(workspacePath, "show", candidateSha + ":feature2")).toBe("later feature");
+        }, signal);
       expect(await readdir(store)).toEqual([]);
     } finally {
       server.close();

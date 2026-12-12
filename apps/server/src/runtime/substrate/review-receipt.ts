@@ -223,7 +223,7 @@ export class SubstrateReviewReceipts {
         OR (task.trigger = 'SESSION_ASK' AND task."payloadJson"#>>'{axPublicMrQuestion,credentialId}' = task."payloadJson"#>>'{providerResolved,credentialId}')
         OR (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED') AND receipt.input->>'outputKind' = 'mr-fix-plan')
         OR (task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND receipt.input->>'outputKind' = 'issue-plan')
-        OR (task.trigger <> 'CI_REBASE' AND (${candidateReceiptMatches}))
+        OR (${candidateReceiptMatches})
       )`;
     const [row] = await this.db.$queryRaw<SubstrateReviewModelBinding[]>(Prisma.sql`
       SELECT receipt."runId", task.id AS "taskId", task."payloadJson"#>>'{providerResolved,model}' AS model,

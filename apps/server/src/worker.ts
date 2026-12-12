@@ -1424,12 +1424,12 @@ export class Worker {
     const identity = rebase ? resolveTaskGitIdentity(task, {
       name: this.config.agentGitUserName, email: this.config.agentGitUserEmail,
     }) : undefined;
-    const gateway = rebase ? undefined : substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
+    const gateway = substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
     const needsCredential = gateway === "codex-native-oauth" || gateway === "claude-apikey";
     if (needsCredential) {
       task = await this.pinSubstrateReviewModel(task, runOwner, gateway, selected);
       prepared.executionTask = task;
-    } else if (!rebase && (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task))) {
+    } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
     }
     let publicAnswerPrompt: string | undefined;
@@ -1507,6 +1507,14 @@ export class Worker {
       const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
       return readReviewSkillPackages(skillPackages);
     }, identity && { name: identity.name, email: identity.email });
+    if (result.status === "failed" && rebase) {
+      switch (result.exitCode) {
+        case 70: throw new Error("无法安全 rebase: 源分支包含合并提交，请先整理为线性历史。");
+        case 71: throw new Error("无法安全 rebase: 无法确认冲突解决方案，请在源分支手动处理后重试。");
+        case 72: throw new Error("无法安全 rebase: 重放后的提交数量不匹配，已停止发布。");
+        default: throw new Error("无法安全 rebase: 未生成可验证的候选提交，请检查源分支和目标分支后重试。");
+      }
+    }
     if (result.status === "failed") {
       if (!result.stage && result.exitCode !== undefined) return result.exitCode;
       const { substrateFailureMessage } = await import("./runtime/substrate/review-receipt.ts");

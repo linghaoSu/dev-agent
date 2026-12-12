@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared checks for the builder and the consumer. Source from a trusted checkout.
 inspect_nightly_addon_base() {
-  local base=$1 scratch=$2 commit=$3 source=$4 backend=$5 core=$6 target_core
+  local base=$1 scratch=$2 commit=$3 source=$4
   docker pull --platform linux/amd64 "$base"
   docker image inspect "$base" > "$scratch/base.json"
   jq -e --arg commit "$commit" --arg source "$source" '
@@ -9,10 +9,6 @@ inspect_nightly_addon_base() {
     and .Config.Labels["org.opencontainers.image.revision"] == $commit
     and .Config.Labels["org.opencontainers.image.source"] == $source
   ' "$scratch/base.json" >/dev/null
-  if [[ "$backend" == ax ]]; then
-    target_core="$(jq -er '.[0].Config.Labels["io.dev-agent.core-runner"]' "$scratch/base.json")"
-    [[ "$core" == "$target_core" ]]
-  fi
 }
 
 inspect_nightly_addon_image() {

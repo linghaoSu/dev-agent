@@ -44,7 +44,7 @@ jobs:
           existing="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
             --jq 'any(.assets[]; .name == "claude-addon-images.json" and .state == "uploaded")')"
           printf 'exists=%s\n' "$existing" >> "$GITHUB_OUTPUT"
-      - name: Publish both backend images and verify their provenance
+      - name: Publish the Docker image and verify its provenance
         if: steps.published.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,10 +52,8 @@ jobs:
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker buildx create --name claude-addon --driver docker-container --use
-          for backend in docker ax; do
-            bash scripts/build-nightly-claude-addon.sh "$RELEASE_TAG" "$backend" \
-              "$ADDON_REPOSITORY" "claude-addon-$backend.json"
-          done
+          bash scripts/build-nightly-claude-addon.sh "$RELEASE_TAG" "docker" \
+            "$ADDON_REPOSITORY" "claude-addon-docker.json"
       - name: Verify the published digests without registry credentials
         if: steps.published.outputs.exists == 'false'
         run: |
@@ -66,17 +64,14 @@ jobs:
           printf '{"auths":{"ghcr.io":{}}}\n' > "$docker_config/config.json"
           export BUILDX_CONFIG="$docker_config/buildx"
           mkdir "$BUILDX_CONFIG"
-          for backend in docker ax; do
-            image="$(jq -er .image "claude-addon-$backend.json")"
-            docker --config "$docker_config" buildx imagetools inspect "$image" >/dev/null
-          done
+          image="$(jq -er .image "claude-addon-docker.json")"
+          docker --config "$docker_config" buildx imagetools inspect "$image" >/dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.published.outputs.exists == 'false'
         with:
           name: claude-addon-verified-digests
           path: |
             claude-addon-docker.json
-            claude-addon-ax.json
           if-no-files-found: error
       - name: Attach the verified image references to the base release
         if: steps.published.outputs.exists == 'false'
@@ -85,7 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           jq -s 'map({version, tag, commit, manifestDigest, recipeCommit, backend, base, image, claudeVersion})' \
-            claude-addon-docker.json claude-addon-ax.json > claude-addon-images.json
+            claude-addon-docker.json > claude-addon-images.json
           gh release upload "$RELEASE_TAG" claude-addon-images.json --repo "$GITHUB_REPOSITORY"
 
   build:
@@ -95,10 +90,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [docker, ax]
     steps:
       - name: Check the requested recipe reference
         env:
@@ -114,14 +105,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_TAG: ${{ inputs.nightly-tag }}
           RECIPE_SHA: ${{ inputs.recipe-sha }}
-          ADDON_BACKEND: ${{ matrix.backend }}
         run: |
           test "$(git rev-parse HEAD)" = "$RECIPE_SHA"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          bash scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" "$ADDON_BACKEND" \
-            "ghcr.io/${GITHUB_REPOSITORY,,}-claude-addon" "claude-addon-$ADDON_BACKEND.json"
+          bash scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" "docker" \
+            "ghcr.io/${GITHUB_REPOSITORY,,}-claude-addon" "claude-addon-docker.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: claude-addon-${{ matrix.backend }}-receipt
-          path: claude-addon-${{ matrix.backend }}.json
+          name: claude-addon-docker-receipt
+          path: claude-addon-docker.json
           if-no-files-found: error
