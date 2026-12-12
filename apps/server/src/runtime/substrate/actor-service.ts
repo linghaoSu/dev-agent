@@ -152,6 +152,23 @@ export class SubstrateActorService {
     return run;
   }
 
+  async resumeExistingReview(plan: ActorRunPlan, original: ActorRun, signal: AbortSignal,
+    assertOwner: () => Promise<void>): Promise<ActorStartResult> {
+    signal.throwIfAborted();
+    await assertOwner();
+    const run = await this.requireRun(plan.runId);
+    const rules = policyKey(plan.rules);
+    if (!plan.reviewScope || run.reviewScope !== plan.reviewScope || run.sessionId || run.sourceCache ||
+        run.taskId !== plan.taskId || run.targetSha !== plan.targetSha || run.planHash !== digest(rules) ||
+        run.actor.atespace !== plan.atespace || !sameRef(run.actor, original.actor) ||
+        !sameRef(run.actorTemplate, plan.actorTemplate) || run.templateVersion !== plan.templateVersion ||
+        !run.progress.actorUid || run.progress.actorUid !== original.progress.actorUid ||
+        !run.progress.policyUid || run.progress.policyUid !== original.progress.policyUid) {
+      throw new Error("Substrate review no longer matches its original Actor reservation");
+    }
+    return run.progress.state === "starting" ? this.resume(run, rules, signal, assertOwner) : run;
+  }
+
   /** A session opening may repeatedly attach to its one Actor, including after native suspend. */
   async openSessionActor(plan: ActorRunPlan & { sessionId: string }, assertOwner: () => Promise<void>,
     signal?: AbortSignal): Promise<SubstrateActor | undefined> {

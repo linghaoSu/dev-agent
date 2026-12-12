@@ -8,10 +8,11 @@ import type { TaskStore } from "../../store.ts";
 import { workerPoolReader, workerPoolSource } from "./worker-pool.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
+import { hasSubstrateWorkerWaitMarker } from "../../runner-route.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
-import { PrismaActorRunStore } from "./actor-run-store.ts";
+import { PrismaActorRunStore, type ActorRun } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
+import { readSubstrateDeploymentConfig, reviewEgressSettings, type InFlightCodexApproval, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
@@ -22,7 +23,7 @@ import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
 import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { isNativeDirectMr } from "./direct-implementation.ts";
-import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
+import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate, type ReviewActorTemplateInput } from "./review-template.ts";
 import type { NativeHoverProtocol, NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts, type HoverReceiptPartition } from "./view-hover-receipt.ts";
@@ -109,7 +110,8 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
 }
 
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
-  gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>) {
+  gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
+  readContinuation?: () => Promise<InFlightCodexApproval | undefined>) {
   const { images, playwright } = review;
   const plain = { ...review, playwright: undefined };
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
@@ -139,7 +141,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     gitlabOrigin,
     usesPlaywright,
     previewOriginFor: (task: Task) => playwright && usesPlaywright(task) ? new URL(playwright.previewOrigin).origin : undefined,
-    plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal) => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
@@ -175,8 +177,8 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       const browserForTask = usesPlaywright(task) ? browser : undefined;
       const templateInput = browserForTask ?? plainTemplate;
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
-      const selectedImages = approvedImplementation?.images ?? templateInput.images;
-      const { template, templateVersion } = gateway && saved?.model
+      const imagesForTask = approvedImplementation?.images ?? templateInput.images;
+      const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
         ? buildReviewActorTemplate({ ...templateInput,
           modelGateway: { model: saved.model, effort: saved.modelEffort,
             ...(gateway === "claude-apikey" ? { claudeImage: review.claude!.image } : {}),
@@ -187,23 +189,46 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
         : browserForTask ? buildReviewActorTemplate(browserForTask) : baseTemplate;
+      let { template, templateVersion } = templateFor(imagesForTask);
+      // Private sessions, browser profiles, and inherited workspaces cannot use stateless review recovery.
+      const scope = !browserForTask && task?.agent === "codex" && gateway === "codex-native-oauth" &&
+        task.id && task.mergeRequest?.iid && task.generation && task.triggerActor?.gitlabUserId && !task.privateReviewQuestion &&
+        ["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger) &&
+        !runnerContextReuseFromPayload(task.payload)?.inheritContext
+        ? [task.project.id, task.project.pathWithNamespace, task.mergeRequest.iid, task.generation, task.triggerActor.gitlabUserId,
+          saved?.credentialId, task.mergeRequest.sourceBranch, task.mergeRequest.targetBranch] : undefined;
+      let continuation: { original: ActorRun; assertApproved: () => Promise<void> } | undefined;
       if (prior && prior.templateVersion !== templateVersion) {
-        throw new Error("Substrate review cannot resume startup on a different template version");
+        const approval = review.inFlightCodex;
+        const wrongVersion = () => new Error("Substrate review cannot resume startup on a different template version");
+        if (!scope || !task || task.status !== "RUNNING" || !hasSubstrateWorkerWaitMarker(task) ||
+            task.project.id !== review.project.id || task.project.pathWithNamespace !== review.project.pathWithNamespace ||
+            !approval || !readContinuation || Date.parse(approval.expiresAt) <= Date.now() ||
+            prior.progress.state !== "starting" || !prior.progress.actorUid || !prior.progress.policyUid ||
+            prior.taskId !== task.id || prior.runId !== task.id || prior.targetSha !== task.headSha) throw wrongVersion();
+        const original = templateFor({ ...imagesForTask, codex: approval.image });
+        if (prior.templateVersion !== original.templateVersion || prior.actorTemplate.atespace !== original.template.metadata.atespace ||
+            prior.actorTemplate.name !== original.template.metadata.name) throw wrongVersion();
+        ({ template, templateVersion } = original);
+        const assertApproved = async () => {
+          const current = await readContinuation();
+          if (current?.image !== approval.image || current.templateUid !== approval.templateUid ||
+              current.templateResourceVersion !== approval.templateResourceVersion || current.expiresAt !== approval.expiresAt ||
+              Date.parse(approval.expiresAt) <= Date.now()) throw wrongVersion();
+          const actual = await control.getActorTemplate(original.template.metadata, signal);
+          if (Date.parse(approval.expiresAt) <= Date.now() || !actual || actual.metadata.deleteTime ||
+              actual.metadata.uid !== approval.templateUid || actual.metadata.version !== approval.templateResourceVersion ||
+              !matchesReviewActorTemplate(actual, original.template)) throw wrongVersion();
+        };
+        continuation = { original: prior, assertApproved };
+      } else {
+        await ensureActorTemplate(control, template, signal);
       }
-      await ensureActorTemplate(control, template, signal);
-      // The template has no external volumes or golden snapshot. Never discard a
-      // private session, a browser profile, or state inherited from another run.
-      if (!browserForTask && task?.agent === "codex" && gateway === "codex-native-oauth" &&
-          task.id && task.mergeRequest?.iid && task.generation && task.triggerActor?.gitlabUserId && !task.privateReviewQuestion &&
-          ["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger) &&
-          !runnerContextReuseFromPayload(task.payload)?.inheritContext) {
-        const reviewScope = createHash("sha256").update(JSON.stringify([
-          task.project.id, task.project.pathWithNamespace, task.mergeRequest.iid, task.generation, task.triggerActor.gitlabUserId,
-          saved?.credentialId, task.mergeRequest.sourceBranch, task.mergeRequest.targetBranch, templateVersion, rules,
-        ])).digest("hex");
+      if (scope && task) {
+        const reviewScope = createHash("sha256").update(JSON.stringify([...scope, templateVersion, rules])).digest("hex");
         if (!prior && task.headSha) await park?.(reviewScope, task.headSha, signal);
         return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
-          rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules };
+          rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules, ...(continuation && { continuation }) };
       }
       return { atespace, actorTemplate: template.metadata, templateVersion, rules: browserForTask && browserRules ? browserRules : rules };
     },
@@ -272,7 +297,8 @@ export async function loadSubstrateRuntime(input: {
       buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
       allowProjectChangeNotice: review.changeNotice !== undefined,
       claudeEnabled: Boolean(review.claude),
-      ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor),
+      ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor,
+        async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex),
     }) : undefined;
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
     const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);

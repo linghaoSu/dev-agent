@@ -15,6 +15,10 @@ import { nativeApprovalBinding } from "./approved-implementation.ts";
 import type { SubstrateGitCandidate } from "./git-candidate.ts";
 import { substrateViewRoundRunId, type SubstrateReviewInput, type SubstrateReviewReceipts, type SubstrateReviewResult } from "./review-receipt.ts";
 
+type ReviewLaunchPlan = Omit<ActorRunPlan, "taskId" | "runId" | "targetSha"> & {
+  continuation?: { original: ActorRun; assertApproved: () => Promise<void> };
+};
+
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   claudeEnabled?: boolean;
@@ -34,10 +38,10 @@ interface ReviewDispatchDependencies {
   allowProjectChangeNotice?: boolean;
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject"> & Partial<Pick<GitLabClient, "getIssue" | "getBranchHeadSha">>;
-  actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup">>;
+  actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup" | "resumeExistingReview">>;
   runs: Pick<ActorRunStore, "get">;
   receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result"> & Partial<Pick<SubstrateReviewReceipts, "gitCandidate">>;
-  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal): Promise<Omit<ActorRunPlan, "taskId" | "runId" | "targetSha">>;
+  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal): Promise<ReviewLaunchPlan>;
 }
 
 type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
@@ -366,7 +370,7 @@ export class SubstrateReviewDispatcher {
         || (harvest ? staged.profileHarvest : staged.changeNotice)?.inputJson !== changeNotice?.inputJson
         || staged.changeNotice?.mergeRequestIid !== changeNotice?.mergeRequestIid) throw new Error("Saved project notice evidence changed");
     } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
-    let plan: ActorRunPlan | undefined;
+    let plan: (ActorRunPlan & Pick<ReviewLaunchPlan, "continuation">) | undefined;
     for (;;) {
       signal.throwIfAborted();
       await assertClaim();
@@ -401,10 +405,17 @@ export class SubstrateReviewDispatcher {
       if (prior?.progress.state !== "running") {
         plan ??= { ...await this.deps.plan(task, prior, signal), taskId: task.id, runId, targetSha: staged.targetSha };
         try {
-          const run = await actors.start(plan, signal, async () => {
+          const { continuation, ...runPlan } = plan;
+          const checkOwner = async () => {
+            await continuation?.assertApproved();
             await assertClaim();
             if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review cannot start without its active task claim");
-          });
+          };
+          let run;
+          if (continuation) {
+            if (!actors.resumeExistingReview) throw new Error("Original Substrate review reservation is unavailable");
+            run = await actors.resumeExistingReview(runPlan, continuation.original, signal, checkOwner);
+          } else run = await actors.start(runPlan, signal, checkOwner);
           if (run?.capacityWait) await onWorkerWait?.(true);
           else if (run?.progress.state === "running") await onWorkerWait?.(false);
         } catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }

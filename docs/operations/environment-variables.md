@@ -212,11 +212,16 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 | `workerSelector` | Nonempty key/value labels selecting the trial WorkerPool |
 | `resources.cpuMillicores`, `resources.memoryBytes` | Positive integer budget for the whole Actor |
 | `images.codex`, `images.checkout`, `images.manager` | Three distinct, verified OCI references pinned by SHA-256 digest |
+| `inFlightCodex` | Optional, time-limited approval for one exact old Codex image and ActorTemplate to finish a previously bound review waiting for Worker capacity |
 | `reviewOrigin` | HTTPS origin reachable through the Actor egress gateway for intake and result callbacks |
 | `playwright.image`, `playwright.codexImage` | Optional digest-pinned Playwright sidecar and Codex image built with the browser client target |
 | `playwright.previewOrigin` | Exact HTTPS origin on a separate preview hostname, or Actor-local `http://127.0.0.1` with the preview port |
 | `gitlabCredentialUri` | `ate-secret://` reference to the base64-encoded `username:token` for Git HTTPS Basic authentication. Use a token with `read_repository` scoped to the selected project |
 | `model.provider` | `codex-native-oauth` resolves the task's existing scoped Codex OAuth credential and effective model. `openai-api-key-fixture` is available for isolated tests |
+
+For a Codex-only image rollout, `inFlightCodex` accepts the old verified digest-pinned `image`, `templateUid`, `templateResourceVersion` (as a string), and UTC `expiresAt`. Before approving it, verify the old release receipt and inspect the complete ActorTemplate with the official `kubectl ate get actor-template` command. Record its UID and version from the same response and keep the complete spec with the private release evidence. The application only resumes the existing plain Codex review and its original egress policy. New tasks use `images.codex`.
+
+Remove the approval through the existing private configuration update and ensure running server processes see the new file. Restart after replacing a file mounted by inode. Use the existing cancellation path for immediate withdrawal. Keep approval updates and deletion or replacement of that template serialized with the cutover. The Substrate v1.0.1 Resume call accepts only an Actor reference.
 | `model.credentialUri` | `ate-secret://` reference to an isolated test key, required only for `openai-api-key-fixture` |
 | `allowUpdatedReview` | Optional. Routes new Codex MR update reviews in the configured project to Substrate. Requires `codex-native-oauth` and a manager image that signs updated-review discussion verdicts |
 | `changeNotice.checkoutImage`, `changeNotice.managerImage` | Optional digest-pinned profile runtime images for the selected project. Requires `codex-native-oauth` and a Coding Runner image that supports the fixed read-only project reference. The normal change-notice publisher still produces a Maintainer-reviewed draft |

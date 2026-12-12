@@ -14,10 +14,13 @@ export function isPinnedSubstrateReview(task: Pick<Task, "payload">): boolean {
   return payloadRecord(task.payload)?.runnerSubstrateReview === true;
 }
 
+export function hasSubstrateWorkerWaitMarker(task: Pick<Task, "id" | "payload">): boolean {
+  return isPinnedSubstrateReview(task) && payloadRecord(task.payload)?.[SUBSTRATE_WORKER_WAIT_KEY] === task.id;
+}
+
 export function isWaitingForSubstrateWorker(task: Task): boolean {
   return task.status === "RUNNING" && Boolean(task.runOwner)
-    && Date.parse(task.runClaimUntil ?? "") > Date.now() && isPinnedSubstrateReview(task)
-    && payloadRecord(task.payload)?.[SUBSTRATE_WORKER_WAIT_KEY] === task.id;
+    && Date.parse(task.runClaimUntil ?? "") > Date.now() && hasSubstrateWorkerWaitMarker(task);
 }
 
 export function payloadWithSubstrateReview(payload: unknown): Record<string, unknown> {
