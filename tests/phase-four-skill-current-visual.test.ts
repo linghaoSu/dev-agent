@@ -291,8 +291,12 @@ async function waitFor(check, description) {
       const form = find(".skill-register-source");
       form.scrollIntoView({ block: "center" });
       const address = form.querySelector("input");
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(address, "https://gitlab.example/sample/skills.git");
-      address.dispatchEvent(new Event("input", { bubbles: true }));
+      if (scenario.includes("register-form")) {
+        if (address.value) throw new Error("The newly opened registration form must have an empty source");
+      } else {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(address, "https://gitlab.example/sample/skills.git");
+        address.dispatchEvent(new Event("input", { bubbles: true }));
+      }
       const group = scenario.includes("group");
       if (group) {
         form.querySelector("select").value = "group";
@@ -421,7 +425,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
             operation, scope: "group", groupPath: "sample/frontend", location: "https://gitlab.example/sample/skills.git",
           })));
         }
-        if (state === "register-cancel") expect(registrationReads).toEqual([]);
+        if (state === "register-form" || state === "register-cancel") expect(registrationReads).toEqual([]);
         if (state === "register-error") {
           expect(registrationReads.map(({ operation }) => operation)).toEqual(["inspect"]);
         }
