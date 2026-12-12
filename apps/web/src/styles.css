@@ -407,7 +407,8 @@ pre {
   color: var(--text-muted);
 }
 
-.nav-item.active {
+.nav-item.active,
+.personal-settings-nav .nav-item[aria-current="page"] {
   color: var(--accent-strong);
   font-weight: 500;
   background: var(--accent-soft);
@@ -758,8 +759,8 @@ pre {
 }
 
 .operator-avatar {
-  width: 27px;
-  height: 27px;
+  width: 24px;
+  height: 24px;
   flex: none;
   border: 1px solid var(--border-strong);
   border-radius: 50%;
@@ -1827,9 +1828,6 @@ a.token-top-ref:hover {
 .queue-panel-head .segmented button.selected { color: var(--accent-strong); }
 @media (max-width: 750px), (pointer: coarse) {
   .queue-panel-head .segmented button, .queue-heading .queue-attention-toggle { min-height: 36px; }
-}
-@media (max-width: 750px) {
-  .app-shell { --workspace-inset: 12px; }
 }
 .queue-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; width: 100%; }
 .queue-heading .cnt { margin-inline-end: auto; }
@@ -7133,6 +7131,9 @@ a.actor-badge:hover .actor-name {
 @media (max-width: 1050px) {
   .app-shell { --workspace-inset: 20px; }
 }
+@media (max-width: 750px) {
+  .app-shell { --workspace-inset: 12px; }
+}
 @media (max-width: 1200px) {
   /* Six KPIs no longer fit on one line below the design's reference width. */
   .token-kpi-row,
@@ -7177,14 +7178,13 @@ a.actor-badge:hover .actor-name {
   .sidebar {
     height: auto;
     min-width: 0;
-    padding: 5px 8px;
+    padding: 4px 8px;
     border-inline-end: 0;
     border-bottom: 1px solid var(--sidebar-border);
     overflow: visible;
   }
 
-  .brand, .recent-projects { display: none; }
-  .workspace { border-inline-start: 0; }
+  .brand, .recent-projects, .personal-settings-owner { display: none; }
 
   .nav-list {
     gap: 3px;
@@ -7195,7 +7195,7 @@ a.actor-badge:hover .actor-name {
 
   .nav-list > .nav-item {
     justify-content: center;
-    min-height: 40px;
+    min-height: 36px;
     gap: 5px;
     padding: 6px 8px;
     white-space: nowrap;
@@ -7297,13 +7297,12 @@ a.actor-badge:hover .actor-name {
 
 @media (max-width: 640px) {
   .topbar {
-    min-height: 44px;
+    min-height: 42px;
     gap: 6px;
-    padding: 4px 10px;
+    padding: 4px 18px;
   }
 
   .topbar-copy { gap: 6px; }
-  .operator-name { display: none; }
   .topbar-actions, .topbar-identity { gap: 4px; }
   .topbar .topbar-docs { min-width: 30px; min-height: 32px; font-size: 0; gap: 0; }
   .topbar-identity .text-button { padding-inline: 5px; }
@@ -7482,12 +7481,32 @@ a.actor-badge:hover .actor-name {
 }
 
 /* Account navigation */
+.personal-settings-owner {
+  padding: 0 8px 12px;
+  border-block-end: 1px solid var(--border);
+  overflow: hidden;
+}
+.personal-settings-owner strong { font-size: 15px; color: var(--text); }
+.personal-settings-owner span {
+  display: block;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.personal-settings-nav { grid-template-columns: minmax(0, 1fr); }
+.personal-settings-nav .settings-return { gap: 3px; }
+.topbar-copy:has(.personal-crumb) { align-items: center; gap: 8px; }
+.personal-crumb { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); white-space: nowrap; }
+@media (max-width: 375px) {
+  .personal-crumb { display: none; }
+}
 .account-nav { position: relative; }
 
 .account-links {
   position: absolute;
   z-index: 16;
-  inset: calc(100% + 6px) 0 auto auto;
+  inset: calc(100% + 5px) 0 auto auto;
   min-width: 132px;
   padding: 4px;
   border: 1px solid var(--border-strong);
@@ -7495,6 +7514,10 @@ a.actor-badge:hover .actor-name {
   background: var(--surface-2);
   box-shadow: var(--shadow-md);
 }
+
+.account-links .nav-item { font-size: 13px; }
+.account-links .nav-item + .nav-item { margin-top: 2px; }
+.account-links .nav-item:focus-visible { background: var(--surface-3); outline-offset: -1px; }
 
 .settings-return {
   white-space: nowrap;
@@ -7524,13 +7547,17 @@ a.actor-badge:hover .actor-name {
 
 .operator-identity:hover,
 .operator-identity[aria-expanded="true"] {
+  background: var(--surface-3);
   color: var(--text);
+}
+.operator-identity[aria-expanded="true"] > :is(.operator-initials, .operator-avatar) {
+  border-color: var(--focus);
 }
 
 .operator-initials {
   display: grid;
-  width: 27px;
-  height: 27px;
+  width: 24px;
+  height: 24px;
   flex: none;
   place-items: center;
   border: 1px solid var(--border-strong);
@@ -8418,30 +8445,44 @@ a.actor-badge:hover .actor-name {
 /* ---- #82 · 我的凭证 -------------------------------------------------------- */
 
 .personal-credentials-page:focus { outline: none; }
+@media (min-width: 901px) {
+  .view-scroll:has(.personal-credentials-page) { scrollbar-gutter: stable; }
+}
 
-.personal-credentials-page .settings-card.credential-list { overflow: visible; padding: 0; }
+.personal-credentials-page .settings-card.credential-list { overflow: visible; padding: 0; box-shadow: none; }
+.personal-credentials-page .credential-state .cred-status,
+.personal-credentials-page .credential-binding .binding-tag {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+}
+.credential-list .credential-binding .binding-tag { color: var(--text-muted); font-weight: 400; }
+.credential-list .credential-state .binding-dot { width: 6px; height: 6px; }
 
 .credential-columns,
 .credential-list .cred-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(164px, auto);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 0.9fr) minmax(164px, 0.75fr);
   align-items: center;
   column-gap: 14px;
-  padding-inline: 16px;
+  padding-inline: 15px;
 }
 
 .credential-columns {
-  padding-block: 9px;
+  padding-block: 7px;
   border-bottom: 1px solid var(--border);
-  color: var(--text-muted);
-  font-size: 12px;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--surface-2);
+  color: var(--text-faint);
+  font-size: 11px;
 }
 
 .credential-columns > :last-child { text-align: end; }
 
 .credential-list .cred-row {
   grid-template-areas: "main state binding acts" "note note note note" "detail detail detail detail";
-  min-height: 70px;
+  min-height: 71px;
   padding-block: 10px;
   border: 0;
   border-block-end: 1px solid var(--border);
@@ -8462,23 +8503,37 @@ a.actor-badge:hover .actor-name {
   color: var(--text-muted);
 }
 .credential-name-block { display: grid; min-width: 0; gap: 2px; }
-.credential-list .cred-name { color: var(--text); overflow-wrap: anywhere; }
+.credential-list .cred-name { font-size: 14px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .credential-state, .credential-binding { display: grid; justify-items: start; gap: 3px; min-width: 0; }
 .credential-state { grid-area: state; }
 .credential-binding { grid-area: binding; }
 .credential-state .cred-status { display: inline-flex; align-items: center; gap: 6px; }
 .credential-state .cred-status .binding-dot { flex: none; }
 .credential-list .cred-acts { justify-self: end; align-items: center; flex-wrap: nowrap; }
-.credential-list .cred-acts .btn { white-space: nowrap; }
-.credential-list .cred-acts > .cred-history { background: transparent; border-color: transparent; }
+.credential-list .cred-acts .btn, .cred-section .cred-head .btn {
+  height: 28px;
+  padding: 0 8px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.credential-list .cred-acts > .btn:not(.btn-danger) { background: transparent; }
+.credential-list .cred-acts > .btn:hover:not(:disabled) { background: var(--surface-3); }
+.credential-list .cred-acts > .credential-row-menu > summary { padding: 5px; }
+.cred-section .cred-head .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #17141e); }
+@media (max-width: 720px), (pointer: coarse) {
+  .credential-list .cred-acts .btn, .cred-section .cred-head .btn,
+  .credential-list .credential-row-menu > summary { height: 36px; min-width: 36px; }
+}
 
 @media (max-width: 720px) {
+  .cred-section .cred-head { margin-bottom: 10px; }
   .credential-list .credential-columns { display: none; }
   .credential-list .cred-row {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
     grid-template-areas: "main main" "state binding" "acts acts" "note note" "detail detail";
   }
-  .credential-list :is(.credential-state, .credential-binding) { margin-block-start: 5px; }
+  .credential-list :is(.credential-state, .credential-binding) { margin-block-start: 9px; }
+  .personal-credentials-page .credential-list .cred-row { padding: 12px; }
   .credential-list .cred-acts { justify-self: stretch; margin: 8px 0 0; }
   .credential-list .credential-row-menu { margin-inline-start: auto; }
 }
@@ -8493,7 +8548,7 @@ a.actor-badge:hover .actor-name {
   z-index: 5;
   display: grid;
   width: max-content;
-  min-width: 130px;
+  min-width: 132px;
   padding: 4px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -8502,12 +8557,6 @@ a.actor-badge:hover .actor-name {
 }
 
 .credential-row-menu-panel .btn { justify-content: flex-start; background: transparent; border-color: transparent; }
-
-.cred-reauthorize { grid-column: 3; grid-row: 1; justify-self: end; }
-
-@media (max-width: 520px) {
-  .cred-head { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; }
-}
 
 .cred-section .notice.warning {
   margin: 0 0 10px;
@@ -8521,25 +8570,17 @@ a.actor-badge:hover .actor-name {
 
 .cred-head {
   display: grid;
-  grid-template-columns: auto auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
+  gap: 0 8px;
 }
 
-.cred-head h3 {
-  grid-column: 1;
-}
-
-.cred-head p {
-  grid-column: 1 / -1;
-}
-
-.cred-count {
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--text-faint);
-  font-size: 11px;
+.cred-head h3 { grid-column: 1; font-size: 20px; }
+.cred-count { grid-column: 1; font-size: 12px; color: var(--text-faint); }
+.cred-head .cred-actions, .cred-head .cred-reauthorize {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  justify-self: end;
 }
 
 .cred-warn {
@@ -8592,9 +8633,9 @@ a.actor-badge:hover .actor-name {
 .cred-sub {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 4px;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: 11px;
   /* A single long scope summary has no space to wrap at; without this it
      overflows the card row's grid track instead of breaking. */
   overflow-wrap: anywhere;
@@ -8675,16 +8716,6 @@ a.actor-badge:hover .actor-name {
   color: var(--accent, var(--text));
   font-size: 12px;
   cursor: pointer;
-}
-
-/* Two actions share the header's last cell; pinning both to the same grid
-   area stacked 连接我的 Copilot on top of 新建凭证 and hid it. */
-.cred-head .cred-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  grid-column: 3;
-  grid-row: 1;
 }
 
 .cred-head .btn-primary {

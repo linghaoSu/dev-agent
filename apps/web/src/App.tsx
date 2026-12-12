@@ -1,4 +1,4 @@
-import { Activity, Bell, Ellipsis, ExternalLink, FolderGit2, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
+import { Activity, Bell, ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FolderGit2, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
@@ -581,6 +581,9 @@ export function App() {
     );
   }
 
+  const inPreferences = location.pathname === "/settings/personal";
+  const personalSettings = inPreferences || location.pathname === "/settings/credentials";
+  const returnTitle = viewCopy[viewFromPath(settingsReturn.pathname ?? "/tasks")].title;
   const visibleNav = navItems.filter((item) =>
     (item.to !== "/skills" || auth.skillRegistryEnabled));
   // Queue groups already have the viewer's access checks and activity order.
@@ -614,7 +617,20 @@ export function App() {
             <span>GitLab 机器人</span>
           </div>
         </div>
-        <nav
+        {personalSettings ? (
+          <nav aria-label="个人设置导航" className="nav-list personal-settings-nav">
+            <Link aria-label={`返回${returnTitle}`} className="nav-item settings-return" to={settingsReturn}>
+              <ChevronLeft aria-hidden="true" size={14} />
+              <span>{returnTitle}</span>
+            </Link>
+            <div className="personal-settings-owner">
+              <strong>我的设置</strong>
+              <span title={instanceCrumb(auth.user)}>@{auth.user.username}</span>
+            </div>
+            <NavLink className="nav-item" state={{ settingsReturn }} to="/settings/personal#preferences">偏好</NavLink>
+            <NavLink className="nav-item" state={{ settingsReturn }} to="/settings/credentials">我的凭证</NavLink>
+          </nav>
+        ) : <nav
           className="nav-list"
           aria-label="主导航"
           onBlur={(event) => {
@@ -656,8 +672,8 @@ export function App() {
               </a>
             ) : null}
           </div>
-        </nav>
-        {recentProjects.length > 0 && (
+        </nav>}
+        {!personalSettings && recentProjects.length > 0 && (
           <nav aria-label="最近项目" className="recent-projects">
             <h2>最近项目</h2>
             {recentProjects.map(({ id, pathWithNamespace }) => (
@@ -673,8 +689,9 @@ export function App() {
       <section className="workspace">
         <header className="topbar">
           <div className="topbar-copy">
-            <h1 title={instanceCrumb(auth.user)}>{activeCopy.title}</h1>
-            {activeView === "settings"
+            {personalSettings && <span className="personal-crumb">我的设置<ChevronRight aria-hidden="true" size={14} /></span>}
+            <h1 title={instanceCrumb(auth.user)}>{personalSettings ? (inPreferences ? "偏好" : "凭证") : activeCopy.title}</h1>
+            {activeView === "settings" && !personalSettings
               ? <Link className="settings-return" to={settingsReturn}>返回</Link>
               : null}
           </div>
@@ -708,9 +725,21 @@ export function App() {
                   if (!event.currentTarget.contains(event.relatedTarget)) setAccountOpen(false);
                 }}
                 onKeyDown={(event) => {
-                  if (event.key !== "Escape" || !accountOpen) return;
-                  setAccountOpen(false);
-                  accountButton.current?.focus();
+                  if (event.key === "Escape" && accountOpen) {
+                    event.preventDefault();
+                    setAccountOpen(false);
+                    accountButton.current?.focus();
+                    return;
+                  }
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  event.preventDefault();
+                  const links = [...event.currentTarget.querySelectorAll<HTMLAnchorElement>(".account-links a")];
+                  const current = links.findIndex((link) => link === event.target);
+                  const step = event.key === "ArrowDown" ? 1 : -1;
+                  const index = current === -1 ? (step > 0 ? 0 : links.length - 1)
+                    : (current + step + links.length) % links.length;
+                  setAccountOpen(true);
+                  requestAnimationFrame(() => links[index]?.focus());
                 }}
               >
                 <button
@@ -718,6 +747,7 @@ export function App() {
                   aria-expanded={accountOpen}
                   aria-label={`@${auth.user.username} 的个人菜单`}
                   className="operator-identity"
+                  title={instanceCrumb(auth.user)}
                   onClick={() => setAccountOpen((open) => !open)}
                   ref={accountButton}
                   type="button"
@@ -727,9 +757,9 @@ export function App() {
                   ) : (
                     <span aria-hidden="true" className="operator-initials">{initials(auth.user.username)}</span>
                   )}
-                  <span className="operator-name">@{auth.user.username}</span>
                 </button>
-                <nav aria-label="个人菜单" className="account-links" hidden={!accountOpen} id="account-links">
+                <nav aria-label="个人菜单" className="account-links" hidden={!accountOpen} id="account-links"
+                  onClick={() => setAccountOpen(false)}>
                   <Link className="nav-item" state={{ settingsReturn }} to="/settings/personal#preferences">
                     <Settings aria-hidden="true" size={15} />偏好
                   </Link>

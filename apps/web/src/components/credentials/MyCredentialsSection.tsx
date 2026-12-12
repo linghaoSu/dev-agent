@@ -785,12 +785,8 @@ export function MyCredentialsSection({
       <div className="settings-label cred-head">
         <h3>我的凭证</h3>
         <span className="cred-count">
-          {credentials.length} 份 · {verified} 份已验证
+          {credentials.length} 份凭证 · {verified} 份已验证
         </span>
-        <p>
-          创建 Runner 原生凭证、GitHub Copilot 或自定义 Provider。名称只在控制台显示，不写入 GitLab 备注。
-          {gitlabUsername ? `当前身份 ${gitlabUsername}。` : ""}
-        </p>
         {canWrite ? <div className="cred-actions">
           <button
             className="btn btn-primary"
@@ -856,6 +852,7 @@ export function MyCredentialsSection({
       {dialogOpen ? (
         <CredentialDialog
           existingLabels={existingLabels}
+          gitlabUsername={gitlabUsername}
           onClose={closeDialog}
           onSubmit={submitDialog}
           onChange={setDialog}
@@ -1074,12 +1071,14 @@ export function CredentialRow({
 
 export function CredentialDialog({
   existingLabels,
+  gitlabUsername,
   state,
   onChange,
   onClose,
   onSubmit,
 }: {
   existingLabels: readonly string[];
+  gitlabUsername?: string;
   state: CredentialDialogState;
   onChange: Dispatch<SetStateAction<CredentialDialogState>>;
   onClose: () => void;
@@ -1132,6 +1131,9 @@ export function CredentialDialog({
   return (
     <dialog className="cred-dialog" data-testid="cred-dialog" onCancel={cancel} ref={dialogRef}>
       <h4>新建凭证</h4>
+      <p className="cred-note">
+        {gitlabUsername ? `当前身份 @${gitlabUsername}。` : ""}凭证名称只在控制台显示。
+      </p>
       <label className="cred-step">
         <span>凭证来源</span>
         <span className="cred-select">
