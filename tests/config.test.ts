@@ -7,7 +7,7 @@ import { DEFAULT_CREDENTIALS_ROOT } from "../apps/server/src/credential-dirs.ts"
 import { patternRedactionEnabled } from "../apps/server/src/credential-redaction.ts";
 import { usesDockerPlaywright } from "../apps/server/src/docker-playwright-preview.ts";
 import { isolatedCodexIssueBinding, isolatedCodexOAuthIssue } from "../apps/server/src/runtime/docker/task-runtime.ts";
-import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
+import { payloadWithRunnerRoute, payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { makeWebTask } from "./helpers/web-task.ts";
 
 describe("server config", () => {
@@ -314,6 +314,9 @@ describe("server config", () => {
       payload: payloadWithRunnerRoute({ providerResolved: { actual: "custom", gateway: "codex-apikey", credentialId: "fixture" } }, "docker"),
     };
     expect(usesDockerPlaywright(config, gatewayTask)).toBe(true);
+    expect(usesDockerPlaywright(config, {
+      ...gatewayTask, payload: payloadWithSubstrateReview(gatewayTask.payload),
+    })).toBe(false);
     expect(usesDockerPlaywright(config, { ...gatewayTask, containerId: "retained" })).toBe(false);
     const copilotTask = {
       ...gatewayTask,
