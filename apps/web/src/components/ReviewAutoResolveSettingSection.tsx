@@ -15,6 +15,7 @@ import {
   reviewViewEffectiveText,
   reviewViewInheritText,
   reviewViewScopeLoadKey,
+  reviewViewSourceText,
   SCOPE_MODE_OPTIONS,
   SYSTEM_MODE_OPTIONS,
   useReviewViewSettings,
@@ -22,6 +23,7 @@ import {
   type ReviewViewLoadState,
 } from "./ReviewViewSettingSection.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
+import { GroupEditor } from "./GroupEditor.tsx";
 
 /**
  * Auto-resolve of the bot's review threads on a new commit, switched at the
@@ -54,7 +56,7 @@ export function ReviewAutoResolveSettingSection(
     [reviewViewScopeLoadKey(props)],
     props.onUnauthorized,
   );
-  return (
+  const card = (
     <ReviewAutoResolveScopeCard
       feedback={state.feedback}
       loadError={state.loadError}
@@ -66,6 +68,10 @@ export function ReviewAutoResolveSettingSection(
       settings={state.settings}
     />
   );
+  if (props.scope !== "group" || !state.settings) return card;
+  const { effective } = state.settings;
+  return <GroupEditor rows={[{ label: "评审讨论自动 resolve", value: effective.enabled ? "开启" : "关闭",
+    source: reviewViewSourceText(effective, self) }]}>{card}</GroupEditor>;
 }
 
 /** Stateless so the states can be rendered in tests without a server. */

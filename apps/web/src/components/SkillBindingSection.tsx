@@ -21,6 +21,7 @@ import {
 } from "../api.ts";
 import { SlotPromptPreview } from "./SlotPromptPreview.tsx";
 import { SlotPromptRules } from "./SlotPromptRules.tsx";
+import { GroupEditor } from "./GroupEditor.tsx";
 
 /**
  * A slot's draft: "" inherits, "-" unbinds at this layer, "@text" uses the
@@ -252,6 +253,7 @@ export function SkillBindingSection({
   scopeLabel,
   onUnauthorized,
   focusSlot,
+  openBinding,
   prefillSkill,
 }: {
   scope: SkillBindingScope;
@@ -259,6 +261,7 @@ export function SkillBindingSection({
   onUnauthorized?: (error: unknown) => void;
   /** A slot id (or `extra` for on-demand skills) to scroll to and highlight, from a skill package's "where bound" link. */
   focusSlot?: string;
+  openBinding?: boolean;
   /** `<package>:<skill>` to put in `focusSlot` as an unsaved draft; nothing is saved until the user saves. */
   prefillSkill?: string;
 }) {
@@ -293,7 +296,10 @@ export function SkillBindingSection({
 
   // `scope` is a fresh object on every parent render; key reloads on its identity.
   const scopeKey = scope.kind === "system" ? "system" : `${scope.kind}:${scope.ref}`;
+  // A superseded read must not restore the stored value over a prefilled draft.
+  const reads = useRef(0);
   const load = useCallback(async () => {
+    const request = ++reads.current;
     setState("loading");
     setMessage(null);
     try {
@@ -302,6 +308,7 @@ export function SkillBindingSection({
         fetchSkillPackages(scope),
         fetchSkillRoles(),
       ]);
+      if (request !== reads.current) return;
       setView(nextView);
       setPackages(nextPackages);
       setSlotRoles(nextRoles);
@@ -312,6 +319,7 @@ export function SkillBindingSection({
       setExtraDraft(nextView.own?.extraSkills ?? []);
       setState("ready");
     } catch (caught) {
+      if (request !== reads.current) return;
       setState("error");
       handleError(caught);
     }
@@ -320,6 +328,7 @@ export function SkillBindingSection({
 
   useEffect(() => {
     void load();
+    return () => { reads.current++; };
   }, [load]);
 
   // Arriving from a skill package: scroll to the slot, and put the skill in
@@ -408,7 +417,7 @@ export function SkillBindingSection({
     ? textProblem(textDraft[slot.id]) !== undefined
     : isSkillDraft(draft[slot.id] ?? INHERIT) && supplementProblem(supplementDraft[slot.id]) !== undefined);
 
-  return (
+  const editor = (
     <section className="settings-section skill-binding-section" data-testid="skill-binding" id="skill-binding">
       <div className="settings-label">
         <h3>槽位技能</h3>
@@ -730,4 +739,12 @@ export function SkillBindingSection({
       ) : null}
     </section>
   );
+  if (scope.kind !== "group" || !view) return editor;
+  const review = view.slots.find(slot => slot.role === "review")?.effective;
+  return <GroupEditor expanded={Boolean(focusSlot || openBinding)} rows={[{
+    label: "评审方法（评审槽位）", value: review ? slotValueLabel(review) : "通用方法",
+    source: !review ? "查看全部槽位技能" : review.scopeKind === "group"
+      ? (review.scopeRef === scope.ref ? "来源为本群组" : "来源为群组 " + (review.scopeRef ?? ""))
+      : "来源为" + layerLabel(review.scopeKind, review.scopeRef),
+  }]}>{editor}</GroupEditor>;
 }

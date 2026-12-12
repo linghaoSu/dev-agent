@@ -16,6 +16,7 @@ import {
   type ReviewViewSettingsScope,
 } from "../api.ts";
 import { reviewViewErrorMessage } from "./ReviewViewSettingSection.tsx";
+import { GroupEditor } from "./GroupEditor.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 /**
@@ -173,7 +174,7 @@ export function ReviewViewIgnoreRulesSection({
       .finally(() => setSaving(false));
   };
 
-  return (
+  const editor = (
     <section className="settings-section" data-testid="review-view-ignore-rules">
       <div className="settings-label">
         <h3>忽略规则</h3>
@@ -239,6 +240,9 @@ export function ReviewViewIgnoreRulesSection({
       </div>
     </section>
   );
+  return scope.kind === "group" && settings
+    ? <GroupEditor rows={[{ label: "忽略规则", value: `本群组 ${settings.rules.length} 条` }]}>{editor}</GroupEditor>
+    : editor;
 }
 
 /** Stateless so each state can be rendered in a test: the layer's rules, the inherited ones, the add form. */

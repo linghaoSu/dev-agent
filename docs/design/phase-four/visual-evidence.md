@@ -27,6 +27,15 @@ shares neither storage nor API sessions with the application.
 | 47–48 | `skills/skills-file-narrow` | Keep the first-screen detail capture. Separately scroll both documents to the expanded vue-strict file and compare the design's text box without scaling. |
 | 52–54 | `usage/phase4-*` | Global December 1–7 and fe-agent December 4–10 on desktop, December 4–7 on narrow screens, in Shanghai. The earlier seven-day narrow capture has a different date range. |
 
+The group settings page has a separate `pixel-comparison/groups.json` report.
+It compares `groups/group-{desktop,narrow}` and both light variants against
+`?page=group&group=ndx%2Ffrontend-engineering` in the same Open Design export.
+The original 25 frames and one skill file comparison remain in `metrics.json`.
+The extra `group-edit` capture exercises an unsaved skill and a saved preference
+and has no matching design frame. Group forms retain their actual save units.
+The visible ignore rules, runner count and permission facts can differ from the
+prototype. No membership role or inherited credential is inferred from a project.
+
 Capture at the actual screenshot dimensions with device scale 1. Standard
 sizes are 1440 × 900, 390 × 844 and 1920 × 1080. Keep distinct dark and
 light captures. The task terminal, activity timeline and provenance panels

@@ -16,6 +16,7 @@ import {
   type CredentialView,
 } from "../api.ts";
 import { formatTimestamp, labelForAgent } from "./shared.ts";
+import { GroupEditor } from "./GroupEditor.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 type RunnerAgent = NonNullable<CredentialView["agent"]>;
@@ -215,7 +216,7 @@ export function CredentialBindingsSection({
     );
   }
 
-  return (
+  const editor = (
     <div className="settings-card runner-routes" data-testid="credential-bindings">
       <div className="binding-head">
         <strong>{heading}</strong>
@@ -392,6 +393,14 @@ export function CredentialBindingsSection({
       ) : null}
     </div>
   );
+  if (target.kind !== "group" || bindingsLoading || bindingsError) return editor;
+  const rows = RUNNER_AGENTS.map(runner => {
+    const current = selectedRunnerBinding(bindings, runner);
+    const hasBindings = bindings.some(binding => bindingMatchesRunner(binding, runner));
+    return { label: labelForAgent(runner) + " 凭证", value: current?.label ?? (hasBindings ? "本群组暂无可用凭证" : "本群组未绑定"),
+      source: current ? "本群组 · @" + current.ownerUsername : "按上级群组和系统路由查找" };
+  });
+  return <GroupEditor expanded={Boolean(mapping || success || error || credentialsError)} rows={rows}>{editor}</GroupEditor>;
 }
 
 function ModelMappingDialog({

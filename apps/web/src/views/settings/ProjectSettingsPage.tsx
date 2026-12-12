@@ -12,6 +12,7 @@ import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBi
 import { TargetPicker } from "../../components/TargetPicker.tsx";
 import type { CredentialTargetItem } from "../../api.ts";
 import type { BindingCountChange } from "../../components/TargetPicker.tsx";
+import { GroupSettingsPage } from "./GroupSettingsPage.tsx";
 import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function ProjectSettingsPage() {
@@ -29,6 +30,8 @@ export function ProjectSettingsPage() {
   // Bind/unbind happen in CredentialBindingsSection while TargetPicker caches
   // its per-scope binding counts; this is the channel between the two.
   const [bindingCountChange, setBindingCountChange] = useState<BindingCountChange | null>(null);
+
+  if (target?.kind === "group") return <GroupSettingsPage key={target.ref} path={target.ref} />;
 
   return (
     <>
@@ -89,10 +92,10 @@ export function ProjectSettingsPage() {
             key={`${target.kind}:${target.ref}`}
             opencodeCatalog={overview?.agents.find((agent) => agent.agent === "opencode")?.catalog?.models}
             refreshToken={runnersRefreshToken + routeRevision}
-            scope={target.kind === "project" ? { kind: "project", ref: target.ref } : { kind: "group", ref: target.ref }}
+            scope={{ kind: "project", ref: target.ref }}
             scopeLabel={targetItem.label}
             {...(onUnauthorized ? { onUnauthorized } : {})}
-            {...(target.kind === "project" && parentGroupPath(targetItem.label) !== undefined
+            {...(parentGroupPath(targetItem.label) !== undefined
               // A project's label IS its `path_with_namespace`, so its parent
               // group path is derivable without a second request.
               ? { groupPath: parentGroupPath(targetItem.label)! }
@@ -112,14 +115,6 @@ export function ProjectSettingsPage() {
             {...(onUnauthorized ? { onUnauthorized } : {})}
           />
         ) : null}
-        {target && targetItem && target.kind === "group" ? (
-          <ReviewViewSettingSection
-            key={`review-view:group:${target.ref}`}
-            groupPath={target.ref}
-            scope="group"
-            {...(onUnauthorized ? { onUnauthorized } : {})}
-          />
-        ) : null}
         {/* Auto-resolve of the bot's review threads, same layers. */}
         {target && targetItem && target.kind === "project" ? (
           <ReviewAutoResolveSettingSection
@@ -130,21 +125,11 @@ export function ProjectSettingsPage() {
             {...(onUnauthorized ? { onUnauthorized } : {})}
           />
         ) : null}
-        {target && targetItem && target.kind === "group" ? (
-          <ReviewAutoResolveSettingSection
-            key={`review-auto-resolve:group:${target.ref}`}
-            groupPath={target.ref}
-            scope="group"
-            {...(onUnauthorized ? { onUnauthorized } : {})}
-          />
-        ) : null}
         {/* §18.2 ignore rules, same layers. */}
         {target && targetItem ? (
           <ReviewViewIgnoreRulesSection
             key={`review-view-ignore:${target.kind}:${target.ref}`}
-            scope={target.kind === "project"
-              ? { kind: "project", projectId: target.ref, projectPath: targetItem.label }
-              : { kind: "group", groupPath: target.ref }}
+            scope={{ kind: "project", projectId: target.ref, projectPath: targetItem.label }}
             {...(onUnauthorized ? { onUnauthorized } : {})}
           />
         ) : null}
@@ -153,9 +138,7 @@ export function ProjectSettingsPage() {
         {skillRegistryEnabled && target && targetItem ? (
           <SkillBindingSection
             key={`skills:${target.kind}:${target.ref}`}
-            scope={target.kind === "project"
-              ? { kind: "project", ref: target.ref }
-              : { kind: "group", ref: target.ref }}
+            scope={{ kind: "project", ref: target.ref }}
             scopeLabel={targetItem.label}
             {...skillBindingFocus(searchParams)}
             {...(onUnauthorized ? { onUnauthorized } : {})}
@@ -187,7 +170,7 @@ export function ProjectSettingsPage() {
 }
 
 /** The scope a `?scope=<kind>:<ref>&label=<label>` link names, if any. */
-function linkedTarget(params: URLSearchParams): { target: { kind: "project" | "group"; ref: string }; item: CredentialTargetItem } | null {
+export function linkedTarget(params: URLSearchParams): { target: { kind: "project" | "group"; ref: string }; item: CredentialTargetItem } | null {
   const raw = params.get("scope") ?? "";
   const separator = raw.indexOf(":");
   const kind = raw.slice(0, separator);
