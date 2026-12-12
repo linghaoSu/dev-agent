@@ -61,7 +61,7 @@ export async function loadSubstrateApprovedImplementation(
   if (planHash(markdown) !== artifact.planHash) {
     throw new Error("Approved plan source does not match the approved hash");
   }
-  return { ...scope, task: { ...task, approvalActor: task.approvalActor, runOwner: owner, headSha: task.headSha }, artifact, markdown };
+  return { ...scope, task: { ...task, approvalActor: task.approvalActor, runOwner: owner, headSha: task.headSha }, markdown };
 }
 
 /** The approved Issue artifact is tied to the source plan's fixed native checkout. */
