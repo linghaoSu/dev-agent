@@ -1,4 +1,6 @@
-# AX runtime
+# Archived AX runtime
+
+> Historical design and incident notes. AX was retired. For current deployments use [Docker and Substrate](./runtime). Paths and commands below describe the retired implementation.
 
 AX runs remote workspaces and agent processes. The server selects a backend, dispatches commands through the AX client and Guest interface, and records the execution identity for recovery. Docker remains a supported backend.
 
@@ -49,6 +51,10 @@ When strict backend stop is enabled, terminal cleanup can stop a failed Codex me
 
 ## Routing and sessions
 
+The task provenance reader uses tenant and Actor-scoped methods. Worker administration
+uses the [native Substrate snapshot](../operations/environment-variables.md#substrate-workerpool-observation).
+Remove the retired AX Worker relay and its dedicated Kubernetes credentials when upgrading.
+
 For deployment cache prewarming, use a dedicated SandboxConfig labeled
 `ate.dev/deployment-prewarm: "true"` with the pinned Runner digest as its image.
 For a private Runner image, mount a read-only Docker `config.json` in the
@@ -61,6 +67,12 @@ while the same pull continues. Its lifetime ends when the prewarm request
 changes, the config is removed, or the daemon shuts down. Require a successful
 prewarm for the exact digest and request annotation on every target worker
 before switching the application release.
+
+The patched atelet uses HTTP/1.1 for OCI pulls from `ghcr.io`, including
+redirects to its layer storage. This keeps TLS certificate verification,
+registry authentication, and the transport for other registries unchanged.
+The hosted check uses an empty cache to unpack the released Runner and verifies
+the executable in the layer that previously failed during download.
 
 See [Environment variables](../operations/environment-variables) for `RUNNER_BACKEND` and `RUNNER_AX_PROJECTS`. Consult the [roadmap](../roadmap) for feature coverage. For interactive changes, verify login, first attach, WebSocket reconnect, resize, close, and expiration separately. Restarting the control plane and losing the underlying remote sandbox have different recovery outcomes.
 

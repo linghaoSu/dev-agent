@@ -3,6 +3,7 @@ import type { ServerResponse } from "node:http";
 import dns from "node:dns";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { setTimeout as delay } from "node:timers/promises";
 import { Agent } from "undici";
 
 import { composeRedactors, createTaskRedactor, type SecretRedactor } from "@ci-agent/shared";
@@ -21,6 +22,7 @@ import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-sto
 import type { NativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
+import { observeReviewModelUsage, type ReviewModelUsage } from "../runtime/substrate/review-usage.ts";
 import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "../store.ts";
 import { headerValue, tokensEqual } from "./operator-auth.ts";
@@ -438,8 +440,7 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
   taskTokens: Pick<CredentialDelivery, "resolve">;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }): Promise<void> {
-  const authenticated = new WeakMap<FastifyRequest, { bearer: string; presented: string;
-    nativeOAuth?: NativeCodexModelAuthorization }>();
+  const authenticated = new WeakMap<FastifyRequest, CodexResponsesAuthorization>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
   await fastify.register(async (scope) => {
     registerRawBodyParser(scope);
@@ -478,24 +479,175 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
     }, async (request, reply) => {
       const entry = authenticated.get(request);
       if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
-      const body = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
-      const headers: Record<string, string> = { authorization: `Bearer ${entry.bearer}`, "content-type": "application/json" };
-      for (const name of PASSTHROUGH_REQUEST_HEADERS) {
-        const value = headerValue(request.headers[name]);
-        if (value) headers[name] = value;
+      return forwardCodexResponses(request, reply, fetcher, entry, new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)));
+    });
+  });
+}
+
+type CodexResponsesAuthorization = {
+  bearer: string;
+  presented: string;
+  nativeOAuth?: NativeCodexModelAuthorization;
+};
+
+function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fetcher: GatewayFetcher,
+  entry: CodexResponsesAuthorization, body: Uint8Array<ArrayBuffer>, lease?: AbortSignal) {
+  const headers: Record<string, string> = { authorization: `Bearer ${entry.bearer}`, "content-type": "application/json" };
+  for (const name of PASSTHROUGH_REQUEST_HEADERS) {
+    const value = headerValue(request.headers[name]);
+    if (value) headers[name] = value;
+  }
+  if (entry.nativeOAuth?.accountId) headers["chatgpt-account-id"] = entry.nativeOAuth.accountId;
+  if (entry.nativeOAuth) {
+    for (const name of ["originator", "session_id", "conversation_id", "openai-beta"] as const) {
+      const value = headerValue(request.headers[name]);
+      if (value) headers[name] = value;
+    }
+  }
+  const endpoint = entry.nativeOAuth ? "https://chatgpt.com/backend-api/codex/responses" : "https://api.openai.com/v1/responses";
+  return forwardPassthrough(reply, fetcher, endpoint, headers, body, upstreamErrorRedactor(entry.bearer, entry.presented), "openai", lease);
+}
+
+interface SubstrateCodexLease {
+  model: string;
+  authorization: NativeCodexModelAuthorization;
+  isActive(): Promise<boolean>;
+  recordUsage?(usage: ReviewModelUsage): Promise<void>;
+}
+
+export const SUBSTRATE_CODEX_GATEWAY_BASE_PATH = "/internal/substrate/model/v1";
+
+/** Register separately from public credentials. The caller binds the signed Actor to a live, frozen review model. */
+export async function registerSubstrateCodexGateway(fastify: FastifyInstance, deps: {
+  lane?: "session";
+  authorize(token: string, cancellation?: AbortSignal): Promise<SubstrateCodexLease | undefined>;
+  modelUpstream: Pick<ModelUpstream, "fetch">;
+}): Promise<void> {
+  const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateCodexLease }>();
+  const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
+  await fastify.register(async scope => {
+    registerRawBodyParser(scope);
+    scope.setErrorHandler((error, _request, reply) => {
+      const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
+      return reply.code(status).send({ error: "Substrate model request failed" });
+    });
+    const closing = new AbortController();
+    scope.addHook("preClose", async () => { closing.abort(); });
+    const route = deps.lane === "session" ? "/internal/substrate/session/model/v1/responses"
+      : `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`;
+    scope.post(route, {
+      onRequest: async (request, reply) => {
+        const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
+        if (!token) return reply.code(401).send({ error: "Invalid gateway credential" });
+        const disconnected = new AbortController();
+        const stop = () => disconnected.abort();
+        reply.raw.once("close", stop);
+        try {
+          const signal = AbortSignal.any([closing.signal, disconnected.signal]);
+          const lease = await deps.authorize(token, signal);
+          if (!lease || signal.aborted) return reply.code(401).send({ error: "Invalid gateway credential" });
+          authenticated.set(request, { presented: token, lease });
+        } finally { reply.raw.off("close", stop); }
+      },
+    }, async (request, reply) => {
+      const entry = authenticated.get(request);
+      if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
+      let body: unknown;
+      try { body = JSON.parse((request.body as Buffer | undefined)?.toString("utf8") ?? ""); }
+      catch { return reply.code(400).send({ error: "Invalid Responses request" }); }
+      if (!body || typeof body !== "object" || Array.isArray(body) || (body as { model?: unknown }).model !== entry.lease.model) {
+        return reply.code(403).send({ error: "Model is outside the review binding" });
       }
-      if (entry.nativeOAuth?.accountId) headers["chatgpt-account-id"] = entry.nativeOAuth.accountId;
-      if (entry.nativeOAuth) {
-        for (const name of ["originator", "session_id", "conversation_id", "openai-beta"] as const) {
+      if (!await entry.lease.isActive()) return reply.code(403).send({ error: deps.lane ? "Session model lease ended" : "Review model lease ended" });
+      if (closing.signal.aborted || reply.raw.destroyed) return reply.code(503).send();
+      const signal = reviewLeaseSignal(reply, entry.lease);
+      const { authorization, recordUsage } = entry.lease;
+      const observeUpstream: GatewayFetcher = async (url, init) => {
+        const response = await fetcher(url, init);
+        const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
+        if (!response.ok || !response.body || !recordUsage ||
+          (contentType !== "text/event-stream" && contentType !== "application/json")) return response;
+        const observed = response.body.pipeThrough(observeReviewModelUsage(contentType === "text/event-stream", async usage => {
+          try { await recordUsage(usage); }
+          catch { request.log.error("Could not record native review model token usage"); }
+        }));
+        return new Response(observed, { status: response.status, statusText: response.statusText, headers: response.headers });
+      };
+      return forwardCodexResponses(request, reply, observeUpstream, {
+        bearer: authorization.bearer, presented: entry.presented, nativeOAuth: authorization,
+      }, new Uint8Array(Buffer.from(JSON.stringify({ ...body, store: false }))), signal);
+    });
+  });
+}
+
+interface SubstrateClaudeLease {
+  model: string;
+  apiKey: string;
+  isActive(): Promise<boolean>;
+}
+
+export const SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH = "/internal/substrate/claude/v1";
+
+export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, deps: {
+  authorize(token: string): Promise<SubstrateClaudeLease | undefined>;
+  modelUpstream: Pick<ModelUpstream, "fetch">;
+}): Promise<void> {
+  const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateClaudeLease }>();
+  const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
+  await fastify.register(async scope => {
+    registerRawBodyParser(scope);
+    scope.setErrorHandler((error, _request, reply) => {
+      const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
+      return reply.code(status).send({ error: "Substrate model request failed" });
+    });
+    for (const path of ["/messages", "/messages/count_tokens"]) {
+      scope.post(SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH + path, {
+        onRequest: async (request, reply) => {
+          const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
+          const lease = token && await deps.authorize(token);
+          if (!token || !lease) return reply.code(401).send({ error: "Invalid gateway credential" });
+          authenticated.set(request, { presented: token, lease });
+        },
+      }, async (request, reply) => {
+        const entry = authenticated.get(request);
+        if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
+        const bytes = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
+        let body: unknown;
+        try { body = JSON.parse(bytes.toString("utf8")); }
+        catch { return reply.code(400).send({ error: "Invalid Anthropic request" }); }
+        if (!body || typeof body !== "object" || Array.isArray(body) || (body as { model?: unknown }).model !== entry.lease.model) {
+          return reply.code(403).send({ error: "Model is outside the review binding" });
+        }
+        if (!await entry.lease.isActive()) return reply.code(403).send({ error: "Review model lease ended" });
+        const { apiKey } = entry.lease;
+        const headers: Record<string, string> = { "x-api-key": apiKey, "content-type": "application/json",
+          "anthropic-version": "2023-06-01" };
+        for (const name of ANTHROPIC_PASSTHROUGH_REQUEST_HEADERS) {
           const value = headerValue(request.headers[name]);
           if (value) headers[name] = value;
         }
-      }
-      const endpoint = entry.nativeOAuth ? "https://chatgpt.com/backend-api/codex/responses" : "https://api.openai.com/v1/responses";
-      return forwardPassthrough(reply, fetcher, endpoint, headers,
-        new Uint8Array(body), upstreamErrorRedactor(entry.bearer, entry.presented), "openai");
-    });
+        const beta = (request.query as Record<string, unknown> | undefined)?.beta;
+        const suffix = beta === "true" ? "?beta=true" : "";
+        return forwardPassthrough(reply, fetcher, "https://api.anthropic.com/v1" + path + suffix, headers,
+          new Uint8Array(Buffer.from(JSON.stringify(body))), upstreamErrorRedactor(apiKey, entry.presented), "anthropic",
+          reviewLeaseSignal(reply, entry.lease));
+      });
+    }
   });
+}
+
+function reviewLeaseSignal(reply: FastifyReply, lease: { isActive(): Promise<boolean> }): AbortSignal {
+  const stream = new AbortController();
+  const stop = () => stream.abort();
+  reply.raw.once("close", stop);
+  reply.raw.once("finish", stop);
+  void (async () => {
+    while (!stream.signal.aborted) {
+      await delay(2000, undefined, { signal: stream.signal, ref: false });
+      if (!await lease.isActive()) stop();
+    }
+  })().catch(stop);
+  return stream.signal;
 }
 
 /**
@@ -506,8 +658,9 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
  * (Fastify 4 applies no backpressure to Web ReadableStreams); a failure goes through relayUpstreamError.
  */
 async function forwardPassthrough(reply: FastifyReply, fetcher: GatewayFetcher, url: string, headers: Record<string, string>,
-  body: string | Uint8Array<ArrayBuffer>, redactor: SecretRedactor, shape: UpstreamErrorShape): Promise<FastifyReply> {
+  body: string | Uint8Array<ArrayBuffer>, redactor: SecretRedactor, shape: UpstreamErrorShape, lease?: AbortSignal): Promise<FastifyReply> {
   const abort = new AbortController();
+  const signal = lease ? AbortSignal.any([abort.signal, lease]) : abort.signal;
   const onClose = () => {
     if (!reply.raw.writableFinished) abort.abort();
   };
@@ -515,7 +668,7 @@ async function forwardPassthrough(reply: FastifyReply, fetcher: GatewayFetcher, 
   const headersTimer = setTimeout(() => abort.abort(HEADERS_TIMEOUT_SENTINEL), UPSTREAM_HEADERS_TIMEOUT_MS);
   let upstream: Response;
   try {
-    upstream = await fetcher(url, { method: "POST", headers, body, signal: abort.signal });
+    upstream = await fetcher(url, { method: "POST", headers, body, signal });
   } catch (error) {
     clearTimeout(headersTimer);
     reply.raw.off("close", onClose);
@@ -523,12 +676,13 @@ async function forwardPassthrough(reply: FastifyReply, fetcher: GatewayFetcher, 
       if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) return reply.code(504).send({ error: "网关未在规定时间内响应" });
       return reply; // client is gone
     }
+    if (lease?.aborted) return reply.code(403).send({ error: "Review model lease ended" });
     return reply.code(502).send({ error: `无法连接网关：${redactor.redact(error instanceof Error ? error.message : String(error))}` });
   }
   clearTimeout(headersTimer);
   if (!upstream.ok) {
     try {
-      return await relayUpstreamError(reply, upstream, abort.signal, redactor, shape);
+      return await relayUpstreamError(reply, upstream, signal, redactor, shape);
     } finally {
       reply.raw.off("close", onClose);
     }
@@ -538,7 +692,7 @@ async function forwardPassthrough(reply: FastifyReply, fetcher: GatewayFetcher, 
     const value = upstream.headers.get(name);
     if (value) reply.header(name, value);
   }
-  return reply.send(upstream.body ? Readable.fromWeb(upstream.body as unknown as NodeReadableStream) : undefined);
+  return reply.send(upstream.body ? Readable.fromWeb(upstream.body as unknown as NodeReadableStream, lease ? { signal } : undefined) : undefined);
 }
 
 /** Which wire format's error envelope a pass-through endpoint answers with. */

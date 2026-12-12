@@ -1,4 +1,3 @@
-import type { FastifyInstance } from "fastify";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { inspectPrivateDockerQuestionImage } from "@ci-agent/runner/src/docker-private-evidence.ts";
@@ -11,18 +10,15 @@ import type { ModelUpstream } from "../../outbound-http.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
 import { runnerImageForAgent } from "../../runner-options.ts";
 import type { TaskStore } from "../../store.ts";
-import { axPrivateQuestionResponsesPath, registerAxPrivateQuestionResponses } from "./http/ax-question-responses.ts";
 import { postgresReviewViewQuestions } from "./ask-store-postgres.ts";
 import { createDockerPrivateQuestionExecution } from "./docker-question-execution.ts";
 import { createDockerPrivateQuestionOAuth } from "./docker-question-oauth.ts";
 import { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
 import { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
-import { createPrivateQuestionEvidenceReader } from "./question-evidence.ts";
-import { postgresAxPrivateQuestionGrants, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
+import { postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
 
 export async function composePrivateReviewQuestions(input: {
   db: PrismaClient;
-  axAvailable: boolean;
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId">;
   gitlab: Pick<GitLabAccessPort, "asUser" | "projectAccess">;
   docker?: { store: TaskStore; config: AppConfig; credentialGitLab: CredentialResolverGitLab; modelUpstream: ModelUpstream;
@@ -32,7 +28,6 @@ export async function composePrivateReviewQuestions(input: {
   if (!input.userAuth.enabled) return { questions };
   const privateTasks = postgresPrivateQuestionTasks(input.db);
   const access = { userAuth: input.userAuth, gitlabForUser: input.gitlab.asUser, projectAccess: input.gitlab.projectAccess };
-  const readEvidence = createPrivateQuestionEvidenceReader({ ...access, questions: privateTasks });
   const docker = input.docker;
   let dispatchDocker: ReturnType<typeof createDockerPrivateQuestionExecution> | undefined;
   let dockerAdmission;
@@ -45,20 +40,6 @@ export async function composePrivateReviewQuestions(input: {
           (await docker.store.listCredentialBindingsForTargets(targets)).filter(row => row.credential.ownerGitlabUserId === scope.gitlabUserId) },
       }),
   };
-  const axBase = docker?.config.publicBaseUrl && URL.canParse(docker.config.publicBaseUrl)
-    ? new URL(docker.config.publicBaseUrl) : undefined;
-  const axGrants = input.axAvailable && docker?.config.credentialsRoot && axBase &&
-    ["https:", "http:"].includes(axBase.protocol) && !["localhost", "127.0.0.1", "[::1]"].includes(axBase.hostname)
-    ? postgresAxPrivateQuestionGrants(input.db) : undefined;
-  const axApiKey = docker && apiKey && axGrants ? {
-    ...apiKey, create: privateTasks.createAxApiKey,
-    register: (app: FastifyInstance) => registerAxPrivateQuestionResponses(app, { ...access, ...docker, grants: axGrants }),
-  } : undefined;
-  const axResponses = docker && axGrants ? {
-    issue: axGrants.issue,
-    endpoint: (taskId: string) => docker.config.publicBaseUrl!.replace(/\/$/, "") +
-      axPrivateQuestionResponsesPath.replace(":taskId", encodeURIComponent(taskId)),
-  } : undefined;
   if (docker?.config.runnerBackend === "docker" && docker.config.credentialsRoot && apiKey) {
     const imageId = await inspectPrivateDockerQuestionImage(runnerImageForAgent(docker.config, "codex"));
     const socketRoot = path.join(docker.config.workspaceRoot, ".private-questions");
@@ -84,6 +65,6 @@ export async function composePrivateReviewQuestions(input: {
       }
     }
   }
-  if (!input.axAvailable && !dispatchDocker) return { questions };
-  return { questions, worker: { ...privateTasks, readEvidence, dispatchDocker, axResponses }, privateTasks, docker: dockerAdmission, axApiKey, axAvailable: input.axAvailable };
+  if (!dispatchDocker || !dockerAdmission) return { questions };
+  return { questions, worker: { dispatchDocker }, docker: dockerAdmission };
 }

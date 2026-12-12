@@ -1,7 +1,6 @@
 import { browserPreviewUrlForTask } from "./browser-artifacts.ts";
 import type { AgentName, Task } from "@ci-agent/shared";
 import type { DockerVolumeMount } from "@ci-agent/runner";
-import { ARTIFACT_BLOBS_CONTAINER_ROOT } from "./artifacts/types.ts";
 import type { AppConfig } from "./config.ts";
 import type { CredentialInjection } from "./credential-injection.ts";
 import { PROXY_TOKEN_CONTAINER_PATH } from "./proxy-token-file.ts";
@@ -17,25 +16,15 @@ export function runnerEnvForTask(
   task: Task,
   config: AppConfig,
   injection?: CredentialInjection,
-  // 2.9 R4a: whether this task runs on AX (main backend, or a rollout task routed to AX); only then the AX proxy applies.
-  onAx = config.runnerBackend === "ax",
 ): Record<string, string> {
   // project-profile §2.5.8: the notice draft reads one prepared input file. Its agent gets no GitLab
   // token, git identity or integration params: an MR description it reads cannot steer it into
   // acting as the bot.
   if (task.trigger === "PROFILE_CHANGE_NOTICE") return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
-  if (onAx && task.trigger === "SESSION_ASK") {
-    // AX ask consumes prepared MR inputs. The prompt process has no GitLab
-    // credential or generic integration values, even on a mixed deployment.
-    return { ...axProxyEnv(config, true), ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
-  }
-  if (onAx && task.trigger === "CI_REBASE") {
-    return { ...axProxyEnv(config, true), ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
-  }
   return {
     ...(task.issue && !task.mergeRequest
-      ? runnerEnvForIssue(config, injection, onAx)
-      : runnerEnvForMergeRequest(config, injection, onAx)),
+      ? runnerEnvForIssue(config, injection)
+      : runnerEnvForMergeRequest(config, injection)),
     ...browserTaskEnv(task, config),
   };
 }
@@ -45,23 +34,15 @@ export function runnerEnvForTask(
  * is injected: the blob store is mounted read-only, so an agent opens the
  * pinned file directly and needs no service URL or bearer token.
  */
-export function artifactCapabilitiesEnv(
-  capabilitiesFilePath: string | undefined,
-): Record<string, string> {
-  return capabilitiesFilePath ? { AGENT_CAPABILITIES_FILE: capabilitiesFilePath } : {};
-}
-
 export function runnerEnvForMergeRequest(
   config: AppConfig,
   injection?: CredentialInjection,
-  onAx = config.runnerBackend === "ax",
 ): Record<string, string> {
   return {
     // First, so every runner-owned key after it wins on a clash. Config
     // parsing already rejects reserved keys; this is defence in depth.
     ...(config.integrationParams ?? {}),
     ...gitlabCliEnv(config),
-    ...axProxyEnv(config, onAx),
     ...gitIdentityEnv(config),
     ...protectedGitHooksEnv(),
     ...credentialDirEnv(config, injection),
@@ -74,14 +55,12 @@ export function runnerEnvForMergeRequest(
 export function runnerEnvForIssue(
   config: AppConfig,
   injection?: CredentialInjection,
-  onAx = config.runnerBackend === "ax",
 ): Record<string, string> {
   return {
     // First, so every runner-owned key after it wins on a clash. Config
     // parsing already rejects reserved keys; this is defence in depth.
     ...(config.integrationParams ?? {}),
     ...gitlabCliEnv(config),
-    ...axProxyEnv(config, onAx),
     ...gitIdentityEnv(config),
     ...protectedGitHooksEnv(),
     ...credentialDirEnv(config, injection),
@@ -95,8 +74,6 @@ export function runnerEnvForSession(
   config: AppConfig,
   user: { accessToken: string; username: string; name?: string; email?: string },
   injection?: CredentialInjection,
-  // 2.9 R5: whether this Session runs on AX (main backend, or a rollout task's console Session); only then the AX proxy applies.
-  onAx = config.runnerBackend === "ax",
 ): Record<string, string> {
   const host = gitlabHostname(config.gitlabUrl);
   const name = user.name || user.username;
@@ -107,7 +84,6 @@ export function runnerEnvForSession(
     GITLAB_HOST: host,
     GL_HOST: host,
     GLAB_NO_PROMPT: "true",
-    ...axProxyEnv(config, onAx),
     GIT_AUTHOR_NAME: name,
     GIT_AUTHOR_EMAIL: email,
     GIT_COMMITTER_NAME: name,
@@ -117,16 +93,6 @@ export function runnerEnvForSession(
     ...pnpmStoreEnv(config),
     ...codegraphEnv(config),
   };
-}
-
-/** Private AX launch input; never inherit arbitrary server proxy variables. */
-export function axProxyEnv(config: AppConfig, onAx: boolean): Record<string, string> {
-  if (!onAx || (!config.ax?.httpProxy && !config.ax?.socksProxyFile)) return {};
-  const proxy = config.ax?.httpProxy;
-  // Repository credentials, public plan downloads and internal services keep their existing route.
-  const bypass = `localhost,127.0.0.1,.svc,.cluster.local,${gitlabHostname(config.gitlabUrl)},${gitlabHostname(config.publicBaseUrl)}`;
-  return { ...(proxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy,
-    http_proxy: proxy, https_proxy: proxy, all_proxy: proxy } : {}), NO_PROXY: bypass, no_proxy: bypass };
 }
 
 /** Expose the same credential directory that the launch mounts. */
@@ -201,12 +167,6 @@ export function runnerVolumeMounts(
   ].filter((mount): mount is DockerVolumeMount => Boolean(mount));
 }
 
-/**
- * Ephemeral (non-retained) task mounts: task-private browser dir (RW) plus the
- * stable RO capabilities parent. Caps use a parent mount so file paths stay
- * under `/run/ci-agent/artifact-caps/<taskId>/` without baking taskId into the
- * mount destination (same layout as retained MR containers).
- */
 type TaskMountScope = Pick<Task, "id"> & Partial<Pick<Task, "project" | "mergeRequest">>;
 
 export function runnerVolumeMountsForTask(
@@ -219,7 +179,6 @@ export function runnerVolumeMountsForTask(
   return [
     ...runnerVolumeMounts(config, options),
     optionalMount(taskBrowserDir, taskBrowserDir, false),
-    ...artifactVolumeMounts(config),
     ...(options.proxyTokenFile
       ? [{ source: options.proxyTokenFile, destination: PROXY_TOKEN_CONTAINER_PATH, readOnly: true }]
       : []),
@@ -230,8 +189,7 @@ export function runnerVolumeMountsForTask(
 /**
  * Retained MR container mounts — lifecycle-stable across sequential tasks on
  * the same MR. Browser parent is MR-scoped (not the full BROWSER_ARTIFACT_ROOT);
- * caps parent is the shared private-task-caps tree (RO). Task-id-specific paths
- * live *inside* those parents so ensurePersistentContainer can reuse the container.
+ * per-task paths live inside that mount so the container can be reused.
  */
 export function runnerVolumeMountsForMergeRequestLifecycle(
   task: TaskMountScope,
@@ -245,58 +203,8 @@ export function runnerVolumeMountsForMergeRequestLifecycle(
     // 建的容器判为 mismatch，形成重建抖动。
     ...runnerVolumeMounts(config, options),
     optionalMount(mrBrowserRoot, mrBrowserRoot, false),
-    ...artifactVolumeMounts(config),
     ...extra,
   ].filter((mount): mount is DockerVolumeMount => Boolean(mount));
-}
-
-/** Host path for private task capabilities (under ARTIFACT_ROOT, not browser root). */
-export function taskCapabilitiesHostDir(taskId: string, config: AppConfig): string | undefined {
-  if (!config.artifactRoot) {
-    return undefined;
-  }
-  return `${config.artifactRoot}/private-task-caps/${taskId}`;
-}
-
-export function taskCapabilitiesContainerDir(taskId: string): string {
-  return `/run/ci-agent/artifact-caps/${taskId}`;
-}
-
-/**
- * Stable RO mount of the entire private-task-caps tree. Destination does not
- * include taskId so retained MR containers are not recreated per task.
- * Agents only receive their own path via AGENT_CAPABILITIES_FILE; the tree is RO.
- */
-export function taskCapabilitiesVolumeMount(
-  config: AppConfig,
-): DockerVolumeMount | undefined {
-  if (!config.artifactRoot) {
-    return undefined;
-  }
-  return {
-    source: `${config.artifactRoot}/private-task-caps`,
-    destination: "/run/ci-agent/artifact-caps",
-    // default docker format is :ro unless readOnly === false
-  };
-}
-
-/**
- * Stable RO mount of the content-addressed blob store, so an agent opens a
- * pinned design file directly instead of downloading it. Blob names are
- * digests, so the destination stays constant across tasks and a retained MR
- * container never needs recreating when the pinned set changes; each task
- * still only learns the digests listed in its own capabilities file.
- */
-export function artifactBlobsVolumeMount(
-  config: Pick<AppConfig, "artifactRoot">,
-): DockerVolumeMount | undefined {
-  if (!config.artifactRoot) {
-    return undefined;
-  }
-  return {
-    source: `${config.artifactRoot}/blobs`,
-    destination: ARTIFACT_BLOBS_CONTAINER_ROOT,
-  };
 }
 
 /**
@@ -318,11 +226,8 @@ export function credentialAxisDestinations(config: AppConfig): string[] {
 }
 
 /**
- * Destinations this deployment manages dynamically. Registering the artifact
- * mounts keeps them exact-set: when ARTIFACT_ROOT is removed the expected list
- * no longer contains them, so a retained container that still carries them is
- * recreated instead of quietly keeping design-source access alive after the
- * feature was turned off.
+ * Keep the removed design-source mount destinations in this check. Recreate
+ * retained containers that still have either mount before reusing them.
  *
  * 凭证目录（credentialContainerDir）只在调用点已接线并解析出注入时进入期望集合：
  * 未接线调用点不传第二参，期望集合与接入本函数之前逐字相同，已有 retained 容器
@@ -335,15 +240,9 @@ export function managedMountDestinations(
   return [
     ...(config.skillStoreRoot ? [RUNNER_SKILL_ROOT] : []),
     "/run/ci-agent/artifact-caps",
-    ARTIFACT_BLOBS_CONTAINER_ROOT,
+    "/run/ci-agent/artifact-blobs",
     ...(injection ? [credentialContainerDir(injection.agent, config)] : []),
   ];
-}
-
-/** RO artifact mounts shared by ephemeral and retained runner containers. */
-export function artifactVolumeMounts(config: AppConfig): DockerVolumeMount[] {
-  return [taskCapabilitiesVolumeMount(config), artifactBlobsVolumeMount(config)]
-    .filter((mount): mount is DockerVolumeMount => Boolean(mount));
 }
 
 /** MR-scoped browser root (stable for retained container lifecycle). */
@@ -537,36 +436,6 @@ function browserTaskEnv(
   return {
     ...(dir ? { BROWSER_TASK_ARTIFACT_DIR: dir } : {}),
     ...(preview ? { SELENIUM_PREVIEW_URL: preview } : {}),
-  };
-}
-
-/**
- * If this task already has an immutable pin file, return env (+ optional mount)
- * so interactive session / resume injects the original Artifact capabilities.
- */
-export function artifactSessionInjection(
-  task: Pick<Task, "id">,
-  config: AppConfig,
-  options?: { includeMount?: boolean },
-): {
-  env: Record<string, string>;
-  volumeMounts: DockerVolumeMount[];
-  containerFile?: string;
-  hostFile?: string;
-} {
-  const hostDir = taskCapabilitiesHostDir(task.id, config);
-  if (!hostDir) {
-    return { env: {}, volumeMounts: [] };
-  }
-  const hostFile = `${hostDir}/agent-capabilities.json`;
-  const containerFile = `${taskCapabilitiesContainerDir(task.id)}/agent-capabilities.json`;
-  // Caller should verify hostFile exists before relying on env; this helper only builds paths.
-  const mounts = options?.includeMount === false ? [] : artifactVolumeMounts(config);
-  return {
-    hostFile,
-    containerFile,
-    env: artifactCapabilitiesEnv(containerFile),
-    volumeMounts: mounts,
   };
 }
 

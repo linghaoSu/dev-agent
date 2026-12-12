@@ -17,7 +17,7 @@ import type { CredentialResolution } from "../apps/server/src/credential-resolve
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>,
-  http?: Pick<ReviewViewQuestionRoutesDeps, "config" | "privateTasks" | "tasks" | "docker">) {
+  http?: Pick<ReviewViewQuestionRoutesDeps, "tasks" | "docker">) {
   const store = new InMemoryStore();
   const projectId = 3;
   const mergeRequestIid = 7;
@@ -68,7 +68,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   });
   if (http) {
     const privateQuestionsAvailable = registerReviewViewQuestionRoutes(app, {
-      ...http, views: store, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
+      ...http, views: store, questions,
       gitlab: { asUser: gitlabForUser, projectAccess: (user, id) => projectAccess(id, user.id) },
       expiresAt: () => new Date(Date.now() + 60_000),
     });
@@ -147,11 +147,17 @@ it("resolves retained-view fork routing only with the authorized requester's Git
 });
 
 
-it("requires actual AX routing before writing or enqueueing a private review question", async () => {
-  const config: ReviewViewQuestionRoutesDeps["config"] = { runnerBackend: "docker", axProjects: [] };
+it("requires actual Docker admission before writing or enqueueing a private review question", async () => {
   const create = vi.fn(async () => ({ questionId: "private-question", taskId: "hidden-task" }));
   const submitTask = vi.fn(async () => {});
-  const test = await fixture(undefined, { config, privateTasks: { create }, tasks: { enqueue: submitTask } });
+  let enabled = false;
+  const test = await fixture(undefined, { tasks: { enqueue: submitTask }, docker: {
+    create, available: async () => enabled, allowNativeOAuth: true, preferences: new InMemoryStore(),
+    resolveOwnerCredential: async (scope): Promise<CredentialResolution> => ({
+      ok: true, credentialId: "bound-credential", ownerGitlabUserId: scope.gitlabUserId, ownerUsername: "viewer",
+      bindingId: "project-binding", label: "Fixture binding", method: "oauth", source: "project", exclusions: [],
+    }),
+  } });
   const submit = (user: number, startSha = test.view.startSha, origin = "https://console.example.test") => test.app.inject({
     method: "POST", url: `/api/review-views/${test.view.id}/questions`,
     headers: { origin, "test-user": String(user) }, payload: { ...test.input, startSha, viewTaskId: "producer" },
@@ -162,9 +168,7 @@ it("requires actual AX routing before writing or enqueueing a private review que
   try {
     expect((await submit(21)).statusCode).toBe(422);
     expect((await view(21)).json().capabilities.privateQuestions).toBeUndefined();
-    config.axProjects = ["sample/unrelated"];
-    expect((await submit(21)).statusCode).toBe(422);
-    config.axProjects = ["sample/review"];
+    enabled = true;
     expect((await view(21)).json().capabilities.privateQuestions).toBe(true);
     expect((await view(23)).json().capabilities.privateQuestions).toBeUndefined();
     expect((await submit(23)).statusCode).toBe(404);
@@ -207,6 +211,7 @@ it("requires actual AX routing before writing or enqueueing a private review que
       { viewId: test.view.id, projectId: 3, gitlabUserId: 21 }, test.input.requestId,
       expect.objectContaining({ projectId: 3, viewTaskId: "producer" }), test.input.question, expect.any(Date),
       expect.objectContaining({ project: expect.objectContaining({ id: 3, pathWithNamespace: "sample/review" }) }),
+      expect.objectContaining({ credentialId: "bound-credential", oauth: true }),
     );
     expect(submitTask).toHaveBeenCalledTimes(1);
     expect(submitTask).toHaveBeenCalledWith("hidden-task");
@@ -217,8 +222,6 @@ it("requires actual AX routing before writing or enqueueing a private review que
 
 it("uses the same owner and selection to admit only a ready Docker Responses choice", async () => {
   const preferences = new InMemoryStore();
-  const config: ReviewViewQuestionRoutesDeps["config"] = { runnerBackend: "docker", axProjects: [] };
-  const createAx = vi.fn(async () => ({ questionId: "private-ax", taskId: "hidden-ax" }));
   const createDocker = vi.fn(async () => ({ questionId: "private-docker", taskId: "hidden-docker" }));
   const enqueue = vi.fn(async () => {});
   let method: "apikey" | "oauth" | "copilot" = "apikey";
@@ -227,7 +230,7 @@ it("uses the same owner and selection to admit only a ready Docker Responses cho
       ok: true, credentialId: "bound-credential", ownerGitlabUserId: 21, ownerUsername: "viewer",
       bindingId: "project-binding", label: "Fixture binding", method, source: "project", exclusions: [],
     } : { ok: false, reason: "explicit_not_allowed", retryable: false, exclusions: [] });
-  const test = await fixture(undefined, { config, privateTasks: { create: createAx }, tasks: { enqueue },
+  const test = await fixture(undefined, { tasks: { enqueue },
     docker: { preferences, resolveOwnerCredential, create: createDocker } });
   const submit = (user: number, startSha = test.view.startSha) => test.app.inject({
     method: "POST", url: `/api/review-views/${test.view.id}/questions`,
@@ -269,17 +272,8 @@ it("uses the same owner and selection to admit only a ready Docker Responses cho
       test.input.question, expect.any(Date), expect.objectContaining({ project: expect.objectContaining({ id: 3 }) }),
       { model: "selected-project-model", credentialId: "bound-credential" },
     );
-    expect(createAx).not.toHaveBeenCalled();
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledWith("hidden-docker");
-
-    config.axProjects = ["sample/review"];
-    resolveOwnerCredential.mockClear();
-    expect(await capability(21)).toBe(true);
-    expect((await submit(21)).json()).toEqual({ ok: true, id: "private-ax" });
-    expect(createAx).toHaveBeenCalledOnce();
-    expect(createDocker).toHaveBeenCalledOnce();
-    expect(resolveOwnerCredential).not.toHaveBeenCalled();
   } finally {
     await test.app.close();
   }

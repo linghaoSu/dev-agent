@@ -21,6 +21,8 @@ For the bot to receive a project's events, two things must hold: the bot is a **
    - create or repair the webhook whose URL is `<PUBLIC_BASE_URL>/gitlab/webhook`: events fixed to Merge request, Issue, Comments and Pipeline, SSL verification enabled when `PUBLIC_BASE_URL` is https, and the webhook secret rewritten. Other hooks on the project are not deleted and no duplicates are created.
 5. Results are shown per project. Failed rows list the reason and can be retried with "Retry failed projects only". Onboarding is idempotent: projects already at the target configuration are skipped.
 
+From a successful result, open **检查首评审**. The **接入** tab shows the bot, webhook, current Agent credential, optional review view, and deployment trigger. After the connection and last credential verification are confirmed, select **前往 GitLab 合并请求** and comment `/review` on a merge request. If credential verification cannot be confirmed, **查看 GitLab 合并请求** still opens the project’s merge requests. When the project has no usable credential, **检查项目凭证** opens its settings. From a partially failed result, open **检查缺失项**, then **检查并修复接入** to retry that specific project. Review the confirmation again before applying changes.
+
 Every project onboarded writes one `repo_connect` audit record (no secret included).
 
 ::: tip Wildcards are for this match only

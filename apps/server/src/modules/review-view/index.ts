@@ -5,7 +5,7 @@ import { fileReviewViewHoverDiffStore } from "./hover-diff-store.ts";
  * 装配原来在 app.ts 的 createServerApp 末尾（M6d 原样搬来）；M7c 起容器、目录、用户身份的 GitLab 客户端、建任务与入队、日志都取自端口，
  * 取到的值与原来逐项相同（见 module-ports.ts）。
  */
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyRequest } from "fastify";
 import type { GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 
 import { reviewViewConfig, reviewViewHoverConfig, type AppConfig } from "../../config.ts";
@@ -26,7 +26,8 @@ export interface ReviewViewModuleDeps {
   config: AppConfig;
   userAuth: GitLabUserAuth;
   hasProjectAccess: (request: FastifyRequest, projectId: number, minimumAccessLevel: number) => Promise<boolean>;
-  privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "privateTasks" | "handlers" | "expiresAt" | "docker" | "axAvailable" | "axApiKey"> & { axApiKey?: { register(app: FastifyInstance): void } };
+  nativeSymbolProjects?: ReadonlySet<number> | undefined;
+  privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "expiresAt" | "docker">;
   /** Tells a merged MR from a closed one on the read-only banner; optional. */
   getMergeRequest?: (projectId: number, mergeRequestIid: number) => Promise<GitLabMergeRequestDetails>;
 }
@@ -71,10 +72,9 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
       const codeIndexStore = hover
         ? new CodeIndexService({ storage: ports.storage, enabled: hover.codeIndexEnabled, maxBytes: hover.codeIndexMaxBytes }).storeFor("review-view")
         : undefined;
-      deps.privateQuestions?.axApiKey?.register(fastify);
       const privateQuestionsAvailable = deps.privateQuestions
         ? registerReviewViewQuestionRoutes(fastify, {
-          ...deps.privateQuestions, views: store, config, gitlab: ports.gitlab, tasks: ports.tasks,
+          ...deps.privateQuestions, views: store, gitlab: ports.gitlab, tasks: ports.tasks,
         })
         : undefined;
       registerReviewViewSettingsRoutes(fastify, { store, config, userAuth: deps.userAuth });
@@ -90,6 +90,7 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
         ...(deps.getMergeRequest ? { getMergeRequest: deps.getMergeRequest } : {}),
       });
       registerReviewViewCommentRoutes(fastify, {
+        nativeSymbolProjects: deps.nativeSymbolProjects,
         store,
         hasProjectAccess: deps.hasProjectAccess,
         // Always the signed-in user's token: comments must never be posted as the bot.

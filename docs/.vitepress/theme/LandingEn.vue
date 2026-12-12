@@ -117,7 +117,7 @@ function onScenarioKey(event: KeyboardEvent) {
           <li><h3>Connect an existing project</h3><p>Tick a repository in the console: the bot adds itself as a project member and configures the webhook. Requesting it as reviewer is the trigger.</p></li>
           <li><h3>Switchable agents</h3><p>Codex and OpenCode are bundled. Claude Code is optional. For supported commands, use <code>--agent</code> to select the agent.</p></li>
           <li><h3>Human approval</h3><p>Review an issue plan and use <code>/plan approve</code> to start implementation and open a Draft MR. The Plannotator add-on adds inline annotations.</p></li>
-          <li><h3>Isolated runtime</h3><p>Docker can retain a merge request workspace for follow-up work. Projects routed to AX execute in remote sandboxes.</p></li>
+          <li><h3>Isolated runtime</h3><p>Docker can retain a merge request workspace for follow-up work. Eligible tasks run in Substrate Actors when configured.</p></li>
         </ul>
       </div>
     </section>
@@ -178,7 +178,7 @@ function onScenarioKey(event: KeyboardEvent) {
         </div>
         <ol class="ca-stages">
           <li class="ca-stage"><span class="ca-stage-n">01</span><h3>GitLab event</h3><p>Webhooks deliver review requests, issue assignments, and slash commands. A new commit restarts review while the bot remains in the configured reviewer or assignee field.</p></li>
-          <li class="ca-stage"><span class="ca-stage-n">02</span><h3>Isolated agent run</h3><p>The selected backend isolates the task. Docker can reuse a retained merge request workspace, and AX uses a remote sandbox.</p></li>
+          <li class="ca-stage"><span class="ca-stage-n">02</span><h3>Isolated agent run</h3><p>The selected backend isolates the task. Docker can reuse a retained merge request workspace, and Substrate uses a remote sandbox.</p></li>
           <li class="ca-stage is-gate">
             <span class="ca-stage-n">03</span><h3>Write-back</h3>
             <p>Review posts MR discussions plus one continuously updated status note; Fix commits and pushes to the source branch; Approved issue plans can open a Draft MR. Approved MR plans update the existing source branch.</p>
@@ -235,7 +235,7 @@ function onScenarioKey(event: KeyboardEvent) {
               <tr><td><code>/batch</code> + checklist</td><td>Several changes in one go</td></tr>
               <tr><td><code>/ci-rebase</code></td><td>Rebase the source branch onto the target and resolve conflicts</td></tr>
               <tr><td><code>/plan status|revise|approve</code></td><td>Check or revise a plan. Approval updates the existing MR source branch, or can open a Draft MR for issue work.</td></tr>
-              <tr><td><code>/session open|close|url</code></td><td>Manage Docker sessions. Use the <a :href="withBase('/guide/session')">console</a> to manage AX sessions. Eligible AX users can also open a session with <code>/session open</code>.</td></tr>
+              <tr><td><code>/session open|close|url</code></td><td>Manage Docker sessions. Use the <a :href="withBase('/guide/session')">console</a> to manage Substrate sessions. Eligible Substrate users can also open a session with <code>/session open</code>.</td></tr>
               <tr><td><code>/ask &lt;question&gt;</code></td><td>Ask in the existing context; no code changes</td></tr>
               <tr><td><code>/help</code> <code>/clear-context</code> <code>/cancel</code></td><td>Help, clear context, cancel</td></tr>
               <tr><td><code>--agent codex|claude|opencode</code></td><td>Select an agent on supported commands. Use /help for accepted options.</td></tr>
@@ -298,7 +298,7 @@ function onScenarioKey(event: KeyboardEvent) {
         <div class="ca-sec-head"><p class="ca-eyebrow">Platform</p><h2 id="ca-plat-title">Choose an agent and control its environment</h2></div>
         <div class="ca-plat">
           <article class="ca-panel"><h3>Agents</h3><ul><li>Codex and OpenCode, with Claude Code as an <a :href="withBase('/operations/agent-addons')">optional add-on</a></li><li>Set preferences per scope or pass <code>--agent</code> to a supported command.</li></ul></article>
-          <article class="ca-panel"><h3>Execution</h3><ul><li>Isolated Docker workspaces and optional AX routing</li><li>Terminal access where supported by the runtime</li></ul></article>
+          <article class="ca-panel"><h3>Execution</h3><ul><li>Isolated Docker workspaces and optional Substrate routing</li><li>Terminal access where supported by the runtime</li></ul></article>
           <article class="ca-panel"><h3>Skills</h3><ul><li>Register and sync Git or npm skill packages.</li><li>Bind a skill to a role slot at the project or group level.</li></ul></article>
           <article class="ca-panel"><h3>Credentials</h3><ul><li>Use the GitLab user identity for console access.</li><li>Bind agent credentials at the authorized scope.</li></ul></article>
           <article class="ca-panel"><h3>Storage and queues</h3><ul><li>PostgreSQL for persistent task data</li><li>Use an in-process queue or BullMQ with Redis</li></ul></article>

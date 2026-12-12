@@ -1,7 +1,5 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import type { PrismaClient } from "@prisma/client";
-import type { acquireAxManualCredentialReservation } from "./runtime/ax/credentials/ax-credential-reservation.ts";
 
 import type { AgentRunner, InteractiveProcessHandle } from "@ci-agent/runner";
 import {
@@ -53,7 +51,6 @@ export const MAX_CONCURRENT_INTERACTIVE_LOGINS = 4;
 
 /** 10 minutes. Long enough for a device flow typed on a phone, short enough to bound a RW credential mount. */
 export const DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS = 600_000;
-const ORPHANED_AX_LOGIN_GRACE_MS = 5 * 60_000;
 
 /** Grace after the browser tab goes away before the container is torn down. */
 const SOCKET_REATTACH_GRACE_MS = 30_000;
@@ -101,12 +98,7 @@ export interface InteractiveLoginDeps {
   store: Pick<TaskStore, "getCredential" | "createAuditEvent" | "updateCredential">;
   config: AppConfig;
   runner: Pick<AgentRunner, "startInteractiveLogin">;
-  axCredentialDb?: PrismaClient;
   dockerCredentialProbeOwner?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerCredentialProbeOwner>;
-  /** AX must confirm the remote writer stopped. Explicit abandonment may
-   * discard only its independent login sandbox after confirmed deletion. */
-  axConfirmStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
-  axLoginAgents?: readonly AuthConfigurableAgent[];
   /**
    * The same body `POST /api/credentials/:id/verify` runs, so a login's verdict
    * and a manual verify can never be produced by two drifting probe setups.
@@ -114,7 +106,7 @@ export interface InteractiveLoginDeps {
   verify: (
     credential: AgentCredentialRecord,
     user: AuthenticatedGitLabUser,
-    options: { auditDetail: "interactive_login"; axReservation?: Awaited<ReturnType<typeof acquireAxManualCredentialReservation>> },
+    options: { auditDetail: "interactive_login" },
   ) => Promise<VerifyCredentialRun>;
   /** Test seam. */
   readTokenFields?: typeof readCredentialTokenFields;
@@ -137,10 +129,6 @@ interface InteractiveLoginSession {
   status: InteractiveLoginStatus;
   process?: InteractiveProcessHandle;
   launch?: Promise<InteractiveProcessHandle>;
-  axReservation?: Awaited<ReturnType<typeof acquireAxManualCredentialReservation>>;
-  /** Only a successful adapter reply confirms this exact login sandbox cleanup. */
-  axLoginStopped?: boolean;
-  launchAttempted?: boolean;
   socket?: LoginSocketLike;
   verified?: InteractiveLoginView["verified"];
   finished: boolean;
@@ -193,18 +181,8 @@ function tailWithinBytes(text: string, maxBytes: number): string {
   return tail;
 }
 
-type AxManualReservationRow = Pick<Awaited<ReturnType<typeof acquireAxManualCredentialReservation>>, "key" | "token" | "taskId" | "attemptId">;
-
-/** A `native-probe` binding on a manual reservation; `started` when its runtime was saved. */
-function boundAxProbe(executionJson: unknown): { resourceName: string; started: boolean } | undefined {
-  if (!executionJson || typeof executionJson !== "object") return undefined;
-  const { kind, resourceName, checkpoint } = executionJson as { kind?: unknown; resourceName?: unknown; checkpoint?: unknown };
-  if (kind !== "native-probe" || typeof resourceName !== "string") return undefined;
-  return { resourceName, started: checkpoint !== undefined };
-}
-
 export class InteractiveLoginManager {
-  /** Local double-click guard; AX also uses persistent cross-worker occupancy. */
+  /** Prevent two login sessions for the same credential in this process. */
   private readonly sessions = new Map<string, InteractiveLoginSession>();
   /**
    * Verdicts of sessions that already ended, kept briefly so the console can
@@ -248,17 +226,7 @@ export class InteractiveLoginManager {
     user: AuthenticatedGitLabUser,
   ): Promise<InteractiveLoginView> {
     const agent = requireLoginableAgent(credential);
-    if (this.deps.axCredentialDb && (!this.deps.axConfirmStopped ||
-        (this.deps.axLoginAgents && !this.deps.axLoginAgents.includes(agent)))) {
-      throw new InteractiveLoginError(503,
-        "当前 AX 部署尚未支持凭证交互登录；请在本机完成 CLI 登录后，通过「登录产物 JSON」录入凭证",
-        "runner_unavailable");
-    }
     const existing = this.sessions.get(credential.id);
-    if (existing?.ownerGitlabUserId === user.id && existing.agent === agent && existing.status === "closed" &&
-        existing.axReservation && existing.verified?.code === "login_completion_unconfirmed") {
-      return viewOf(existing);
-    }
     if (existing) {
       throw new InteractiveLoginError(409, "该凭证已有正在进行的登录会话", "login_in_progress");
     }
@@ -274,7 +242,7 @@ export class InteractiveLoginManager {
     this.recentVerdicts.delete(credential.id);
     this.owners.delete(credential.id);
     const { config, runner, dockerCredentialProbeOwner } = this.deps;
-    const reserveDockerLogin = !this.deps.axCredentialDb && agent === "codex" ? dockerCredentialProbeOwner : undefined;
+    const reserveDockerLogin = agent === "codex" ? dockerCredentialProbeOwner : undefined;
     const timeoutMs = config.interactiveLoginTimeoutMs ?? DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS;
     const storageDir = credential.storageDir ?? credential.id;
     const sessionId = randomSessionId();
@@ -304,11 +272,6 @@ export class InteractiveLoginManager {
           "credentials_root_host_unset",
         );
       }
-      if (this.deps.axCredentialDb) {
-        const { axNativeCredentialKey, acquireAxManualCredentialReservation } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
-        session.axReservation = await acquireAxManualCredentialReservation(this.deps.axCredentialDb,
-          axNativeCredentialKey(agent, credential.id), `manual-login:${session.containerName}`);
-      }
       const snapshot = async (requiresCurrentCredential: boolean) => {
         session.filesBefore = await (this.deps.snapshotFiles ?? snapshotCredentialFiles)(credentialServerDir(config, storageDir), agent);
         if (requiresCurrentCredential) {
@@ -322,8 +285,7 @@ export class InteractiveLoginManager {
           throw new InteractiveLoginError(409, "登录启动已取消", "credential_unavailable");
         }
       };
-      if (!reserveDockerLogin) await snapshot(Boolean(session.axReservation));
-      session.launchAttempted = true;
+      if (!reserveDockerLogin) await snapshot(false);
       session.launch = Promise.resolve(runner.startInteractiveLogin({
         containerName: session.containerName,
         agent,
@@ -361,35 +323,10 @@ export class InteractiveLoginManager {
       );
       return viewOf(session);
     } catch (error) {
-      if (session.axReservation) {
-        session.finished = true;
-        // Before launch, this exact caller can prove no process request was issued.
-        // A thrown launch may have reached the remote service: keep its durable name.
-        if (!session.launchAttempted) await this.releaseAxReservation(session).catch(() => undefined);
-        // The adapter failed on local reads before any checkpoint or remote
-        // call, so there is no sandbox or process to stop.
-        else if (!session.process && error && typeof error === "object" && "axLoginUnstarted" in error && error.axLoginUnstarted === true) {
-          await this.releaseAxReservation(session).catch(() => undefined);
-        } else {
-          await session.process?.terminate().catch(() => undefined);
-          // The remote adapter can prove a prepared launch never started, or
-          // confirm the exact process exit. Uncertain launch replies still fail
-          // this check and retain their durable occupancy.
-          if (session.process || (error && typeof error === "object" && "axLoginPrepared" in error && error.axLoginPrepared === true)) {
-            await this.deps.axConfirmStopped!(session.containerName)
-              .then(() => session.axReservation ? this.releaseAxReservation(session) : undefined)
-              .catch(() => undefined);
-          }
-        }
-      }
       // The placeholder must not outlive a failed start, or the credential is
       // wedged at 409 until the process restarts. Only our own placeholder,
       // though: an abort may already have replaced or removed it.
       if (this.sessions.get(credential.id) === session) this.sessions.delete(credential.id);
-      if (this.deps.axCredentialDb && error && typeof error === "object" && "axLoginPrepared" in error && error.axLoginPrepared === true) {
-        throw new InteractiveLoginError(503,
-          "AX 登录沙箱暂不可用，凭证已保留；请稍后重试交互登录", "runner_unavailable");
-      }
       throw error;
     }
   }
@@ -409,13 +346,7 @@ export class InteractiveLoginManager {
   ): Promise<boolean> {
     const session = this.sessions.get(credentialId);
     if (!session || session.ownerGitlabUserId !== user.id) return false;
-    if (session.finished) {
-      if (!options.abandon || session.status !== "closed" || !session.axReservation ||
-          session.verified?.code !== "login_completion_unconfirmed") return false;
-      // Clear the verdict before yielding so a second abandon cannot enter cleanup.
-      session.verified = undefined;
-      session.finished = false;
-    }
+    if (session.finished) return false;
     if (options.abandon) session.abandoned = true;
     await this.finish(session);
     return true;
@@ -515,9 +446,6 @@ export class InteractiveLoginManager {
   /** Stops every live session. Used by tests and by the existing fatal-error path. */
   async closeAll(): Promise<void> {
     await Promise.all([...this.sessions.values()].map(async (session) => {
-      // finish may be verifying under this same reservation. Shutdown must not
-      // release it beneath that still-running writer.
-      if (session.axReservation && session.finished) return;
       for (const timer of session.timers) clearTimeout(timer as NodeJS.Timeout);
       session.timers = [];
       session.finished = true;
@@ -525,12 +453,6 @@ export class InteractiveLoginManager {
       // start path no longer terminates it, so take ownership here (as finish does).
       if (!session.process && session.launch) session.process = await session.launch.catch(() => undefined);
       await session.process?.terminate().catch(() => undefined);
-      if (session.axReservation) {
-        try {
-          if (session.launchAttempted) await this.deps.axConfirmStopped!(session.containerName);
-          await this.releaseAxReservation(session);
-        } catch { /* Preserve durable occupancy if stop or release was unconfirmed. */ }
-      }
       this.sessions.delete(session.credentialId);
     }));
   }
@@ -633,20 +555,7 @@ export class InteractiveLoginManager {
     if (session.process && session.onData) session.process.off("data", session.onData);
     if (!session.process && session.launch) session.process = await session.launch.catch(() => undefined);
     await session.process?.terminate().catch(() => undefined);
-    if (session.axReservation) {
-      try {
-        if (session.launchAttempted && !session.axLoginStopped) {
-          if (session.abandoned || session.aborted) await this.deps.axConfirmStopped!(session.containerName, { discardAuth: true });
-          else await this.deps.axConfirmStopped!(session.containerName);
-          session.axLoginStopped = true;
-        }
-        session.verified = await this.verdictFor(session);
-        await this.releaseAxReservation(session);
-      } catch {
-        session.verified = { ok: false, at: new Date(this.now()).toISOString(), code: "login_completion_unconfirmed",
-          message: "登录结束尚未确认，凭证占用已保留；请管理员确认远程进程与写入者停止后处理" };
-      }
-    } else if (session.process?.confirmCredentialStopped) {
+    if (session.process?.confirmCredentialStopped) {
       try {
         await session.process.confirmCredentialStopped();
         session.verified = await this.verdictFor(session);
@@ -663,9 +572,7 @@ export class InteractiveLoginManager {
     session.status = "closed";
     session.socket?.close(1000, "Login session closed");
     session.socket = undefined;
-    // Retain an unconfirmed AX login so its owner can explicitly abandon it;
-    // releasing the UI handle cannot prove that the remote writer stopped.
-    if (!session.axReservation && this.sessions.get(session.credentialId) === session) {
+    if (this.sessions.get(session.credentialId) === session) {
       this.sessions.delete(session.credentialId);
     }
     const view = viewOf(session);
@@ -678,91 +585,6 @@ export class InteractiveLoginManager {
       }
     }, CLOSED_SESSION_RETENTION_MS);
     retention.unref?.();
-  }
-
-  /**
-   * A server restart (or a rolling deploy) loses the memory-only session, but
-   * its durable AX login reservation keeps the credential at 409 forever. No
-   * live login outlives AX preparation plus its own expiry, so an older
-   * reservation that no session of this process holds is an orphan: its exact
-   * login sandbox is deleted (its unconfirmed auth discarded) and the
-   * reservation released. Younger ones may belong to another replica.
-   */
-  async reclaimOrphanedAxLogins(): Promise<number> {
-    const db = this.deps.axCredentialDb;
-    if (!db || !this.deps.axConfirmStopped) return 0;
-    const config = this.deps.config;
-    const maxAgeMs = (config.ax?.timeoutMs ?? 0) + (config.interactiveLoginTimeoutMs ?? DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS) + ORPHANED_AX_LOGIN_GRACE_MS;
-    const held = new Set([...this.sessions.values()].map(session => session.axReservation?.key).filter(Boolean));
-    const select = { key: true, token: true, taskId: true, attemptId: true, executionJson: true } as const;
-    const createdAt = { lt: new Date(this.now() - maxAgeMs) };
-    // A standalone verification probe whose stop or completion could not be
-    // confirmed keeps its `manual-probe:` row; nothing else ever retries it.
-    // No live probe outlives AX preparation plus its 60s run, far below the cutoff.
-    const probes = (await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: { startsWith: "manual-probe:" }, attemptId: "manual",
-      createdAt }, select })).filter(row => row.taskId.startsWith("manual-probe:"));
-    const logins = (await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: { startsWith: "manual-login:" }, attemptId: "manual",
-      createdAt }, select })).filter(row => row.taskId.startsWith("manual-login:"));
-    const { releaseAxManualCredentialReservation } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
-    let reclaimed = 0;
-    const failures: unknown[] = [];
-    // One row that cannot be confirmed must not starve the others: each row is
-    // settled on its own and every failure is reported once all were tried.
-    for (const row of [...logins, ...probes]) {
-      if (held.has(row.key)) continue;
-      try {
-        const probe = boundAxProbe(row.executionJson);
-        // A login's post-login verification probe binds the login row; that
-        // login sandbox was already confirmed stopped before verification ran.
-        if (probe) await this.settleBoundAxProbe(row, probe);
-        // The binding is persisted before any remote call; none means no sandbox.
-        else if (row.executionJson !== null && row.taskId.startsWith("manual-login:")) {
-          await this.deps.axConfirmStopped(row.taskId.slice("manual-login:".length), { discardAuth: true });
-        }
-        await releaseAxManualCredentialReservation(db, row);
-        reclaimed++;
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) {
-      throw new AggregateError(failures, failures.map(error => error instanceof Error ? error.message : String(error)).join("; "));
-    }
-    return reclaimed;
-  }
-
-  /** Confirms a bound probe stopped, then clears its binding. A binding without
-   * a saved runtime never reached a remote call (or was already confirmed and
-   * deleted), so only its completion remains. */
-  private async settleBoundAxProbe(row: AxManualReservationRow, probe: { resourceName: string; started: boolean }): Promise<void> {
-    if (probe.started) await this.deps.axConfirmStopped!(probe.resourceName);
-    const { completeAxManualProbe } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
-    await completeAxManualProbe(this.deps.axCredentialDb!, row, probe.resourceName);
-  }
-
-  private async releaseAxReservation(session: InteractiveLoginSession): Promise<void> {
-    const { releaseAxManualCredentialReservation } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
-    const reservation = session.axReservation!;
-    // The post-login verification binds a probe to this same row; if its end
-    // was unconfirmed the row still carries it and release would never match.
-    const saved = await this.deps.axCredentialDb!.axCredentialReservation.findUnique({
-      where: { backend: "ax", key: reservation.key }, select: { token: true, executionJson: true },
-    });
-    const probe = saved?.token === reservation.token ? boundAxProbe(saved.executionJson) : undefined;
-    if (probe) await this.settleBoundAxProbe(reservation, probe);
-    try {
-      await releaseAxManualCredentialReservation(this.deps.axCredentialDb!, reservation);
-    } catch (error) {
-      if (!session.axLoginStopped) throw error;
-      // A lost delete reply is complete only when the whole key is absent;
-      // an existing or replacement reservation still blocks this cleanup.
-      const current = await this.deps.axCredentialDb!.axCredentialReservation.findUnique({
-        where: { key: reservation.key }, select: { token: true },
-      });
-      if (current) throw error;
-    }
-    session.axReservation = undefined;
   }
 
   private async verdictFor(
@@ -853,8 +675,7 @@ export class InteractiveLoginManager {
         message: "登录已完成，但服务端无法读取写入的凭证文件，请检查 CREDENTIALS_ROOT 目录与文件权限（容器内写入的属主可能与服务进程不同）",
       };
     }
-    const run = await this.deps.verify(credential, user, { auditDetail: "interactive_login",
-      ...(session.axReservation ? { axReservation: session.axReservation } : {}) });
+    const run = await this.deps.verify(credential, user, { auditDetail: "interactive_login" });
     if ("refusal" in run) {
       return { ok: false, at, code: run.refusal, message: "登录已结束，但本次无法自动验证该凭证" };
     }

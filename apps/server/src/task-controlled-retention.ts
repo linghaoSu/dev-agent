@@ -4,7 +4,6 @@ import { controlledCompletionStopFence, reduceTaskControl, createTaskControl, ta
 import { assertControlledRuntimeTransition, assertControlledBootstrapFailure, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { assertRunnerExecutionCheckpoint } from "./store.ts";
-import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop, type AxControlledBackendStop } from "./runtime/ax/task/ax-controlled-backend-stop.ts";
 
 /** Metadata only: neither the encrypted input nor model/tool output is copied. */
 export interface TaskControlledStopAttestation {
@@ -171,10 +170,10 @@ export function assertTaskControlledBootstrapFailureStop(task: Task, row: TaskCo
 }
 
 /** Must be called while the original Task and TaskControl rows are locked. */
-export function assertTaskControlledStop(task: Task, row: TaskControlledRetentionRow | undefined): TaskControlledStopAttestation | TaskControlledFailureStopAttestation | TaskControlledBootstrapFailureStopAttestation | AxControlledBackendStop {
+export function assertTaskControlledStop(task: Task, row: TaskControlledRetentionRow | undefined): TaskControlledStopAttestation | TaskControlledFailureStopAttestation | TaskControlledBootstrapFailureStopAttestation {
   if (!row || row.taskId !== task.id || !object(row.stateJson) || !object(task.payload)
     || !["COMPLETED", "FAILED", "FAILED_POLICY", "COMPLETED_WITH_POLICY_VIOLATION", "BLOCKED_AUTH", "IGNORED", "BLOCKED_CREDENTIAL_SCOPE", "CANCELLED", "SUPERSEDED"].includes(task.status)) fail();
-  if (Object.prototype.hasOwnProperty.call(task.payload, AX_CONTROLLED_BACKEND_STOP_FIELD)) return assertAxControlledBackendStop(task, row);
+  if (Object.prototype.hasOwnProperty.call(task.payload, "runnerControlledBackendStop")) fail();
   if (Object.prototype.hasOwnProperty.call(task.payload, "runnerControlledBootstrapFailureStop")) {
     return assertTaskControlledBootstrapFailureStop(task, row, !!task.runnerExecution);
   }
@@ -202,7 +201,7 @@ export function assertTaskControlledStop(task: Task, row: TaskControlledRetentio
 export function createTaskControlledRetirementAttestation(task: Task, row: TaskControlledRetentionRow): TaskControlledRetirementAttestation {
   const stop = assertTaskControlledStop(task, row), checkpoint = task.runnerExecution;
   if (!task.runOwner?.startsWith("ax-retirement-") || checkpoint?.backend !== "ax"
-    || (checkpoint.phase !== "exited" && !("identity" in stop && checkpoint.phase === "running"))
+    || checkpoint.phase !== "exited"
     || !isDeepStrictEqual(checkpoint.execution.task, stop.record.plan.launch.route)) fail();
   if (stop.record.bootstrapFailure && (!isDeepStrictEqual(checkpoint.execution, stop.record.plan.execution)
     || !isDeepStrictEqual((checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord }).controlledRuntime, stop.record)

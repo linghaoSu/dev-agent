@@ -3,7 +3,7 @@
 // (consolidation-plan-2026-11 §5 1.1).
 import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled } from "../context-reuse.ts";
 import { approvedPlanRerunPayload, buildIssueRunnerContextReuse, contextAfterClearMarker } from "./task-rerun.ts";
-import { decideRunnerRoute } from "../runner-route.ts";
+import { savedRunnerRoute } from "../runner-route.ts";
 import { issueFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { ServerAppDependencies } from "../app.ts";
@@ -114,12 +114,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     if (candidate?.source === "task" && candidate.taskId &&
         (candidate.taskStatus === "PENDING" || candidate.taskStatus === "RUNNING")) {
       const prior = await input.store.getTask(candidate.taskId);
-      const route = decideRunnerRoute({
-        trigger: "ISSUE_PLAN_REVISED", project, payload: mergeRunnerContextReusePayload({}, contextReuse),
-      }, {
-        primary: input.config.runnerBackend === "ax" ? "ax" : "docker", axProjects: input.config.axProjects ?? [],
-      }, { forTrigger: () => undefined }, prior);
-      if (route.route === "ax") {
+      if (prior && savedRunnerRoute(prior) === "ax") {
         contextReuse = await buildIssueRunnerContextReuse({ ...contextInput, finishedOnly: true });
         if (!contextReuse.previous) {
           await writeCommandNote(

@@ -7,7 +7,7 @@ args=(--platform linux/amd64 --build-arg DOCKERHUB_MIRROR=docker.io/
       --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:?}"
       --label "org.opencontainers.image.revision=${GITHUB_SHA:?}")
 case "$component" in
-  server|web|ci-tools|postgres)
+  server|web|postgres)
     args+=(--build-arg ALPINE_REPOSITORY_HOST=dl-cdn.alpinelinux.org)
     ;;
   runner)
@@ -55,8 +55,5 @@ case "$component" in
     ;;
   runner)
     docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; if command -v claude; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'
-    ;;
-  ci-tools)
-    docker run --rm "$image" sh -ec 'node --version; git --version; command -v sshpass; nginx -v'
     ;;
 esac

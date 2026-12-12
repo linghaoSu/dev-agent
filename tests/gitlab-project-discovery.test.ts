@@ -144,6 +144,7 @@ describe("GET /api/gitlab/connect-config", () => {
         webhookUrl: "https://ci.example/gitlab/webhook",
         sslVerification: true,
         botUsername: "dev-agent-bot",
+        reviewTrigger: "reviewer",
         requiredEvents: ["merge_requests_events", "issues_events", "note_events", "pipeline_events"],
         oauthEnabled: true,
       });

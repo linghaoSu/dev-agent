@@ -4,11 +4,11 @@ import path from "node:path";
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import type { acquireAxCredentialReservation } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
+import type { createDockerSessionCredentialOwner } from "../apps/server/src/runtime/docker/credential-reservation.ts";
 import { CodexGatewayHistory } from "../apps/server/src/runtime/docker/codex-gateway-history.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
-type PrismaClient = Parameters<typeof acquireAxCredentialReservation>[0] & Parameters<typeof truncateAllTables>[0];
+type PrismaClient = Parameters<typeof createDockerSessionCredentialOwner>[0] & Parameters<typeof truncateAllTables>[0];
 
 const integration = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const unmounted = async () => [];

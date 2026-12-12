@@ -1,0 +1,108 @@
+import Fastify from "fastify";
+import { describe, expect, it, vi } from "vitest";
+import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
+import { workerPoolView, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
+import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+
+function fixture() {
+  const atespace = "test";
+  const pool = { name: "one", namespace: "infra", uid: crypto.randomUUID(), desiredReplicas: 1, readyReplicas: 1 };
+  const worker = { name: "worker", uid: crypto.randomUUID(), podUid: crypto.randomUUID(), node: "node", state: "WORKER_STATE_ACTIVE",
+    capacity: { cpuMillicores: 7500, memoryBytes: 10000, actors: 100 },
+    allocated: { cpuMillicores: 3000, memoryBytes: 4000, actors: 2 },
+    reserved: { cpuMillicores: 1610, memoryBytes: 1000, actors: 0 } };
+  const snapshot = { atespace, pool, observedAt: new Date().toISOString(), workers: [worker] };
+  const read = vi.fn(async () => snapshot);
+  const runs = vi.fn(async () => ["aa", "bb"].map(id => ({ state: "running", runId: id, actorName: id, actorUid: id,
+    taskId: id, sessionId: null, templateName: "standard", templateSpace: atespace, revision: 2, createdAt: new Date() })));
+  const binding = { pod: worker.podUid, generation: 0, claim: "hidden-claim" };
+  const source = { read, runs, atespace, control: {
+    getActor: async ({ name }: { name: string }) => ({ metadata: { uid: name, atespace, name },
+      actorTemplate: { name: "standard", atespace }, status: { state: 2, lastAssignedGeneration: binding.generation,
+        workerAssignment: { worker: { name: worker.name }, workerPodUid: binding.pod, workerPool: pool.name, workerNamespace: pool.namespace } } }),
+    getActorTemplate: async () => ({ resources: { limits: { cpuMillicores: "1500", memoryBytes: "2000" } } }),
+  }, store: { getTask: async (id: string) => ({ id, project: { id: id === "aa" ? 5 : 6 }, status: "RUNNING", runOwner: binding.claim }) },
+  } as unknown as NativeWorkers;
+  return { source, snapshot, binding, runs, read };
+}
+
+describe("native WorkerPool", () => {
+  it("accounts for multiple Actors on one Worker, including anonymous capacity, and fails closed on stale observations", async () => {
+    const { source, snapshot, runs } = fixture();
+    const result = await workerPoolView(source, async id => id === 5);
+    expect(result.workers[0]?.available).toEqual({ cpuMillicores: 2890, memoryBytes: 5000, actors: 98 });
+    expect(result.workers[0]?.assignments).toHaveLength(1);
+    expect(result.workers[0]?.assignments[0]).toMatchObject({ task: { id: "aa" }, request: { cpuMillicores: 1500 } });
+    expect(JSON.stringify(result)).not.toContain("hidden-claim");
+    snapshot.observedAt = new Date(0).toISOString();
+    const stale = await workerPoolView(source, async () => true);
+    expect(stale.stale).toBe(true);
+    expect(stale.workers[0]).toMatchObject({ assignments: [], available: null });
+    expect(runs).toHaveBeenCalledOnce();
+  });
+
+  it("estimates each matching template separately, including CPU, memory, reserved resources and object limits", async () => {
+    const { source, snapshot } = fixture();
+    const worker = snapshot.workers[0]!;
+    const workerSelector = { role: "native" };
+    source.templates = {
+      review: { workerSelector, resources: { cpuMillicores: 1500, memoryBytes: 2000 } },
+      index: { workerSelector, resources: { cpuMillicores: 250, memoryBytes: 2300 } },
+      session: { workerSelector: { role: "dedicated" }, resources: { cpuMillicores: 250, memoryBytes: 2000 } },
+    };
+    const view = async () => (await workerPoolView(source, async () => true)).workers[0]!;
+    const slots = async () => (await view()).templates.map(row => row.slots);
+    expect(await slots()).toEqual([null, null, null]);
+    Object.assign(worker, { labels: { ...workerSelector, rack: "internal-label" } });
+    expect(await slots()).toEqual([1, 2, 0]);
+    expect(JSON.stringify(await view())).not.toContain("internal-label");
+    worker.reserved.actors = 97;
+    expect(await slots()).toEqual([1, 1, 0]);
+    worker.allocated.cpuMillicores = 5890;
+    expect(await slots()).toEqual([0, 0, 0]);
+    worker.allocated.cpuMillicores = 2999;
+    expect(await slots()).toEqual([null, null, null]);
+    worker.allocated.cpuMillicores = 3000;
+    worker.state = "WORKER_STATE_DRAINING";
+    expect(await slots()).toEqual([null, null, null]);
+    worker.state = "WORKER_STATE_ACTIVE";
+    snapshot.observedAt = new Date(0).toISOString();
+    expect(await slots()).toEqual([null, null, null]);
+  });
+
+  it("requires an administrator, live project access and the exact observed assignment before cancelling", async () => {
+    const app = Fastify();
+    const { source, binding, read } = fixture();
+    let manager = false;
+    let project = true;
+    const cancel = vi.fn(async () => true);
+    app.addHook("onRequest", async request => setOauthUser(request, { id: 1, username: "owner" } as AuthenticatedGitLabUser));
+    registerSubstrateWorkers(app, { isSystemManager: () => manager, hasProjectAccess: async () => project }, source, {
+      gitlabUrl: "https://git.example.org", store: { closeSession: vi.fn(), createAuditEvent: vi.fn() }, cancel,
+    });
+    const url = "/api/system/substrate/worker-pool";
+    const stop = (stopKey: string) => app.inject({ method: "POST", url: url + "/stop", payload: { stopKey } });
+    try {
+      expect((await app.inject(url)).statusCode).toBe(403);
+      expect((await stop("a".repeat(64))).statusCode).toBe(403);
+      expect(read).not.toHaveBeenCalled();
+      manager = true;
+      const rows = (await app.inject(url)).json().workers[0].assignments;
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ generation: 0, stopKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      const key = rows[0].stopKey;
+      project = false;
+      expect((await stop(key)).statusCode).toBe(409);
+      project = true;
+      binding.generation++;
+      expect((await stop(key)).statusCode).toBe(409);
+      binding.generation--;
+      binding.claim = "new-owner";
+      expect((await stop(key)).statusCode).toBe(409);
+      expect(cancel).not.toHaveBeenCalled();
+      const fresh = (await app.inject(url)).json().workers[0].assignments[0].stopKey;
+      expect((await stop(fresh)).statusCode).toBe(202);
+      expect(cancel).toHaveBeenCalledWith("aa", "new-owner");
+    } finally { await app.close(); }
+  });
+});

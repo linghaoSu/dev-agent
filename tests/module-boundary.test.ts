@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { boundaryAreaOf, boundaryRuleOf, portValueImports, runnerAxTransportImports, scanBoundaryViolations } from "./helpers/module-boundary.ts";
+import { boundaryAreaOf, boundaryRuleOf, portValueImports, runnerTransportImports, scanBoundaryViolations } from "./helpers/module-boundary.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = path.join(here, "../apps/server/src");
@@ -100,29 +100,35 @@ describe("module boundary", () => {
 });
 
 
-describe("runner AX transport boundary", () => {
-  it("keeps AX transport out of the neutral runner and Docker implementation", () => {
-    expect(runnerAxTransportImports(path.join(here, "../packages/runner/src"))).toEqual([]);
+describe("runner transport boundary", () => {
+  it("keeps remote transport out of the neutral runner and Docker implementation", () => {
+    expect(runnerTransportImports(path.join(here, "../packages/runner/src"))).toEqual([]);
   });
 
-  it("rejects static, dynamic, and package-path AX imports outside the adapter", () => {
+  it("rejects static, dynamic, and package-path imports outside the transport adapters", () => {
     const root = mkdtempSync(path.join(tmpdir(), "runner-boundary-"));
     try {
       mkdirSync(path.join(root, "ax"));
       mkdirSync(path.join(root, "shared"));
+      mkdirSync(path.join(root, "substrate"));
+      mkdirSync(path.join(root, "transport"));
       writeFileSync(path.join(root, "ax/client.ts"), 'import "@grpc/grpc-js";');
-      writeFileSync(path.join(root, "shared/options.ts"), 'import "../ax/client";');
-      writeFileSync(path.join(root, "index.ts"), 'export * from "./ax/client.js";');
+      writeFileSync(path.join(root, "substrate/control.ts"), 'import "../transport/grpc.ts";');
+      writeFileSync(path.join(root, "transport/grpc.ts"), 'import "@grpc/grpc-js";');
+      writeFileSync(path.join(root, "shared/options.ts"), 'import "../ax/client"; import "../transport/grpc.ts";');
+      writeFileSync(path.join(root, "index.ts"), 'export * from "./ax/client.js"; export * from "./substrate/control.ts";');
       writeFileSync(path.join(root, "docker-runner.ts"), 'void import("./ax/client.ts");');
       writeFileSync(path.join(root, "commands.ts"), 'import type { Client } from "@ci-agent/runner/src/ax/client.ts";');
       writeFileSync(path.join(root, "agent-runner.ts"), 'import "@grpc/proto-loader";');
 
-      expect(runnerAxTransportImports(root)).toEqual([
+      expect(runnerTransportImports(root)).toEqual([
         "agent-runner.ts -> @grpc/proto-loader",
         "commands.ts -> ax/client.ts",
         "docker-runner.ts -> ax/client.ts",
         "index.ts -> ax/client.ts",
+        "index.ts -> substrate/control.ts",
         "shared/options.ts -> ax/client.ts",
+        "shared/options.ts -> transport/grpc.ts",
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });

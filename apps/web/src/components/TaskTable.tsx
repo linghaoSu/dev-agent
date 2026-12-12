@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, ChevronRight, CircleAlert, CircleDashed, CircleX, Clock3, CornerDownRight, SearchX } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight, CircleAlert, CircleDashed, CircleX, Clock3, SearchX } from "lucide-react";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { ReviewViewStatus, Task } from "@ci-agent/shared";
 
@@ -230,7 +230,9 @@ function GroupBlock({
   onSelectTask: (taskId: string) => void;
 }) {
   const latest = group.latestTask;
-  const lone = !isExpandableGroup(group);
+  const lone = group.kind === "task";
+  const expandable = isExpandableGroup(group);
+  const showChildren = expandable && expanded;
   const label = taskGroupTargetLabel(group);
   const holdsSelection = !lone && (
     latest.id === activeRowId ||
@@ -275,16 +277,18 @@ function GroupBlock({
     );
   }
 
-  const children = expanded ? visibleChildRows(group, rowsByKey) : [];
+  const children = showChildren ? visibleChildRows(group, rowsByKey) : [];
   const childrenId = `task-group-children-${group.key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   return (
     <>
       {gap}
       <section aria-label={`${group.project.pathWithNamespace} ${label} ${group.title ?? ""}`.trim()} className="task-group">
         <button
-          aria-controls={childrenId}
-          aria-expanded={expanded}
+          aria-controls={expandable ? childrenId : undefined}
+          aria-current={!expandable && holdsSelection ? "true" : undefined}
+          aria-expanded={expandable ? showChildren : undefined}
           className={`task-row group-parent queue-object-grid${holdsSelection ? " contains-current" : ""}`}
+          data-task-id={expandable ? undefined : latest.id}
           onClick={() => onGroupClick(group)}
           type="button"
         >
@@ -300,11 +304,12 @@ function GroupBlock({
           </span>
           <span className="queue-object-id">{group.kind === "mr" ? "MR " : group.kind === "issue" ? "Issue " : ""}<code>{label}</code></span>
           <span className="queue-object-count">{group.taskCount} 次</span>
-          <span className="queue-object-activity" title={formatTimestamp(group.lastActivityAt)}>
-            {relativeTime(group.lastActivityAt)}<ChevronRight aria-hidden="true" className="group-chevron" size={14} />
+          <span className="queue-object-activity">
+            <span title={formatTimestamp(group.lastActivityAt)}>{relativeTime(group.lastActivityAt)}</span>
+            {expandable ? <ChevronRight aria-hidden="true" className="group-chevron" size={14} /> : null}
           </span>
         </button>
-        <div className="group-children" hidden={!expanded} id={childrenId}>
+        {expandable ? <div className="group-children" hidden={!showChildren} id={childrenId}>
           {children.map((row) => (
             <div className="child-row-block" key={row.task.id}>
               <ChildRow active={row.task.id === activeRowId} row={row} onSelect={onSelectTask} />
@@ -317,7 +322,7 @@ function GroupBlock({
               ) : null}
             </div>
           ))}
-        </div>
+        </div> : null}
       </section>
     </>
   );
@@ -387,7 +392,6 @@ function NestedViewRow({ active, child, onSelect }: { active: boolean; child: Re
       title={child.statusReason ?? `${label} · ${reviewViewChildStatusText(child)}`}
       type="button"
     >
-      <CornerDownRight aria-hidden="true" className="nested-view-mark" size={13} />
       <span className="child-main"><span className="child-top"><QueueStatusIcon task={task} />{label}<span className="sr-only">{reviewViewChildStatusText(child)}</span></span></span>
       <span className="child-time" title={formatTimestamp(task.createdAt)}>{relativeTime(task.createdAt)}</span>
     </button>

@@ -4,7 +4,6 @@ export interface PrepareTaskFilesInput {
   taskId: string;
   stage: string;
   skills: SkillSnapshot[];
-  capabilities?: { hostFile: string };
 }
 
 export interface PreparedTaskFiles {

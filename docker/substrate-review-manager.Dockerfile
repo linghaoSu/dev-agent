@@ -1,0 +1,8 @@
+ARG DOCKERHUB_MIRROR=docker.io/
+FROM ${DOCKERHUB_MIRROR}library/node:26-alpine
+
+WORKDIR /opt/review
+COPY docker/substrate-review/actor-io.mjs docker/substrate-review/manager.mjs docker/substrate-review/manager-result.mjs docker/substrate-review/profile-input.mjs ./
+COPY packages/shared/src/review-payload.ts ./review-payload.ts
+USER 0:1000
+ENTRYPOINT ["node", "/opt/review/manager.mjs"]

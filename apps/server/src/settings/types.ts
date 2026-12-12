@@ -31,7 +31,6 @@ export type SettingOwner =
   | "reviewView"
   | "profile"
   | "codeIndex"
-  | "artifacts"
   | "usage";
 
 /**

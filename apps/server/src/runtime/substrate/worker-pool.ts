@@ -1,0 +1,143 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+import type { PrismaClient } from "@prisma/client";
+import type { TaskStore } from "../../store.ts";
+import type { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
+
+const count = z.number().int().safe().nonnegative();
+const name = z.string().min(1).max(253);
+const resources = z.object({ cpuMillicores: count, memoryBytes: count, actors: count });
+const observation = z.object({
+  atespace: name, observedAt: z.string().datetime(),
+  pool: z.object({ name, namespace: name, uid: z.string().uuid(), desiredReplicas: count, readyReplicas: count }),
+  workers: z.array(z.object({
+    name, uid: z.string().uuid(), podUid: z.string().uuid(), node: name,
+    state: z.enum(["WORKER_STATE_ACTIVE", "WORKER_STATE_DRAINING", "WORKER_STATE_UNAVAILABLE"]),
+    capacity: resources, allocated: resources, labels: z.record(z.string(), z.string()).optional(),
+    reserved: resources.optional(),
+  })).max(256),
+});
+
+export type WorkerObservation = z.infer<typeof observation>;
+type Run = { state: string; runId: string; actorName: string; actorUid: string | null; taskId: string; sessionId: string | null;
+  templateName: string; templateSpace: string; revision: number; createdAt: Date };
+
+interface TemplateRequest {
+  resources: { cpuMillicores: number; memoryBytes: number };
+  workerSelector: Record<string, string>;
+}
+type Templates = Record<string, TemplateRequest | undefined>;
+
+function templateEstimates(templates: Templates, labels: Record<string, string> | undefined,
+  available: z.infer<typeof resources> | null) {
+  return Object.entries(templates).flatMap(([name, template]) => {
+    if (!template) return [];
+    const { cpuMillicores, memoryBytes } = template.resources;
+    const matches = labels && Object.entries(template.workerSelector).every(([key, value]) => labels[key] === value);
+    const slots = !available || matches === undefined ? null : !matches ? 0 :
+      Math.min(available.actors, Math.floor(available.cpuMillicores / cpuMillicores), Math.floor(available.memoryBytes / memoryBytes));
+    return [{ name, request: { cpuMillicores, memoryBytes }, slots }];
+  });
+}
+
+interface Inputs {
+  templates?: Templates;
+  atespace: string;
+  read(): Promise<unknown>;
+  runs(): Promise<Run[]>;
+  control: Pick<SubstrateControlClient, "getActor" | "getActorTemplate">;
+  store: Pick<TaskStore, "getTask" | "getSession">;
+}
+
+/** Never grant global Substrate viewer to the application. Only its scoped Actors are queried live. */
+export function workerPoolSource(atespace: string, tokenFile: string,
+  db: Pick<PrismaClient, "substrateActorRun">, control: Inputs["control"], store: TaskStore, templates: Templates) {
+  return {
+    atespace, control, store,
+    templates: Object.fromEntries(Object.entries(templates).map(([name, spec]) =>
+      [name, spec && { resources: spec.resources, workerSelector: spec.workerSelector }] as const)),
+    read: async () => JSON.parse(await readFile(join(dirname(tokenFile), "worker-pool.json"), "utf8")) as unknown,
+    runs: () => db.substrateActorRun.findMany({
+      where: { atespace, actorUid: { not: null }, state: { in: ["starting", "running", "cleanup"] } },
+      select: { state: true, runId: true, actorName: true, actorUid: true, taskId: true, sessionId: true, templateName: true,
+        templateSpace: true, revision: true, createdAt: true }, take: 501,
+    }),
+  };
+}
+
+export async function inspectWorker(source: Inputs, run: Run, signal: AbortSignal) {
+  const actor = await source.control.getActor({ atespace: source.atespace, name: run.actorName }, signal);
+  const assignment = actor?.status.workerAssignment;
+  if (!actor || actor.metadata.uid !== run.actorUid || actor.metadata.atespace !== source.atespace ||
+    actor.metadata.name !== run.actorName || !assignment?.worker?.name || !assignment.workerPodUid ||
+    actor.actorTemplate.name !== run.templateName || actor.actorTemplate.atespace !== run.templateSpace) return;
+  return { actor, assignment };
+}
+
+export type WorkerStopAction = { taskId: string; projectId: number; claim: string; session?: { id: string; createdAt: string; userId: number } };
+
+export async function workerPoolView(source: Inputs, canRead: (projectId: number) => Promise<boolean>,
+  observe?: (key: string, action: WorkerStopAction) => void) {
+  const snapshot = observation.parse(await source.read());
+  if (snapshot.atespace !== source.atespace || new Set(snapshot.workers.map(item => item.podUid)).size !== snapshot.workers.length) {
+    throw new Error("Invalid Worker scope");
+  }
+  const age = Date.now() - Date.parse(snapshot.observedAt);
+  const stale = age > 120_000 || age < -5_000;
+  const runs = stale ? [] : await source.runs();
+  if (runs.length > 500) throw new Error("Incomplete Actor listing");
+  const signal = AbortSignal.timeout(12_000);
+  const inspect = async (run: Run) => {
+    const task = await source.store.getTask(run.taskId);
+    if (!task || task.privateReviewQuestion || !await canRead(task.project.id)) return;
+    const current = await inspectWorker(source, run, signal);
+    if (!current) return;
+    const { actor, assignment } = current;
+    const worker = snapshot.workers.find(item => item.name === assignment.worker?.name && item.podUid === assignment.workerPodUid);
+    if (!worker || snapshot.pool.name !== assignment.workerPool || snapshot.pool.namespace !== assignment.workerNamespace) return;
+    const template = await source.control.getActorTemplate(actor.actorTemplate, signal);
+    const limits = template?.resources?.limits;
+    const session = run.sessionId && await source.store.getSession(run.taskId);
+    if (run.sessionId && (!session || session.id !== run.sessionId)) return;
+    const action: WorkerStopAction = { taskId: run.taskId, projectId: task.project.id, claim: task.runOwner ?? "" };
+    if (session && session.gitlabUserId && session.status === "OPEN") {
+      action.session = { id: session.id, userId: session.gitlabUserId, createdAt: session.createdAt };
+    }
+    // The opaque value binds an observation, never grants access. Recompute it after authorization.
+    // v1.0.1 assigns the first snapshot generation at suspend. A live,
+    // never-suspended Actor has generation zero, including after a clean revert.
+    const canStop = run.state === "running" && actor.status.state === 2 && count.safeParse(actor.status.lastAssignedGeneration).success &&
+      (run.sessionId ? !!action.session : task.status === "RUNNING" && !!task.runOwner && run.runId === task.id);
+    const stopKey = canStop ? createHash("sha256").update(JSON.stringify([snapshot.pool.uid, worker.uid, worker.podUid,
+      actor.metadata.uid, actor.status.lastAssignedGeneration, run.revision, run.runId, action])).digest("hex") : undefined;
+    if (stopKey) observe?.(stopKey, action);
+    return { stopKey, workerUid: worker.uid, actorUid: actor.metadata.uid, runId: run.runId, revision: run.revision,
+      generation: actor.status.lastAssignedGeneration, state: actor.status.state, sessionId: run.sessionId,
+      request: limits ? { cpuMillicores: count.parse(Number(limits.cpuMillicores)), memoryBytes: count.parse(Number(limits.memoryBytes)) } : null,
+      createdAt: run.createdAt.toISOString(), task: { id: task.id, trigger: task.trigger, status: task.status,
+        projectId: task.project.id, projectPath: task.project.pathWithNamespace, mergeRequestIid: task.mergeRequest?.iid,
+        owner: session ? session.gitlabUsername : task.triggerActor?.username } };
+  };
+  const assignments: NonNullable<Awaited<ReturnType<typeof inspect>>>[] = [];
+  for (let i = 0; i < runs.length; i += 8) {
+    signal.throwIfAborted();
+    for (const row of await Promise.all(runs.slice(i, i + 8).map(inspect))) if (row) assignments.push(row);
+  }
+  return { observedAt: snapshot.observedAt, stale, pool: snapshot.pool, workers: snapshot.workers.map(worker => {
+    const { labels, ...publicWorker } = worker;
+    const { capacity, allocated, reserved } = worker;
+    const remaining = (key: keyof typeof capacity) => Math.max(0, capacity[key] - allocated[key] - (reserved?.[key] ?? 0));
+    const linked = assignments.filter(row => row.workerUid === worker.uid);
+    const inconsistent = linked.length > allocated.actors
+      || linked.reduce((sum, row) => sum + (row.request?.cpuMillicores ?? 0), 0) > allocated.cpuMillicores
+      || linked.reduce((sum, row) => sum + (row.request?.memoryBytes ?? 0), 0) > allocated.memoryBytes;
+    const available = stale || worker.state !== "WORKER_STATE_ACTIVE" || inconsistent ? null : {
+      actors: remaining("actors"), cpuMillicores: remaining("cpuMillicores"), memoryBytes: remaining("memoryBytes"),
+    };
+    return { ...publicWorker, assignments: linked, available, templates: templateEstimates(source.templates ?? {}, labels, available) };
+  }) };
+}
+
+export type NativeWorkers = Inputs;

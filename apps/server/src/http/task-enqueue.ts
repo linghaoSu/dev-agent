@@ -167,6 +167,7 @@ export async function cancelTaskIfActive(
   runner?: Pick<AgentRunner, "cancelTask">,
   config?: AppConfig,
   options: CancelTaskOptions = {},
+  expectedRunOwner?: string,
 ): Promise<boolean> {
   const task = config ? await store.getTask(taskId) : undefined;
   const { revokeProxyTaskTokens, ...writebackOptions } = options;
@@ -177,7 +178,7 @@ export async function cancelTaskIfActive(
   if (errorMessage) {
     patch.errorMessage = errorMessage;
   }
-  const cancelledPending = await store.updateTaskIfStatus(taskId, "PENDING", patch);
+  const cancelledPending = expectedRunOwner === undefined && await store.updateTaskIfStatus(taskId, "PENDING", patch);
   if (cancelledPending) {
     await revokeProxyTaskTokens?.(taskId).catch(() => undefined);
     scheduleCancelledTaskBrowserCleanup(task, store, config);
@@ -198,7 +199,9 @@ export async function cancelTaskIfActive(
     runClaimUntil: undefined,
     workerPhase: undefined,
   };
-  const cancelledRunning = await store.updateTaskIfStatus(taskId, "RUNNING", runningPatch);
+  const cancelledRunning = expectedRunOwner === undefined
+    ? await store.updateTaskIfStatus(taskId, "RUNNING", runningPatch)
+    : await store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", expectedRunOwner, runningPatch);
   if (!cancelledRunning) {
     return false;
   }
@@ -297,9 +300,8 @@ export async function stopMergeRequestContainer(
   runner: Pick<AgentRunner, "stopPersistentContainer">,
   backend: AppConfig["runnerBackend"],
 ): Promise<void> {
-  // Only a Docker-backed deployment owns persistent MR containers. Docker
-  // deployments with AX rollout still retire any retained Docker container.
-  if (backend === "ax") return;
+  // Only Docker owns persistent MR containers. Unset defaults to Docker.
+  if (backend && backend !== "docker") return;
   const baseName = buildContainerName("mr", projectId, mergeRequestIid);
   const fallbackContainerId = generation > 1 ? `${baseName}-g${generation}` : baseName;
   await runner.stopPersistentContainer(recordedContainerId || fallbackContainerId);

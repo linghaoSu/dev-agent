@@ -14,3 +14,7 @@ Verify the affected behavior before submitting a change. Run the smallest releva
 Vitest files live under `tests/`. Use a synthetic project, task, and agent response for reproducible checks. Schema changes should cover a clean database and a database with earlier migrations applied. For runtime recovery, observe the resulting task and remote identity, including the failure path. See [End-to-end verification](./e2e-testing) for fixture rules.
 
 The GitHub validate job uploads synthetic Chromium screenshots under `console-visual-artifacts`. Fixtures using `tests/helpers/console-visual-capture.ts` can capture after a visible ready signal. Use a feature subdirectory and include the viewport and state in the PNG filename. The helper skips capture when CI has not set `CONSOLE_VISUAL_ARTIFACTS`.
+
+## Runtime checks in GitHub Actions
+
+Changes to Worker routing run the core checks and the affected Docker scenarios. The previous AX control-plane matrix has been retired. Changes to snapshot and guest code still exercise the Docker session lifecycle, fixed-revision workspace, guest routing and Substrate cache reuse. The Vue parity workflow compares Docker with gVisor. The worker cache workflow checks a synthetic OCI index against two disposable registries and a single Substrate worker. These checks use synthetic inputs and do not validate a production deployment.

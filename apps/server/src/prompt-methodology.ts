@@ -120,9 +120,15 @@ export function runtimeValidationContract(): string {
  * for every task once a deployment enables the browser stack. Testing policy
  * (what to assert, which states to drive) is not here — that is the skill's.
  */
-export function browserToolContract(playwright = false): string {
+export function browserToolContract(playwright = false, previewOrigin?: string): string {
   if (playwright) return [
     "Task browser contract:",
+    ...(previewOrigin ? [
+      "This task browser permits only the preview origin " + previewOrigin + ". Use that exact scheme, host and port.",
+      ...(previewOrigin.startsWith("http://127.0.0.1:") ? [
+        "For local preview, check whether the app is running there. If needed, serve only the intended public preview files on this loopback address and port before opening the page. Never serve the repository root.",
+      ] : []),
+    ] : []),
     "Use `ci-agent-playwright status` for the current session and `ci-agent-playwright open <url>` for an allowed page and screenshot.",
     "Use `text <selector>`, `click <selector>`, `fill <selector> <value>`, `press <key>`, or `shot [label]` through the same tool. Click and fill accept `--shot`.",
     "The tool records browser evidence under BROWSER_TASK_ARTIFACT_DIR. Use `ci-agent-playwright end` to finish the session and save its WebM when recording is enabled.",

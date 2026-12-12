@@ -25,14 +25,15 @@ const checkLayout = String.raw`
   const panel = () => document.querySelector(".detail-body");
   const mount = () => document.querySelector(".terminal-body");
   let detailRefreshes = 0;
+  let serverClosed = false;
   function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined) {
     const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
       ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
     const detail = { task, auditEvents: [], logs: [], skills: [],
-      ...(sessionId ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
+      ...(sessionId ? { session: { id: sessionId, status: serverClosed ? "CLOSED" : "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
     root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
-      onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; }} currentUsername="fixture" />);
+      onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; if (serverClosed) renderTask(id, fixed, sessionId); }} currentUsername="fixture" />);
   }
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   async function waitFor(check, description = "render the prompt") {
@@ -349,6 +350,18 @@ const checkLayout = String.raw`
     });
     await paint();
     const nativeTall = nativeGeometry();
+    const expectStableStatus = async (route, label) => {
+      await fetch(route, { method: "POST" });
+      await waitFor(() => nativeGeometry().status.includes(label), "render " + label);
+      await paint();
+      const current = nativeGeometry();
+      if (current.frame !== nativeTall.frame || current.screen !== nativeTall.screen) {
+        throw new Error("Idle warning resized the live PTY");
+      }
+    };
+    await expectStableStatus("/idle-warning", "后关闭");
+    await expectStableStatus("/idle-confirm", "正在确认是否关闭");
+    await expectStableStatus("/idle-reset", "终端已连接");
     fixture.style.height = "650px";
     await paint();
     try {
@@ -468,9 +481,14 @@ const checkLayout = String.raw`
     await paint();
     await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
     const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn) && !manualCommand();
+    const synchronizedBeforeClose = dockerResizeConfirmed();
+    serverClosed = true;
+    const close = await fetch("/close-session", { method: "POST" });
+    if (!close.ok) throw new Error("Missing live terminal to close");
+    await waitFor(() => fixture.textContent.includes("会话已关闭") && !mount(), "read the closed session without reconnecting");
     await fetch("/result", { method: "POST", body: JSON.stringify({
       observed, taskDetails, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
-      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerResizeConfirmed(), dockerUsedGitLabLogin,
+      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: synchronizedBeforeClose, dockerUsedGitLabLogin,
       legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, manualCommandReadOnly, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
@@ -503,10 +521,31 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const result = new Promise(resolve => { report = resolve; });
     const nativeTurn = "11000000-0000-4000-8000-000000000001";
     const approvedTurn = "22000000-0000-4000-8000-000000000002";
+    let idleSocket: { send(data: string): void } | undefined;
+    let idleFrames: string[] | undefined;
     let replaySocket: { send(data: string): void } | undefined;
     let dockerConfirmation: { send(data: string): void } | undefined;
+    let finalSocket: { close(code: number, reason: string): void } | undefined;
+    let lastRoute = "starting Chromium";
     const server = createServer((req, res) => {
+      lastRoute = req.url?.split("?")[0] ?? "unknown";
       switch (req.url) {
+        case "/close-session":
+          if (!finalSocket) { res.writeHead(409).end(); break; }
+          finalSocket.close(1000, "Session ended");
+          res.writeHead(204).end();
+          break;
+        case "/idle-warning":
+        case "/idle-confirm":
+        case "/idle-reset": {
+          if (!idleSocket) { res.writeHead(409).end(); break; }
+          const sequence = req.url === "/idle-warning" ? 1 : req.url === "/idle-confirm" ? 2 : 3;
+          if (sequence === 1) idleFrames = [];
+          idleSocket.send(JSON.stringify({ type: "data", data: "fallback warning",
+            idleWarning: { generation: nativeTurn, sequence, now: 60_000, closeAt: sequence === 1 ? 360_000 : sequence === 2 ? 60_000 : null } }));
+          res.writeHead(204).end();
+          break;
+        }
         case "/console.css": res.writeHead(200, { "Content-Type": "text/css" }).end(consoleCss); break;
         case "/xterm.css": res.writeHead(200, { "Content-Type": "text/css" }).end(xtermCss); break;
         case "/fixture.js": res.writeHead(200, { "Content-Type": "text/javascript" }).end(script); break;
@@ -585,17 +624,31 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       const connection = ++connectionCount;
       resizeRequests.push(Boolean(request.url?.includes("terminalResize=1")));
       if (connection === 2) { socket.close(1011, "Session attach failed"); return; }
+      if (connection === 4) idleSocket = socket;
+      if (connection === 10) finalSocket = socket;
       const resize = connection === 4 || connection === 5 || connection >= 8;
       socket.on("message", data => {
         const packet = JSON.parse(data.toString());
+        if (connection === 4 && idleFrames) {
+          if (packet.type === "input" && /^\x1b\[\d+;\d+R$/.test(packet.data)) {
+            idleFrames.push("cursor-reply");
+            // The browser may reconnect as soon as it sees this prompt. Only
+            // publish it once the server has observed the emulated TUI reply.
+            socket.send(JSON.stringify({ type: "data", data: "\rnative resized prompt> " }));
+            return;
+          }
+          idleFrames.push(packet.type);
+        }
         if (resize && packet.type === "resize") {
           const { sequence, cols, rows } = packet;
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
           if (connection === 4) {
-            const prompt = rows < (nativeGeometry[0]?.rows ?? rows) ? "native resized prompt>" : "native fixture prompt>";
             nativeGeometry.push({ cols, rows });
-            socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1H${prompt} ` }));
+            // Reproduce a TUI querying the cursor after a resize. xterm answers
+            // through onData even when the user hasn't pressed any keys.
+            const output = idleFrames ? "\x1b[6n" : "native fixture prompt> ";
+            socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1H${output}` }));
           }
         } else if (connection === 9 && packet.type === "select-completed-turn") {
           dockerTurnPackets.push(packet);
@@ -622,6 +675,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("No fixture socket");
     const child = spawn(browser!, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+      "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
       "--no-first-run", "--window-size=1360,1000", `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/`],
     { stdio: "ignore" });
     const browserClosed = once(child, "close");
@@ -630,13 +684,17 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       const observed = await Promise.race([
         result,
         browserClosed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No browser layout receipt")), 30_000); }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("No browser layout receipt " + JSON.stringify({
+            lastRoute, connectionCount, nativeGeometry, idleFrames, acknowledgements: [...acknowledgedConnections],
+          }))), 30_000);
+        }),
       ]);
       console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
         taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
-        axDetailRefreshes: 1, dockerDetailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
+        axDetailRefreshes: 2, dockerDetailRefreshes: 2, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
         anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true, dockerUsedGitLabLogin: true,
         legacyDockerHidesTurnSelection: true, dockerPreviewVisible: true, dockerWaitedForApproval: true,
@@ -647,6 +705,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true, true, true]);
       expect([...acknowledgedConnections]).toEqual([4, 5, 8, 9, 10]);
       expect(dockerTurnPackets).toEqual([{ type: "select-completed-turn" }, { type: "confirm-completed-turn", turnId: nativeTurn }]);
+      // Only the explicit height change after the warning should resize the PTY.
+      console.log("WebTTY frame types through warning and manual resize", idleFrames);
+      expect(idleFrames).toEqual(["resize", "cursor-reply"]);
       expect(nativeGeometry.length).toBeGreaterThan(1);
       expect(nativeGeometry.at(-1)?.cols).toBe(nativeGeometry[0]?.cols);
       expect(nativeGeometry.at(-1)!.rows).toBeLessThan(nativeGeometry[0]!.rows);

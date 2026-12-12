@@ -54,40 +54,8 @@ export async function createEnforceWorker(
   reporter?: GitLabReporter,
   preparation: WorkerPreparationDependencies & HoverPrewarmTestHook & HarvestGitLabTestHook & ProfileOutputFilterTestHook = {},
 ): Promise<Worker> {
-  for (const ax of [preparation.ax, preparation.axRollout]) {
-    if (ax && !ax.startTask) {
-      const { startAxWorkerTask } = await import("../../apps/server/src/runtime/ax/execution/worker-task-start.ts");
-      ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
-    }
-    if (ax && (!ax.ensureTaskSandbox || !ax.prepareIssueWorkspace || !ax.prepareMergeRequestWorkspace ||
-        !ax.observeExecutionFailure || !ax.observeIssuePlanWorkspace || !ax.discardIssueWorkspace)) {
-      const { discardAxIssueWorkspace, ensureAxWorkerSandbox, observeAxIssuePlanWorkspace, observeAxWorkerExecutionFailure, prepareAxWorkerWorkspace } =
-        await import("../../apps/server/src/runtime/ax/worker-runtime.ts");
-      ax.ensureTaskSandbox ??= (input) => ensureAxWorkerSandbox(ax, store, input);
-      ax.prepareIssueWorkspace ??= (input) => prepareAxWorkerWorkspace(ax, store, input);
-      ax.prepareMergeRequestWorkspace ??= (input) => prepareAxWorkerWorkspace(ax, store, input);
-      ax.observeExecutionFailure ??= (input) => observeAxWorkerExecutionFailure(ax, input);
-      ax.observeIssuePlanWorkspace ??= (input) => observeAxIssuePlanWorkspace(ax, store, input);
-      ax.discardIssueWorkspace ??= (input) => discardAxIssueWorkspace(ax, store, input);
-    }
-    if (ax && !ax.readRoundSessionHistory) {
-      const { createAxRoundHistoryReader } = await import("../../apps/server/src/runtime/ax/session/round-history.ts");
-      ax.readRoundSessionHistory = createAxRoundHistoryReader(store, ax.guest);
-    }
-    if (ax && !ax.readReviewSourceSessionHistory) {
-      const { createAxReviewSourceHistoryReader } = await import("../../apps/server/src/runtime/ax/session/source-review-history.ts");
-      ax.readReviewSourceSessionHistory = input => createAxReviewSourceHistoryReader({ db: ax.db, client: ax.client, guest: ax.guest,
-        store, timeoutMs: ax.timeoutMs }, ax.workspaceConfig.gitlabToken)(input);
-    }
-  }
   if (!("reviewLifecycle" in preparation)) preparation.reviewLifecycle = defaultReviewLifecycle(store, config, preparation);
   if (!("reviewContext" in preparation)) preparation.reviewContext = defaultReviewPromptContext(store, config, preparation);
-  for (const ax of [preparation.ax, preparation.axRollout]) {
-    if (ax && !ax.prepareTaskFiles) {
-      const { prepareAxFilesForStage } = await import("../../apps/server/src/runtime/ax/execution/task-files.ts");
-      ax.prepareTaskFiles = prepareAxFilesForStage(config);
-    }
-  }
 
   // M8c-1: the composition root's MR lifecycle hooks, as index.ts passes them (a review or fix start, a bot push).
   if (!("moduleLifecycleHooks" in preparation)) preparation.moduleLifecycleHooks = moduleLifecycleHooks({
@@ -163,6 +131,7 @@ function defaultReviewPromptContext(
  * `computeReviewViewHover` with the docker runner.
  */
 export type HoverPrewarmTestHook = {
+  nativeViewHover?: import("../../apps/server/src/ports/review-view-hover.ts").NativeViewHoverPort;
   hoverDiffPostgres?: PostgresReviewViewHoverDiffStore;
   reviewViewHover?: (input: ReviewViewHoverInput, deps: ReviewViewHoverDeps) => Promise<unknown>;
   reviewViewHoverPrewarm?: typeof prewarmReviewViewHover;
@@ -216,6 +185,7 @@ export function defaultTaskHandlers(
         tasks: () => (preparation.enqueueTask ? ports.tasks : undefined),
         interfaceChangeImpact: () => preparation.reviewContext?.interfaceChangeImpact,
         harvestGitLab: () => preparation.harvestGitLab,
+        ...(preparation.nativeViewHover ? { nativeViewHover: preparation.nativeViewHover } : {}),
         hoverDiffPostgres: preparation.hoverDiffPostgres,
         profileOutputFilter: () => preparation.profileOutputFilter,
         testHooks: {

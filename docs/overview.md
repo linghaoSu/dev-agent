@@ -11,3 +11,5 @@ Start with [Get started](./guide/getting-started) to run a source-based installa
 ## Develop Dev Agent
 
 Start with the [developer handbook](./development/). It covers the architecture, GitLab webhooks, skills, and runtime integration. See [testing conventions](./development/testing) and [end-to-end verification](./development/e2e-testing) when preparing a change.
+
+Read [Docker and Substrate](./development/runtime) to check admission, execution identity, reporting and cleanup for a particular task.

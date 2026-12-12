@@ -44,6 +44,7 @@ if [[ "$build_mode" == strict-backend-stop || "$build_mode" == verify-read-only-
     "$patch_dir/0010-stop-golden-prewarm-on-delete.patch"
     "$patch_dir/0011-deployment-image-prewarm-lifetime.patch"
     "$patch_dir/0012-private-registry-pull.patch"
+    "$patch_dir/0017-ghcr-imagecache-http1.patch"
     "$patch_dir/0013-strict-stop-worker-capability.patch"
   )
   if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-only-volume-oci ]]; then

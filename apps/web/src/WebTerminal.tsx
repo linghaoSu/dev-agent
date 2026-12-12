@@ -13,11 +13,21 @@ type WebTerminalProps = {
   backend?: "docker" | "ax" | "sandbox";
   resizeOnConnect?: boolean;
   onResizeConfirmed?: () => void;
+  onDisconnect?: () => void;
 };
 
 export function WebTerminal(props: WebTerminalProps) {
   // Switching tasks or authentication modes owns a new terminal and connection state.
   return <TaskWebTerminal key={`${props.taskId}:${props.backend ?? "docker"}:${Boolean(props.oauth)}`} {...props} />;
+}
+
+export function SessionIdleWarning({ seconds }: { seconds: number }) {
+  return <span role="status">
+    终端已空闲 15 分钟，继续输入可保持会话。
+    <span aria-live="off">{seconds > 0
+      ? ` ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} 后关闭`
+      : " 正在确认是否关闭"}</span>
+  </span>;
 }
 
 const terminalStatusMessage: Record<TerminalStatus, string> = {
@@ -34,7 +44,7 @@ const terminalStatusMessage: Record<TerminalStatus, string> = {
 
 const confirmTurnPublication = "允许 MR /ask 使用选中轮次的输入和回答，并将新回答发布到 MR？";
 
-function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed }: WebTerminalProps) {
+function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed, onDisconnect }: WebTerminalProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -43,6 +53,8 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   const [activeSocket, setActiveSocket] = useState<WebSocket | null>(null);
   const [status, setStatus] = useState<TerminalStatus>("idle");
   const [closeMessage, setCloseMessage] = useState("");
+  const [idleDeadline, setIdleDeadline] = useState<number | null>(null);
+  const [idleSeconds, setIdleSeconds] = useState(0);
   const [offerFixedReconnect, setOfferFixedReconnect] = useState(false);
   const [resizeSupported, setResizeSupported] = useState(false);
   const [canSelectTurn, setCanSelectTurn] = useState(false);
@@ -60,6 +72,8 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   const preferResize = oauth && (backend !== "ax" || resizeOnConnect);
   // Detail polling can pick up a later resize receipt. It must not reopen a live socket.
   const initialResize = useRef(preferResize);
+  const onDisconnectRef = useRef(onDisconnect);
+  useEffect(() => { onDisconnectRef.current = onDisconnect; }, [onDisconnect]);
   const onResizeConfirmedRef = useRef(onResizeConfirmed);
   useEffect(() => { onResizeConfirmedRef.current = onResizeConfirmed; }, [onResizeConfirmed]);
   const resetTurnSelection = useCallback(() => {
@@ -128,6 +142,14 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     return () => { activeSocket?.close(); };
   }, [activeSocket]);
 
+  useEffect(() => {
+    if (idleDeadline === null) return;
+    const update = () => setIdleSeconds(Math.max(0, Math.ceil((idleDeadline - performance.now()) / 1000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [idleDeadline]);
+
   const connect = useCallback((requestResize = false) => {
     if (!terminalRef.current) return;
     if (!oauth && !token) {
@@ -136,6 +158,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     }
     socketRef.current?.close();
     setCloseMessage("");
+    setIdleDeadline(null);
     setOfferFixedReconnect(false);
     resetTurnSelection();
     resizeSupportedRef.current = false;
@@ -147,7 +170,14 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     let firstFocus = true;
     inputRef.current = bindSessionTerminalSocket(socket, terminal, {
       isCurrent: () => socketRef.current === socket,
-      onStatus: setStatus,
+      onStatus: (next) => {
+        setStatus(next);
+        if (next === "error" || next === "disconnected") setIdleDeadline(null);
+      },
+      onIdleWarning: (remaining) => {
+        if (remaining !== null) setIdleSeconds(Math.ceil(remaining / 1000));
+        setIdleDeadline(remaining === null ? null : performance.now() + remaining);
+      },
       focusTerminal: () => {
         const focusPrompt = focusPromptRef.current;
         if (focusPrompt) focusPrompt(firstFocus || !resizeSupportedRef.current);
@@ -204,6 +234,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
         setActiveSocket(null);
         const message = sessionTerminalCloseMessage(event);
         setCloseMessage(message);
+        onDisconnectRef.current?.();
         terminalRef.current?.writeln(`\r\n${message}`);
       },
     });
@@ -283,9 +314,15 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
         {canSelectTurn && status === "ready" ? (
           <button onClick={selectTurn} disabled={confirmingTurn} type="button">选取轮次用于 MR /ask</button>
         ) : null}
-        <span role="status">
-          {closeMessage || (fixed && status === "ready" ? "固定尺寸终端已连接，请按屏幕提示操作。" : terminalStatusMessage[status])}
-        </span>
+        {/* A toolbar reflow resizes the PTY and can make the TUI query xterm.
+            Its automatic replies would be indistinguishable from user input. */}
+        <div className="terminal-connection-status">
+          {idleDeadline !== null ? <SessionIdleWarning seconds={idleSeconds} /> : (
+            <span role="status">
+              {closeMessage || (fixed && status === "ready" ? "固定尺寸终端已连接，请按屏幕提示操作。" : terminalStatusMessage[status])}
+            </span>
+          )}
+        </div>
       </div>
       <div
         className={fixed ? "terminal-frame terminal-frame-fixed" : resizeSupported ? "terminal-frame terminal-frame-resizable" : "terminal-frame"}

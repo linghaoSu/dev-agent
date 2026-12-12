@@ -123,14 +123,13 @@ export function gitCredentialEnv(baseUrl: string, grant: string): Record<string,
 
 /**
  * The worker's `gitCredentialEnv` (index.ts hands it over as `userAuth.gitCredentialEnv`): a fresh grant for the run,
- * at the base URL that run reaches this server by. The worker passes the task it is launching; the route is read off
- * that task's record (provider-config.ts runnerCallbackBaseUrl), so a rollout AX run gets PUBLIC_BASE_URL (2.9).
+ * using the deployment callback address.
  */
 export function taskGitCredentialEnv(
-  config: Pick<AppConfig, "publicBaseUrl" | "runnerBackend" | "axProjects">,
+  config: Pick<AppConfig, "publicBaseUrl">,
   key: Buffer,
 ): (grant: GitCredentialGrant, task: Pick<Task, "payload"> & Partial<Pick<Task, "runnerExecution">>) => Record<string, string> {
-  return (grant, task) => gitCredentialEnv(runnerCallbackBaseUrl(config, task), issueGitCredentialGrant(grant, key));
+  return (grant) => gitCredentialEnv(runnerCallbackBaseUrl(config), issueGitCredentialGrant(grant, key));
 }
 
 /**

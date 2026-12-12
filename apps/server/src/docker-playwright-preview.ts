@@ -1,4 +1,4 @@
-import { matchesAxProject, savedRunnerRoute } from "./runner-route.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
@@ -15,16 +15,20 @@ export function canTunnelNativeDockerCodexOAuth(config: Pick<AppConfig, "serverE
     provider.nativeMethod === "oauth" && Boolean(provider.credentialId);
 }
 
-export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "axProjects" | "serverEgressProxy">, task: Task): boolean {
-  if (savedRunnerRoute(task) === "ax" || task.containerId || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
+// Neither native Actors nor historical remote runs own a Docker preview.
+export function isDockerPreviewTask(task: Task): boolean {
+  return !isPinnedSubstrateReview(task) && savedRunnerRoute(task) !== "ax";
+}
+
+export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "serverEgressProxy">, task: Task): boolean {
+  if (!isDockerPreviewTask(task) || task.containerId || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
       !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
   if (config.runnerDockerNetwork === "none") return true;
   // Bound Codex providers with a supported model transport can use a task-private socket.
   const provider = providerResolvedFromTask(task);
   return task.agent === "codex" && Boolean(provider?.credentialId) &&
     (provider?.actual === "copilot" || (provider?.actual === "custom" && provider.gateway !== undefined) ||
-      canTunnelNativeDockerCodexOAuth(config, task)) &&
-    !matchesAxProject(task.project, config.axProjects ?? []);
+      canTunnelNativeDockerCodexOAuth(config, task));
 }
 
 export const dockerPlaywrightPreviewMount = "/run/ci-agent-playwright-preview";
