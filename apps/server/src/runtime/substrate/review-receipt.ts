@@ -359,7 +359,8 @@ export class SubstrateReviewReceipts {
     });
   }
 
-  async gitCandidate(taskId: string, runOwner: string, runId: string) {
+  async gitCandidate(taskId: string, runOwner: string, runId: string):
+    Promise<(Omit<SubstrateGitCandidateReceipt, "bundle"> & { bytes: Uint8Array }) | undefined> {
     const [row] = await this.db.$queryRaw<{ gitCandidate: Omit<SubstrateGitCandidateReceipt, "bundle">; gitCandidateBundle: Uint8Array }[]>(Prisma.sql`
       SELECT receipt."gitCandidate", receipt."gitCandidateBundle" FROM "SubstrateReviewReceipt" AS receipt
         JOIN "Task" AS task ON task.id = receipt."taskId" AND task."substrateReviewRunId" = receipt."runId"

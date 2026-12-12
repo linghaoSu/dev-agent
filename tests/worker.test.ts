@@ -2674,11 +2674,12 @@ describe("Worker", () => {
       await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
         generation: 1, status: "OPEN", headSha: base, containerId: "", workspacePath: "" });
       let remoteHead = base;
-      const getMergeRequest = vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(async () => ({
+      const getMergeRequest = async () => ({
         iid: mergeRequest.iid, state: "opened", project_id: project.id, source_project_id: project.id, target_project_id: project.id,
         source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch, sha: remoteHead,
         diff_refs: { head_sha: remoteHead, base_sha: base, start_sha: base },
-      }));
+      });
+      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
       vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
         name: mergeRequest.sourceBranch, can_push: true, commit: { id: remoteHead },
       }));
