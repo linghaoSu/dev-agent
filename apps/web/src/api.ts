@@ -2116,6 +2116,7 @@ export interface PreferenceChoice {
 }
 
 export interface PreferenceView {
+  readOnly?: true;
   /** Effective project/group credential routes, including inherited Provider bindings. */
   providerRoutedAgents?: AgentName[];
   scopeKind: "project" | "group" | "system";
@@ -2159,7 +2160,7 @@ export interface PreferenceBody {
   perAgent: Partial<Record<AgentName, PreferenceChoice | null>>;
 }
 
-export type GroupPreferencePatch =
+export type ScopedPreferencePatch =
   | { field: "defaultAgent"; value: AgentName | null }
   | { agent: AgentName; field: "model" | "effort"; value: string | null };
 
@@ -2194,8 +2195,8 @@ export async function fetchPreference(scope: PreferenceScope): Promise<Preferenc
 }
 
 export function savePreference(scope: PreferenceScope, body: PreferenceBody): Promise<PreferenceView>;
-export function savePreference(scope: Extract<PreferenceScope, { kind: "group" }>, body: GroupPreferencePatch): Promise<PreferenceView>;
-export async function savePreference(scope: PreferenceScope, body: PreferenceBody | GroupPreferencePatch): Promise<PreferenceView> {
+export function savePreference(scope: Exclude<PreferenceScope, { kind: "system" }>, body: ScopedPreferencePatch): Promise<PreferenceView>;
+export async function savePreference(scope: PreferenceScope, body: PreferenceBody | ScopedPreferencePatch): Promise<PreferenceView> {
   const response = await fetch(preferencePath(scope), {
     method: "field" in body ? "PATCH" : "PUT",
     credentials: "same-origin",

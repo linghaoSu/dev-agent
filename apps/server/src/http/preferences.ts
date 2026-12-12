@@ -341,7 +341,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     if (partial && !hasWriteScope(user)) {
       throw new PreferenceRouteError(403, "需要 GitLab 写权限才能修改运行偏好", "write_scope_required");
     }
-    const update = partial ? parseGroupField(request.body) : toPatch(parseBody(request.body));
+    const update = partial ? parseScopedField(request.body) : toPatch(parseBody(request.body));
     const routes = await scopedProviderRoutes(target, user);
     if (partial && routes.providerRoutedAgents?.some(agent => update.perAgent?.[agent]?.model !== undefined)) {
       throw new PreferenceRouteError(400, "此模型由凭证路由指定，请在凭证绑定中修改", "invalid_request");
@@ -441,10 +441,13 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
       guard(reply, async () => {
         const { target, user } = await resolveTarget(request, scopeKind);
         const routes = await scopedProviderRoutes(target, user);
-        return { ...toView(target, await store.getRunPreference(target.scope), preferenceFlags()), ...routes };
+        return {
+          ...toView(target, await store.getRunPreference(target.scope), preferenceFlags()), ...routes,
+          ...(scopeKind === "project" && !hasWriteScope(user) ? { readOnly: true } : {}),
+        };
       }));
     fastify.route({
-      method: scopeKind === "group" ? ["PUT", "PATCH"] : "PUT",
+      method: ["PUT", "PATCH"],
       url: prefix,
       handler: async (request, reply) => guard(reply, async () => {
         const { user, target } = await resolveTarget(request, scopeKind);
@@ -633,7 +636,7 @@ function toPatch(replacement: ReplacementPatch): RunPreferencePatch {
 
 // Validate as for PUT, then project just the requested leaf. In the store an
 // absent field preserves its current value, while null restores inheritance.
-function parseGroupField(raw: unknown): RunPreferencePatch {
+function parseScopedField(raw: unknown): RunPreferencePatch {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new PreferenceRouteError(400, "请求体必须是对象", "invalid_request");
   }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
-import { GroupEditor, type GroupRow } from "./GroupEditor.tsx";
+import { GroupEditor, GroupRows, type GroupRow } from "./GroupEditor.tsx";
 import {
   PREFERENCE_AGENTS,
   emptyPreferenceDraft,
@@ -14,7 +14,7 @@ import {
   savePreference,
   type AgentName,
   type EffectivePreferenceView,
-  type GroupPreferencePatch,
+  type ScopedPreferencePatch,
   type OpencodeCatalogModel,
   type PreferenceDraft,
   type PreferenceScope,
@@ -240,7 +240,7 @@ export function preferenceDraftFromLoad(result: PreferenceLoadResult): Preferenc
 /**
  * The 「运行偏好」 block, shared by project, group and system scopes.
  *
- * Project and system saves replace the form. Each group row instead submits
+ * Only system saves replace the form. Each project or group row submits
  * just its own field, including an explicit null to restore inheritance.
  */
 export function RunPreferenceSection({
@@ -294,6 +294,8 @@ export function RunPreferenceSection({
   // the targets API at all and guessing it here would need a second rule.
   const [refusal, setRefusal] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const projectField = useState("");
+  const [moreProjectRows, setMoreProjectRows] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "err" | "warn"; text: string } | null>(null);
 
   const scopeKey = `${scope.kind}:${"ref" in scope ? scope.ref : ""}`;
@@ -348,12 +350,12 @@ export function RunPreferenceSection({
 
   const oauthMissing = loadError !== null && view === null && scope.kind !== "system"
     && loadError === preferenceErrorMessage(new CodedApiError(503, "", "oauth_required"));
-  const locked = Boolean(readOnly) || oauthMissing || refusal !== null;
-  const save = (patch?: GroupPreferencePatch) => {
-    if (saving || locked || loadState !== "ready" || (scope.kind === "group" && !patch)) return;
+  const locked = Boolean(readOnly || view?.readOnly) || oauthMissing || refusal !== null;
+  const save = (patch?: ScopedPreferencePatch) => {
+    if (saving || locked || loadState !== "ready" || (scope.kind !== "system" && !patch)) return;
     setSaving(true);
     setFeedback(null);
-    const request = scope.kind === "group" && patch
+    const request = scope.kind !== "system" && patch
       ? savePreference(scope, patch)
       : savePreference(scope, preferenceBodyFromDraft(draft, scope.kind));
     void request
@@ -378,18 +380,19 @@ export function RunPreferenceSection({
       .finally(() => setSaving(false));
   };
 
-  if (scope.kind === "group") {
+  if (scope.kind !== "system") {
     if (!view) return <div className="run-pref-note" data-testid="run-preference">
       <span className={loadError ? "run-pref-note err" : ""} role={loadError ? "alert" : "status"}>{loadError ?? LOADING_TEXT}</span>
       {retryable && <button type="button" className="btn" onClick={() => setRetryToken(token => token + 1)}>重试</button>}
     </div>;
     const current = effective?.groupPathMissing && effective.layeredPreferenceEffective ? null : effective;
     const active = current?.defaultAgent.value;
-    const source = (from: PreferenceSource) => from.scopeKind === "group" && from.scopeRef === scope.ref
-      ? "来源为本群组" : "来源为" + sourceLabel(from);
+    const project = scope.kind === "project";
+    const source = (from: PreferenceSource) => from.scopeKind === scope.kind && from.scopeRef === scope.ref
+      ? (project ? "来源为本项目" : "来源为本群组") : "来源为" + sourceLabel(from);
     const disabled = locked || saving;
     const reset = () => { setDraft(preferenceDraftFromView(view)); setFeedback(null); };
-    const row = (summary: GroupRow, patch: GroupPreferencePatch) => {
+    const row = (summary: GroupRow, patch: ScopedPreferencePatch) => {
       const agent = "agent" in patch ? patch.agent : null;
       const routed = Boolean(agent && view.providerRoutedAgents?.includes(agent));
       const fixed = routed && patch.field === "model";
@@ -415,7 +418,7 @@ export function RunPreferenceSection({
               disabled={disabled} draft={draft.perAgent[patch.agent]} effortOptions={effortOptionsFor(patch.agent, effortCatalog)}
               layeredOff={!view.layeredPreferenceEffective} modelRequired={false} onChange={next => update(next[patch.field])}
               saved={{ model: view.perAgent?.[patch.agent]?.model ?? "", effort: view.perAgent?.[patch.agent]?.effort ?? "" }}
-              scopeKind="group" scopeRef={scope.ref}
+              scopeKind={scope.kind} scopeRef={scope.ref}
               {...(patch.agent === "opencode" && opencodeCatalog ? { modelSuggestions: opencodeCatalog } : {})}
               {...(current?.perAgent[patch.agent] ? { effective: current.perAgent[patch.agent]! } : {})} />
           )}
@@ -446,17 +449,33 @@ export function RunPreferenceSection({
           : !current ? "展开查看已保存的设置" : "未指定" + label,
       }, { agent, field, value: draft.perAgent[agent][field].trim() || null });
     };
-    return <div data-testid="run-preference">
+    const rows = <div data-testid="run-preference">
       {row({ label: "默认 Agent", value: active ? labelForAgent(active) : "无法确认生效偏好",
         source: !view.layeredPreferenceEffective ? "未启用分层偏好，仅使用系统设置"
           : active && current ? source(current.defaultAgent.source) : "展开查看已保存的设置",
       }, { field: "defaultAgent", value: draft.defaultAgent || null })}
       {active && agentRow(active, "model")}
-      {showMoreAgents && PREFERENCE_AGENTS.map(agent => <div key={agent}>
+      {(project ? moreProjectRows : showMoreAgents) && PREFERENCE_AGENTS.map(agent => <div key={agent}>
         {active !== agent && agentRow(agent, "model")}
         {agentRow(agent, "effort")}
       </div>)}
     </div>;
+    if (!project) return rows;
+    return <section className="group-settings" aria-label="项目运行偏好">
+      <section>
+        <h3 className="group-default-heading">运行偏好
+          <button type="button" className="text-button group-preference-more" aria-expanded={moreProjectRows}
+            onClick={() => {
+              if (projectField[0].startsWith("more.")) { projectField[1](""); reset(); }
+              setMoreProjectRows(!moreProjectRows);
+            }} disabled={saving}>{moreProjectRows ? "收起其他模型与推理设置" : "其他模型与推理设置"}</button>
+        </h3>
+        <p>{scopeDescription(scope.kind, scopeLabel)}</p>
+        {view.readOnly && <p className="run-pref-note">当前 GitLab 授权为只读，无法修改项目运行偏好。</p>}
+        {effective?.groupPathMissing && <p className="run-pref-note warn">{GROUP_PATH_MISSING_TEXT}</p>}
+        <GroupRows value={projectField}>{rows}</GroupRows>
+      </section>
+    </section>;
   }
   return (
     <RunPreferenceForm
@@ -771,7 +790,7 @@ function AgentPreferenceRow({
   // opencode rejects a bare model id; the example is the only place that says so.
   const modelPlaceholder = agent === "opencode"
     ? OPENCODE_MODEL_PLACEHOLDER
-    : inlineField ? "输入本群组的模型" : inheritOptionLabel(modelSource, scopeKind);
+    : inlineField ? (scopeKind === "project" ? "输入本项目的模型" : "输入本群组的模型") : inheritOptionLabel(modelSource, scopeKind);
 
   return (
     <div className={inlineField ? "group-agent-field" : "pref-row run-pref-row run-pref-agent"}>
@@ -832,7 +851,7 @@ function AgentPreferenceRow({
                 data-testid={`run-preference-effort-${agent}`}
                 disabled={disabled}
                 onChange={(event) => onChange({ ...draft, effort: event.currentTarget.value })}
-                placeholder={inlineField ? "输入本群组的 variant" : inheritOptionLabel(effortSource, scopeKind)}
+                placeholder={inlineField ? (scopeKind === "project" ? "输入本项目的 variant" : "输入本群组的 variant") : inheritOptionLabel(effortSource, scopeKind)}
                 value={draft.effort}
               />
             )}

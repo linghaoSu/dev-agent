@@ -27,6 +27,11 @@ const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
 const since = "2026-10-25T00:00:00.000Z";
+const fieldWrites = [];
+const projectPreference = {
+  scopeKind: "project", scopeRef: "123", defaultAgent: null,
+  perAgent: { codex: { model: null, effort: "high" } }, layeredPreferenceEffective: true,
+};
 const preference = {
   defaultAgent: { value: "codex", source },
   perAgent: { codex: { model: { value: "test-default", source } } },
@@ -72,6 +77,14 @@ window.fetch = (input, options) => {
       projectId, role, readiness: "unavailable", enabled: false, threshold: 0.85, effectiveModel: "fixture",
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
     }));
+  }
+  if (url.pathname === "/api/preferences/project/123") {
+    if (options?.method && options.method !== "GET") {
+      const patch = JSON.parse(options.body);
+      fieldWrites.push([options.method, patch]);
+      projectPreference.perAgent.codex.effort = patch.value;
+    }
+    return Promise.resolve(Response.json(projectPreference));
   }
   if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
   if (url.pathname === "/api/token-usage") {
@@ -190,6 +203,7 @@ window.fetch = (input, options) => {
 createRoot(document.getElementById("root")).render(<BrowserRouter>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/456/usage">Other project usage</Link>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/789/usage">Design project usage</Link>
+  <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/123/settings">Edit project preferences</Link>
   <App />
 </BrowserRouter>);
 
@@ -381,6 +395,41 @@ try {
     }
     await capture(name);
   }
+  document.querySelector('a[href="/profile/123/settings"]').click();
+  for (const path of ["/profile/123/settings", "/settings/project"]) {
+    const panel = () => document.querySelector('[aria-label="项目运行偏好"]');
+    const row = label => [...panel().querySelectorAll("summary")].find(item => item.textContent.includes(label));
+    const editor = name => panel().querySelector('[data-testid="run-preference-' + name + '"]');
+    await waitFor(() => location.pathname === path && panel() && row("Codex 默认模型")?.textContent.includes("群组 sample"),
+      "Missing project source on " + path);
+    if (panel().querySelector("input,select") || panel().querySelectorAll("summary").length !== 2)
+      throw new Error("Project preferences opened more than the basic rows");
+    row("默认 Agent").click();
+    await waitFor(() => editor("default-agent"), "Default agent not editable");
+    const agent = editor("default-agent");
+    agent.value = "claude";
+    agent.dispatchEvent(new Event("change", { bubbles: true }));
+    panel().querySelector(".group-preference-more").click();
+    await waitFor(() => row("Codex 推理强度"), "Missing effort row");
+    if (panel().querySelectorAll("summary").length !== 7) throw new Error("Duplicate project model");
+    row("Codex 推理强度").click();
+    await waitFor(() => editor("effort-codex") && !editor("default-agent"), "Project kept two editors");
+    const effort = editor("effort-codex");
+    if (path === "/profile/123/settings") {
+      if (effort.value !== "high") throw new Error("Missing saved effort");
+      editor("clear").click();
+    } else {
+      if (effort.value !== "") throw new Error("Clear did not persist");
+      effort.value = "high";
+      effort.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    await waitFor(() => !editor("save").disabled, "Project single field did not become saveable");
+    editor("save").click();
+    await waitFor(() => panel().textContent.includes("已保存"), "Project field save failed");
+    if (path === "/profile/123/settings") document.querySelector('a[href^="/settings/project?scope=project"]').click();
+  }
+  if (JSON.stringify(fieldWrites) !== JSON.stringify([null, "high"].map(value =>
+    ["PATCH", { agent: "codex", field: "effort", value }]))) throw new Error("Project sent an unrelated preference");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
     totalsInHeadlines, exactReviewDates, reviewParts, actors, throughput, designReads, reviewReads,
     linkedDates, linkedReads, tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
