@@ -106,7 +106,7 @@ describe("authenticated native slash review", () => {
       expect(saved && isPinnedSubstrateReview(saved)).toBe(true);
       expect(stageInput).toHaveBeenCalledWith(body.taskId, expect.any(String), body.taskId,
         expect.objectContaining({ targetSha: headSha, baseSha }));
-      expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: headSha, taskId: body.taskId }), expect.any(AbortSignal));
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: headSha, taskId: body.taskId }), expect.any(AbortSignal), expect.any(Function));
       expect(getMergeRequest).toHaveBeenCalledWith(project.id, 45, expect.any(AbortSignal));
       expect(prepareMergeRequest).not.toHaveBeenCalled();
       expect(ensurePersistentContainer).not.toHaveBeenCalled();
