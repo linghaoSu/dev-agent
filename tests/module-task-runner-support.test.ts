@@ -1,33 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createLaunchRunnerSupport, launchRouteConfig } from "../apps/server/src/launch-runner-support.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { enqueueChangeNotice } from "../apps/server/src/modules/project-profile/change-notice.ts";
-import { changeNoticeTaskHandler } from "../apps/server/src/modules/project-profile/change-notice-task.ts";
-import { dependencyScanLaneHandler } from "../apps/server/src/modules/project-profile/dependency-scan-lane.ts";
-import { profileHarvestTaskHandler } from "../apps/server/src/modules/project-profile/harvest-agent-task.ts";
 import { enqueueProfileHarvest } from "../apps/server/src/modules/project-profile/harvest-scheduler.ts";
 import { requestCompareExplanation } from "../apps/server/src/modules/review-view/compare-task.ts";
-import { reviewViewCompareTaskHandler } from "../apps/server/src/modules/review-view/compare-agent-task.ts";
-import { reviewViewHoverLaneHandler } from "../apps/server/src/modules/review-view/hover-lane.ts";
-import { reviewViewTaskHandler } from "../apps/server/src/modules/review-view/view-agent-task.ts";
 import type { ModuleTaskRequest } from "../apps/server/src/ports/task-enqueue.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { createTaskHandlerRegistry } from "../apps/server/src/task-handlers.ts";
 
 // consolidation-plan-2026-11 阶段二 2.0 E2b-2：模块任务入队端口按与入队闸门同一个解析器判定运行环境，被拒时不建任务、返回 refused。
 
-const REASON = "AX 运行环境暂不支持这种任务。";
+const REASON = "运行环境暂不支持这种任务。";
 const project = { id: 7, pathWithNamespace: "group/app" };
 const request: ModuleTaskRequest = { trigger: "PROFILE_HARVEST", project, agent: "codex", payload: {}, dedupeKey: "d" };
-const registry = createTaskHandlerRegistry([
-  reviewViewTaskHandler({} as never),
-  reviewViewCompareTaskHandler({} as never),
-  reviewViewHoverLaneHandler({} as never),
-  profileHarvestTaskHandler({} as never),
-  dependencyScanLaneHandler({} as never),
-  changeNoticeTaskHandler({} as never),
-]);
 const refusing = async () => ({ status: "rejected" as const, reason: REASON });
 
 describe("the module task port's runner environment check (phase 2 2.0 E2b-2)", () => {
@@ -39,7 +23,7 @@ describe("the module task port's runner environment check (phase 2 2.0 E2b-2)", 
       getProject: vi.fn(async () => gitlabProject),
       getBranchHeadSha: vi.fn().mockResolvedValueOnce(firstSha).mockResolvedValue("b".repeat(40)),
     };
-    const port = taskEnqueuePort({ store, projectSnapshot: { config: { runnerBackend: "docker", axProjects: [String(project.id)] }, gitlab } });
+    const port = taskEnqueuePort({ store, projectSnapshot: { substrateChangeNoticeProject: project, gitlab } });
     const taskRequest = { ...request, trigger };
     const created = await port.create(taskRequest);
     expect(created).toMatchObject({ created: true, task: { headSha: firstSha, project: { ...project, defaultBranch: "trunk" } } });
@@ -58,7 +42,7 @@ describe("the module task port's runner environment check (phase 2 2.0 E2b-2)", 
       getBranchHeadSha: vi.fn(async () => headSha),
     };
     const legacyCheck = vi.fn(refusing);
-    const port = taskEnqueuePort({ store, runnerSupport: legacyCheck, projectSnapshot: { config: { runnerBackend: "docker" },
+    const port = taskEnqueuePort({ store, runnerSupport: legacyCheck, projectSnapshot: {
       gitlab, substrateChangeNoticeProject: project } });
     const notice = { ...request, trigger: "PROFILE_CHANGE_NOTICE" as const };
     const result = await port.create(notice);
@@ -82,18 +66,10 @@ describe("the module task port's runner environment check (phase 2 2.0 E2b-2)", 
     expect((await taskEnqueuePort({ store }).create(request)).created).toBe(true);
   });
 
-  it("production wiring: the gate's switch — a Docker primary refuses only RUNNER_AX_PROJECTS projects (2.9 R4b), an AX primary refuses", async () => {
-    const port = (runnerBackend: "docker" | "ax", axProjects?: string[]) => taskEnqueuePort({
-      store: new InMemoryStore(),
-      runnerSupport: createLaunchRunnerSupport({ store: new InMemoryStore(),
-        routeConfig: () => launchRouteConfig({ runnerBackend, ...(axProjects ? { axProjects } : {}) }), handlers: () => registry }),
-    });
-    expect((await port("docker").create(request)).created).toBe(true);
-    expect((await port("docker", ["other/app"]).create(request)).created).toBe(true);
-    expect(await port("docker", [project.pathWithNamespace]).create(request)).toMatchObject({ created: false, refused: expect.stringMatching(/[一-鿿]/) });
-    expect(await port("ax").create(request)).toMatchObject({ created: false, refused: expect.stringMatching(/[一-鿿]/) });
-    // A lane task is never routed: admitted on AX too.
-    expect((await port("ax").create({ ...request, trigger: "PROFILE_DEPENDENCY_SCAN", dedupeKey: "scan" })).created).toBe(true);
+  it("admits default Docker profile and lane tasks", async () => {
+    const port = taskEnqueuePort({ store: new InMemoryStore() });
+    expect((await port.create(request)).created).toBe(true);
+    expect((await port.create({ ...request, trigger: "PROFILE_DEPENDENCY_SCAN", dedupeKey: "scan" })).created).toBe(true);
   });
 
   it("hands a manual harvest and a change notice the reason instead of a task", async () => {

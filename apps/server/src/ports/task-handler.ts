@@ -26,9 +26,6 @@ export type BackendSupport =
   | { status: "supported" }
   | { status: "degraded" | "rejected"; reason: string };
 
-/** 已实现的运行环境；`sandbox` 还没有实现，进程起不来，不在其中。 */
-export type SupportedRunnerBackend = "docker" | "ax";
-
 /**
  * 车道处理器的终态。平台按 runOwner 条件写回（COMPLETED 写 completedAt；FAILED 另写 errorMessage = reason，原文），
  * 结束日志按现在的原文：
@@ -174,15 +171,6 @@ export interface AgentInputWriter {
 interface TaskHandlerBase {
   /** 认领的触发类型；注册表保证每种触发类型恰好一个处理器，冲突或缺失启动即抛错。 */
   triggers: readonly TriggerType[];
-  /**
-   * 该模块任务在某运行环境下支持、降级还是拒绝（consolidation-plan-2026-11 阶段二 2.0 E1）。必填：新增模块任务类型不声明就编译不过，
-   * 不会默认成支持。内核的 trigger-backend-support.ts 经处理器注册表读它；Docker 一律支持，平台不为 docker 调用它。
-   * payload 的细分由模块用自己的取值函数判断。两类处理器含义不同：
-   * - agent 处理器：`backend` 是这条任务路由到的运行环境（agent 在哪里跑），按「触发类型 × 路由到的运行环境」声明；
-   * - 车道处理器：在 AX 路由判断之前就分流，在 server 进程里经容器执行端口跑，不进沙箱，与任务路由到哪个运行环境无关，
-   *   取决于 server 自己有没有容器运行时。server 留在有 Docker 的部署上时一律声明支持；将来 server 改跑在没有容器运行时的地方再改。
-   */
-  backendSupport(backend: SupportedRunnerBackend, payload: unknown): BackendSupport;
   /**
    * 认领前的检查，见 TaskPrecheck。车道处理器：PENDING 与（重启后恢复的）RUNNING 任务都会调；processAfter 推迟只对 PENDING，在它之前。
    * agent 处理器（H4）：只对 PENDING 调，位置在 processAfter 之后、actor OAuth 等平台门禁之前（与原来审查视图让位的时机相同）。

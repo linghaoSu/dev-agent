@@ -18,7 +18,7 @@ import { runnerImageForAgent } from "./runner-options.ts";
 import { settingsReadPort } from "./settings/read-port.ts";
 import { modelCredentialPort, type ModelCredentialDeps, type ModelCredentialStore } from "./model-credentials.ts";
 import { hoverRootStorageArea } from "./storage-area.ts";
-import { scopedAxProjectAllowed, type LaunchRunnerSupport } from "./launch-runner-support.ts";
+import type { LaunchRunnerSupport } from "./launch-runner-support.ts";
 import type { CreateTaskInput, TaskStore } from "./store.ts";
 
 /** 端口请求转成存储层的建任务输入：字段同名一一对应，dedupeKey 即 CreateTaskInput.dedupeSuffix。 */
@@ -48,13 +48,8 @@ export interface TaskEnqueuePortDeps {
   store: Pick<TaskStore, "tryCreateTask" | "addLog" | "updateTaskIfStatus">;
   /** 放进队列；没有队列的进程（只建任务、由别处入队）不给，调用 enqueue 时报错。 */
   enqueue?: (taskId: string) => Promise<void>;
-  /**
-   * 运行环境判定（阶段二 2.0 E2b-2）：与入队闸门共用 index.ts 的同一个实例，名单分支（2.9 R4b）两边同时生效（launchRouteConfig）。
-   * 不给时不判定（测试装配）。
-   */
   runnerSupport?: LaunchRunnerSupport;
   projectSnapshot?: {
-    config: Pick<AppConfig, "runnerBackend" | "axProjects">;
     gitlab?: Pick<ModuleGitLabClient, "getProject" | "getBranchHeadSha">;
     substrateChangeNoticeProject?: Pick<ModuleTaskRequest["project"], "id" | "pathWithNamespace">;
   };
@@ -79,20 +74,16 @@ export function taskEnqueuePort(deps: TaskEnqueuePortDeps): TaskEnqueuePort {
       const input = createTaskInputOf(request);
       const snapshot = deps.projectSnapshot;
       const native = selectsNativeProfile(request);
-      if (snapshot && !input.mergeRequest && (native ||
-        ((input.trigger === "PROFILE_HARVEST" || input.trigger === "PROFILE_CHANGE_NOTICE")
-          && scopedAxProjectAllowed(snapshot.config, input.project)))) {
-        const runtime = native ? "Substrate" : "AX";
+      if (snapshot && native) {
         const { gitlab } = snapshot;
-        if (!gitlab) return { created: false, refused: `无法读取项目的提交，未创建 ${runtime} 任务。` };
+        if (!gitlab) return { created: false, refused: `无法读取项目的提交，未创建 Substrate 任务。` };
         const project = await gitlab.getProject(input.project.id);
         if (!project?.default_branch || project.id !== input.project.id || project.path_with_namespace !== input.project.pathWithNamespace) {
-          return { created: false, refused: `无法确认项目的默认分支，未创建 ${runtime} 任务。` };
+          return { created: false, refused: `无法确认项目的默认分支，未创建 Substrate 任务。` };
         }
-        const headSha = native ? await gitlab.getBranchHeadSha(project.id, project.default_branch)
-          : input.headSha ?? await gitlab.getBranchHeadSha(project.id, project.default_branch);
-        if (!/^[a-f0-9]{40}$/.test(headSha) || (native && input.headSha !== undefined && input.headSha !== headSha)) {
-          return { created: false, refused: `无法确认项目的提交，未创建 ${runtime} 任务。` };
+        const headSha = await gitlab.getBranchHeadSha(project.id, project.default_branch);
+        if (!/^[a-f0-9]{40}$/.test(headSha) || (input.headSha !== undefined && input.headSha !== headSha)) {
+          return { created: false, refused: `无法确认项目的提交，未创建 Substrate 任务。` };
         }
         input.headSha = headSha;
         input.project = { ...input.project, defaultBranch: project.default_branch };
@@ -126,7 +117,6 @@ export interface ModulePortsDeps {
   substrateChangeNoticeProject?: NonNullable<TaskEnqueuePortDeps["projectSnapshot"]>["substrateChangeNoticeProject"];
   userAuth: Pick<GitLabUserAuth, "projectAccessLevel">;
   enqueue: (taskId: string) => Promise<void>;
-  /** 任务入队端口的运行环境判定（阶段二 2.0 E2b-2）；生产由 index.ts 交与入队闸门同一个实例，不给时不判定。 */
   runnerSupport?: LaunchRunnerSupport;
   /** 机器人身份的 GitLab 客户端；没有时 asBot 报错（审查视图不用它）。 */
   gitlabBot?: ModuleGitLabClient;
@@ -163,7 +153,7 @@ export function createModulePorts(deps: ModulePortsDeps): ModulePorts {
   const rateLimitedBots = new Map<number, ModuleGitLabClient>();
   return {
     tasks: taskEnqueuePort({ store: deps.store, enqueue: deps.enqueue, ...(deps.runnerSupport ? { runnerSupport: deps.runnerSupport } : {}),
-      projectSnapshot: { config, ...(deps.gitlabBot ? { gitlab: deps.gitlabBot } : {}),
+      projectSnapshot: { ...(deps.gitlabBot ? { gitlab: deps.gitlabBot } : {}),
         substrateChangeNoticeProject: deps.substrateChangeNoticeProject } }),
     containers: dockerContainerExecution({ runnerImage: () => runnerImageForAgent(config, config.defaultAgent), log: deps.log }),
     gitlab: {
