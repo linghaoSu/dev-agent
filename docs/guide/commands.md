@@ -8,9 +8,6 @@ Conventions:
 - **Permission**: project member = being able to comment is enough; Developer+ = GitLab project Developer and above, otherwise you get "write command rejected". If GitLab fails to answer the permission lookup (the server retries once first), you get "unable to verify permission right now" instead: that is not a refusal, so post the command again a little later.
 - **Starts a task**: whether it creates a runner task (visible on the console "Tasks" page, consumes tokens). Commands marked "No" simply post a reply comment immediately.
 
-::: warning Session availability
-:::
-
 ::: tip A command got no reply at all?
 In these cases the bot **does not reply** and does nothing:
 

@@ -1,8 +1,5 @@
 # Interactive Sessions (Users)
 
-::: warning Availability
-:::
-
 Commenting `/session open` on an MR gets you a terminal connected to the agent container. This page explains how to connect, who can connect, and what you can change inside a session. For command options see [Command reference](commands.md#session).
 
 Claude Code interactive sessions use the normal permission prompts. The selected model is available after the workspace setup.
@@ -42,6 +39,8 @@ attachment takes over terminal geometry from the first.
 Docker checks the selected executable inside the actual container. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
 
 For Docker sessions with OAuth, visitors first log in through the GitLab OAuth "Session / write operations" tier. The first user to attach is atomically bound as the session's actual user; the same user can reconnect, and other users are rejected. A session does not require the actual user to be the comment author, but every operation can be attributed to the actually logged-in user.
+
+When a connection drops, the Terminal tab refreshes the session status. Reconnect manually if the session is still open. An expired session shows as closed.
 
 ## Credential and container isolation
 
