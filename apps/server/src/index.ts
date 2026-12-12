@@ -32,7 +32,7 @@ import { startProcessTaskReclaim } from "./reconciliation.ts";
 import { buildReconcileSteps, loadAxBackend, workerCredentialHooks } from "./startup-steps.ts";
 import { startStoredStateRetentionSweep } from "./retention.ts";
 import { createRateLimiter } from "./gitlab-rate-limit.ts";
-import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, modulePrivateReviewQuestions, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
+import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, modulePrivateReviewQuestions, moduleNativeHoverProtocol, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
 import { createTaskHandlerRegistry } from "./task-handlers.ts";
 import { sweepProxyTokenDirs } from "./proxy-token-file.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
@@ -220,6 +220,7 @@ const substrateRuntime = substrateActorCleanupConfigFile
   ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
     configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
+    hoverProtocol: moduleNativeHoverProtocol,
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
   })) : undefined;
 // Task handlers by trigger (consolidation-plan-2026-11「1.3 的 MR 拆分」H1): the capability modules' handlers through the
@@ -235,6 +236,7 @@ const taskHandlerRegistry = createTaskHandlerRegistry(
     axProjectReferences: Boolean(loadedAxBackend?.worker.prepareProjectInputs),
     ...(substrateRuntime?.dependencyGoScan ? { projectGoScan: substrateRuntime.dependencyGoScan } : {}),
     ...(substrateRuntime?.nativeViewDiff ? { nativeViewDiff: substrateRuntime.nativeViewDiff } : {}),
+    ...(substrateRuntime?.nativeViewHover ? { nativeViewHover: substrateRuntime.nativeViewHover } : {}),
     // project-profile-design §2.5.3: symbol scans check out the consumer's default branch (P2 待定 4: not a port).
     prepareDefaultBranchCheckout: (project, dir) =>
       workspaceProvider.prepareDefaultBranchSnapshot({ id: project.id, pathWithNamespace: project.pathWithNamespace, defaultBranch: project.defaultBranch }, dir),
@@ -555,6 +557,10 @@ if (config.substrateActorJwtIssuer) {
       authorize: authorizeSubstrateClaudeReview({ config, store, project: substrateRuntime.claudeGatewayProject,
         receipts: new SubstrateReviewReceipts(prisma), verify: substrateActorVerifier(config.substrateActorJwtIssuer) }),
     });
+  }
+  if (substrateRuntime?.viewHoverReceipts) {
+    const { registerSubstrateViewHoverIntake } = await import("./runtime/substrate/view-hover-intake.ts");
+    registerSubstrateViewHoverIntake(app, substrateRuntime.viewHoverReceipts, config.substrateActorJwtIssuer);
   }
 }
 // AX only, every 30s: reconcile closed/expired AX Sessions (stop, archive

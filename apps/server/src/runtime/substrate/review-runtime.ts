@@ -11,7 +11,7 @@ import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
+import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
@@ -19,11 +19,14 @@ import { SubstrateReviewDispatcher } from "./review-dispatch.ts";
 import { SubstrateReviewReceipts } from "./review-receipt.ts";
 import { SubstrateViewDiffDispatcher } from "./view-diff-dispatch.ts";
 import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
-import { buildViewDiffActorTemplate } from "./view-diff-template.ts";
 import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { isNativeDirectMr } from "./direct-implementation.ts";
 import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
+import type { NativeHoverProtocol } from "../../ports/review-view-hover.ts";
+import { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
+import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
+import { buildViewDiffActorTemplate, buildViewHoverActorTemplate } from "./view-diff-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
 
@@ -70,6 +73,20 @@ export function viewDiffActorPlan(control: Control, atespace: string, options: S
     repositoryOrigin: gitlab.origin,
     plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
       if (prior && prior.templateVersion !== templateVersion) throw new Error("View diff cannot resume a different template version");
+      await ensureActorTemplate(control, template, signal);
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules };
+    },
+  };
+}
+
+function viewHoverActorPlan(control: Control, atespace: string, options: SubstrateViewHoverOptions, gitlabBaseUrl: string) {
+  const gitlab = new URL(gitlabBaseUrl);
+  if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view hover");
+  const { template, templateVersion, rules } = buildViewHoverActorTemplate({ atespace, ...options, repositoryOrigin: gitlab.origin });
+  return {
+    repositoryOrigin: gitlab.origin,
+    plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (prior && prior.templateVersion !== templateVersion) throw new Error("View hover cannot resume a different template version");
       await ensureActorTemplate(control, template, signal);
       return { atespace, actorTemplate: template.metadata, templateVersion, rules };
     },
@@ -181,12 +198,13 @@ export async function loadSubstrateRuntime(input: {
   configFile: string;
   gitlabBaseUrl: string;
   issuer?: string;
+  hoverProtocol?: NativeHoverProtocol;
   db: PrismaClient;
   store?: TaskStore;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
   onCleanupError(runId: string): void;
 }) {
-  const { cleanup: { atespace, ...connection }, review, session, dependencyScan, viewDiff } = await readSubstrateDeploymentConfig(input.configFile);
+  const { cleanup: { atespace, ...connection }, review, session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
   if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
     throw new Error("Native updated review requires native Codex OAuth");
   }
@@ -195,6 +213,7 @@ export async function loadSubstrateRuntime(input: {
   }
   if (session && !input.store) throw new Error("Substrate Session requires the owned Task Store");
   if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
+  if (viewHover && (!input.issuer || !input.hoverProtocol)) throw new Error("Substrate view hover requires an Actor JWT issuer and the hover protocol");
   if (dependencyScan && !input.issuer) throw new Error("Substrate dependency scan requires an Actor JWT issuer");
   if (viewDiff && !input.issuer) throw new Error("Substrate view diff requires an Actor JWT issuer");
   let control: SubstrateControlClient;
@@ -256,6 +275,12 @@ export async function loadSubstrateRuntime(input: {
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
       review, settings: session, control, runs, actors,
     }) : undefined;
+    const hoverPlan = viewHover && viewHoverActorPlan(control, atespace, viewHover, input.gitlabBaseUrl);
+    const viewHoverReceipts = hoverPlan && input.hoverProtocol && new SubstrateViewHoverReceipts(input.db, hoverPlan.repositoryOrigin, input.hoverProtocol);
+    const nativeViewHover = viewHover && hoverPlan && viewHoverReceipts && new SubstrateViewHoverDispatcher({
+      project: viewHover.project, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
+      receipts: viewHoverReceipts, runs, actors, plan: hoverPlan.plan,
+    });
     return {
       dispatcher,
       workers: connection.tokenFile && input.store
@@ -274,8 +299,10 @@ export async function loadSubstrateRuntime(input: {
       interactive,
       dependencyGoScan,
       nativeViewDiff,
+      nativeViewHover,
+      viewHoverReceipts,
       viewDiffReceipts,
-      requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff),
+      requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff || nativeViewHover),
       scanReceipts,
       reviewIndexReceipts,
       claudeGatewayProject: review?.claude ? review.project : undefined,

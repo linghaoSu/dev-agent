@@ -35,6 +35,8 @@ import {
   reviewViewHoverTaskPayloadOf,
   staleReviewViewHoverReason,
 } from "./hover-task.ts";
+import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
+import { parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
 import { extractAxTypescriptHover, supportsAxTypescriptHover } from "./hover-ax.ts";
 import { planHoverTargets } from "./hover-index.ts";
 import { resolveProjectIgnoreRules } from "./ignore-rules.ts";
@@ -47,6 +49,7 @@ export interface ReviewViewHoverLaneDeps {
   config: AppConfig;
   hoverDiffs: ReviewViewHoverDiffStore | undefined;
   nativeViewDiff?: NativeViewDiffPort;
+  nativeViewHover?: NativeViewHoverPort;
   /** 悬停计算；不给即 computeReviewViewHover。用例注入替身（原来是 worker 的 preparation.reviewViewHover）。 */
   computeHover?: () => ((input: ReviewViewHoverInput, deps: ReviewViewHoverDeps) => Promise<unknown>) | undefined;
   /** 依赖预热；不给即 prewarmReviewViewHover。用例注入替身（原来是 worker 的 preparation.reviewViewHoverPrewarm）。 */
@@ -264,6 +267,22 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
       }
       if (!diff) throw new Error(`Review view ${payload.viewId} has no diff to compute hover types for`);
       const input = { viewId: view.id, viewTaskId: payload.viewTaskId ?? null, projectId: view.projectId, diff };
+      const native = deps.nativeViewHover;
+      if (native?.supports(task) && view.status === "READY" && payload.handoff === "published" &&
+        supportsBundledTypescriptHover(planHoverTargets(diff).targets)) {
+        const hover = reviewViewHoverConfig(config)!;
+        await ctx.markExecuting();
+        await computeIn(task, input, { ...extra, scopedExtract: async (targets, remainingMs) => {
+          const result = await native.run(ctx, { diff, targets, maxTokensPerFile: hover.maxTokensPerFile,
+            fullFileMaxLines: hover.fullFileMaxLines, budgetMs: Math.min(remainingMs, 300_000) });
+          if (result.status !== "ready") throw new Error(result.status === "workspace-dependencies-required"
+            ? "原生类型信息需要项目依赖" : "原生类型信息提取失败");
+          return parseBundledHoverSnapshotResult(Buffer.from(JSON.stringify(result.result)), targets.some(target => target.oldPath !== null));
+        } });
+        if (ctx.signal.aborted) return { endedElsewhere: true };
+        const final = await runningReviewViewHover(view.id, payload.viewTaskId);
+        return { status: "COMPLETED", ...(final ? { summary: final.status } : {}) };
+      }
       const producer = payload.handoff === "published" && payload.viewTaskId ? await store.getTask(payload.viewTaskId) : undefined;
       const fromAx = payload.handoff === "postgres" || (producer !== undefined && savedRunnerRoute(producer) === "ax");
       const run = ports.containers.scopedAxRun;
