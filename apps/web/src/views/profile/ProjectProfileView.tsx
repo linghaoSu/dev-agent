@@ -6,12 +6,13 @@ import { Link, Navigate, NavLink, Route, Routes, useLocation, useParams } from "
 
 import type { ProfileHarvestView, ProfileOutputFilterView, ProfileRule, ProfileSettings, ProjectProfileView as ProfileData } from "@ci-agent/shared";
 import { DEFAULT_PROFILE_SETTINGS, PROFILE_SETTINGS_LIMITS } from "@ci-agent/shared";
-import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectProfile, saveProfileSettings } from "../../api.ts";
+import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectProfile, saveProfileSettings, type ProjectConnectPreviewItem } from "../../api.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
 import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, relativeDay, ruleId, statusCounts, summarizeActiveProfileRules } from "./model.ts";
 import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileHarvest.tsx";
 import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
 import { ProjectSummary } from "./ProjectSummary.tsx";
+import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { conventionPages, ProfileConventionsLayout, ProfileConventionsOverview } from "./ProfileConventions.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
@@ -68,6 +69,8 @@ function ProjectProfileShell({ projectId, gitlabUserId }: { projectId: string; g
   const inConventions = conventionPages.some(([page]) => page === activeTab);
   const [preferenceRevision, setPreferenceRevision] = useState(0);
   const [profile, setProfile] = useState<ProfileData | null>(null);
+  // Keep the last explicit connection check within this project. Other tabs never probe GitLab.
+  const [connection, setConnection] = useState<ProjectConnectPreviewItem | null>();
   const [error, setError] = useState<string | null>(null);
 
   const [harvest, setHarvest] = useState<ProfileHarvestView | null>(null);
@@ -162,15 +165,20 @@ function ProjectProfileShell({ projectId, gitlabUserId }: { projectId: string; g
       {label}
     </NavLink>
   );
+  const checklistOpen = !activeTab && location.hash === "#first-review" && profile.role !== "reporter";
   const routes = (
     <Routes>
-      <Route index element={<OverviewPage context={context} />} />
+      <Route index element={<>
+        {checklistOpen && <ProjectReviewReadiness projectId={profile.projectId} connection={connection} overview />}
+        <OverviewPage context={context} />
+      </>} />
       <Route path="settings" element={<>
         <ProjectRunnerSettings profile={profile} gitlabUserId={gitlabUserId} onSaved={() => setPreferenceRevision((value) => value + 1)} />
         <SettingsCard context={context} />
       </>} />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
-      <Route path="connection" element={<ProjectConnectionTab projectId={profile.projectId} />} />
+      <Route path="connection" element={<ProjectConnectionTab projectId={profile.projectId}
+        status={connection} setStatus={setConnection} />} />
       <Route path="conventions" element={<ProfileConventionsOverview context={context} />} />
       <Route path="rules" element={<RuleListPage context={context} />} />
       <Route path="rules/new" element={<RuleEditorPage context={context} />} />
@@ -188,7 +196,7 @@ function ProjectProfileShell({ projectId, gitlabUserId }: { projectId: string; g
   return (
     <div className="pp-page">
       <div className="pp-head">
-        <ProjectSummary profile={profile} preferenceRevision={preferenceRevision} />
+        <ProjectSummary profile={profile} preferenceRevision={preferenceRevision} connection={connection} checklistOpen={checklistOpen} />
       </div>
       {profile.actingAsSystemManager ? (
         <InlineNotice tone="info">你以系统管理员身份查看本项目，修改会在审计里标注。</InlineNotice>

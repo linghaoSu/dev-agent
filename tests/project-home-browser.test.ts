@@ -130,8 +130,22 @@ window.fetch = (input, options) => {
   }
   if (url.pathname === "/api/preferences/effective") {
     if (url.searchParams.has("groupPath")) return Promise.resolve(new Response(null, { status: 403 }));
-    return Promise.resolve(Response.json(preference));
+    const id = url.searchParams.get("projectId");
+    const parent = id === "789" ? "ndx/frontend-engineering/vue-cli-plugins" : id === "123" ? "sample/moved" : "";
+    return Promise.resolve(Response.json({ ...preference, groupPathMissing: !parent,
+      chain: [{ scopeKind: "project", scopeRef: id },
+        ...(parent ? [{ scopeKind: "group", scopeRef: parent }] : []), { scopeKind: "system", scopeRef: null }] }));
   }
+  if (url.pathname === "/api/projects/789/settings/effective") return Promise.resolve(Response.json({
+    projectPath: "ndx/frontend-engineering/vue-cli-plugins/fe-agent", projectPathSource: "gitlab",
+    settings: [
+      { key: "reviewView.mode", value: false, source: { layer: "project" } },
+      { key: "credential.binding", value: { agent: "codex", status: "none" }, source: { layer: "default" } },
+    ],
+  }));
+  if (url.pathname === "/api/gitlab/connect-config") return Promise.resolve(Response.json({
+    botUsername: "fixture-bot", reviewTrigger: "reviewer",
+  }));
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
     const from = url.searchParams.get("from");
@@ -290,6 +304,8 @@ try {
   await waitFor(() => document.querySelector('.token-custom-range ~ [role="alert"]'), "Inverted dates were not rejected");
   const keepsValidReport = document.querySelector('[aria-label="区间指标"]').textContent.includes("19");
   const first = summary();
+  if (!first.querySelector('a[title="sample/moved"]') || first.querySelector('a[title="sample/frontend"]'))
+    throw new Error("Project breadcrumbs used the last task's namespace after a transfer");
   const defaults = first.querySelector("details");
   defaults.querySelector("summary").click();
   if (!defaults.open || !defaults.innerText.includes("test-default") || !defaults.innerText.includes("群组 sample")) {
@@ -328,6 +344,8 @@ try {
     tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
     if (path === "") {
       await waitFor(() => document.body.textContent.includes("输出侧过滤"), "Project overview controls did not load");
+      if (!summary().querySelector(".project-summary-facts")?.textContent.includes("已配置"))
+        throw new Error("An explicit check should persist within the same project");
       await capture("project-detail");
     }
   }
@@ -335,6 +353,8 @@ try {
   await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
   await waitFor(() => document.querySelector('.project-usage-overview [role="alert"]')?.textContent.includes("无法读取审查视图用量"),
     "The scoped review failure did not leave the current project overview readable");
+  if (summary().querySelector('a[title]') || summary().textContent.includes("已配置"))
+    throw new Error("Unknown parent or new project inherited the previous links or connection status");
   const scoped = !summary().textContent.includes("sample/frontend/project-123") &&
     document.querySelector('.project-usage-overview .token-period-grid').textContent.includes("59");
   summary().querySelector('a[href="/projects"]').click();
@@ -439,6 +459,31 @@ try {
       throw new Error("Trigger names were missing from the project breakdown");
     }
     await capture(name);
+    if (name === "phase4-project") {
+      const search = location.search;
+      const assertUsage = () => waitFor(() => location.pathname === "/profile/789/usage" && location.search === search &&
+        document.querySelector('[aria-label="区间指标"]')?.textContent.includes(rate), "Return lost project usage dates");
+      const crumbs = [...summary().querySelectorAll('.group-crumbs a[title]')];
+      const groups = ["ndx", "ndx/frontend-engineering", "ndx/frontend-engineering/vue-cli-plugins"];
+      if (crumbs.length !== groups.length || crumbs.some((entry, i) => entry.title !== groups[i] ||
+        new URLSearchParams(entry.search).get("scope") !== "group:" + groups[i])) throw new Error("Wrong group chain");
+      crumbs[1].click();
+      await waitFor(() => document.querySelector("#group-title")?.textContent === "frontend-engineering",
+        "The ancestor link opened the wrong group");
+      document.querySelector(".topbar-copy .settings-return").click();
+      await assertUsage();
+      if (!summary().textContent.includes("未检测")) throw new Error("Usage claimed an unchecked connection");
+      summary().querySelector('a[href="/profile/789#first-review"]').click();
+      await waitFor(() => location.pathname === "/profile/789" && location.hash === "#first-review" &&
+        document.querySelector("#first-review")?.textContent.includes("未找到可用凭证"), "Overview did not open readiness");
+      if (!document.querySelector('#first-review [aria-label="已确认 2 项，共 4 项"]') ||
+        !document.querySelector("#first-review").textContent.includes("尚未检测")) throw new Error("Unsupported readiness count");
+      await capture("header-readiness");
+      history.back();
+      await assertUsage();
+      if (reads.some(([kind, ids]) => kind === "connection" && ids.includes(789)))
+        throw new Error("Usage or overview started a connection probe");
+    }
   }
   document.querySelector('a[href="/profile/123/settings"]').click();
   for (const path of ["/profile/123/settings", "/settings/project"]) {
@@ -601,6 +646,16 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
             })()`,
           });
         }
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
+    } else if (request.url === "/star-visual/header-readiness") {
+      try {
+        await captureConsoleVisual(profile, origin, "readiness", "header-readiness-desktop.png", undefined, {
+          width: 1440, height: 900, scrollTo: ".project-summary",
+          check: "document.querySelector('#first-review')?.getBoundingClientRect().bottom <= innerHeight",
+        });
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));

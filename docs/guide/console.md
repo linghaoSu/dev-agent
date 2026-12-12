@@ -139,6 +139,10 @@ Open **项目** (Projects) to browse connected repositories by GitLab group. The
 
 The project header stays above the profile tabs. It shows the project path and your GitLab role. Developer and Maintainer users can also see the configured default Agent and model, with the scope supplying each value.
 
+When the parent group is known, select any group in the project header to open its settings. **返回** (Return) restores the project tab and selected usage dates. A previous task's path alone cannot confirm the parent group after a transfer.
+
+The header shows the last connection check from **接入** (Connection) while you stay in the project. Select **查看清单** (View checklist) to see the first-review checks on Overview. Only confirmed items count. Opening Usage or the checklist does not start a new GitLab connection check.
+
 Use **概览** (Overview), **项目约定** (Conventions), **设置** (Settings), **用量** (Usage), and **接入** (Connection) within the project. Usage is calculated for the selected project. On Connection, users with the required GitLab access can recheck bot and webhook status.
 
 Sidebar → 项目画像 (project profile): one per project, recording how that project wants to be reviewed. `/profile` opens the 依赖画像 page (`/profile/integrated`, below); 打开其他项目的画像 in its head searches projects where you are Developer or higher, or open `/profile/<project id>` directly.

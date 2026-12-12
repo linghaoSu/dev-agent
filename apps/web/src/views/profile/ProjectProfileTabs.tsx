@@ -60,19 +60,23 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   );
 }
 
-export function ProjectConnectionTab({ projectId }: { projectId: number }) {
-  const [status, setStatus] = useState<ProjectConnectPreviewItem | null>();
+export function ProjectConnectionTab({ projectId, status, setStatus }: {
+  projectId: number;
+  status: ProjectConnectPreviewItem | null | undefined;
+  setStatus: (status: ProjectConnectPreviewItem | null | undefined) => void;
+}) {
   const [revision, setRevision] = useState(0);
   const [fixOpen, setFixOpen] = useState(false);
   const recheck = () => { setStatus(undefined); setRevision((value) => value + 1); };
   useEffect(() => {
     let live = true;
+    setStatus(undefined);
     fetchProjectConnectStatus([projectId]).then(
-      ({ projects }) => { if (live) setStatus(projects[0] ?? null); },
+      ({ projects }) => { if (live) setStatus(projects.find(item => item.id === projectId) ?? null); },
       () => { if (live) setStatus(null); },
     );
     return () => { live = false; };
-  }, [projectId, revision]);
+  }, [projectId, revision, setStatus]);
 
   return (
     <>
