@@ -10,6 +10,7 @@ export interface ReviewActorTemplateInput {
   playwright?: { image: string; previewOrigin: string };
   modelGateway?: { model: string; effort?: string; claudeImage?: string };
   projectReferenceOrigin?: string;
+  skillStore?: boolean;
 }
 
 const imagePattern = /^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/;
@@ -89,6 +90,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     { name: "CI_AGENT_CODEX_EFFORT", value: input.modelGateway.effort ?? "" },
     { name: "CODEX_API_KEY", value: "substrate-egress-placeholder" },
   ] : [{ name: "OPENAI_API_KEY", value: "substrate-egress-placeholder" }];
+  const skillMounts = input.skillStore ? [{ name: "skill-store", mountPath: "/run/ci-agent/skill-store" }] : [];
   const template: SubstrateActorTemplateSpec = {
     metadata: { atespace, name: "" },
     workerSelector: { matchLabels: workerSelector },
@@ -96,6 +98,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     // Volumes-only snapshots, automatic golden snapshots disabled.
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
+      ...skillMounts.map(({ name }) => ({ name, durableDir: {} })),
       ...(referenceOrigin ? [{ name: projectReference.name, durableDir: {} }, { name: projectInput.name, durableDir: {} }] : []),
       ...["workspace", "checkout", "control", "output", mounts.manager.name,
         ...(preview ? [mounts.browserCommands.name, mounts.browserArtifacts.name] : [])].map(name => ({ name, durableDir: {} })),
@@ -106,14 +109,14 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
         name: "coding-agent", image: codingImage,
         env: [...env, ...(input.modelGateway?.claudeImage ? [] : [{ name: "CODEX_CA_CERTIFICATE", value: caFile }]), ...modelEnv,
           ...(referenceOrigin ? [{ name: "CI_AGENT_CODEX_PROJECT_REFERENCE", value: "1" }] : []), ...(preview ? [{ name: "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE", value: `${mounts.browserCommands.mountPath}/ready.json` }] : [])],
-        volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust,
+        volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust, ...skillMounts,
           ...(referenceOrigin ? [projectReference, projectInput] : []), ...(preview ? [mounts.browserCommands] : [])],
         securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
       },
       {
         name: "gitlab-checkout", image: checkout,
         env: [...intakeEnv, ...(referenceOrigin ? [{ name: "CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN", value: referenceOrigin }] : [])],
-        volumeMounts: [referenceOrigin ? projectReference : mounts.workspace, mounts.checkout, mounts.trust],
+        volumeMounts: [referenceOrigin ? projectReference : mounts.workspace, mounts.checkout, mounts.trust, ...skillMounts],
         securityContext: capabilities(...(referenceOrigin ? [] : ["CHOWN"])),
       },
       {

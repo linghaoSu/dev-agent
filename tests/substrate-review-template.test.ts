@@ -32,6 +32,15 @@ describe("Substrate review ActorTemplate", () => {
       .toEqual({ names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" });
   });
 
+  it("limits the project skill mount to checkout and the coding agent", () => {
+    const { template, templateVersion } = buildReviewActorTemplate({ ...input, skillStore: true });
+    expect(templateVersion).not.toBe(buildReviewActorTemplate(input).templateVersion);
+    expect(template.volumes).toContainEqual({ name: "skill-store", durableDir: {} });
+    expect(template.containers.filter(container => container.volumeMounts?.some(mount =>
+      mount.name === "skill-store" && mount.mountPath === "/run/ci-agent/skill-store")).map(container => container.name))
+      .toEqual(["coding-agent", "gitlab-checkout"]);
+  });
+
   it("keeps the profile reference, scratch space and management input on their intended containers", () => {
     const { template, templateVersion } = buildReviewActorTemplate({ ...input, projectReferenceOrigin: "https://git.example.test" });
     expect(templateVersion).not.toBe(buildReviewActorTemplate(input).templateVersion);
