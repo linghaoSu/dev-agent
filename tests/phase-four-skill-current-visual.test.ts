@@ -161,14 +161,15 @@ async function pressEnter(profile: string, origin: string): Promise<void> {
     throw new Error("No connected fixture page to receive the keyboard action");
   }
   const socket = new WebSocket(target.webSocketDebuggerUrl);
-  const send = (id: number, type: "rawKeyDown" | "keyUp") => socket.send(JSON.stringify({ id, method: "Input.dispatchKeyEvent",
-    params: { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 } }));
+  // A native <button> activates on the printable Enter keypress. rawKeyDown alone only activates links.
+  const send = (id: number, type: "keyDown" | "keyUp") => socket.send(JSON.stringify({ id, method: "Input.dispatchKeyEvent",
+    params: { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) } }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await new Promise<void>((resolve, reject) => {
       timer = setTimeout(() => reject(new Error("Chromium did not receive Enter")), 5_000);
       socket.addEventListener("error", () => reject(new Error("Chromium keyboard connection failed")), { once: true });
-      socket.addEventListener("open", () => send(1, "rawKeyDown"), { once: true });
+      socket.addEventListener("open", () => send(1, "keyDown"), { once: true });
       socket.addEventListener("message", event => {
         const result = JSON.parse(String(event.data)) as { id?: number; error?: { message?: string } };
         if (result.error) return reject(new Error(result.error.message ?? "Chromium rejected Enter"));
