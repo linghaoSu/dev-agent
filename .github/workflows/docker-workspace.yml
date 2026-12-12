@@ -11,6 +11,7 @@ on:
       - 'packages/runner/src/launch-command.ts'
       - 'docker/ci-agent-goindex/**'
       - 'docker/ci-agent-code-index.mjs'
+      - "docker/ci-agent-hover-ts.mjs"
       # Runtime imports of the two snapshot entry points.
       - 'apps/server/src/agent-git-identity.ts'
       - 'apps/server/src/agent-input-writer.ts'
@@ -57,7 +58,7 @@ jobs:
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
           mkdir -p "$fixture/image/node_modules"
-          cp docker/ci-agent-code-index.mjs "$fixture/image/"
+          cp docker/ci-agent-code-index.mjs docker/ci-agent-hover-ts.mjs "$fixture/image/"
           cp -RL node_modules/typescript "$fixture/image/node_modules/typescript"
           (
             cd docker/ci-agent-goindex
