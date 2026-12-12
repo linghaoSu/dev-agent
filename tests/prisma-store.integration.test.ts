@@ -574,21 +574,11 @@ describePrisma("Substrate review intake receipts", () => {
     await runs.reserve({ actor, runId, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(runId, 0, { state: "starting", actorUid: actor.uid });
-    const issuer = "https://identity.example.test";
-    const actorKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
-    const jwtPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const issuedAt = Math.floor(Date.now() / 1000);
-    const payload = { iss: issuer, aud: SUBSTRATE_REVIEW_AUDIENCE, sub: "actor/ci/review-actor",
-      iat: issuedAt, nbf: issuedAt, exp: issuedAt + 60,
-      "actor.ate.dev": { atespace: actor.atespace, actorName: actor.name, actorUID: actor.uid } };
-    const unsigned = `${jwtPart({ alg: "ES256", typ: "JWT" })}.${jwtPart(payload)}`;
-    const jwt = `${unsigned}.${Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
-      actorKey.privateKey, Buffer.from(unsigned))).toString("base64url")}`;
-    const headers = { authorization: `Bearer ${jwt}`, "content-type": "application/json" };
+    const { jwt, headers, verify } = await signedReviewActor(actor);
     const manager = generateKeyPairSync("ed25519");
     const route = `/internal/substrate/runs/${runId}`;
     const app = Fastify();
-    registerSubstrateReviewIntake(app, receipts, substrateActorVerifier(issuer, async () => actorKey.publicKey));
+    registerSubstrateReviewIntake(app, receipts, verify);
     try {
       expect((await app.inject({ method: "PUT", url: `${route}/manager-key`, headers, payload: {
         publicKey: manager.publicKey.export({ format: "jwk" }).x!,
@@ -738,6 +728,21 @@ describePrisma("Substrate rebase candidate receipts", () => {
   });
 });
 
+async function signedReviewActor(actor: { atespace: string; name: string; uid: string }) {
+  const issuer = "https://identity.example.test";
+  const actorKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+  const jwtPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const payload = { iss: issuer, aud: SUBSTRATE_REVIEW_AUDIENCE, sub: `actor/${actor.atespace}/${actor.name}`,
+    iat: issuedAt, nbf: issuedAt, exp: issuedAt + 60,
+    "actor.ate.dev": { atespace: actor.atespace, actorName: actor.name, actorUID: actor.uid } };
+  const unsigned = `${jwtPart({ alg: "ES256", typ: "JWT" })}.${jwtPart(payload)}`;
+  const jwt = `${unsigned}.${Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
+    actorKey.privateKey, Buffer.from(unsigned))).toString("base64url")}`;
+  const headers = { authorization: `Bearer ${jwt}`, "content-type": "application/json" };
+  return { jwt, headers, verify: substrateActorVerifier(issuer, async () => actorKey.publicKey) };
+}
+
 describePrisma("Substrate approved MR implementation stage", () => {
   it("admits a native candidate scope only for the approved artifact bound to the same task and commit", async () => {
     const db = await freshPrismaClient();
@@ -770,20 +775,40 @@ describePrisma("Substrate approved MR implementation stage", () => {
     await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash, templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
-    expect((await receipts.input(actor, task.id))?.approvedPlan).toEqual({ artifactId: plan.id, planHash });
+    const { headers, verify } = await signedReviewActor(actor);
     const manager = generateKeyPairSync("ed25519");
-    expect(await receipts.bindManagerKey(task.id, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
-    const bytes = Buffer.from("fixture bundle bytes");
-    const candidate = { baseSha: headSha, targetSha: headSha, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
-      bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
-    const rawBody = Buffer.from(JSON.stringify(candidate));
-    const context = Buffer.from(`ci-agent.substrate.review.git-candidate.v1\n${task.id}\n${actor.uid}\n`);
-    const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
-      manager.privateKey).toString("base64url");
-    expect(await receipts.recordGitCandidate(task.id, actor, candidate, { rawBody, signature })).toBe("accepted");
-    await tasks.updateTask(task.id, { approvalActor: { ...approvalActor, gitlabUserId: 9 } });
-    expect(await receipts.gitCandidate(task.id, "owner", task.id)).toBeUndefined();
-    expect(await receipts.recordGitCandidate(task.id, actor, candidate, { rawBody, signature })).toBe("missing");
+    const route = `/internal/substrate/runs/${task.id}`;
+    const app = Fastify();
+    registerSubstrateReviewIntake(app, receipts, verify);
+    try {
+      const discovery = await app.inject({ method: "GET", url: `${route}/input`, headers: { authorization: headers.authorization } });
+      expect(discovery.statusCode).toBe(200);
+      expect(discovery.json().approvedPlan).toEqual({ artifactId: plan.id, planHash });
+      expect((await app.inject({ method: "PUT", url: `${route}/manager-key`, headers, payload: {
+        publicKey: manager.publicKey.export({ format: "jwk" }).x!,
+      } })).statusCode).toBe(204);
+      const bytes = Buffer.from("fixture bundle bytes");
+      const candidate = { baseSha: headSha, targetSha: headSha, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+        bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
+      const rawBody = Buffer.from(JSON.stringify(candidate) + "\n");
+      const context = Buffer.from(`ci-agent.substrate.review.git-candidate.v1\n${task.id}\n${actor.uid}\n`);
+      const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
+        manager.privateKey).toString("base64url");
+      const url = `${route}/git-candidate`;
+      const signed = { method: "PUT" as const, url, headers: { ...headers, "x-dev-agent-manager-signature": signature }, payload: rawBody };
+      expect((await app.inject({ method: "PUT", url, headers, payload: rawBody })).statusCode).toBe(403);
+      expect((await app.inject({ ...signed, payload: Buffer.from(JSON.stringify(candidate)) })).statusCode).toBe(403);
+      expect((await app.inject(signed)).statusCode).toBe(204);
+      expect((await app.inject(signed)).statusCode).toBe(204);
+      const stored = await receipts.gitCandidate(task.id, "owner", task.id);
+      expect(stored).toMatchObject({ candidateSha: candidate.candidateSha, bundleSha256: candidate.bundleSha256 });
+      expect(Buffer.from(stored?.bytes ?? [])).toEqual(bytes);
+      await tasks.updateTask(task.id, { approvalActor: { ...approvalActor, gitlabUserId: 9 } });
+      expect(await receipts.gitCandidate(task.id, "owner", task.id)).toBeUndefined();
+      expect((await app.inject(signed)).statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
     await tasks.updateTask(task.id, { approvalActor, payload: { approvedPlan: { ...approvedPlan, approvalNoteId: "43" } } });
     expect(await receipts.gitCandidate(task.id, "owner", task.id)).toBeUndefined();
     await tasks.updateTask(task.id, { payload: { approvedPlan: { ...approvedPlan, planHash: "f".repeat(64) } } });
