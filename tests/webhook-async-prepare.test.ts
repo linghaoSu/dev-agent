@@ -41,6 +41,52 @@ const createServerApp = (dependencies: Parameters<typeof createServerAppBase>[0]
   });
 };
 
+describe("first unsigned native slash review", () => {
+  it("requires a canonical GitLab note for the live diff before enqueueing the first HEAD", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const head = "a".repeat(40);
+    const now = Date.now();
+    const note = { id: 417, system: false, author: { id: 7, username: "alice" }, body: "/review",
+      created_at: new Date(now - 1000).toISOString() };
+    const getMergeRequestNote = vi.fn(async () => note);
+    const app = await createServerApp({
+      config: ownCredentialSetup(createConfig()), store, queue, runner: {} as DockerAgentRunner,
+      nativeReviewScope: task => task.project.id === 123,
+      gitlabClient: {
+        getMergeRequestNote,
+        getMergeRequest: async () => ({ id: 987, iid: 45, project_id: 123, state: "opened", sha: head }),
+        listMergeRequestDiffVersions: async () => [{ id: 5, merge_request_id: 987, head_commit_sha: head,
+          base_commit_sha: "b".repeat(40), start_commit_sha: "b".repeat(40), state: "collected",
+          created_at: new Date(now - 2000).toISOString() }],
+      },
+      launchGate: { preflight: async () => ({ admit: true, payload: {} }), resolvePreferredAgent: async () => undefined },
+    });
+    try {
+      const payload = reviewNotePayload("/review");
+      payload.object_attributes!.id = 417;
+      payload.merge_request!.last_commit = { id: head };
+      const post = () => app.inject({ method: "POST", url: "/gitlab/webhook", payload });
+      getMergeRequestNote.mockResolvedValueOnce({ ...note, body: "/review other" });
+      expect((await post()).statusCode).toBe(422);
+      getMergeRequestNote.mockResolvedValueOnce({ ...note, created_at: new Date(now - 3000).toISOString() });
+      expect((await post()).statusCode).toBe(422);
+      expect(queue.enqueue).not.toHaveBeenCalled();
+      const response = await post();
+      expect(response.statusCode).toBe(200);
+      const { taskId } = response.json<{ taskId: string }>();
+      expect(getMergeRequestNote).toHaveBeenCalledWith(123, 45, 417);
+      expect(await store.getTask(taskId)).toMatchObject({ headSha: head, trigger: "SLASH_REVIEW" });
+      // A redelivery may repair a missed enqueue while PENDING. Both attempts use the same BullMQ job ID.
+      expect((await post()).json()).toMatchObject({ taskId, deduped: true });
+      expect(vi.mocked(queue.enqueue).mock.calls.map(([id]) => id)).toEqual([taskId, taskId]);
+      await store.updateTask(taskId, { status: "COMPLETED" });
+      expect((await post()).json()).toMatchObject({ status: "completed", taskId, deduped: true });
+      expect(queue.enqueue).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
+  });
+});
+
 describe("authenticated native slash review", () => {
   it("pins the delivered HEAD and reaches the normal native Worker without opening a Docker workspace", async () => {
     const store = new InMemoryStore();

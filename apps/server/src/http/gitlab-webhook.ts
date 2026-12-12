@@ -194,11 +194,11 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       taskId: task.id, deduped: true };
   };
   const verifyUnsignedReviewNote = async (payload: GitLabWebhookPayload, projectId: number, mergeRequestIid: number,
-    lifecycle: MergeRequestLifecycle | undefined): Promise<{ head?: string } | undefined> => {
+    lifecycle: MergeRequestLifecycle | undefined, native: boolean): Promise<{ head?: string } | undefined> => {
     const head = lifecycle?.lastReviewedSha;
     const deliveredHead = headShaFromMergeRequestPayload(payload);
     const noteId = gitLabWebhookNoteId(payload);
-    if (!head || lifecycle?.status !== "OPEN" || !gitlabClient?.getMergeRequest || !gitlabClient.getProjectMemberAccessLevel || !noteId) return;
+    if ((!native && (!head || lifecycle?.status !== "OPEN")) || !gitlabClient?.getMergeRequest || !gitlabClient.getProjectMemberAccessLevel || !noteId) return;
     const release = tryAdmitUnsignedReviewNote();
     if (!release) return;
     try {
@@ -212,9 +212,13 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         gitlabClient.getProjectMemberAccessLevel(projectId, proof.authorId),
       ]);
       if (details.state !== "opened" || details.iid !== mergeRequestIid || details.project_id !== projectId || !(access > 0)) return;
-      if (lifecycle.headSha === head && /^[a-f0-9]{40}$/.test(head) && headShaFromMergeRequestDetails(details) === head &&
-          (deliveredHead === undefined || deliveredHead === head) &&
-          await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, details, head, proof.createdAt)) return { head };
+      const currentHead = headShaFromMergeRequestDetails(details);
+      const eligible = native || (lifecycle?.headSha === head && currentHead === head);
+      if (eligible && currentHead && /^[a-f0-9]{40}$/.test(currentHead) &&
+          (deliveredHead === undefined || deliveredHead === currentHead) &&
+          await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, details, currentHead, proof.createdAt)) {
+        return { head: currentHead };
+      }
       // A canonical note can identify its old task even after it can no longer start a repeat review.
       return {};
     } catch {
@@ -689,8 +693,10 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (lifecycle?.status === "CLOSED") {
         return commandReply.send({ status: "ignored", reason: "merge_request_lifecycle_closed", mergeRequestIid: mergeRequest.iid });
       }
+      const nativeUnsignedReview = !webhookAuthenticated && command.kind === "review" &&
+        Boolean(nativeReviewScope?.({ trigger, project, mergeRequest, agent, payload: {} }));
       const unsignedReviewNote = command.kind === "review" && !webhookAuthenticated
-        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle) : undefined;
+        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle, nativeUnsignedReview) : undefined;
       const unsignedReviewHead = unsignedReviewNote?.head;
       const deliveredHead = webhookAuthenticated && command.kind === "review"
         ? payload.merge_request?.last_commit?.id ?? payload.merge_request?.last_commit?.sha : undefined;
@@ -744,12 +750,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       delete taskPayload[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
       delete taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY];
       if (sessionOpenContext?.ok && lifecycle?.headSha) taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY] = lifecycle.headSha;
-      const requireNativeHead = webhookAuthenticated && command.kind === "review"
+      const requireNativeHead = command.kind === "review"
         && nativeReviewScope?.({ trigger, project, mergeRequest, agent: launchAgent, payload: taskPayload });
-      if (requireNativeHead && !authenticatedReviewHead) {
+      const reviewHead = requireNativeHead && webhookAuthenticated ? authenticatedReviewHead : unsignedReviewHead;
+      if (requireNativeHead && !reviewHead) {
         return commandReply.code(422).send({ status: "review_skipped", reason: "native_review_head_unavailable" });
       }
-      const reviewHead = requireNativeHead ? authenticatedReviewHead : unsignedReviewHead;
       const taskInput: CreateTaskInput = {
         trigger,
         project,
