@@ -123,13 +123,19 @@ describe("§19.6.2 incremental re-review", () => {
     const gitlab = { getMergeRequest, createDraftMergeRequest: vi.fn(),
       getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace })) };
     let staged: SubstrateReviewInput | undefined;
-    const start = vi.fn(), indexStart = vi.fn(), indexCleanup = vi.fn(async () => undefined);
+    const start = vi.fn(), indexCleanup = vi.fn(async () => undefined);
+    const indexOwns = vi.fn(async () => true);
+    const indexStart = vi.fn(async (_plan, _signal, assertOwner: () => Promise<void>) => {
+      await assertOwner();
+      indexOwns.mockResolvedValueOnce(false);
+      await expect(assertOwner()).rejects.toThrow("Review index lost its task claim");
+    });
     const indexRunId = "review-index-" + "1".repeat(40);
     const indexStage = vi.fn<ConstructorParameters<typeof SubstrateReviewIndexDispatcher>[0]["receipts"]["stage"]>()
       .mockImplementation(async (_claim, value) => ({ ...value, runId: indexRunId }));
     const indexBuilder = new SubstrateReviewIndexDispatcher({ project, gitlabBaseUrl: config.gitlabUrl,
       actors: { start: indexStart, cleanup: indexCleanup }, runs: { get: async () => undefined },
-      receipts: { stage: indexStage, abandon: vi.fn(async () => false), result: async () => indexStart.mock.calls.length ? {
+      receipts: { stage: indexStage, ownsActiveRun: indexOwns, abandon: vi.fn(async () => false), result: async () => indexStart.mock.calls.length ? {
         status: "completed", headSha: head, indexes: [{ sha: head, gzip: gzipSync(JSON.stringify(index.data)).toString("base64") }],
       } : undefined },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "index" }, templateVersion: "index-v1", rules: [] }),
@@ -196,7 +202,8 @@ describe("§19.6.2 incremental re-review", () => {
         headSha: head, previousHeadSha: reviewed, commits: [head],
       }));
       expect(indexStart).toHaveBeenCalledOnce();
-      expect(indexStart).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId, runId: indexRunId }), expect.any(AbortSignal));
+      expect(indexStart).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId, runId: indexRunId }),
+        expect.any(AbortSignal), expect.any(Function));
       expect(indexCleanup).toHaveBeenCalledWith(indexRunId, expect.any(AbortSignal));
       expect(await indexes.has(project.id, head)).toBe(true);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId }), expect.any(AbortSignal), expect.any(Function));
@@ -222,7 +229,8 @@ describe("§19.6.2 incremental re-review", () => {
     const dispatcher = new SubstrateReviewIndexDispatcher({ project, gitlabBaseUrl: "https://git.fixture",
       actors: { start: vi.fn(async () => { stopped.abort(); throw stopped.signal.reason; }), cleanup },
       runs: { get: async () => undefined },
-      receipts: { stage: async (_claim, value) => ({ ...value, runId }), result: async () => undefined, abandon },
+      receipts: { stage: async (_claim, value) => ({ ...value, runId }), ownsActiveRun: async () => ownsClaim,
+        result: async () => undefined, abandon },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "index" }, templateVersion: "v1", rules: [] }),
     });
     await expect(dispatcher.build(task, "owner", previousHeadSha, [headSha], stopped.signal)).rejects.toThrow();
