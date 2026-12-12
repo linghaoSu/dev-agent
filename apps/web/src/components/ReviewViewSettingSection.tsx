@@ -19,6 +19,7 @@ import {
   type SystemReviewViewSettings,
 } from "../api.ts";
 import { formatTokenCount } from "./shared.ts";
+import { GroupEditor, type GroupRow } from "./GroupEditor.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 /**
@@ -368,6 +369,7 @@ export function ReviewViewSettingSection(
     | { scope: "project"; projectId: string; projectPath?: string }
     | { scope: "group"; groupPath: string }
   ) & {
+    compact?: boolean;
     onUnauthorized?: (error: unknown) => void;
     /** A change re-reads the settings: another card on screen changed what this one depends on. */
     refreshToken?: number;
@@ -412,7 +414,7 @@ export function ReviewViewSettingSection(
     };
   }, [projectId]);
 
-  return (
+  const card = (
     <ReviewViewScopeCard
       feedback={state.feedback}
       loadError={state.loadError}
@@ -426,6 +428,13 @@ export function ReviewViewSettingSection(
       {...(props.scope === "project" ? { usage: { summary: usage, failed: usageFailed } } : {})}
     />
   );
+  if (!props.compact || !state.settings) return card;
+  const { effective, effectiveTiming } = state.settings;
+  const rows: GroupRow[] = [{ label: "审查视图", value: effective.enabled ? "开启" : "关闭",
+    source: reviewViewSourceText(effective, self) }];
+  if (effectiveTiming) rows.push({ label: "审查视图生成时机", value: TIMING_LABEL[effectiveTiming.timing],
+    source: reviewViewTimingSourceText(effectiveTiming, self) });
+  return <GroupEditor rows={rows}>{card}</GroupEditor>;
 }
 
 /** Stateless so the states can be rendered in tests without a server. */

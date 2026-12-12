@@ -21,6 +21,7 @@ import {
 } from "../api.ts";
 import { SlotPromptPreview } from "./SlotPromptPreview.tsx";
 import { SlotPromptRules } from "./SlotPromptRules.tsx";
+import { GroupEditor } from "./GroupEditor.tsx";
 
 /**
  * A slot's draft: "" inherits, "-" unbinds at this layer, "@text" uses the
@@ -408,7 +409,7 @@ export function SkillBindingSection({
     ? textProblem(textDraft[slot.id]) !== undefined
     : isSkillDraft(draft[slot.id] ?? INHERIT) && supplementProblem(supplementDraft[slot.id]) !== undefined);
 
-  return (
+  const editor = (
     <section className="settings-section skill-binding-section" data-testid="skill-binding" id="skill-binding">
       <div className="settings-label">
         <h3>槽位技能</h3>
@@ -730,4 +731,10 @@ export function SkillBindingSection({
       ) : null}
     </section>
   );
+  if (scope.kind !== "group" || !view) return editor;
+  const review = view.slots.find(slot => slot.role === "review")?.effective;
+  return <GroupEditor expanded={Boolean(focusSlot)} rows={[{
+    label: "评审方法（评审槽位）", value: review ? slotValueLabel(review) : "通用方法",
+    source: review ? layerLabel(review.scopeKind, review.scopeRef) : "查看全部槽位技能",
+  }]}>{editor}</GroupEditor>;
 }

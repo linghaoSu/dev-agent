@@ -29,6 +29,11 @@ const scenarios = [
   { area: "onboarding", name: "connect-empty-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-forbidden-narrow", route: "/projects", width: 390, height: 844 },
   { area: "onboarding", name: "connect-limit-narrow", route: "/projects", width: 390, height: 844 },
+  ...["desktop", "narrow", "desktop-light", "narrow-light"].map(name => ({
+    area: "groups", name: "group-" + name, route: "/projects",
+    width: name.startsWith("desktop") ? 1440 : 390, height: name.startsWith("desktop") ? 900 : 844,
+  })),
+  { area: "groups", name: "group-edit", route: "/settings/project", width: 390, height: 844 },
 ] as const;
 
 const actor = {
@@ -58,8 +63,56 @@ const catalog = [
   ...(status ? { lastTask: { status, createdAt: new Date(Date.now() - Number(minutes) * 60_000).toISOString() } } : {}),
 }));
 
+const group = "ndx/frontend-engineering";
+const encoded = encodeURIComponent(group);
+const writes: { method: string; path: string; data: unknown }[] = [];
+const decision = { enabled: false, source: { layer: "system", mode: "default_off" } };
+const timing = { timing: "on_open", source: { layer: "system" } };
+const preferenceSource = { scopeKind: "system", scopeRef: null };
+const claude = { model: "retained-model", effort: "high" };
+const review = { skill: "fe-review:vue-strict" };
 function fixtureApi(url: URL, body: string, scenario: string): { status?: number; value: unknown } {
+  if (scenario.startsWith("group-") && url.pathname.includes(encoded + "%2F")) {
+    return { status: 403, value: { message: "需要该范围的 Developer 及以上权限", code: "forbidden" } };
+  }
   switch (url.pathname) {
+    case "/api/auth-sources": return { value: { agents: [], readOnly: true } };
+    case "/api/runners": return { value: { runners: [], defaultAgent: "codex", readOnly: true } };
+    case "/api/credentials": return { value: { credentials: [] } };
+    case "/api/preferences/group/" + encoded: return { value: {
+      scopeKind: "group", scopeRef: group, defaultAgent: writes.length ? "claude" : null,
+      perAgent: { claude }, layeredPreferenceEffective: true, updatedByUserId: null, updatedAt: null,
+    } };
+    case "/api/preferences/effective": return { value: {
+      defaultAgent: writes.length ? { value: "claude", source: { scopeKind: "group", scopeRef: group } }
+        : { value: "codex", source: preferenceSource },
+      perAgent: {}, chain: [preferenceSource], layeredPreferenceEffective: true,
+    } };
+    case "/api/groups/" + encoded + "/review-auto-resolve":
+    case "/api/groups/" + encoded + "/review-view": return { value: {
+      scope: "group", groupPath: group, mode: "inherit", systemMode: "default_off", lock: null, timing: "inherit",
+      effective: decision, inherited: decision, effectiveTiming: timing, inheritedTiming: timing,
+    } };
+    case "/api/groups/" + encoded + "/review-view/ignore-rules": return { value: {
+      scope: { layer: "group", groupPath: group }, rules: [], inherited: [], effective: [], readOnly: false,
+    } };
+    case "/api/groups/" + encoded + "/credential-bindings": return { value: {
+      bindings: [{ id: "b1", credentialId: "c1", label: "fe-claude", ownerUsername: "alice", ownerGitlabUserId: 2,
+        agent: "claude", effectiveForAgents: ["claude"], method: "login", verifiedOk: true,
+        targetKind: "group", targetRef: group, boundByUserId: 2, boundAt: "2026-12-01T10:00:00Z" }],
+      canUnbindOthers: false,
+    } };
+    case "/api/skills/v1/roles": return { value: { roles: [
+      { id: "review", label: "评审", description: "评审方法", genericMethodology: "通用方法", triggers: [], contract: [] },
+    ] } };
+    case "/api/skills/v1/sources": return { value: { sources: [{
+      scope: "personal", name: "fe-review", owner: "alice", canManage: true, status: "active", kind: "git",
+      currentSha: "a".repeat(40), skills: ["vue-strict", "ts-review"].map(name => ({ name, description: name, path: name + "/SKILL.md" })),
+    }] } };
+    case "/api/skills/v1/bindings/group/" + encoded: return { value: {
+      own: { roles: { review }, extraSkills: [], updatedAt: "2026-12-01T00:00:00Z" }, canWrite: true,
+      slots: [{ role: "review", own: review, effective: { ...review, scopeKind: "group", scopeRef: group } }], extraSkills: [],
+    } };
     case "/api/auth/gitlab/me": return { value: actor };
     case "/api/projects/connected": return { value: { projects: scenario.startsWith("project-zero-task")
       ? catalog.map((project) => project.projectId === 46 ? { projectId: project.projectId, path: project.path } : project)
@@ -178,6 +231,62 @@ async function waitFor(check, description) {
   try {
     await waitFor(() => document.readyState === "complete" && document.visibilityState === "visible",
       "The initial fixture document did not finish loading");
+    if (scenario.startsWith("group-")) {
+      const target = "ndx/frontend-engineering";
+      const ready = () => document.querySelectorAll(".group-setting-row").length >= 10
+        && byText(".group-setting-row", "fe-review:vue-strict") && byText(".group-setting-row", "fe-claude")
+        && byText(".group-setting-row", "Codex 默认模型") && find(".group-children");
+      if (scenario !== "group-edit") {
+        const folder = () => byText(".project-table-group button", "ndx / frontend-engineering");
+        await waitFor(folder, "Directory did not render namespace");
+        folder().parentElement.querySelector("a").click();
+      }
+      await waitFor(ready, "Group details did not load");
+      if (new URLSearchParams(location.search).get("scope") !== "group:" + target ||
+          find(".topbar h1").textContent !== "frontend-engineering · 群组设置" ||
+          find(".target-picker, #project-connection") || document.querySelectorAll(".group-children a").length !== 2 ||
+          byText(".group-children", "internal") || byText(".group-children", "design-system")) {
+        throw new Error("Incorrect group scope, connection form or children");
+      }
+      if (scenario === "group-edit") {
+        const draft = () => find('[data-skill-slot="review"].skill-slot-focus select');
+        await waitFor(() => draft()?.checkVisibility() && draft().value === "fe-review:ts-review",
+          "Group skill link should focus and prefill a draft");
+        find('[data-testid="run-preference"]').closest("details").querySelector("summary").click();
+        const agent = find('[data-testid="run-preference-default-agent"]');
+        if (!agent.checkVisibility() || agent.disabled) throw new Error("Preferences unavailable");
+        agent.value = "claude";
+        agent.dispatchEvent(new Event("change", { bubbles: true }));
+        await waitFor(() => agent.value === "claude", "Agent draft not selected");
+        find('[data-testid="run-preference-save"]').click();
+        await waitFor(() => byText(".group-setting-row", "Claude Code 默认模型"), "Saved source was not refreshed");
+      } else {
+        find(".group-inheritance summary").click();
+        if (find(".group-inheritance a")?.textContent !== "ndx") throw new Error("Missing ancestor");
+        byText(".group-children a", "vue-cli-plugins").click();
+        await waitFor(() => find("#group-title")?.textContent === "vue-cli-plugins" &&
+          find('[data-testid="run-preference-save"]')?.disabled && find(".run-pref-note.err"),
+          "Restricted child group allowed writes");
+        if (find(".group-children") || byText(".group-setting-row", "fe-claude")) throw new Error("Stale group data");
+        history.back();
+        await waitFor(ready, "Back did not restore parent scope");
+        if (find(".group-inheritance").open || find(".group-editor[open]")) throw new Error("Stale settings editor");
+        document.activeElement?.blur();
+        find(".view-scroll").scrollTop = 0;
+        window.scrollTo(0, 0);
+      }
+      if (document.documentElement.dataset.theme !== (scenario.endsWith("-light") ? "light" : "dark")) {
+        throw new Error("Wrong group theme");
+      }
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const page = find(".group-settings");
+      if (page.scrollWidth > page.clientWidth + 1 || find(".topbar").scrollWidth > innerWidth + 1) {
+        throw new Error("Group settings overflow the viewport " + [page.scrollWidth, page.clientWidth, find(".topbar").scrollWidth]);
+      }
+      await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
+      return;
+    }
     const connect = () => find(".project-directory-actions .project-connect-button");
     await waitFor(() => connect()?.checkVisibility() && !connect().disabled && connect().textContent.includes("接入项目"),
       "Projects did not render the connect action");
@@ -297,6 +406,9 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
     if (url.pathname.startsWith("/api/")) {
       let body = "";
       for await (const chunk of request) body += chunk;
+      if (activeScenario.startsWith("group-") && request.method !== "GET") {
+        writes.push({ method: request.method ?? "", path: url.pathname, data: body ? JSON.parse(body) : null });
+      }
       if (url.pathname.endsWith("/connect-candidates")) candidateReads++;
       const fixture = fixtureApi(url, body, activeScenario);
       if (url.pathname.endsWith("/connect-candidates") && url.searchParams.get("pattern") === "loading") {
@@ -315,8 +427,10 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
       response.writeHead(204).end();
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
-    } else if (url.pathname === "/projects") {
-      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, html));
+    } else if (url.pathname === "/projects" || url.pathname === "/settings/project") {
+      const entry = activeScenario.endsWith("-light")
+        ? html.replace("<head>", '<head><script>localStorage.setItem("ci-agent.theme","light")</script>') : html;
+      response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, entry));
     } else {
       vite.middlewares(request, response);
     }
@@ -331,11 +445,13 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
       geometry = undefined;
       activeScenario = name;
       candidateReads = 0;
+      writes.length = 0;
       const profile = await mkdtemp(path.join(os.tmpdir(), "phase-four-catalog-"));
       const receipt = new Promise<unknown>((resolve) => { receive = resolve; });
       const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
         ...consoleVisualChromeArgs, `--window-size=${width},${height}`, `--user-data-dir=${profile}`,
-        `${origin}${route}?visual=${name}`], { stdio: "ignore" });
+        `${origin}${route}?visual=${name}` + (name === "group-edit"
+          ? `&scope=group%3A${encoded}&label=untrusted&slot=review&skill=fe-review%3Ats-review#skill-binding` : "")], { stdio: "ignore" });
       const closed = once(child, "close");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -354,6 +470,10 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
             : name.includes("search") ? { check: rowsFit } : {}),
         });
         if (name.startsWith("connect-default-")) expect(candidateReads).toBe(0);
+        if (name.startsWith("group-")) expect(writes).toEqual(name === "group-edit" ? [{
+          method: "PUT", path: "/api/preferences/group/" + encoded,
+          data: { defaultAgent: "claude", perAgent: { codex: null, claude, opencode: null } },
+        }] : []);
         if (name.includes("search")) {
           expect(geometry).toBeTruthy();
           await writeFile(path.join(visual!, area, `${name}-geometry.json`), JSON.stringify(geometry, null, 2));

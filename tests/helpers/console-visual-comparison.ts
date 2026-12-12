@@ -60,6 +60,13 @@ const frames: Frame[] = [
   { name: "onboarding/connect-default-desktop", query: directory + "&connect=1", selector: "#connect[open]", text: "接入项目", scope: "dialog" },
 ];
 
+// Independent of the initial 25 routes/states and one skill-file detail.
+const groupFrames: Frame[] = ["desktop", "narrow", "desktop-light", "narrow-light"].map(size => ({
+  name: "groups/group-" + size,
+  query: "page=group&group=ndx%2Ffrontend-engineering" + (size.endsWith("-light") ? "&theme=light" : ""),
+  selector: ".group-summary", text: "ndx/frontend-engineering",
+}));
+
 // Runs in a fresh Chromium document. Capture pixel distances separately from
 // pass/fail assertions. A bright pixel is not proof of an incorrect layout.
 async function compare(reference: string, actual: string, bounds: number[], size: number[]) {
@@ -143,7 +150,7 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
     expression, returnByValue: true, awaitPromise: true,
   })).result.value;
   const cells = [];
-  for (const frame of frames) {
+  for (const frame of [...frames, ...groupFrames]) {
     const current = await readFile(join(root, frame.name + ".png")).catch(error => {
       if (error.code !== "ENOENT") throw error;
     });
@@ -195,7 +202,8 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
     await writeFile(join(output, slug + "-diff.png"), Buffer.from(diff, "base64"));
     cells.push({ name: frame.name, query: frame.query, status: "measured", viewport: [width, height], bounds, referenceBox: geometry, ...metrics });
   }
-  await writeFile(join(output, "metrics.json"), JSON.stringify({ source, sha256: expected, cells }, null, 2));
+  await writeFile(join(output, "metrics.json"), JSON.stringify({ source, sha256: expected, cells: cells.slice(0, frames.length) }, null, 2));
+  await writeFile(join(output, "groups.json"), JSON.stringify({ source, sha256: expected, cells: cells.slice(frames.length) }, null, 2));
 }
 
 export default function setup() {

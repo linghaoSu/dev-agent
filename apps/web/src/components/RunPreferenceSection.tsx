@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
+import { GroupEditor, type GroupRow } from "./GroupEditor.tsx";
 import {
   PREFERENCE_AGENTS,
   emptyPreferenceDraft,
@@ -371,7 +372,7 @@ export function RunPreferenceSection({
       .finally(() => setSaving(false));
   };
 
-  return (
+  const form = (
     <RunPreferenceForm
       busy={saving}
       draft={draft}
@@ -404,6 +405,21 @@ export function RunPreferenceSection({
       {...(defaultAgentState !== undefined ? { defaultAgentState } : {})}
     />
   );
+  if (scope.kind !== "group" || !view) return form;
+  const agent = effective?.defaultAgent.value;
+  const source = (from: PreferenceSource) => from.scopeKind === "group" && from.scopeRef === scope.ref
+    ? "本群组" : sourceLabel(from);
+  const rows: GroupRow[] = [{
+    label: "默认 Agent", value: agent ? labelForAgent(agent) : "无法确认生效偏好",
+    source: !view.layeredPreferenceEffective ? "未启用分层偏好，仅使用系统设置"
+      : effective ? source(effective.defaultAgent.source) : "展开查看已保存的设置",
+  }];
+  if (agent) {
+    const model = effective?.perAgent[agent]?.model;
+    rows.push({ label: labelForAgent(agent) + " 默认模型", value: model?.value ?? "使用默认模型",
+      source: model?.value ? source(model.source) : "未指定模型" });
+  }
+  return <GroupEditor rows={rows}>{form}</GroupEditor>;
 }
 
 /**

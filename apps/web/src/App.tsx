@@ -12,7 +12,8 @@ import { ProjectsView } from "./views/ProjectsView.tsx";
 import { ProjectProfileView } from "./views/profile/ProjectProfileView.tsx";
 import { PersonalCredentialsPage, PersonalSettingsPage } from "./views/settings/PersonalSettingsPage.tsx";
 import { SkillPackagesView } from "./views/skills/SkillPackagesView.tsx";
-import { ProjectSettingsPage } from "./views/settings/ProjectSettingsPage.tsx";
+import { GroupBreadcrumbs } from "./views/settings/GroupSettingsPage.tsx";
+import { ProjectSettingsPage, linkedTarget } from "./views/settings/ProjectSettingsPage.tsx";
 import { SettingsLayout } from "./views/settings/SettingsLayout.tsx";
 import { SystemSettingsPage } from "./views/settings/SystemSettingsPage.tsx";
 import { TasksView } from "./views/TasksView.tsx";
@@ -164,8 +165,10 @@ export function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const moreButton = useRef<HTMLButtonElement>(null);
   const accountButton = useRef<HTMLButtonElement>(null);
+  const settingsTarget = matchPath("/settings/project", location.pathname) ? linkedTarget(searchParams)?.target : null;
+  const groupPath = settingsTarget?.kind === "group" ? settingsTarget.ref : null;
   const settingsReturn = requestedView === "settings"
-    ? location.state?.settingsReturn ?? { pathname: "/tasks" }
+    ? location.state?.settingsReturn ?? { pathname: groupPath ? "/projects" : "/tasks" }
     : { pathname: location.pathname, search: location.search, hash: location.hash };
 
   useEffect(() => {
@@ -551,7 +554,7 @@ export function App() {
     } else setDefaultedParam("filter", next, "all");
   }, [filter, preferGroup, selectedId, selectedTask, setDefaultedParam, updateParams]);
   const activeCopy = activeView === "settings"
-    ? { title: settingsTitle(location.pathname, Boolean(auth?.canManageAgentAuth)) }
+    ? { title: groupPath ? `${groupPath.split("/").at(-1)} · 群组设置` : settingsTitle(location.pathname, Boolean(auth?.canManageAgentAuth)) }
     : viewCopy[activeView];
   const visibleError = activeView === "approvals"
     ? approvalsError
@@ -689,6 +692,7 @@ export function App() {
       <section className="workspace">
         <header className="topbar">
           <div className="topbar-copy">
+            {groupPath && <GroupBreadcrumbs path={groupPath} />}
             {personalSettings && <span className="personal-crumb">我的设置<ChevronRight aria-hidden="true" size={14} /></span>}
             <h1 title={instanceCrumb(auth.user)}>{personalSettings ? (inPreferences ? "偏好" : "凭证") : activeCopy.title}</h1>
             {activeView === "settings" && !personalSettings
