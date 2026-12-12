@@ -632,6 +632,32 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.modelBinding(actor, project, differentGateway)).toBeUndefined();
     await tasks.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
     expect(await receipts.modelBinding(actor, project, gateway)).toBeUndefined();
+    if (agent === "codex") {
+      expect(await receipts.codexModelState(actor, project)).toBeUndefined();
+      const detach = { runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined };
+      await tasks.updateTask(task.id, detach);
+      expect(await receipts.codexModelState(actor, project)).toBeUndefined(); // No native route.
+      await tasks.updateTask(task.id, { payload: { runnerSubstrateReview: true,
+        providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+      const observed = await receipts.codexModelState(actor, project);
+      expect(observed).toMatchObject({ detached: true, native: true, targetSha: sha, runId: task.id, taskId: task.id });
+      expect(await receipts.modelBinding(actor, project)).toBeUndefined();
+      expect(await receipts.codexModelState(stale, project)).toBeUndefined();
+      expect(await receipts.codexModelState(actor, { ...project, id: 2 })).toBeUndefined();
+      expect(await receipts.codexModelState({ ...actor, uid: randomUUID() }, project)).toBeUndefined();
+      await tasks.updateTask(task.id, { runOwner: "unconfirmed" });
+      expect(await receipts.codexModelState(actor, project)).toBeUndefined();
+      await tasks.updateTask(task.id, { ...detach, processAfter: "2100-01-01T00:00:00.000Z" });
+      expect(await receipts.codexModelState(actor, project)).toBeUndefined();
+      await tasks.updateTask(task.id, { processAfter: undefined });
+      expect(await tasks.claimProcessTask({ taskId: task.id, now: new Date().toISOString(),
+        runOwner: "replacement", claimUntil: "2100-01-01T00:00:00.000Z", workerPhase: "PREPARING", substrateReview: true }))
+        .toMatchObject({ runOwner: "replacement" });
+      expect(await receipts.codexModelState(actor, project)).toEqual({ ...observed, detached: false });
+      expect(await receipts.modelBinding(actor, project)).toMatchObject({ taskId: task.id });
+      await tasks.updateTask(task.id, { ...detach, status: "CANCELLED" });
+      expect(await receipts.codexModelState(actor, project)).toBeUndefined();
+    }
   });
 
   it.each(["SLASH_REVIEW", "MR_UPDATED_REVIEW"] as const)(
