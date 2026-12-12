@@ -7277,7 +7277,14 @@ export class Worker {
         })) : undefined;
       const readCodeImpact = buildNativeIndexes && found && codeImpactProvider
         ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, async commits =>
-          (await buildNativeIndexes(task, runOwner, found.review.headSha!, commits, signal)) ?? new Map())
+          (await buildNativeIndexes(task, runOwner, found.review.headSha!, commits, signal, async stage => {
+            const reason = {
+              fetch: "无法读取固定提交", tree: "提交文件清单不受支持", archive: "无法生成隔离源码快照",
+              coverage: "无法确认调用方覆盖", vue: "隔离索引不支持 Vue 调用方分析",
+              artifact: "索引产物不可用", timeout: "生成索引超时",
+            }[stage];
+            await log("增量重审：原生索引失败（" + reason + "）");
+          })) ?? new Map())
         : withAxEvidence && found && codeImpactProvider
         ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, shas =>
           withAxEvidence(async (guest, taskRef) => (await import("./runtime/ax/review/ax-review-code-index.ts")).buildAxReviewCodeIndexes({

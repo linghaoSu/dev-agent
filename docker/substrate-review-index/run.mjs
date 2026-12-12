@@ -41,11 +41,13 @@ try {
   if (!input) throw new Error("Invalid review index input");
   const work = await mkdtemp(join(tmpdir(), "ci-review-index-"));
   try {
+    const extraction = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+    let stage = "fetch";
     const result = await extractIndex({
-      input, work, signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+      input, work, signal: extraction, onStage: value => { stage = value; },
       extractor: "/opt/review-index/ci-agent-code-index.mjs", compiler: "/opt/ci-agent-hover", maxBytes: REVIEW_INDEX_MAX_GZIP_BYTES,
     }).then(indexes => ({ status: "completed", headSha: input.headSha, indexes }),
-      () => ({ status: "failed", headSha: input.headSha }));
+      () => ({ status: "failed", headSha: input.headSha, stage: extraction.aborted ? "timeout" : stage }));
     const body = JSON.stringify(result);
     if (Buffer.byteLength(body) > REVIEW_INDEX_MAX_RESULT_BYTES) throw new Error("Review index result exceeds limit");
     await poll(() => request(server + "/internal/substrate/review-index/" + input.runId + "/result", {
