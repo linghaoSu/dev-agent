@@ -11,8 +11,6 @@ import type { AgentLog, SecretRedactor, Task } from "@ci-agent/shared";
 import type { CredentialRedactionSource } from "../credential-redaction.ts";
 import type { IssuedProxyTaskToken } from "../proxy-task-token.ts";
 import type { ReviewViewSnapshot } from "../workspace-snapshot.ts";
-import type { AgentInputWriter } from "../ports/task-handler.ts";
-import type { RoundSessionHistoryFile } from "../ports/task-execution-recovery.ts";
 import { messageFromError } from "./misc.ts";
 
 /** 状态段用到的 worker 能力（原来经 `this` 取）。 */
@@ -20,8 +18,6 @@ export interface TaskRunStateDeps {
   persistRedactorFor(extraSecrets: Array<string | undefined>): SecretRedactor;
   addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<unknown>;
   sweepStoredTaskText(taskId: string, sources: readonly CredentialRedactionSource[], before: readonly string[]): Promise<string[]>;
-  /** AX 的 bot 令牌（`preparation.ax?.workspaceConfig.gitlabToken`）；非 AX 为 undefined。 */
-  axBotToken?: string;
 }
 
 /** 会被重新赋值、跨段读写的状态（原来是 processTaskOwned 的 `let`）。 */
@@ -73,11 +69,6 @@ export interface TaskRunMutableState {
    */
   issuedProxyToken: IssuedProxyTaskToken | undefined;
   /**
-   * phase2 2.8 N4: this run recovered a sealed non-native (Copilot / custom gateway credential) AX execution. It issued no
-   * token (the sealed launch carries the earlier run's), so finalizeRun revokes the Task's tokens once the run is done.
-   */
-  axRecoveredProviderExecution: boolean;
-  /**
    * 文件交付时的宿主机令牌路径与其清理钩子。声明在这一层是因为删除必须发生在
    * `finally`（与 `revoke` 同址），无论任务成功、失败还是被取消。
    */
@@ -97,18 +88,6 @@ export interface TaskRunMutableState {
   releaseMergeRequest: (() => void) | undefined;
   /** §17.2: the review view's own snapshot, removed in the finally. */
   reviewViewSnapshot: ReviewViewSnapshot | undefined;
-  /** Phase 2 2.3-5c: the AX agent input writer of an AX snapshot task, handed to every agent task context of this run. */
-  axAgentInputs: AgentInputWriter | undefined;
-  /**
-   * The agent phase is over (executeRun took the task's controller out of the shutdown set): completion finishes
-   * naturally, so an input written from here on is not checked against the shutdown (!658 review ③).
-   */
-  axAgentPhaseOver: boolean;
-  /**
-   * Phase 2 2.3-6b-4: an AX snapshot task's Codex sessions carried from round to round: each round's latest session
-   * history file by session id (read back from that round's execution), and the session the last round left.
-   */
-  axCarriedSessions: { files: Map<string, RoundSessionHistoryFile>; latest: string | undefined } | undefined;
   preserveIssueWorkspaceOnFailure: boolean;
   /**
    * Set once the startup log and PREPARING audit are written. Before that no
@@ -116,9 +95,8 @@ export interface TaskRunMutableState {
    * conflict there may be retried as a fresh start (see the catch in processTaskOwned).
    */
   startupCompleted: boolean;
-  /** AX only: the task stays RUNNING for recovery instead of being finalized (set in catch, acted on in finally). */
-  axRecovery: { shutdown: boolean; message: string; retryDelayMs?: number } | undefined;
-  axStatusNoteDrainFailed: boolean;
+  /** Substrate: the task stays RUNNING for recovery instead of being finalized (set in catch, acted on in finally). */
+  substrateRecovery: { shutdown: boolean; message: string; retryDelayMs?: number } | undefined;
   /** consolidation-plan-2026-11 1.3 H5a: the agent task handler's release from prepare (a change notice's or harvest's scratch directory), called in `finally`. */
   moduleRelease: (() => Promise<void>) | undefined;
 }
@@ -160,8 +138,7 @@ export function createTaskRunState(deps: TaskRunStateDeps, task: Pick<Task, "id"
   let runnerLogsFlushed = false;
   let sweepDone = false;
   const RUNNER_TAIL_LINES = 50;
-  // AX: the bot token reaches remote workspace preparation, so it is redacted from the start.
-  const credentialSecretsForRedaction: string[] = deps.axBotToken ? [deps.axBotToken] : [];
+  const credentialSecretsForRedaction: string[] = [];
 
   const state: TaskRunState = {
     acceptRunnerLogs: true,
@@ -173,20 +150,15 @@ export function createTaskRunState(deps: TaskRunStateDeps, task: Pick<Task, "id"
     credentialSecretsForRedaction,
     persistRedactor: deps.persistRedactorFor(credentialSecretsForRedaction),
     issuedProxyToken: undefined,
-    axRecoveredProviderExecution: false,
     proxyTokenFileHost: undefined,
     cleanupProxyTokenFile: undefined,
     reviewViewRoundLogs: undefined,
     releaseWorkspace: undefined,
     releaseMergeRequest: undefined,
     reviewViewSnapshot: undefined,
-    axAgentInputs: undefined,
-    axAgentPhaseOver: false,
-    axCarriedSessions: undefined,
     preserveIssueWorkspaceOnFailure: false,
     startupCompleted: false,
-    axRecovery: undefined,
-    axStatusNoteDrainFailed: false,
+    substrateRecovery: undefined,
     moduleRelease: undefined,
 
     rebuildPersistRedactor: (): void => {

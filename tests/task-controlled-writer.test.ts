@@ -9,7 +9,7 @@ import { PrismaTaskControlStore, registerTaskControlInitialTurn, claimTaskContro
   taskControlHash as hash, type TaskControlState } from "../apps/server/src/task-control.ts";
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { assertTaskControlledStop, createTaskControlledStopAttestation, createTaskControlledFailureStopAttestation } from "../apps/server/src/task-controlled-retention.ts";
-import { ControlledMrProofError, assertControlledMrWriterRelease, controlledMrFailureReleaseGuard, controlledMrScope, controlledMrStop, controlledMrWriterReleaseGuard,
+import { assertControlledMrWriterRelease, controlledMrFailureReleaseGuard, controlledMrScope, controlledMrStop, controlledMrWriterReleaseGuard,
   createControlledMrPostflight, readControlledMrPostflight } from "../apps/server/src/task-controlled-writer.ts";
 import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
 import { codexBridgeBindingHash } from "../packages/runner/src/codex-controlled-bridge.ts";
@@ -18,8 +18,7 @@ import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } fr
 import { createAxTaskControlAvailability } from "../apps/server/src/runtime/ax/task/task-control-availability.ts";
 import { registerCliControlRoutes } from "../apps/server/src/http/cli-control.ts";
 
-// Proof checks for the controlled AX MR writer, and the Worker finalization,
-// report suppression, release and HTTP availability paths that consume them.
+// Proof checks for the controlled MR writer, release and HTTP availability.
 
 const A = "a".repeat(40), B = "b".repeat(40), C = "c".repeat(40);
 /** Synthetic stop receipts verify the real frozen-domain/Worker boundary. No
@@ -262,20 +261,6 @@ describe("controlled AX MR writer proofs", () => {
     expect(f.tx.axCredentialReservation.delete).not.toHaveBeenCalled();
   });
 
-  it("binds trusted fork source facts and final B without modifying original A or claiming a pusher", async () => {
-    const f = await fixture();
-    expect(controlledMrScope(f.task(), f.mr, f.branch, B, f.scope)).toEqual(f.scope);
-    const marker = createControlledMrPostflight(f.task(), f.state, f.local);
-    f.row.payloadJson.runnerControlledMrPostflight = marker;
-    expect(readControlledMrPostflight(f.task(), f.state)).toEqual(marker);
-    await f.worker.finalizeStandaloneMergeRequestFixTask(f.task(), { status: "COMPLETED", completedAt: new Date().toISOString() }, f.row.runOwner);
-    expect(f.row).toMatchObject({ status: "COMPLETED", headSha: A, reportableHeadSha: B, reportableGeneration: 1 });
-    expect(await f.worker.mergeRequestReportSuppressionReason(f.task())).toBeUndefined();
-    expect(GitLabClient.prototype.getRepositoryBranch).toHaveBeenCalledWith(2, "fork-feature");
-    f.lifecycle.headSha = A; // An installation without push-review webhooks.
-    expect(await f.worker.mergeRequestReportSuppressionReason(f.task())).toBeUndefined();
-  });
-
   it("binds trusted fork source facts and final B without modifying original A", async () => {
     const f = await fixture();
     expect(controlledMrScope(f.task(), f.mr, f.branch, B, f.scope)).toEqual(f.scope);
@@ -321,72 +306,6 @@ describe("controlled AX MR writer proofs", () => {
     expect(() => createControlledMrPostflight(f.task(), f.state, f.local)).toThrow();
   });
 
-  it.each(["external-C", "closed", "generation", "permission", "proof", "report-head", "read-trigger"])("rechecks %s before report/retry and suppresses stale output", async fault => {
-    const f = await fixture(); f.row.payloadJson.runnerControlledMrPostflight = createControlledMrPostflight(f.task(), f.state, f.local);
-    f.row.status = "COMPLETED"; f.row.reportableHeadSha = B; f.row.reportableGeneration = 1;
-    if (fault === "external-C") { f.mr.sha = C; f.mr.diff_refs.head_sha = C; f.branch.commit.id = C; }
-    if (fault === "closed") f.lifecycle.status = "CLOSED";
-    if (fault === "generation") f.lifecycle.generation++;
-    if (fault === "permission") f.branch.can_push = false;
-    if (fault === "proof") f.row.payloadJson.runnerControlledMrPostflight.attributionHash = hash("changed");
-    if (fault === "report-head") f.row.reportableHeadSha = A;
-    if (fault === "read-trigger") f.row.trigger = "MR_FIX_PLAN";
-    expect(await f.worker.mergeRequestReportSuppressionReason(f.task())).toBeTypeOf("string");
-  });
-
-  it("does not convert a temporary GitLab read outage into permanent proof or suppression", async () => {
-    const f = await fixture(); f.row.payloadJson.runnerControlledMrPostflight = createControlledMrPostflight(f.task(), f.state, f.local);
-    f.row.status = "COMPLETED"; f.row.reportableHeadSha = B; f.row.reportableGeneration = 1;
-    vi.mocked(GitLabClient.prototype.getRepositoryBranch).mockRejectedValueOnce(new TypeError("synthetic fetch unavailable"));
-    await expect(f.worker.mergeRequestReportSuppressionReason(f.task())).rejects.toThrow("synthetic fetch unavailable");
-  });
-
-  it("does not backfill scope from a legacy launch or fall through if a scoped aggregate was lost", async () => {
-    const f = await fixture();
-    delete f.state.launch.writeScope;
-    delete f.row.payloadJson.runnerControlledStop;
-    expect(await f.worker.controlledMrWriterState(f.task())).toBeUndefined();
-    f.row.payloadJson.runnerControlledMrPostflight = null;
-    await expect(f.worker.controlledMrWriterState(f.task())).rejects.toThrow("lost its frozen launch scope");
-  });
-
-  it("atomically merges an idempotent postflight proof into the latest payload under Task/Control/lifecycle locks", async () => {
-    const f = await fixture(); f.row.payloadJson.concurrent = "preserve-other-worker-metadata";
-    await f.worker.persistControlledMrPostflight(f.row.id, f.row.runOwner, f.state, f.local);
-    const marker = f.row.payloadJson.runnerControlledMrPostflight;
-    expect(readControlledMrPostflight(f.task(), f.state)).toEqual(marker);
-    expect(f.row.payloadJson.concurrent).toBe("preserve-other-worker-metadata");
-    expect(f.sql.join("\n")).toContain('"runClaimUntil" > clock_timestamp() FOR UPDATE');
-    expect(f.sql.join("\n")).toContain('FROM "TaskControl"'); expect(f.sql.join("\n")).toContain("FOR SHARE");
-    expect(f.tx.axCredentialReservation.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ taskId: f.row.id }) }));
-    await f.worker.persistControlledMrPostflight(f.row.id, f.row.runOwner, f.state, f.local);
-    expect(f.row.payloadJson.runnerControlledMrPostflight).toEqual(marker); expect(f.row.headSha).toBe(A);
-  });
-
-  it.each(["old-owner", "expired", "generation", "closed", "native-held", "control-revision", "external-C", "running-postflight", "checkpoint-route"])("does not persist proof after %s changes", async fault => {
-    const f = await fixture(), owner = f.row.runOwner;
-    if (fault === "old-owner") f.row.runOwner = "replacement";
-    if (fault === "expired") f.row.runClaimUntil = new Date(0);
-    if (fault === "generation") f.lifecycle.generation++;
-    if (fault === "closed") f.lifecycle.status = "CLOSED";
-    if (fault === "native-held") f.holdNative();
-    if (fault === "control-revision") f.changeRevision();
-    if (fault === "external-C") f.branch.commit.id = C;
-    if (fault === "running-postflight") f.row.runnerExecutionJson.phase = "running";
-    if (fault === "checkpoint-route") f.row.runnerExecutionJson.execution.task.name = "replacement";
-    await expect(f.worker.persistControlledMrPostflight(f.row.id, owner, f.state, f.local)).rejects.toThrow();
-    expect(f.row.payloadJson.runnerControlledMrPostflight).toBeUndefined(); expect(f.tx.task.updateMany).not.toHaveBeenCalled();
-  });
-
-  it("rechecks the actual DB-clock claim after authenticated remote observation", async () => {
-    const f = await fixture();
-    vi.mocked(GitLabClient.prototype.getRepositoryBranch).mockImplementationOnce(async () => {
-      f.row.runClaimUntil = new Date(0); return f.branch;
-    });
-    await expect(f.worker.persistControlledMrPostflight(f.row.id, f.row.runOwner, f.state, f.local)).rejects.toThrow("lost the original Task claim");
-    expect(f.tx.task.updateMany).not.toHaveBeenCalled(); expect(f.row.payloadJson.runnerControlledMrPostflight).toBeUndefined();
-  });
-
   it.each(["generation", "control-state", "checkpoint"])("rejects a %s race after the trusted release precheck", async fault => {
     const f = await fixture(), guard = controlledMrWriterReleaseGuard(f.task(), f.state, f.local);
     const claim = { key: axMergeRequestWriterKey(1, 42), taskId: f.row.id, runOwner: f.row.runOwner,
@@ -416,44 +335,6 @@ describe("controlled AX MR writer proofs", () => {
     // main judges the Task lease on the database clock (lockedTask -> databaseClock);
     // those reads are not control queries, so only they may remain.
     expect(f.sql.filter((sql: string) => !sql.includes("clock_timestamp() AS now"))).toEqual([]);
-  });
-
-  it("reads authenticated GitLab outside locked transactions and refuses a checkpoint change during the read", async () => {
-    const f = await fixture(); let locked = false;
-    const originalTransaction = f.worker.preparation.ax.db.$transaction;
-    f.worker.preparation.ax.db.$transaction = async (...args: any[]) => {
-      locked = true; try { return await originalTransaction(...args); } finally { locked = false; }
-    };
-    vi.mocked(GitLabClient.prototype.getRepositoryBranch).mockImplementationOnce(async () => {
-      expect(locked).toBe(false); f.row.runnerExecutionJson.revision++; return f.branch;
-    });
-    await expect(f.worker.persistControlledMrPostflight(f.row.id, f.row.runOwner, f.state, f.local)).rejects.toThrow();
-    expect(f.row.payloadJson.runnerControlledMrPostflight).toBeUndefined();
-  });
-
-  it("releases only a confirmed stopped writer on a definite external C failure, leaving no report proof", async () => {
-    const f = await fixture(); f.branch.commit.id = C;
-    const release = f.worker.preparation.ax.finishWorkspaceWriter;
-    await expect(f.worker.confirmControlledMrPostflight(f.task(), f.row.runOwner, f.state, f.local)).rejects.toBeInstanceOf(ControlledMrProofError);
-    expect(release).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledWith({
-      taskId: f.row.id, runOwner: f.row.runOwner, controlledMr: expect.objectContaining({ local: f.local }),
-    });
-    expect(f.row.payloadJson.runnerControlledMrPostflight).toBeUndefined();
-    expect(f.row.headSha).toBe(A); expect(f.row.status).toBe("RUNNING"); // Original Worker failure finalization follows this rejection.
-  });
-
-  it.each(["temporary-read", "database-unknown", "running-cp", "stop-unknown", "old-owner", "generation"])("keeps the writer held for %s rather than releasing an uncertain result", async fault => {
-    const f = await fixture(), owner = f.row.runOwner;
-    const release = f.worker.preparation.ax.finishWorkspaceWriter;
-    if (fault === "temporary-read") vi.mocked(GitLabClient.prototype.getRepositoryBranch).mockRejectedValueOnce(new TypeError("synthetic read unavailable"));
-    if (fault === "database-unknown") f.worker.preparation.ax.db.$transaction = vi.fn(async () => { throw new Error("synthetic database response unknown"); });
-    if (fault === "running-cp") f.row.runnerExecutionJson.phase = "running";
-    if (fault === "stop-unknown") f.row.payloadJson.runnerControlledStop.record.shutdown.state = "UNKNOWN";
-    if (fault === "old-owner") f.row.runOwner = "replacement";
-    if (fault === "generation") f.lifecycle.generation++;
-    await expect(f.worker.confirmControlledMrPostflight(f.task(), owner, f.state, f.local)).rejects.toThrow();
-    expect(release).not.toHaveBeenCalled(); expect(f.row.payloadJson.runnerControlledMrPostflight).toBeUndefined();
   });
 
   it("preserves Compose/default standalone reporting without a control query", async () => {

@@ -2,7 +2,6 @@
 // production caller until 2.3-5c. `operateTaskAxWorkspace` is replaced (vi.mock of ../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts,
 // the module the writer imports as "./ax-task-workspace.ts"); the Guest and store are stand-ins whose calls are recorded.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -244,14 +243,5 @@ describe("AX project platform inputs", () => {
     await expect(writer.writeInput(notice)).rejects.toThrow(/task claim|confirmed preparation/);
     expect(writeFile).not.toHaveBeenCalled();
     expect(operate).not.toHaveBeenCalled();
-  });
-});
-
-describe("axAgentInputWriter's only production caller is the Worker's AX snapshot preparation (2.3-5c)", () => {
-  it("is referenced in apps/server/src by its own file and worker.ts only", () => {
-    const root = new URL("../apps/server/src/", import.meta.url).pathname;
-    const files = (readdirSync(root, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts"));
-    const callers = files.filter((file) => file !== path.join("runtime", "ax", "workspace", "ax-agent-input-writer.ts") && readFileSync(path.join(root, file), "utf8").includes("axAgentInputWriter"));
-    expect(callers).toEqual(["worker.ts"]);
   });
 });

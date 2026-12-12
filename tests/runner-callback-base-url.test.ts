@@ -142,13 +142,6 @@ function find<T extends ts.Node>(file: ts.SourceFile, matches: (node: ts.Node) =
 const property = (name: string) => (node: ts.Node): node is ts.PropertyAssignment =>
   ts.isPropertyAssignment(node) && node.name.getText() === name;
 
-function expectOAuthCallbackBase(base: ts.PropertyAssignment | undefined, task: string) {
-  const expression = base?.initializer;
-  if (!expression || !ts.isConditionalExpression(expression)) throw new Error("Missing scoped OAuth callback base");
-  expect(expression.whenTrue.getText()).toBe("this.config.publicBaseUrl");
-  expect(expression.whenFalse.getText()).toBe(`runnerCallbackBaseUrl(this.config, ${task})`);
-}
-
 describe("2.9 callback base through the production wiring", () => {
   it("index.ts hands the worker taskGitCredentialEnv as userAuth.gitCredentialEnv", async () => {
     const file = await parse("index.ts");
@@ -178,12 +171,10 @@ describe("2.9 callback base through the production wiring", () => {
     expect(preparation.userAuth?.gitCredentialEnv).toBe(gitCredentialEnv);
   });
 
-  it("the worker uses public ingress for AX OAuth gateways and the task's callback base otherwise", async () => {
+  it("the Docker worker uses the task callback base", async () => {
     const file = await parse("worker.ts");
     const [base] = find(file, property("proxyBaseUrl"));
-    expectOAuthCallbackBase(base, "executionTask");
-    // The git askpass use point is covered by behaviour: tests/worker-ax.test.ts (a first-claimed rollout AX write task)
-    // and the Docker case below.
+    expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config, executionTask)");
   });
 
   it("a Docker Session uses its task callback base (2.9 R5)", async () => {
@@ -195,9 +186,9 @@ describe("2.9 callback base through the production wiring", () => {
     expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["task"]);
   });
 
-  it("a Docker write task under the rollout gets its git askpass URL from the deployment's address, at the use point", async () => {
+  it("a retained Docker write task gets its git askpass URL from the deployment's address, at the use point", async () => {
     const store = new InMemoryStore();
-    const appConfig = config({ runnerBackend: "docker", axProjects: ["other/project"] });
+    const appConfig = config({ runnerBackend: "docker" });
     const task = await store.createTask({
       trigger: "SLASH_FIX",
       command: { kind: "fix", instruction: "Fix it", noPlan: true },
@@ -235,7 +226,7 @@ describe("2.9 callback base through the production wiring", () => {
     const logs = (await store.getLogs(task.id)).map((log) => log.message);
     expect(gitCredentialEnv, JSON.stringify(logs)).toHaveBeenCalledOnce();
     const [, launched] = gitCredentialEnv.mock.calls[0]!;
-    expect((launched.payload as Record<string, unknown>)[RUNNER_ROUTE_PAYLOAD_KEY]).toBe("docker");
+    expect(launched.payload).toMatchObject({ object_kind: "note" });
     const [options] = (runner.executePromptInContainer as ReturnType<typeof vi.fn>).mock.calls[0]! as [{ env: Record<string, string> }];
     expect(options.env[GIT_CREDENTIAL_URL_ENV]).toBe(`${DEPLOYMENT}${GIT_CREDENTIAL_PATH}`);
   });

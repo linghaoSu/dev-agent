@@ -1,5 +1,4 @@
 import { gzipSync } from "node:zlib";
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,11 +15,7 @@ import type { SubstrateActorService } from "../apps/server/src/runtime/substrate
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
-import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
-import { buildAxReviewCodeIndexes } from "../apps/server/src/runtime/ax/review/ax-review-code-index.ts";
-import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { Worker, type WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import type { Task } from "../packages/shared/src/index.ts";
 import { CodeIndex, CodeIndexStore, CODE_INDEX_VERSION } from "../apps/server/src/services/code-index/code-index.ts";
 import { DEFAULT_REVIEW_INCREMENTAL_CONFIG, loadConfig } from "../apps/server/src/config.ts";
@@ -313,97 +308,6 @@ describe("§19.6.2 incremental re-review", () => {
     expect(rebuilt.ok).toBe(true);
     expect(await store.load(1, head)).toBeUndefined();
 
-  });
-
-  it("stops only the index process it started when the receipt stream fails", async () => {
-    const failure = new Error("stream cancelled");
-    const task = { name: "fixture", atespace: "fixture" };
-    const process = { processId: "index-pid", state: "PROCESS_STATE_EXITED" as const, exitCode: 143 };
-    const stopProcess = vi.fn<AxGuestClient["stopProcess"]>().mockResolvedValue(process);
-    await expect(buildAxReviewCodeIndexes({
-      task, workspace: `${AX_WORKSPACE_ROOT}/repositories/fixture`, head: "a".repeat(40), shas: ["b".repeat(40)],
-      signal: new AbortController().signal,
-      guest: { startProcess: vi.fn<AxGuestClient["startProcess"]>().mockResolvedValue(process),
-        followProcess: vi.fn<AxGuestClient["followProcess"]>().mockRejectedValue(failure), stopProcess },
-    })).rejects.toBe(failure);
-    expect(stopProcess.mock.calls).toEqual([[task, process.processId]]);
-  });
-
-  it("uses the claimed AX Actor for exact Git and both missing indexes, and rejects a mismatched range receipt", async () => {
-    const { cwd, git, base, reviewed, head } = repo();
-    const project = { id: 7, pathWithNamespace: "fixture/review" };
-    const mergeRequest = { iid: 11, title: "Scoped review", sourceBranch: "topic", targetBranch: "main" };
-    const store = new InMemoryStore();
-    const previous = await store.createTask({ project, mergeRequest, generation: 1, trigger: "MR_ASSIGNED_REVIEW",
-      agent: "codex", headSha: reviewed, payload: {} });
-    await store.updateTask(previous.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
-    const task = await store.createTask({ project, mergeRequest, generation: 1, trigger: "MR_UPDATED_REVIEW",
-      agent: "codex", headSha: head, payload: {} });
-    const actor = { name: `ci-agent-${createHash("sha256").update(task.id).digest("hex").slice(0, 40)}`, atespace: "fixture" };
-    const workspace = `${AX_WORKSPACE_ROOT}/repositories/7-mr-11`;
-    const runOwner = "fixture-claim";
-    await store.updateTask(task.id, { status: "RUNNING", runOwner,
-      runClaimUntil: new Date(Date.now() + 60_000).toISOString(), workspacePath: workspace,
-      payload: { runnerSandbox: { ...actor, version: 1, backend: "ax", image: "fixture:runner" } },
-    });
-    const checkpoint = { backend: "ax" as const, revision: 0, offsets: { stdout: 0, stderr: 0 },
-      execution: { task: actor, requestHash: "c".repeat(64), executionId: "ws-fixture-prepare", requestPath: "/fixture/request", directory: "/fixture" } };
-    await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: -1, checkpoint: { ...checkpoint, phase: "prepared" } });
-    await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: 0, checkpoint: { ...checkpoint, revision: 1, phase: "starting" } });
-    const claimed = (await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: 1,
-      checkpoint: { ...checkpoint, revision: 2, phase: "exited", exitCode: 0 } }))!;
-    await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1,
-      status: "OPEN", headSha: head, containerId: "", workspacePath: workspace });
-    const diff = (from: string) => git("diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", from, head);
-    const receipt = { fromHeadSha: reviewed, toHeadSha: head, baseSha: base, ancestor: true, incremental: diff(reviewed), full: diff(base) };
-    const terminal = { processId: "fixture-read", state: "PROCESS_STATE_EXITED" as const, exitCode: 0 };
-    const indexTerminal = { ...terminal, processId: "fixture-index" };
-    const retainedIndexes = new CodeIndexStore({ root: path.join(cwd, "worker-indexes") });
-    const indexes = ([[head, index], [reviewed, previousIndex]] as const).map(([sha, value]) => {
-      const compressed = gzipSync(JSON.stringify(value.data));
-      return { sha, gzip: compressed.toString("base64") };
-    });
-    const startProcess = vi.fn<AxGuestClient["startProcess"]>().mockImplementation(async (_actor, request) =>
-      request.command.includes("ax-review-index") ? indexTerminal : terminal);
-    const followProcess = vi.fn<AxGuestClient["followProcess"]>().mockImplementation(async (_actor, pid, input) => {
-      const indexing = pid === indexTerminal.processId;
-      const bytes = Buffer.from(JSON.stringify(indexing ? { head, indexes } : receipt));
-      const offsets = { stdout: bytes.length, stderr: 0 };
-      await input.onOutput?.("stdout", bytes, offsets);
-      return { process: indexing ? indexTerminal : terminal, offsets };
-    });
-    const ax = { guest: { startProcess, followProcess }, db: { $queryRaw: async () => [{ now: new Date() }] } } as unknown as WorkerAxRuntime;
-    const config = { ...loadConfig({ GITLAB_FE_PR_TOKEN: "fixture", GITLAB_URL: "https://gitlab.example" }), reviewIncremental: enabled };
-    const worker = new Worker(store, config, {} as AgentRunner, undefined, {
-      gitlabClient: { createDraftMergeRequest: async () => { throw new Error("Not used"); }, getMergeRequest: async () => ({ iid: mergeRequest.iid, project_id: project.id, sha: head, state: "opened",
-        diff_refs: { base_sha: base, head_sha: head, start_sha: base } }) },
-      reviewContext: { promptContext: async () => [], codeImpact: codeImpactProvider(retainedIndexes) },
-    });
-    const decision = (task: Task) => (worker as unknown as {
-      incrementalReviewFor(task: Task, owner: string, signal: AbortSignal, runtime: WorkerAxRuntime): Promise<string | undefined>;
-    }).incrementalReviewFor(task, runOwner, new AbortController().signal, ax);
-    const statement = await decision(claimed);
-    expect(statement).toContain(`the previous review covered ${reviewed}`);
-    expect(statement).toContain("- a.ts: lines 5");
-    expect(statement).not.toContain("- b.ts:");
-    expect(startProcess.mock.calls[0]?.[0]).toEqual(actor);
-    expect(startProcess.mock.calls[0]?.[1].command.slice(-4)).toEqual([workspace, reviewed, head, base]);
-    expect(startProcess.mock.calls[1]?.[0]).toEqual(actor);
-    expect(startProcess.mock.calls[1]?.[1].command.slice(-5, -2)).toEqual([workspace, head, JSON.stringify([head, reviewed])]);
-    expect(await retainedIndexes.has(project.id, head)).toBe(true);
-    expect(await retainedIndexes.has(project.id, reviewed)).toBe(true);
-    expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toEqual({ fromHeadSha: reviewed });
-    receipt.fromHeadSha = base;
-    expect(await decision((await store.getTask(task.id))!)).toBeUndefined();
-    expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toBeUndefined();
-    expect((await store.getLogs(task.id)).some(log => log.message.includes("无法验证 AX 工作区范围，全量审查"))).toBe(true);
-    receipt.fromHeadSha = reviewed;
-    expect(await decision((await store.getTask(task.id))!)).toContain("Incremental re-review");
-    const sealed = (await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: 2,
-      checkpoint: { ...checkpoint, revision: 3, phase: "prepared",
-        execution: { ...checkpoint.execution, executionId: "agent-fixture" } } }))!;
-    expect(await decision(sealed)).toBeUndefined();
-    expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toEqual({ fromHeadSha: reviewed });
   });
 
   it("reviews it all when off, not an update, without a previous review or index, after a force push, or when too much changed", async () => {
