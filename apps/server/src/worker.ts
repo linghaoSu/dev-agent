@@ -6850,11 +6850,11 @@ export class Worker {
     if (mr.state !== "opened" || mr.iid !== iid || mr.source_project_id !== scope.sourceProject.id ||
         mr.target_project_id !== scope.targetProject.id || mr.source_branch !== scope.sourceBranch ||
         mr.target_branch !== scope.targetBranch) {
-      throw new AxDeterministicRefusalError("The AX rebase merge request or its branches changed");
+      throw new AxDeterministicRefusalError("The rebase merge request or its branches changed");
     }
     const branch = await gitlab.getRepositoryBranch(scope.sourceProject.id, scope.sourceBranch);
     if (branch.name !== scope.sourceBranch || branch.can_push !== true || !branch.commit?.id) {
-      throw new AxDeterministicRefusalError("The actor cannot write to the original AX rebase source branch");
+      throw new AxDeterministicRefusalError("The actor cannot write to the original rebase source branch");
     }
     return branch.commit.id;
   }
@@ -8456,18 +8456,18 @@ export class Worker {
       if (!publication?.published || task.reportableHeadSha !== publication.candidateSha ||
           task.reportableGeneration !== publication.generation || lifecycle?.status !== "OPEN" ||
           lifecycle.generation !== publication.generation) {
-        return "AX rebase publication no longer matches the open merge request";
+        return "Rebase publication no longer matches the open merge request";
       }
       const resolver = this.preparation.userAuth;
       const auth = resolver && await resolveActorWriteAuth(task, resolver, resolver.hasWriteScope, this.config.gitlabUrl);
-      if (!auth?.ok) return "AX rebase actor authorization is unavailable";
+      if (!auth?.ok) return "Rebase actor authorization is unavailable";
       try {
         if (await this.readRebaseSource(task, publication, auth.token) !== publication.candidateSha) {
-          return "AX rebase source advanced before reporting";
+          return "Rebase source advanced before reporting";
         }
       } catch (error) {
         if (classifyGitLabReportError(error).retryable) throw error;
-        return "AX rebase source is no longer available";
+        return "Rebase source is no longer available";
       }
       return undefined;
     }
