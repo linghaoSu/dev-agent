@@ -162,8 +162,8 @@ async function runReview(input, token) {
   }
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
-  if (input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
-    const plan = { targetSha, status: "planned", markdown: answer };
+  if (input.outputKind === "public-answer" || input.outputKind === "mr-fix-plan" || input.outputKind === "issue-plan") {
+    const plan = { targetSha, status: input.outputKind === "public-answer" ? "answered" : "planned", markdown: answer };
     if (!answer || answer.length > 256 * 1024 || Buffer.byteLength(JSON.stringify(plan)) > 512 * 1024) {
       throw new Error("Invalid plan result");
     }
@@ -209,7 +209,7 @@ try {
   const issue = input.outputKind === "issue-plan" || input.outputKind === "approved-issue-implementation";
   if (rebaseRole !== rebase || (rebase && (input.workspaceKind !== undefined || input.approvedPlan !== undefined))
     || (input.reviewMode !== undefined && input.reviewMode !== "updated")
-    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !rebase)
+    || (input.outputKind !== undefined && input.outputKind !== "public-answer" && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !rebase)
     || (input.outputKind !== undefined && input.reviewMode !== undefined)
     || (issue ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha : input.issueIid !== undefined)
     || (implementation && (input.workspaceKind !== undefined || input.baseSha !== input.targetSha

@@ -5,7 +5,7 @@ import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote, publishedReviewOAuthCredentialId } from "../review-question/published-review.ts";
 import { axPublicMrQuestionDedupeSuffix, isReportedAxPublicAnswer, readAxLiveQuestionRequest, type AxPublicMrQuestion } from "../review-question/public-task.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
-import { savedRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
 import type { GitLabWebhookRouteDeps } from "./gitlab-webhook.ts";
 import { hasReadScope } from "./gitlab-user-auth.ts";
@@ -20,6 +20,7 @@ function missingGitLabEvidence(error: unknown): undefined {
 
 export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps,
   "config" | "store" | "gitlabClient" | "userAuth" | "gitlabUserClientFactory" | "launchGate" | "queue" | "statusReporter"> & {
+  nativeQuestion?: boolean;
   sessions?: Pick<GitLabWebhookRouteDeps["sessions"], "liveQuestionChannel">;
   payload: GitLabWebhookPayload;
   command: Extract<SlashCommand, { kind: "ask" }>;
@@ -60,7 +61,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   if (!user || access < REPORTER_ACCESS) {
     return refuse("gitlab_login_required", "请先在控制台用发表评论的 GitLab 账号登录，并确认有权读取此 MR，然后重新发送 /ask。");
   }
-  if (command.agent && command.agent !== "codex") return refuse("agent_unsupported", "AX 的 MR /ask 目前需要本人绑定的 Codex OAuth。");
+  if (command.agent && command.agent !== "codex") return refuse("agent_unsupported", "MR /ask 目前需要本人绑定的 Codex OAuth。");
   const headSha = payload.merge_request?.last_commit?.id;
   const mrClient = input.gitlabUserClientFactory(user.accessToken);
   if (!mrClient.getMergeRequest) throw new Error("Unavailable caller MR client");
@@ -76,7 +77,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     return refused("public_note_head_unverified");
   }
   if (command.message.length > REVIEW_QUESTION_MAX_LENGTH) {
-    return refuse("question_too_long", `AX /ask 最多支持 ${REVIEW_QUESTION_MAX_LENGTH} 个字符，请缩短问题后重新发送。`);
+    return refuse("question_too_long", `/ask 最多支持 ${REVIEW_QUESTION_MAX_LENGTH} 个字符，请缩短问题后重新发送。`);
   }
   const generation = lifecycle.generation;
   const [tasks, view, active] = await Promise.all([
@@ -85,7 +86,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     store.listOpenMergeRequestSessions(projectId, mergeRequestIid),
   ]);
   const scope = { projectId, iid: mergeRequestIid, generation, headSha };
-  const owned = active.find(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && savedRunnerRoute(task) === "ax");
+  const owned = active.find(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && (isPinnedSubstrateReview(task) || savedRunnerRoute(task) === "ax"));
   const request = readAxLiveQuestionRequest(command.message);
   let botIdentity: ReturnType<NonNullable<typeof gitlabClient.getCurrentUser>> | undefined;
   let review: { taskId: string; credentialId: string } | undefined;
@@ -114,16 +115,16 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     break;
   }
   if (!review) {
-    return refuse("published_review_required", "请先用本人绑定的 Codex OAuth 在当前提交完成一次公开评审。AX /ask 读取已公开的意见和当前差异。");
+    return refuse("published_review_required", "请先用本人绑定的 Codex OAuth 在当前提交完成一次公开评审。/ask 读取已公开的意见和当前差异。");
   }
-  const selection = request && owned?.task.id === review.taskId ? { sessionId: owned.session.id, turnId: request.turnId } : undefined;
+  const selection = !input.nativeQuestion && request && owned?.task.id === review.taskId ? { sessionId: owned.session.id, turnId: request.turnId } : undefined;
   const channel = selection && await input.sessions?.liveQuestionChannel({ ...selection, taskId: review.taskId, gitlabUserId: userId,
     credentialId: review.credentialId, projectId, mergeRequestIid, generation, headSha });
   if (selection && !channel) {
     return refuse("ax_session_active", "当前服务未能确认这个终端轮次。请保持原终端连接并重新选择轮次，或关闭终端后使用公开评审提问。");
   }
   if ((owned || command.message.startsWith("approved-terminal-turn=")) && !channel) {
-    return refuse("ax_session_active", "请先在控制台关闭当前 AX 终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
+    return refuse("ax_session_active", "请先在控制台关闭当前终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
   }
   const pin: AxPublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId,
     ...(selection ? { liveSelection: selection } : {}) };
@@ -131,7 +132,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   if (previous) pin.previousAnswerTaskId = previous.id;
   const triggerActor = actorIdentityFromOAuth(user, input.config.gitlabUrl);
   const explicit = { credentialId: review.credentialId };
-  const route = { runnerRoute: "ax", axPublicMrQuestion: pin };
+  const route = input.nativeQuestion ? { runnerSubstrateReview: true, axPublicMrQuestion: pin } : { runnerRoute: "ax", axPublicMrQuestion: pin };
   const preflight = await preflightLaunch(input.launchGate, {
     project, mergeRequest, agent: "codex", trigger: "SESSION_ASK", lockAgent: true,
     explicit, triggerActor, headSha, payload: route,

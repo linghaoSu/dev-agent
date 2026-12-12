@@ -58,6 +58,23 @@ describe("opt-in native Substrate review dispatcher", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it("only accepts the bound public answer for a native public question", async () => {
+    const { dispatcher, receipts, prompt } = fixture({ modelProvider: "codex-native-oauth" });
+    const question: Task = { ...task, trigger: "SESSION_ASK", triggerActor: { gitlabUserId: 9, username: "guest", email: "g@example.test" },
+      command: { kind: "ask", message: "Why?" }, payload: { runnerSubstrateReview: true,
+        axPublicMrQuestion: { reviewTaskId: "review", noteId: 1, credentialId: "owner", gitlabUserId: 9 },
+        providerRequest: { credentialId: "owner" } } };
+    expect(dispatcher.supports(question)).toBe(true);
+    expect(dispatcher.supports({ ...question, privateReviewQuestion: true })).toBe(false);
+    expect(dispatcher.supports({ ...question, triggerActor: undefined })).toBe(false);
+    const run = () => dispatcher.dispatch(question, "owner", prompt, async () => undefined, new AbortController().signal);
+    await expect(run()).rejects.toThrow("pinned output kind");
+    expect(receipts.stageInput.mock.calls[0]?.[3].outputKind).toBe("public-answer");
+    const answer = { targetSha: head, status: "answered" as const, markdown: "Answer" };
+    receipts.result.mockResolvedValueOnce(answer);
+    await expect(run()).resolves.toEqual(answer);
+  });
+
   it("supplies a live review claim guard to Actor recovery", async () => {
     const { receipts, start, review } = fixture();
     receipts.result.mockResolvedValueOnce(undefined);

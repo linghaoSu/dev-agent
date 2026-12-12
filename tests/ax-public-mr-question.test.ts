@@ -52,6 +52,18 @@ async function fixture(gateway = false) {
 }
 
 describe("AX public MR question admission", () => {
+  it("pins a native public question to the published review and its owner without a fallback route", async () => {
+    const f = await fixture(true);
+    const request = { ...f.request, nativeQuestion: true };
+    const queued = await queueAxPublicMrQuestion(request);
+    expect(queued.status).toBe("queued");
+    const task = await request.store.getTask(String(queued.taskId));
+    expect(task?.payload).toMatchObject({ runnerSubstrateReview: true, providerRequest: { credentialId: "owner-oauth" },
+      axPublicMrQuestion: { reviewTaskId: f.source.id, gitlabUserId: 9 } });
+    expect(task?.payload).not.toHaveProperty("runnerRoute");
+    expect(await queueAxPublicMrQuestion(request)).toEqual(queued);
+  });
+
   it("keeps an open AX terminal private from the owner's public comment", async () => {
     const f = await fixture();
     const { store } = f.request;

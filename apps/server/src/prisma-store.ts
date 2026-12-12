@@ -2,7 +2,7 @@ import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECE
 import type { ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
-import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { isPublicMergeRequestAsk } from "./runner-route.ts";
 import { REPORT_FAILURE_STATUSES } from "./worker-support/report-status.ts";
 import { bindDockerLiveTurnNote, type DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
@@ -1132,7 +1132,7 @@ export class PrismaTaskStore implements TaskStore {
             ...taskGenerationWhere(generation),
           },
         });
-        const reviewed = reviewedRows.some(row => (row.generation ?? 1) === generation && !isAxMergeRequestAsk(taskFromRow(row)));
+        const reviewed = reviewedRows.some(row => (row.generation ?? 1) === generation && !isPublicMergeRequestAsk(taskFromRow(row)));
         // A re-requested review reruns an already reviewed head, like `/review`.
         if (input.rerunReason !== REVIEW_RE_REQUESTED_RERUN_REASON && (reviewed || lifecycle?.lastReviewedSha === headSha)) {
           return { status: "ignored", reason: "head_sha_already_reviewed" };
@@ -6048,7 +6048,7 @@ export async function finalizeMergeRequestReviewInTransaction(
   }
 
   // Scoped public questions own their answer, independent of the MR review slot.
-  if (isAxMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
+  if (isPublicMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
     if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
     if (!task.headSha || task.generation === undefined || lifecycle?.status !== "OPEN" ||
         lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {

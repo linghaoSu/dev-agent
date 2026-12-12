@@ -104,8 +104,8 @@ export function matchesAxProject(project: Task["project"], axProjects: readonly 
   return axProjects.includes(String(project.id)) || axProjects.includes(project.pathWithNamespace);
 }
 
-export function isAxMergeRequestAsk(task: Pick<Task, "trigger" | "mergeRequest" | "payload" | "runnerExecution">): boolean {
-  return task.trigger === "SESSION_ASK" && Boolean(task.mergeRequest) && savedRunnerRoute(task) === "ax";
+export function isPublicMergeRequestAsk(task: Pick<Task, "trigger" | "mergeRequest" | "payload" | "runnerExecution">): boolean {
+  return task.trigger === "SESSION_ASK" && Boolean(task.mergeRequest) && (isPinnedSubstrateReview(task) || savedRunnerRoute(task) === "ax");
 }
 
 /** 写入路由后的新 payload（不碰存储）。 */

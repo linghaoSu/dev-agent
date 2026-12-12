@@ -2,6 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
+import { axPublicMrQuestionFromTask } from "../../review-question/public-task.ts";
+import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { ProjectReferenceInput } from "../../ports/project-platform-input.ts";
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
@@ -33,7 +35,7 @@ interface ReviewDispatchDependencies {
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "issue" | "payload" | "command" | "headSha" | "generation" | "containerId" | "runnerExecution" | "approvalActor">;
+export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "issue" | "payload" | "command" | "headSha" | "generation" | "containerId" | "runnerExecution" | "approvalActor" | "triggerActor" | "privateReviewQuestion">;
 
 export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewInput["outputKind"] {
   if (task.trigger === "ISSUE_ASSIGNED_PLAN" || task.trigger === "ISSUE_PLAN_REVISED") return "issue-plan";
@@ -154,8 +156,12 @@ export class SubstrateReviewDispatcher {
       && typeof task.approvalActor?.gitlabUserId === "number" && this.deps.receipts.gitCandidate
       && (!task.mergeRequest.sourceProject || (task.mergeRequest.sourceProject.id === task.project.id
         && task.mergeRequest.sourceProject.pathWithNamespace === task.project.pathWithNamespace));
+    const pin = axPublicMrQuestionFromTask(task);
+    const request = payload?.providerRequest as Record<string, unknown> | undefined;
+    const question = Boolean(pin && !pin.liveSelection && isPinnedSubstrateReview(task) && !reuse
+      && this.modelProvider === "codex-native-oauth" && request?.credentialId === pin.credentialId && Object.keys(request).length === 1);
     const mergeRequest = Boolean(task.mergeRequest)
-      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task) || directApprovedMr
+      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task) || directApprovedMr || question
         || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
     const supportedAgentTask = task.agent === "codex"
       ? issuePlan || directApprovedIssue || mergeRequest || this.requiresProjectChangeNotice(task)
@@ -163,7 +169,7 @@ export class SubstrateReviewDispatcher {
         && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && supportedAgentTask
-      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume
+      && !task.containerId && !task.runnerExecution && (!payload?.providerRequest || question) && !reuse?.nativeResume
       && ((approvedMr || approvedIssue) ? !reuse?.previous?.sessionId : supportsTaskContext(task, reuse));
   }
 
@@ -185,7 +191,7 @@ export class SubstrateReviewDispatcher {
     const approvedMr = this.requiresApprovedMrImplementation(task);
     const approvedIssue = this.requiresApprovedIssueImplementation(task);
     const writesCandidate = approvedMr || approvedIssue;
-    const outputKind = approvedMr ? "approved-mr-implementation" : approvedIssue ? "approved-issue-implementation" : substratePlanKind(task);
+    const outputKind = task.trigger === "SESSION_ASK" ? "public-answer" : approvedMr ? "approved-mr-implementation" : approvedIssue ? "approved-issue-implementation" : substratePlanKind(task);
     const issuePlan = outputKind === "issue-plan" || approvedIssue;
     const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
     await assertClaim();
@@ -234,7 +240,8 @@ export class SubstrateReviewDispatcher {
       const result = await receipts.result(task.id, runId);
       if (result) {
         if (result.targetSha !== staged.targetSha) throw new Error("Substrate review result targets a different GitLab commit");
-        if (result.status !== "failed" && (writesCandidate || (result.status === "planned") !== Boolean(outputKind)
+        if (result.status !== "failed" && (writesCandidate || (result.status === "planned") !== (outputKind === "mr-fix-plan" || outputKind === "issue-plan")
+          || (result.status === "answered") !== (outputKind === "public-answer")
           || (result.status === "profile-draft") !== notice)) {
           throw new Error("Substrate task result does not match its pinned output kind");
         }

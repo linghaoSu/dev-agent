@@ -618,12 +618,13 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (command.kind === "ask") {
         const project = projectFromPayload(payload);
         const mergeRequest = helpMergeRequestFromPayload(payload);
+        const nativeQuestion = sessions.substrateSessionsAvailable(project.id);
         const route = decideRunnerRoute({ trigger: "SESSION_ASK", project, payload: {} },
           launchRouteConfig(config), { forTrigger: () => undefined }).route;
         const noteId = gitLabWebhookNoteId(payload);
         const prior = mergeRequest && noteId !== undefined
           ? await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId)) : undefined;
-        if (mergeRequest && ((route === "docker" && command.message.startsWith("approved-terminal-turn=")) ||
+        if (mergeRequest && ((!nativeQuestion && route === "docker" && command.message.startsWith("approved-terminal-turn=")) ||
             (prior && readDockerLiveQuestionPin(prior)))) {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedDockerAskNote();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
@@ -635,7 +636,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         }
         if (mergeRequest && noteId !== undefined) {
           // A verified replay follows its original Docker task even if dispatch now selects AX.
-          const verified = payload.object_attributes?.system !== true && (prior || route === "docker") && (webhookAuthenticated ||
+          const verified = payload.object_attributes?.system !== true && (prior || (!nativeQuestion && route === "docker")) && (webhookAuthenticated ||
             await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId));
           if (prior) {
             return commandReply.send(verified ? await replayDockerAsk(prior, route === "docker") :
@@ -643,12 +644,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           }
           if (verified) verifiedDockerAskNoteId = noteId;
         }
-        if (route === "ax") {
+        if (nativeQuestion || route === "ax") {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedAxMrSession();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
             return commandReply.send(await queueAxPublicMrQuestion({
-              payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
+              nativeQuestion, payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
               launchGate, queue, statusReporter, sessions,
             }));
           } finally {
