@@ -25,8 +25,10 @@ export async function captureConsoleVisual(
   const cdpOrigin = `http://127.0.0.1:${Number(portText)}`;
   const response = await fetch(`${cdpOrigin}/json/list`, { signal: AbortSignal.timeout(5_000) });
   if (!response.ok) throw new Error(`Chrome debugger listing failed: ${response.status}`);
-  const targets = await response.json() as Array<{ type: string; url: string; webSocketDebuggerUrl?: string }>;
-  const target = targets.find(({ type, url }) => type === "page" && url.startsWith(`${fixtureOrigin}/`));
+  const targets = await response.json() as Array<{ type: string; subtype?: string; url: string; webSocketDebuggerUrl?: string }>;
+  const pages = targets.filter(({ type, subtype, url }) => type === "page" && !subtype && url.startsWith(`${fixtureOrigin}/`));
+  if (pages.length !== 1) throw new Error(`${area}/${screenshotName}: expected one fixture page, found ${pages.length}`);
+  const target = pages[0];
   const socketUrl = target?.webSocketDebuggerUrl;
   if (!socketUrl || new URL(socketUrl).host !== new URL(cdpOrigin).host) {
     throw new Error("No Chrome debugger target for the synthetic console fixture");
@@ -37,26 +39,42 @@ export async function captureConsoleVisual(
   let measurements: Record<string, number> | undefined;
   try {
     const png = await new Promise<string>((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("Console screenshot capture timed out")), 5_000);
+      let pending = "Chrome debugger connection";
+      const failure = (reason: string) => new Error(`${area}/${screenshotName} (${pending}): ${reason}`);
+      timer = setTimeout(() => reject(failure("Console screenshot capture timed out")), 5_000);
       browser.addEventListener("error", () => reject(new Error("Chrome debugger connection failed")), { once: true });
       browser.addEventListener("close", () => reject(new Error("Chrome debugger closed before capturing the screenshot")), { once: true });
-      const send = (id: number, method: string, params: object) => browser.send(JSON.stringify({ id, method, params }));
+      const send = (id: number, method: string, params: object) => {
+        pending = method;
+        browser.send(JSON.stringify({ id, method, params }));
+      };
       const capture = () => send(1, "Page.captureScreenshot", {
         format: "png", fromSurface: true, ...(clip ? { clip: { ...clip, scale: 1 } } : {}),
       });
-      browser.addEventListener("open", () => {
-        if (!viewport) return capture();
-        send(2, "Emulation.setDeviceMetricsOverride", {
-          width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false,
-        });
-      }, { once: true });
+      // A ready receipt can precede Chrome activating the new top-level page.
+      // Activate and check that target on this socket before resizing it.
+      browser.addEventListener("open", () => send(6, "Page.bringToFront", {}), { once: true });
       browser.addEventListener("message", (event) => {
         const message = JSON.parse(String(event.data)) as {
           id?: number; result?: { data?: string; result?: {
             value?: boolean | string | { x: number; y: number } | { measurements: Record<string, number> };
           } }; error?: { message?: string };
         };
-        if (message.error) return reject(new Error(message.error.message ?? "Chrome debugger command failed"));
+        if (message.error) return reject(failure(message.error.message ?? "Chrome debugger command failed"));
+        if (message.id === 6) return send(7, "Runtime.evaluate", {
+          expression: `new Promise(resolve => requestAnimationFrame(() => resolve(
+            window === window.top && location.origin === ${JSON.stringify(fixtureOrigin)} &&
+            !document.prerendering && document.visibilityState === "visible"
+          )))`,
+          awaitPromise: true, returnByValue: true,
+        });
+        if (message.id === 7) {
+          if (message.result?.result?.value !== true) return reject(failure("The fixture is not the active top-level page"));
+          if (!viewport) return capture();
+          return send(2, "Emulation.setDeviceMetricsOverride", {
+            width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false,
+          });
+        }
         if (message.id === 2) return send(3, "Runtime.evaluate", {
           expression: `
             ${viewport?.scrollTo ? `document.querySelector(${JSON.stringify(viewport.scrollTo)}).scrollIntoView({ block: "center" });` : ""}
