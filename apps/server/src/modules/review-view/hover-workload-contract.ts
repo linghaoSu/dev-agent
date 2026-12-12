@@ -49,6 +49,14 @@ export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: strin
   const repository = URL.parse(value.repositoryUrl);
   if (!repository || repository.protocol !== "https:" || repository.origin !== gitlabOrigin ||
       repository.username || repository.password || repository.search || repository.hash || !repository.pathname.endsWith(".git")) return undefined;
+  let references: SubstrateViewHoverInput["references"];
+  if (value.references !== undefined) {
+    if (!object(value.references)) return undefined;
+    const { budgetMs, maxSymbols, maxPerSymbol, maxPackages } = value.references;
+    if (!integer(budgetMs, Number.MAX_SAFE_INTEGER) || !integer(maxSymbols, Number.MAX_SAFE_INTEGER)
+      || !integer(maxPerSymbol, Number.MAX_SAFE_INTEGER) || !integer(maxPackages, Number.MAX_SAFE_INTEGER)) return undefined;
+    references = { budgetMs: Math.min(budgetMs, value.budgetMs), maxSymbols, maxPerSymbol, maxPackages };
+  }
   let preparedCache: SubstrateViewHoverInput["preparedCache"];
   const cache = value.preparedCache;
   if (cache !== undefined) {
@@ -59,7 +67,7 @@ export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: strin
     preparedCache = { language: cache.language, startSha: cache.startSha, dependencyDigest: cache.dependencyDigest };
   }
   return { runId: value.runId, repositoryUrl: repository.href, headSha: value.headSha, baseSha: value.baseSha,
-    ...(preparedCache && { preparedCache }),
+    ...(preparedCache && { preparedCache }), ...(references && { references }),
     targets: value.targets, maxTokensPerFile: value.maxTokensPerFile, fullFileMaxLines: value.fullFileMaxLines, budgetMs: value.budgetMs };
 }
 

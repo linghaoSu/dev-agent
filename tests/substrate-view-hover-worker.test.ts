@@ -40,7 +40,8 @@ describe("Substrate bundled hover lane", () => {
       computeHover: () => async (_input, deps) => { result = await deps.scopedExtract?.(targets, 30_000); } });
     const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
     expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED" });
-    expect(run).toHaveBeenCalledWith(ctx, expect.objectContaining({ diff, targets, budgetMs: 30_000 }));
+    expect(run).toHaveBeenCalledWith(ctx, expect.objectContaining({ diff, targets, budgetMs: 30_000,
+      references: { budgetMs: 30_000, maxSymbols: 400, maxPerSymbol: 100, maxPackages: 200 } }));
     expect(result).toMatchObject(language === "ts" ? { head: { bundledWithoutProjectDependencies: true } }
       : language === "go" ? { go: { version: "go1.27.1" } } : { vue: { version: "2.1.10" } });
     expect(markExecuting).toHaveBeenCalledOnce();
