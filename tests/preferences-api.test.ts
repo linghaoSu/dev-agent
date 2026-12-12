@@ -486,7 +486,7 @@ describe("group preference single-field edits", () => {
       { field: "model", value: "m", agent: "codex", scopeRef: "fe" },
       { field: "model", value: "m", agent: "codex", effort: "high" },
       { field: "model", value: "m", agent: "unknown" }, { field: "id", agent: "claude", value: "x" },
-      { field: "effort", agent: "codex", value: "invalid" }, { field: "model", agent: "opencode", value: "bare-id" },
+      { field: "effort", agent: "codex", value: "invalid" }, { field: "model", agent: "opencode", value: "invalid model" },
     ]) expect((await app.inject({ method: "PATCH", url, payload })).statusCode).toBe(400);
     for (const scope of ["project/7", "system"]) {
       const result = await app.inject({ method: "PATCH", url: "/api/preferences/" + scope, payload: { field: "defaultAgent", value: null } });

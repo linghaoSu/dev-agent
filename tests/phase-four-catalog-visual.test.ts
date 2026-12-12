@@ -236,7 +236,7 @@ const groupFits = (edit: boolean) => `(() => {
   const area = ${edit} ? agent : heading;
   const rect = area?.getBoundingClientRect();
   return document.readyState === "complete" && heading?.textContent === "frontend-engineering"
-    && document.querySelectorAll(".group-setting-row").length >= 10
+    && [...document.querySelectorAll(".group-setting-row")].filter(row => row.checkVisibility()).length >= 10
     && area?.checkVisibility() && rect.width > 0 && rect.top >= 0 && rect.bottom <= innerHeight
     && topbar.scrollWidth <= topbar.clientWidth + 1 && (innerWidth !== 390 || topbar.offsetHeight <= 46)
     && (!${edit} || (agent.value === "claude" && slot?.value === "fe-review:ts-review"))
@@ -261,7 +261,7 @@ async function waitFor(check, description) {
     if (scenario.startsWith("group-")) {
       const target = "ndx/frontend-engineering";
       const mainRow = label => byText('[data-testid="run-preference"] > .group-editor > summary .group-setting-row', label);
-      const ready = () => document.querySelectorAll(".group-setting-row").length >= 10
+      const ready = () => [...document.querySelectorAll(".group-setting-row")].filter(row => row.checkVisibility()).length >= 10
         && byText(".group-setting-row", "fe-review:vue-strict") && byText(".group-setting-row", "fe-claude")
         && mainRow("Codex 默认模型")?.checkVisibility() && find(".group-children");
       const go = (link) => {

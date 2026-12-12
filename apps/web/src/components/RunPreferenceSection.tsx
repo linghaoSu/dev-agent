@@ -788,9 +788,10 @@ function AgentPreferenceRow({
               onChange={(event) => onChange({ ...draft, model: event.currentTarget.value })}
               placeholder={providerRouted ? "由凭证路由的模型映射决定" : modelPlaceholder}
               required={modelRequired}
-              value={draft.model}
+              value={inlineField && providerRouted ? "" : draft.model}
             />
-            <FieldSourceChip scopeKind={scopeKind} source={modelSource} testId={`run-preference-effective-${agent}-model`} />
+            {!(inlineField && providerRouted) &&
+              <FieldSourceChip scopeKind={scopeKind} source={modelSource} testId={`run-preference-effective-${agent}-model`} />}
           </div>
           {listId ? (
             <datalist id={listId}>

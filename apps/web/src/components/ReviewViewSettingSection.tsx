@@ -430,7 +430,10 @@ export function ReviewViewSettingSection(
       {...(props.scope === "project" ? { usage: { summary: usage, failed: usageFailed } } : {})}
     />
   );
-  if (!props.compact || !state.settings) return card();
+  if (!props.compact) return card();
+  if (!state.settings) return state.loadState === "error"
+    ? <LoadErrorRow loadError={state.loadError} onRetry={state.retry} />
+    : <p role="status">正在读取审查视图设置…</p>;
   const { effective, effectiveTiming, timing } = state.settings;
   return <>
     <GroupEditor field="review-view" rows={[{ label: "审查视图", value: effective.enabled ? "开启" : "关闭",
