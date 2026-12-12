@@ -1,8 +1,14 @@
 import Fastify from "fastify";
+import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:https";
+import type { AddressInfo } from "node:net";
+import type { TLSSocket } from "node:tls";
 import { describe, expect, it, vi } from "vitest";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
-import { workerPoolView, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
+import { workerPoolReader, workerPoolView, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { createAxMtlsFixture } from "./helpers/ax-mtls-fixture.ts";
 
 function fixture() {
   const atespace = "test";
@@ -27,6 +33,73 @@ function fixture() {
 }
 
 describe("native WorkerPool", () => {
+  it("reads only the pinned Control origin over authenticated HTTP/1.1, keeping the same freshness and fail-closed gates", async () => {
+    const { file, close } = createAxMtlsFixture("localhost");
+    const { source, snapshot, runs } = fixture();
+    let status = 200;
+    let body = JSON.stringify(snapshot);
+    const seen: unknown[] = [];
+    const server = createServer({
+      ca: readFileSync(file("ca.crt")), cert: readFileSync(file("server.crt")), key: readFileSync(file("server.key")),
+      requestCert: true, rejectUnauthorized: true, ALPNProtocols: ["h2", "http/1.1"],
+    }, (req, res) => {
+      const socket = req.socket as TLSSocket;
+      seen.push({ method: req.method, path: req.url, headers: Object.keys(req.headers).sort(),
+        protocol: socket.alpnProtocol, authenticated: socket.authorized });
+      if (status === 0) return;
+      if (status === 302) res.setHeader("location", "/redirect");
+      res.writeHead(status, { "content-type": "application/json" }).end(body);
+    });
+    const app = Fastify();
+    try {
+      server.listen(0);
+      await once(server, "listening");
+      const port = (server.address() as AddressInfo).port;
+      const config = { address: "localhost:" + port, caFile: file("ca.crt"),
+        certFile: file("client.crt"), keyFile: file("client.key") };
+      const read = workerPoolReader(config)!;
+      const remote = { ...source, read };
+      registerSubstrateWorkers(app, { isSystemManager: () => true, hasProjectAccess: async () => true }, remote, {
+        gitlabUrl: "https://git.example.org", store: { closeSession: vi.fn(), createAuditEvent: vi.fn() }, cancel: vi.fn(),
+      });
+      const url = "/api/system/substrate/worker-pool";
+      const unavailable = async () => {
+        const response = await app.inject(url);
+        expect(response.statusCode).toBe(503);
+        expect(response.json()).toEqual({ code: "SUBSTRATE_WORKERS_UNAVAILABLE" });
+      };
+      const current = await app.inject(url);
+      expect(current.json().workers[0].assignments).toHaveLength(2);
+      expect(seen).toEqual([{ method: "GET", path: "/internal/worker-pool", headers: ["connection", "host"],
+        protocol: "http/1.1", authenticated: true }]);
+      body = JSON.stringify({ ...snapshot, observedAt: new Date(0).toISOString() });
+      expect((await app.inject(url)).json()).toMatchObject({ stale: true, workers: [{ assignments: [], available: null }] });
+      expect(runs).toHaveBeenCalledOnce();
+      body = JSON.stringify({ ...snapshot, atespace: "other" });
+      await unavailable();
+      body = "[]";
+      await unavailable();
+      body = " ".repeat(1024 * 1024) + JSON.stringify(snapshot);
+      await unavailable();
+      body = JSON.stringify(snapshot);
+      for (status of [302, 401, 500, 0]) await unavailable();
+      expect(seen).toHaveLength(9);
+      for (const overrides of [
+        { caFile: file("other-ca.crt") }, { keyFile: file("rogue.key"), certFile: file("rogue.crt") },
+        { address: "127.0.0.1:" + port },
+      ]) await expect(workerPoolReader({ ...config, ...overrides })!()).rejects.toThrow();
+      expect(workerPoolReader({ address: config.address, certFile: config.certFile, keyFile: config.keyFile })).toBeUndefined();
+      writeFileSync(file("worker-pool.json"), JSON.stringify(snapshot));
+      await expect(workerPoolReader({ ...config, tokenFile: file("token") })!()).resolves.toEqual(snapshot);
+      expect(seen).toHaveLength(9);
+    } finally {
+      await app.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      close();
+    }
+  }, 30_000);
+
   it("accounts for multiple Actors on one Worker, including anonymous capacity, and fails closed on stale observations", async () => {
     const { source, snapshot, runs } = fixture();
     const result = await workerPoolView(source, async id => id === 5);
