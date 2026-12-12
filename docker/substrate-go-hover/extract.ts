@@ -82,7 +82,7 @@ export async function extractPreparedGoHover(value: unknown, prepared: GoPrewarm
   }
   if (!head.length) return { head: { files: {}, diagnostics: [], unindexed: missing },
     ...(missingBase.length ? { base: { diagnostics: [], failed: missingBase } } : {}) };
-  const scratch = await mkdtemp(join(config.cache, "extract-"));
+  const scratch = await mkdtemp(join(config.scratchRoot ?? config.cache, "extract-"));
   try {
     const request = join(scratch, "go-extract.json");
     await writeFile(request, JSON.stringify({

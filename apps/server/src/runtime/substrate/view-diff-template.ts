@@ -33,6 +33,7 @@ export interface GoHoverNetwork { goProxy: string; goSumDb: string; }
 export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOptions, "viewDiffOrigin"> & {
   viewHoverOrigin: string;
   goNetwork?: GoHoverNetwork;
+  durableGoCache?: boolean;
   vueRegistry?: string;
 }) {
   if (options.vueRegistry !== undefined) {
@@ -71,8 +72,13 @@ export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOption
   }));
   return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin }, {
     name: "view-go-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE, networkRules,
+    ...(options.durableGoCache && {
+      capabilities: ["CHOWN", "SETGID", "SETUID"],
+      cacheMount: { name: "go-cache", mountPath: "/run/ci-agent-go-cache" },
+    }),
     extraEnv: [{ name: "CI_AGENT_GO_PROXY", value: proxies.join(",") }, { name: "CI_AGENT_GO_SUMDB", value: sumDb },
-      { name: "SSL_CERT_FILE", value: `${trust}/roots.pem` }],
+      { name: "SSL_CERT_FILE", value: `${trust}/roots.pem` },
+      ...(options.durableGoCache ? [{ name: "CI_AGENT_GO_CACHE", value: "/run/ci-agent-go-cache" }] : [])],
   });
 }
 
@@ -82,6 +88,8 @@ function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: {
   audience: string;
   extraEnv?: Array<{ name: string; value: string }>;
   networkRules?: SubstrateEgressRule[];
+  capabilities?: string[];
+  cacheMount?: { name: string; mountPath: string };
 }) {
   const { atespace, workerSelector, resources: { cpuMillicores, memoryBytes }, image, gitlabReadCredentialUri } = options;
   const viewDiff = origin(options.viewDiffOrigin);
@@ -98,9 +106,9 @@ function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: {
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [{ name: "trust", systemInfo: { dataSources: [{
       trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" },
-    }] } }],
+    }] } }, ...(tool.cacheMount ? [{ name: tool.cacheMount.name, durableDir: {} }] : [])],
     containers: [{
-      name: tool.name, image, securityContext: { capabilities: { drop: ["ALL"] } },
+      name: tool.name, image, securityContext: { capabilities: { drop: ["ALL"], ...(tool.capabilities && { add: tool.capabilities }) } },
       env: [
         { name: "NODE_EXTRA_CA_CERTS", value: `${trust}/roots.pem` },
         { name: "GIT_SSL_CAINFO", value: `${trust}/roots.pem` },
@@ -108,7 +116,7 @@ function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: {
         { name: tool.env + "_REPOSITORY_ORIGIN", value: repository.origin },
         ...(tool.extraEnv ?? []),
       ],
-      volumeMounts: [{ name: "trust", mountPath: trust }],
+      volumeMounts: [{ name: "trust", mountPath: trust }, ...(tool.cacheMount ? [tool.cacheMount] : [])],
     }],
   };
   const templateVersion = createHash("sha256").update(JSON.stringify(template)).digest("hex").slice(0, 40);

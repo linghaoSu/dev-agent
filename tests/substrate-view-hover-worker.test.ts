@@ -4,6 +4,7 @@ import { reviewViewHoverLaneHandler } from "../apps/server/src/modules/review-vi
 import { planHoverTargets } from "../apps/server/src/modules/review-view/hover-index.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import type { DiffSnapshot } from "../packages/shared/src/index.ts";
+import { SubstrateViewHoverDispatcher } from "../apps/server/src/runtime/substrate/view-hover-dispatch.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 describe("Substrate bundled hover lane", () => {
@@ -76,4 +77,47 @@ describe("native early hover preparation", () => {
     expect(snapshotWorkspace).not.toHaveBeenCalled();
     expect(markExecuting).toHaveBeenCalledOnce();
   });
+});
+
+
+it("publishes an authenticated Go dependency checkpoint through the ordinary prewarm handler", async () => {
+  const store = new InMemoryStore();
+  const project = { id: 18, pathWithNamespace: "sample/cache" };
+  const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+  const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+  const runId = "view-prewarm-" + "a".repeat(40);
+  const dependencyDigest = "d".repeat(64), templateUid = "12345678-1234-1234-1234-123456789012";
+  const task = await store.createTask({ project, mergeRequest, headSha, generation: 1, trigger: "MR_REVIEW_VIEW_HOVER",
+    agent: "codex", payload: { reviewViewHover: { reviewTaskId: "review", prewarm: { baseSha, startSha } } } });
+  const prior = { runId, taskId: task.id, targetSha: headSha, actor: { atespace: "ci", name: "producer" },
+    actorTemplate: { atespace: "ci", name: "go-cache" }, templateVersion: "fixture", planHash: "fixture",
+    revision: 4, progress: { state: "running" as const, actorUid: "87654321-1234-1234-1234-123456789012" } };
+  const publish = vi.fn().mockResolvedValue({ atespace: "ci", uid: "tag", name: "tag", cacheKey: "cache" });
+  const actors = { start: vi.fn() };
+  const result = { status: "prewarmed" as const, preparedRoots: 1, dependencyDigest };
+  const dispatcher = new SubstrateViewHoverDispatcher({
+    project, language: "go", gitlabBaseUrl: "https://gitlab.example.test", actors,
+    gitlab: {
+      getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
+      getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
+        state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } }),
+    },
+    receipts: { stage: vi.fn(), read: vi.fn() },
+    prewarmReceipts: {
+      stage: vi.fn().mockResolvedValue({ runId, headSha, baseSha, startSha }),
+      read: vi.fn().mockResolvedValue({ result }),
+    },
+    plan: vi.fn(), runs: { get: vi.fn().mockResolvedValue(prior) },
+    preparedCache: { publisher: { publish }, templateUid: async () => templateUid, imageDigest: "e".repeat(64),
+      preparerDigest: "f".repeat(64), networkDigest: "0".repeat(64) },
+  });
+  const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+  const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover: dispatcher });
+  const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
+  const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "Go 依赖缓存已保存（1 处）" });
+  expect(publish).toHaveBeenCalledWith(expect.objectContaining({ producer: prior, runOwner: ctx.runOwner, templateUid,
+    scope: expect.objectContaining({ projectId: project.id, headSha, baseSha, startSha, dependencyDigest }) }), expect.any(AbortSignal));
+  expect(actors.start).not.toHaveBeenCalled();
+  expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
 });

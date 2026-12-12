@@ -6,6 +6,7 @@ import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
+import type { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
 import type { SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
 
 const retryable = new Set([4, 8, 10, 14]);
@@ -17,6 +18,13 @@ interface DispatchDeps {
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read">;
   prewarmReceipts?: Pick<SubstrateViewPrewarmReceipts, "stage" | "read">;
+  preparedCache?: {
+    publisher: Pick<SubstrateHoverCachePublisher, "publish">;
+    templateUid(signal: AbortSignal): Promise<string>;
+    imageDigest: string;
+    preparerDigest: string;
+    networkDigest: string;
+  };
   actors: Pick<SubstrateActorService, "start">;
   runs: Pick<ActorRunStore, "get">;
   plan(prior: ActorRun | undefined, signal: AbortSignal): Promise<Omit<ActorRunPlan, "taskId" | "runId" | "targetSha">>;
@@ -36,7 +44,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
 
   async runPrewarm(...[context, input]: Parameters<NonNullable<NativeViewHoverPort["runPrewarm"]>>) {
     const { task, runOwner } = context;
-    const { gitlab, project, actors, runs, language, prewarmReceipts } = this.deps;
+    const { gitlab, project, actors, runs, language, prewarmReceipts, preparedCache } = this.deps;
     if (!this.supports(task) || (language !== "go" && language !== "vue") || !prewarmReceipts || !task.mergeRequest || !task.headSha) {
       throw new Error("Prewarm task is outside native scope");
     }
@@ -58,12 +66,29 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     if (!staged) throw new Error("Prewarm claim or source review changed");
     const { runId } = staged;
     let plan: ActorRunPlan | undefined;
+    let templateUid: string | undefined;
     for (;;) {
       signal.throwIfAborted();
       const latest = await prewarmReceipts.read(claim, runId);
       if (!latest) throw new Error("Prewarm claim or source review changed");
-      if (latest.result) return latest.result;
       const prior = await runs.get(runId);
+      if (latest.result) {
+        if (!latest.result.dependencyDigest || !preparedCache) return latest.result;
+        if (!prior || prior.progress.state !== "running") throw new Error("Prepared cache producer is no longer active");
+        const { imageDigest, preparerDigest, networkDigest, publisher } = preparedCache;
+        const dependencyDigest = latest.result.dependencyDigest;
+        templateUid ??= await preparedCache.templateUid(signal);
+        const source = await publisher.publish({
+          producer: prior, runOwner, templateUid, expiresAt: new Date(Date.now() + 60 * 60_000),
+          scope: { projectId: project.id, projectPath: project.pathWithNamespace, language: "go",
+            headSha: staged.headSha, baseSha: staged.baseSha, startSha: staged.startSha,
+            dependencyDigest, imageDigest, preparerDigest, networkDigest },
+          verifyPreparedClaim: async () => (await prewarmReceipts.read(claim, runId))?.result?.dependencyDigest === dependencyDigest,
+        }, signal);
+        if (source) return { ...latest.result, cachePublished: true as const };
+        await delay(1000, undefined, { signal });
+        continue;
+      }
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Prewarm Actor released without a receipt");
       if (prior?.progress.state !== "running") {
         plan ??= { ...await this.deps.plan(prior, signal), taskId: claim.taskId, runId, targetSha: staged.headSha };

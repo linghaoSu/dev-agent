@@ -21,12 +21,16 @@ COPY docker/substrate-go-hover/ docker/substrate-go-hover/
 COPY docker/substrate-review/actor-io.mjs docker/substrate-review/hover-snapshots.ts docker/substrate-review/hover-prewarm.ts docker/substrate-review/
 RUN ./node_modules/.bin/esbuild docker/substrate-go-hover/actor.ts --bundle --platform=node --format=esm --outfile=/out/go-hover-actor.mjs
 
-FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim
+FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim AS workload
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/go /usr/local/go
 COPY --from=build /out/ci-agent-goindex /usr/local/bin/ci-agent-goindex
 COPY --from=build /src /opt/ci-agent-goindex
 COPY docker/substrate-go-hover/ /opt/go-hover/
 COPY --from=bundle /out/go-hover-actor.mjs /opt/go-hover/actor.mjs
+FROM workload AS durable
+ENTRYPOINT ["node", "/opt/go-hover/cache-entry.mjs"]
+
+FROM workload AS default-runner
 USER 1000:1000
 ENTRYPOINT ["node", "/opt/go-hover/actor.mjs"]

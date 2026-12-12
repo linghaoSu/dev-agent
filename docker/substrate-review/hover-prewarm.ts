@@ -21,6 +21,7 @@ export async function runHoverPrewarm(input: SubstrateViewPrewarmInput, origin: 
     await poll(() => request(`${origin}/internal/substrate/view-hover/${input.runId}/result`, {
       method: "PUT", signal, body, codeOnly: true,
     }), signal);
+    return result;
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

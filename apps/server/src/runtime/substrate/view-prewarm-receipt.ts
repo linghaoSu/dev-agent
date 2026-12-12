@@ -75,9 +75,11 @@ export class SubstrateViewPrewarmReceipts {
   record(actor: SubstrateActorIdentity, runId: string, value: unknown): Promise<"accepted" | "conflict" | "missing" | "invalid"> {
     if (!value || typeof value !== "object") return Promise.resolve("invalid");
     const received = value as SubstrateViewPrewarmResult & Pick<SubstrateViewPrewarmInput, "headSha" | "baseSha" | "startSha">;
-    const { status, preparedRoots } = received;
+    const { status, preparedRoots, dependencyDigest } = received;
     if (!["prewarmed", "partial", "failed"].includes(status) || !Number.isSafeInteger(preparedRoots)
-      || preparedRoots < 0 || preparedRoots > 64 || (status === "failed" && preparedRoots !== 0)) return Promise.resolve("invalid");
+      || preparedRoots < 0 || preparedRoots > 64 || (status === "failed" && preparedRoots !== 0)
+      || (dependencyDigest !== undefined && (status !== "prewarmed" || preparedRoots === 0
+        || typeof dependencyDigest !== "string" || !/^[a-f0-9]{64}$/.test(dependencyDigest)))) return Promise.resolve("invalid");
     return this.db.$transaction(async tx => {
       const [row] = await tx.$queryRaw<{ taskId: string; ledger: Ledger }[]>(Prisma.sql`
         SELECT task.id AS "taskId", ${ledger} AS ledger ${actorScope(actor)} AND run."runId" = ${runId}
@@ -86,7 +88,8 @@ export class SubstrateViewPrewarmReceipts {
       if (!row) return "missing";
       const { headSha, baseSha, startSha } = row.ledger.input;
       if (headSha !== received.headSha || baseSha !== received.baseSha || startSha !== received.startSha) return "invalid";
-      const result = { status, preparedRoots };
+      if (dependencyDigest && row.ledger.input.language !== "go") return "invalid";
+      const result = { status, preparedRoots, ...(dependencyDigest && { dependencyDigest }) };
       if (row.ledger.result) return isDeepStrictEqual(row.ledger.result, result) ? "accepted" : "conflict";
       await tx.$executeRaw(Prisma.sql`UPDATE "Task"
         SET "payloadJson" = jsonb_set("payloadJson"::jsonb, ARRAY[${taskKey}::text, 'result'], ${JSON.stringify(result)}::jsonb)

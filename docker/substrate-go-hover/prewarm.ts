@@ -26,6 +26,7 @@ export interface GoPrewarmResult {
 export interface Config {
   snapshotRoot: string;
   cache: string;
+  scratchRoot?: string;
   tools: string;
   proxy: string;
   sumDb?: string;
@@ -47,7 +48,7 @@ export function goPrewarmEnvironment(config: Config) {
   })) throw new Error("Native Go preparation requires a permitted HTTPS module proxy");
   const base = {
     PATH: "/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin",
-    HOME: config.cache,
+    HOME: config.scratchRoot ?? config.cache,
     GOMODCACHE: join(config.cache, "mod"),
     GOCACHE: join(config.cache, "build"),
     GOFLAGS: "-modcacherw",
@@ -108,7 +109,7 @@ export async function prewarmGoSnapshots(value: unknown, config: Config, command
     expected.set(dir, { side, path });
   }
   await mkdir(config.cache, { recursive: true, mode: 0o700 });
-  const scratch = await mkdtemp(join(config.cache, "request-"));
+  const scratch = await mkdtemp(join(config.scratchRoot ?? config.cache, "request-"));
   try {
     const request = join(scratch, "go-prepare.json");
     const binDir = join(config.cache, "bin");
