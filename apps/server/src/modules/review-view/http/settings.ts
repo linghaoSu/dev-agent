@@ -94,7 +94,7 @@ export interface ReviewViewSettingsRoutesDeps {
     | "createAuditEvent"
   >;
   config: Pick<AppConfig, "gitlabUrl" | "reviewView" | "agentAuthManagerUsers">;
-  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "projectAccessWithPath" | "groupAccessLevel">;
   now?: () => Date;
 }
 
@@ -274,24 +274,23 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
     };
   };
 
-  /**
-   * `path` is the project's `path_with_namespace` as the console knows it. It
-   * names the group chain to inherit from and lets an operator override by
-   * path be reported; the switch itself is keyed by the immutable id, and the
-   * review gate reads the chain from the webhook's own path.
-   */
-  /**
-   * The path the project's lock and inheritance are judged by. A path the
-   * project's own tasks recorded wins over the one the console sent: an
-   * admin who opened the card by ID alone (or with a stale path) must still
-   * see the operator's REVIEW_VIEW_DISABLED_PROJECTS lock and the group chain
-   * the bot uses when it reviews. The switch and timing are not secret, so the
-   * claimed path is fine when no task is known yet.
-   */
-  const knownOrClaimedProjectPath = async (projectId: number, request: FastifyRequest): Promise<string | undefined> =>
-    (await store.getKnownProjectPath(projectId)) ?? projectPathQuery(request);
+  // Member access and ancestry come from one GitLab response for the same ID.
+  // System managers and OAuth-less deployments keep their existing bypass.
+  const authorizeProjectInheritance = async (request: FastifyRequest, projectId: string) => {
+    let verifiedPath: string | undefined;
+    const caller = await authorizeScope(request, async user => {
+      const access = await userAuth.projectAccessWithPath(user, projectId);
+      verifiedPath = access.path;
+      return access.level;
+    }, "项目");
+    return { caller, verifiedPath };
+  };
 
-  const projectView = async (projectId: number, projectPath: string | undefined): Promise<ProjectReviewViewSettings> => {
+  const projectView = async (
+    projectId: number, request: FastifyRequest, verifiedPath: string | undefined,
+  ): Promise<ProjectReviewViewSettings> => {
+    const recordedPath = await store.getKnownProjectPath(projectId);
+    const projectPath = verifiedPath ?? recordedPath ?? projectPathQuery(request);
     const chain = projectPath ? projectGroupChain(projectPath) : [];
     const [system, project, groups] = await Promise.all([
       store.getSystemSettings(),
@@ -299,10 +298,14 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
       store.listGroupSettings(chain),
     ]);
     const deployment = deploymentEnabled();
-    const operatorDisabled = !isReviewViewEnabledForProject(
+    // A transfer changes inheritance immediately, but cannot remove the lock
+    // on the last review target until a task records its new path.
+    const disabledAt = (pathWithNamespace: string) => !isReviewViewEnabledForProject(
       { reviewView: { ...reviewViewConfig(config), enabled: true } },
-      { id: projectId, pathWithNamespace: projectPath ?? "" },
+      { id: projectId, pathWithNamespace },
     );
+    const operatorDisabled = disabledAt(projectPath ?? "") ||
+      (recordedPath !== undefined && recordedPath !== projectPath && disabledAt(recordedPath));
     const layers = {
       deploymentEnabled: deployment,
       operatorDisabled,
@@ -380,16 +383,16 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
   fastify.get("/api/projects/:projectId/review-view", async (request, reply) =>
     guard(reply, async () => {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const caller = await authorizeProject(request, projectId);
-      return withCaller(await projectView(Number(projectId), await knownOrClaimedProjectPath(Number(projectId), request)), caller);
+      const { caller, verifiedPath } = await authorizeProjectInheritance(request, projectId);
+      return withCaller(await projectView(Number(projectId), request, verifiedPath), caller);
     }));
 
   fastify.put("/api/projects/:projectId/review-view", async (request, reply) =>
     guard(reply, async () => {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const caller = await authorizeProject(request, projectId);
+      const { caller, verifiedPath } = await authorizeProjectInheritance(request, projectId);
       const mode = parseMode(request.body, REVIEW_VIEW_SCOPE_MODES);
-      refuseWhenLocked((await projectView(Number(projectId), await knownOrClaimedProjectPath(Number(projectId), request))).lock);
+      refuseWhenLocked((await projectView(Number(projectId), request, verifiedPath)).lock);
       await store.updateProjectSettings(Number(projectId), { reviewViewMode: mode }, caller.user?.id);
       await audit(
         request,
@@ -399,7 +402,7 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
         `reviewViewMode=${mode}`,
         caller.asSystemManager,
       );
-      return withCaller(await projectView(Number(projectId), await knownOrClaimedProjectPath(Number(projectId), request)), caller);
+      return withCaller(await projectView(Number(projectId), request, verifiedPath), caller);
     }));
 
   // -------------------------------------------------------------------------
@@ -441,9 +444,9 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
   fastify.put("/api/projects/:projectId/review-view/timing", async (request, reply) =>
     guard(reply, async () => {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const caller = await authorizeProject(request, projectId);
+      const { caller, verifiedPath } = await authorizeProjectInheritance(request, projectId);
       const timing = parseTiming(request.body, REVIEW_VIEW_TIMING_SCOPE_MODES);
-      refuseWhenLocked((await projectView(Number(projectId), await knownOrClaimedProjectPath(Number(projectId), request))).lock);
+      refuseWhenLocked((await projectView(Number(projectId), request, verifiedPath)).lock);
       await store.updateProjectSettings(Number(projectId), { reviewViewTiming: timing }, caller.user?.id);
       await audit(
         request,
@@ -453,7 +456,7 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
         `reviewViewTiming=${timing}`,
         caller.asSystemManager,
       );
-      return withCaller(await projectView(Number(projectId), await knownOrClaimedProjectPath(Number(projectId), request)), caller);
+      return withCaller(await projectView(Number(projectId), request, verifiedPath), caller);
     }));
 
   // -------------------------------------------------------------------------
@@ -566,16 +569,16 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
   fastify.get("/api/projects/:projectId/review-auto-resolve", async (request, reply) =>
     guard(reply, async () => {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const caller = await authorizeProject(request, projectId);
-      return withCaller(await autoResolveProjectView(Number(projectId), projectPathQuery(request)), caller);
+      const { caller, verifiedPath } = await authorizeProjectInheritance(request, projectId);
+      return withCaller(await autoResolveProjectView(Number(projectId), verifiedPath ?? projectPathQuery(request)), caller);
     }));
 
   fastify.put("/api/projects/:projectId/review-auto-resolve", async (request, reply) =>
     guard(reply, async () => {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const caller = await authorizeProject(request, projectId);
+      const { caller, verifiedPath } = await authorizeProjectInheritance(request, projectId);
       const mode = parseMode(request.body, REVIEW_VIEW_SCOPE_MODES);
-      refuseAutoResolveWhenLocked((await autoResolveProjectView(Number(projectId), projectPathQuery(request))).lock);
+      refuseAutoResolveWhenLocked((await autoResolveProjectView(Number(projectId), verifiedPath ?? projectPathQuery(request))).lock);
       await store.updateProjectSettings(Number(projectId), { reviewAutoResolveMode: mode }, caller.user?.id);
       await audit(
         request,
@@ -585,7 +588,7 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
         `reviewAutoResolveMode=${mode}`,
         caller.asSystemManager,
       );
-      return withCaller(await autoResolveProjectView(Number(projectId), projectPathQuery(request)), caller);
+      return withCaller(await autoResolveProjectView(Number(projectId), verifiedPath ?? projectPathQuery(request)), caller);
     }));
 
   // -------------------------------------------------------------------------

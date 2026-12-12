@@ -188,6 +188,8 @@ Maintainers can set a **Project prompt** (全局 Prompt) under the project's Set
 
 In the project’s **设置** tab or in **项目设置** after selecting a project, expand one row under **运行偏好**. **其他模型与推理设置** lists the other model and reasoning choices. **保存** updates only the selected project field. **清除本项** followed by **保存** restores inheritance for that field. Switching rows discards your draft. You need Developer access or higher and GitLab write authorization to save.
 
+With GitLab project authorization, Review View, generation timing and automatic discussion resolution inherit from the project’s current GitLab group. After a transfer, a Review View operator lock on the last recorded task path remains in effect until a new task records the current path.
+
 Project run preferences use the current GitLab project path, even when a saved link still names its former group. Check the path above the preference rows before saving. If the parent group’s settings are unavailable to you, the inherited source is shown as unknown. If GitLab cannot verify the project, changes are blocked until verification succeeds.
 
 Both project settings pages show the default Agent’s project credential under **凭证**. Use **各 Agent 的凭证** to open one Runner at a time. A selection saves immediately. **收起本项** returns focus to the row. An unbound project row tells you nothing about credentials at higher levels. Unbinding requires confirmation.

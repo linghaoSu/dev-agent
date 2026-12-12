@@ -26,6 +26,7 @@ interface Options {
   /** null: signed out. */
   user?: Partial<AuthenticatedGitLabUser> | null;
   access?: number | "unavailable";
+  projectPath?: string;
   groupAccess?: number | "unavailable";
   managers?: string[];
   reviewView?: Partial<ReviewViewConfig>;
@@ -36,6 +37,10 @@ async function app(options: Options = {}) {
   const store = options.store ?? new InMemoryStore();
   const oauth = options.oauth ?? true;
   const projectAccessLevel = vi.fn(async () => options.access ?? DEVELOPER);
+  const projectAccessWithPath = vi.fn(async () => ({
+    level: options.access ?? DEVELOPER,
+    path: options.projectPath ?? "org/team/app",
+  }));
   const groupAccessLevel = vi.fn(async () => options.groupAccess ?? options.access ?? DEVELOPER);
   const fastify: FastifyInstance = Fastify();
   fastify.addHook("preHandler", async (request) => {
@@ -57,11 +62,11 @@ async function app(options: Options = {}) {
       agentAuthManagerUsers: options.managers ?? ["root"],
       reviewView: { ...DEFAULT_REVIEW_VIEW_CONFIG, ...options.reviewView },
     },
-    userAuth: { enabled: oauth, projectAccessLevel, groupAccessLevel } as never,
+    userAuth: { enabled: oauth, projectAccessLevel, projectAccessWithPath, groupAccessLevel } as never,
     now: () => NOW,
   });
   await fastify.ready();
-  return { fastify, store, projectAccessLevel, groupAccessLevel };
+  return { fastify, store, projectAccessLevel, projectAccessWithPath, groupAccessLevel };
 }
 
 /** A system manager: on the list, with a write-scoped token. */
@@ -113,7 +118,7 @@ describe("project review view setting", () => {
     const store = new InMemoryStore();
     await store.updateGroupSettings("org", { reviewViewMode: "on" });
     const { fastify } = await app({ store });
-    const read = async () => (await fastify.inject({ method: "GET", url: "/api/projects/7/review-view?path=org/team/app" })).json();
+    const read = async () => (await fastify.inject({ method: "GET", url: "/api/projects/7/review-view?path=unrelated/app" })).json();
 
     expect(await read()).toMatchObject({
       mode: "inherit",
@@ -127,8 +132,11 @@ describe("project review view setting", () => {
       inherited: { enabled: false, source: { layer: "group", groupPath: "org/team" } },
     });
 
-    // Without a path no group can be read, and the response says so.
-    expect((await fastify.inject({ method: "GET", url: "/api/projects/8/review-view" })).json()).toMatchObject({
+    // OAuth verifies the current group even for a link containing only the ID.
+    expect((await fastify.inject({ method: "GET", url: "/api/projects/7/review-view" })).json().inherited)
+      .toMatchObject({ source: { layer: "group", groupPath: "org/team" } });
+    const bypass = await app({ store, ...SYSTEM_MANAGER });
+    expect((await bypass.fastify.inject({ method: "GET", url: "/api/projects/8/review-view" })).json()).toMatchObject({
       groupPathMissing: true,
       inherited: { source: { layer: "system" } },
     });
@@ -148,20 +156,23 @@ describe("project review view setting", () => {
   });
 
   it("asks GitLab about the project in the URL, with the run preferences' Developer floor", async () => {
-    const { fastify, projectAccessLevel } = await app({ access: DEVELOPER });
+    const { fastify, projectAccessLevel, projectAccessWithPath } = await app({ access: DEVELOPER });
     const write = await put(fastify, "/api/projects/0042/review-view", "off");
     expect(write.statusCode).toBe(200);
     expect(write.json().projectId).toBe(42);
-    expect(projectAccessLevel).toHaveBeenCalledWith(expect.objectContaining({ username: "alice" }), "42");
+    expect(projectAccessWithPath).toHaveBeenCalledWith(expect.objectContaining({ username: "alice" }), "42");
+    expect(projectAccessWithPath).toHaveBeenCalledTimes(1);
+    expect(projectAccessLevel).not.toHaveBeenCalled();
   });
 
   it("is open on a deployment without OAuth, like the rest of its console", async () => {
     const store = new InMemoryStore();
-    const { fastify, projectAccessLevel } = await app({ oauth: false, store });
+    const { fastify, projectAccessLevel, projectAccessWithPath } = await app({ oauth: false, store });
     const write = await put(fastify, "/api/projects/7/review-view", "on");
     expect(write.statusCode).toBe(200);
     expect(write.json()).toMatchObject({ mode: "on", updatedByUserId: null });
     expect(projectAccessLevel).not.toHaveBeenCalled();
+    expect(projectAccessWithPath).not.toHaveBeenCalled();
     const [audit] = await store.listAuditEvents({ projectId: 7 });
     expect(audit?.actor).toBeUndefined();
   });
@@ -195,18 +206,45 @@ describe("project review view setting", () => {
     expect(refused.statusCode).toBe(409);
     expect(refused.json().code).toBe("locked_by_deployment");
 
-    const byPath = await app({ store, reviewView: { disabledProjects: ["group/app"] } });
+    const byPath = await app({ store, projectPath: "group/app", reviewView: { disabledProjects: ["group/app"] } });
     expect((await byPath.fastify.inject({ method: "GET", url: "/api/projects/7/review-view?path=group/app" })).json())
       .toMatchObject({ mode: "on", operatorDisabled: true, lock: "operator", effective: { enabled: false, source: { layer: "operator" } } });
     expect((await put(byPath.fastify, "/api/projects/7/review-view?path=group/app", "off")).json().code).toBe("locked_by_operator");
-    // Without the path the override can only be matched by id.
+    // Omitting the path cannot hide the operator lock.
     expect((await byPath.fastify.inject({ method: "GET", url: "/api/projects/7/review-view" })).json())
-      .toMatchObject({ operatorDisabled: false, lock: null, effective: { enabled: true } });
+      .toMatchObject({ operatorDisabled: true, lock: "operator", effective: { enabled: false } });
 
     const byId = await app({ store, reviewView: { disabledProjects: ["7"] } });
     expect((await byId.fastify.inject({ method: "GET", url: "/api/projects/7/review-view" })).json())
       .toMatchObject({ operatorDisabled: true, effective: { enabled: false } });
     expect(await store.getProjectSettings(7)).toMatchObject({ reviewViewMode: "on" });
+  });
+
+  it("uses the current GitLab chain for switches and timing despite an older task and stale link", async () => {
+    const store = new InMemoryStore();
+    await store.createTask({
+      trigger: "MR_ASSIGNED_REVIEW", project: { id: 7, pathWithNamespace: "old/app" },
+      agent: "codex", payload: {},
+    } as never);
+    await store.updateGroupSettings("org/team", {
+      reviewViewMode: "on", reviewViewTiming: "immediate", reviewAutoResolveMode: "on",
+    });
+    const { fastify } = await app({ store });
+    for (const route of ["review-view", "review-auto-resolve"]) {
+      const url = "/api/projects/7/" + route + "?path=unrelated/app";
+      for (const response of [await fastify.inject({ method: "GET", url }), await put(fastify, url, "inherit")]) {
+        expect(response.statusCode).toBe(200);
+        expect(response.json().effective).toMatchObject({ enabled: true, source: { layer: "group", groupPath: "org/team" } });
+        if (route === "review-view") expect(response.json().effectiveTiming).toMatchObject({ timing: "immediate" });
+      }
+    }
+    for (const disabled of ["old/app", "org/team/app"]) {
+      const locked = await app({ store, reviewView: { disabledProjects: [disabled] } });
+      const url = "/api/projects/7/review-view";
+      expect((await put(locked.fastify, url + "?path=other/app", "on")).json().code).toBe("locked_by_operator");
+      const timing = await locked.fastify.inject({ method: "PUT", url: url + "/timing", payload: { timing: "on_open" } });
+      expect(timing.json().code).toBe("locked_by_operator");
+    }
   });
 
   it("locks the project while the system layer is disabled", async () => {
@@ -399,7 +437,7 @@ describe("system manager on any group or project", () => {
     ["unknown to GitLab right now", "unavailable" as const],
   ])("reads and changes a group and a project the manager is %s of, without asking GitLab", async (_label, access) => {
     const store = new InMemoryStore();
-    const { fastify, projectAccessLevel, groupAccessLevel } = await app({ ...MANAGER, access, groupAccess: access, store });
+    const { fastify, projectAccessLevel, projectAccessWithPath, groupAccessLevel } = await app({ ...MANAGER, access, groupAccess: access, store });
 
     const groupRead = await fastify.inject({ method: "GET", url: "/api/groups/secret%2Fteam/review-view" });
     expect(groupRead.statusCode).toBe(200);
@@ -417,6 +455,7 @@ describe("system manager on any group or project", () => {
     });
     expect((await fastify.inject({ method: "GET", url: "/api/projects/9/review-view/usage" })).statusCode).toBe(200);
     expect(projectAccessLevel).not.toHaveBeenCalled();
+    expect(projectAccessWithPath).not.toHaveBeenCalled();
     expect(groupAccessLevel).not.toHaveBeenCalled();
 
     // The audit says a manager went around GitLab.
