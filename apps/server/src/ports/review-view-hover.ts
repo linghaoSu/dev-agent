@@ -12,7 +12,15 @@ export interface NativeHoverTarget {
   deletedLines: number[];
 }
 
+export interface NativeReferenceLimits {
+  budgetMs: number;
+  maxSymbols: number;
+  maxPerSymbol: number;
+  maxPackages: number;
+}
+
 export interface SubstrateViewHoverInput {
+  references?: NativeReferenceLimits;
   runId: string;
   repositoryUrl: string;
   headSha: string;
@@ -75,6 +83,7 @@ export interface NativeViewHoverPort {
   run(context: import("./task-handler.ts").TaskExecutionContext, input: {
     diff: import("@ci-agent/shared").DiffSnapshot;
     targets: readonly NativeHoverTarget[];
+    references?: NativeReferenceLimits;
     maxTokensPerFile: number;
     fullFileMaxLines: number;
     budgetMs: number;

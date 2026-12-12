@@ -27,6 +27,16 @@ describe("native bundled TypeScript hover workload input", () => {
     });
   });
 
+  it("carries bounded reference work into the native snapshot, never caller-provided exclusions", () => {
+    const limits = { budgetMs: 60_000, maxSymbols: 17, maxPerSymbol: 20, maxPackages: 5 };
+    const parsed = parseSubstrateViewHoverInput({ ...input, references: { ...limits, skip: ["x"] } }, origin);
+    expect(bundledHoverSnapshotRequest(parsed!).references).toEqual({ ...limits, budgetMs: input.budgetMs });
+    expect(bundledHoverSnapshotRequest(input)).not.toHaveProperty("references");
+    for (const bad of [null, {}, { ...limits, maxPackages: -1 }, { ...limits, maxSymbols: 0.5 }]) {
+      expect(parseSubstrateViewHoverInput({ ...input, references: bad }, origin)).toBeUndefined();
+    }
+  });
+
   it.each([
     { repositoryUrl: "https://other.example.test/project/repo.git" },
     { baseSha: "main" },

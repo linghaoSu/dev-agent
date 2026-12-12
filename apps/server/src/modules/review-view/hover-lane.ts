@@ -38,7 +38,7 @@ import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import type { ExtractorResult } from "./hover-index.ts";
 import { supportsGoHover, supportsNativeVueWorkspace } from "./hover-workload-contract.ts";
 import { parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
-import { planHoverTargets } from "./hover-index.ts";
+import { planHoverTargets, referencesRequestOf } from "./hover-index.ts";
 import { resolveProjectIgnoreRules } from "./ignore-rules.ts";
 import { reviewViewHoverDiffRef, type ReviewViewHoverDiffStore } from "./hover-diff-store.ts";
 
@@ -295,7 +295,7 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
         const hover = reviewViewHoverConfig(config)!;
         await ctx.markExecuting();
         await computeIn(task, input, { ...extra, scopedExtract: async (targets, remainingMs) => {
-          const result = await native.run(ctx, { diff, targets, maxTokensPerFile: hover.maxTokensPerFile,
+          const result = await native.run(ctx, { diff, targets, ...referencesRequestOf(hover), maxTokensPerFile: hover.maxTokensPerFile,
             fullFileMaxLines: hover.fullFileMaxLines, budgetMs: Math.min(remainingMs, 300_000) });
           if (result.status !== "ready") throw new Error(result.status === "workspace-dependencies-required"
             ? "原生类型信息需要项目依赖" : "原生类型信息提取失败");
