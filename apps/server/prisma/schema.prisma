@@ -861,6 +861,7 @@ model SubstrateHoverCache {
   borrowers      SubstrateActorRun[]
 
   @@unique([atespace, tagName])
+  @@index([sourceRunId])
   @@index([state, expiresAt])
 }
 

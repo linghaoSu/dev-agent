@@ -16,6 +16,7 @@ CREATE TABLE "SubstrateHoverCache" (
 );
 
 CREATE UNIQUE INDEX "SubstrateHoverCache_atespace_tagName_key" ON "SubstrateHoverCache"("atespace", "tagName");
+CREATE INDEX "SubstrateHoverCache_sourceRunId_idx" ON "SubstrateHoverCache"("sourceRunId");
 CREATE INDEX "SubstrateHoverCache_state_expiresAt_idx" ON "SubstrateHoverCache"("state", "expiresAt");
 
 ALTER TABLE "SubstrateActorRun" ADD COLUMN "sourceCacheKey" TEXT, ADD COLUMN "sourceTagUid" TEXT, ADD COLUMN "sourceTagName" TEXT;
