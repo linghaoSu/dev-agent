@@ -81,7 +81,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!runId.success) return reply.code(404).send();
       const input = await receipts.input(identity.actor, runId.data);
       if (!input) return reply.code(404).send();
-      return reply.header("cache-control", "no-store").send(input);
+      return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true });
     };
     route.get<{ Params: { runId?: string } }>("/internal/substrate/run/input", readInput);
     route.get<{ Params: { runId?: string } }>(`${ROUTE}/input`, readInput);

@@ -1507,7 +1507,11 @@ export class Worker {
       const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
       return readReviewSkillPackages(skillPackages);
     }, identity && { name: identity.name, email: identity.email });
-    if (result.status === "failed") return result.exitCode ?? 1;
+    if (result.status === "failed") {
+      if (!result.stage && result.exitCode !== undefined) return result.exitCode;
+      const { substrateFailureMessage } = await import("./runtime/substrate/review-receipt.ts");
+      throw new Error(substrateFailureMessage(result));
+    }
     const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
     if (isNativePlan) {
       if (!substrateReview?.requiresPlan?.(current) || current.headSha !== task.headSha

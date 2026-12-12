@@ -24,6 +24,8 @@ Check usage and where a command applies with `/help <command>` first. Missing pe
 
 When the MR was `/cancel`led, merged or closed, or the bot was removed, commands that start tasks or act on plans do not run; the bot replies with a comment giving the reason and how to resume (`/help` still replies), until the bot is requested for review again.
 
+For native Substrate tasks, the console and GitLab status note show the failed stage when reported by the manager. An exit code appears only when the task recorded one. Failure messages omit raw model responses and process output.
+
 ## Overview
 
 | Command | Context | Permission | Starts a task | Effect |
