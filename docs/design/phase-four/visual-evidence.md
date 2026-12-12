@@ -1,8 +1,9 @@
 # Phase four visual evidence
 
-The [Dev Agent Open Design export](./console.html) is the original synthetic
-console prototype. Its SHA-256 starts with `796f7849`, the same revision
-recorded by the starred queue fixture. The export contains historical examples
+The Dev Agent Open Design export in `docs/design/phase-four/console.html`
+contains the original synthetic prototype. Its SHA-256 starts with
+`796f7849`, the same revision recorded by the starred queue fixture.
+The export contains historical examples
 and controls. Follow the current product requirements for behavior, including
 the automatic fallback to all tasks when the initial starred queue is empty.
 
@@ -18,6 +19,7 @@ shares neither storage nor API sessions with the application.
 | Open Design frames | Console fixture | Comparison |
 | --- | --- | --- |
 | 10, 28–29, 36 | `queue/{desktop,narrow}` and light variants | Starred queue with four objects, expanded MR !205 and its two review children. Compare navigation and queue through the design divider. |
+| 36, 38 | `tasks/{desktop,narrow}-review-overview` | MR !205 review overview with three findings. Capture only the inspector at the fixture size. |
 | 11, 15 | `project-directory/project-list-*`, `onboarding/connect-default-desktop` | Seven connected projects, three stars, initial empty connection dialog. Compare the dialog inside its design bounds. |
 | 23 | `shell/desktop-account` | Two open destinations for Alice. Compare only the upper right controls. |
 | 24–27 | `credentials/credentials-*` | Three personal credentials, two verified and one pending. Open the first row menu on narrow screens. |
@@ -27,8 +29,9 @@ shares neither storage nor API sessions with the application.
 Capture at the actual screenshot dimensions with device scale 1. Standard
 sizes are 1440 × 900, 390 × 844 and 1920 × 1080. Keep distinct dark and
 light captures. The task terminal, activity timeline and provenance panels
-are excluded by request. The desktop task detail uses a separate review
-fixture when its outcome data is available.
+are excluded by request. The desktop task detail fixture renders the panel
+in isolation. Keep the design's 1440-pixel desktop media queries and move
+that panel to the origin for a clip at the same size as the fixture.
 
 ## Reading the artifact
 
@@ -46,3 +49,8 @@ rings separately. Chromium font rasterization and changed copy can also affect
 the counts. A measurement by itself is not a visual pass. A missing capture
 leaves that comparison open. No automatic baseline generation or acceptance
 threshold is enabled.
+
+For before-and-after comparisons, keep only cells with the same name,
+reference revision, viewport, bounds, theme and synthetic state. Newly
+introduced captures have no earlier score. Document differences in fixture
+copy and privileges alongside any numerical change.

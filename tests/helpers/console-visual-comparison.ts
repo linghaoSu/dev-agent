@@ -21,7 +21,7 @@ type Frame = {
   selector: string;
   text: string;
   click?: string;
-  scope?: "queue" | "account" | "dialog";
+  scope?: "queue" | "account" | "dialog" | "inspector";
 };
 
 // Route and state recipe for each real console capture. Never compare an
@@ -35,9 +35,13 @@ const frames: Frame[] = [
   ...["desktop", "narrow", "wide"].map(size => ({
     name: "credentials/credentials-" + size, query: credentials, selector: ".credential-list", text: "alice-copilot",
   })),
+  { name: "credentials/credentials-narrow-light", query: credentials + "&theme=light",
+    selector: ".credential-list", text: "alice-copilot" },
   { name: "credentials/credentials-narrow-menu", query: credentials, click: ".credential-row [data-menu-trigger]",
     selector: ".credential-more:not([hidden])", text: "删除" },
   ...["desktop", "narrow"].flatMap(size => [
+    { name: "tasks/" + size + "-review-overview", query: review + "&view=detail",
+      selector: ".work-inspector", text: "卸载时移除 resize 监听", scope: "inspector" as const },
     { name: "project-directory/project-list-" + size, query: directory, selector: ".project-table", text: "fe-agent" },
     { name: "usage/phase4-global-" + size, query: "page=usage&from=2026-12-01&to=2026-12-07",
       selector: ".usage-board", text: "2026-12-01 至 2026-12-07" },
@@ -54,7 +58,7 @@ const frames: Frame[] = [
 
 // Runs in a fresh Chromium document. Capture pixel distances separately from
 // pass/fail assertions. A bright pixel is not proof of an incorrect layout.
-async function compare(reference: string, actual: string, bounds: number[]) {
+async function compare(reference: string, actual: string, bounds: number[], size: number[]) {
   const canvas = document.createElement("canvas");
   const [x, y, width, height] = bounds;
   canvas.width = width;
@@ -65,7 +69,7 @@ async function compare(reference: string, actual: string, bounds: number[]) {
     const image = new Image();
     image.src = "data:image/png;base64," + encoded;
     await image.decode();
-    if (image.width !== innerWidth || image.height !== innerHeight) throw new Error("Mismatched viewport");
+    if (image.width !== size[0] || image.height !== size[1]) throw new Error("Mismatched viewport");
     context.drawImage(image, -x, -y);
     images.push(context.getImageData(0, 0, width, height));
   }
@@ -145,7 +149,11 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
     }
     const width = current.readUInt32BE(16);
     const height = current.readUInt32BE(20);
-    await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    // The review fixture captures just the detail panel. Keep desktop media
+    // queries on the desktop design before taking a panel-sized CDP clip.
+    const panel = frame.scope === "inspector";
+    const hostWidth = panel && frame.name.includes("desktop") ? 1440 : width;
+    await call("Emulation.setDeviceMetricsOverride", { width: hostWidth, height, deviceScaleFactor: 1, mobile: false });
     const url = reference.href + "?" + frame.query;
     const navigation = await call("Page.navigate", { url });
     if (navigation.errorText) throw new Error("Cannot load local reference");
@@ -157,6 +165,11 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
     const geometry = await evaluate(`(async () => {
       const recipe = ${JSON.stringify(frame)};
       if (recipe.click) document.querySelector(recipe.click)?.click();
+      if (recipe.scope === "inspector") {
+        Object.assign(document.querySelector(recipe.selector).style, {
+          position: "fixed", left: 0, top: 0, width: "${width}px", height: "${height}px", zIndex: 10,
+        });
+      }
       await document.fonts.ready;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const el = document.querySelector(recipe.selector);
@@ -165,11 +178,13 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
       return [rect.x, rect.y, rect.width, rect.height].map(Math.round);
     })()`);
     if (!geometry) throw new Error("Wrong reference state: " + frame.name);
-    const { data } = await call("Page.captureScreenshot", { format: "png", fromSurface: true });
+    const clip = panel ? { x: 0, y: 0, width, height, scale: 1 } : undefined;
+    const { data } = await call("Page.captureScreenshot", { format: "png", fromSurface: true, clip });
     const bounds = frame.scope === "queue" ? [0, 0, Math.min(width, geometry[0] + geometry[2]), height]
       : frame.scope === "account" ? [width - 360, 0, 360, 155]
       : frame.scope === "dialog" ? geometry : [0, 0, width, height];
-    const { diff, ...metrics } = await evaluate(`(${compare.toString()})(${JSON.stringify(data)},${JSON.stringify(current.toString("base64"))},${JSON.stringify(bounds)})`);
+    const input = [data, current.toString("base64"), bounds, [width, height]];
+    const { diff, ...metrics } = await evaluate(`(${compare.toString()})(...${JSON.stringify(input)})`);
     const slug = frame.name.replace("/", "-");
     await writeFile(join(output, slug + "-reference.png"), Buffer.from(data, "base64"));
     await writeFile(join(output, slug + "-diff.png"), Buffer.from(diff, "base64"));
