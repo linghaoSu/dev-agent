@@ -1,12 +1,10 @@
-name: AX reference mount component set
+name: Substrate reference mount component set
 
 on:
   pull_request:
     paths:
-      - .github/workflows/ax-reference-component-set.yml
-      - fixtures/ax-reference-component-set/operator-template_test.go
-      - fixtures/ax-reference-component-set/worker-pool-preflight.sh
-      - scripts/ax-project-reference-template.mjs
+      - .github/workflows/substrate-reference-component-set.yml
+      - fixtures/substrate-reference-component-set/worker-pool-preflight.sh
       - scripts/build-substrate-images.sh
       - scripts/verify-substrate-reference-oci.sh
       - scripts/verify-substrate-reference-runtime.sh
@@ -45,26 +43,11 @@ jobs:
           SUBSTRATE_BUILD_MODE: verify-read-only-volume-oci
         run: bash scripts/build-substrate-images.sh
       - name: Verify the nominated WorkerPool preflight
-        run: bash fixtures/ax-reference-component-set/worker-pool-preflight.sh substrate-build/ateom-gvisor.oci.json
+        run: bash fixtures/substrate-reference-component-set/worker-pool-preflight.sh substrate-build/ateom-gvisor.oci.json
       - name: Exercise the verified component images in a disposable gVisor cluster
         env:
           KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
         run: bash scripts/verify-substrate-reference-runtime.sh
-      - name: Register and boot the operator-generated template
-        env:
-          KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
-          AX_OPERATOR_FIXTURE_IMAGE: ghcr.io/linghaosu/dev-agent-ax-runner@sha256:c61c0cbcd83405e643f52162866174d0b0d1d2ee79c3405034715e127add3e63
-          NO_DEV_ENV: 'true'
-          KO_DOCKER_REPO: localhost:5001
-          BUCKET_NAME: ate-snapshots
-        run: |
-          set -euo pipefail
-          cp fixtures/ax-reference-component-set/operator-template_test.go .substrate-source/internal/e2e/suites/combinedvolumes/
-          cd .substrate-source
-          hack/run-e2e.sh ./internal/e2e/suites/combinedvolumes -run '^TestOperatorProjectReferenceTemplate$' -count=1 \
-            2>&1 | tee ../substrate-build/operator-reference-template.txt
-          grep -F 'operator project reference API registered template=' ../substrate-build/operator-reference-template.txt
-          grep -F 'operator project reference Actor released' ../substrate-build/operator-reference-template.txt
       - name: Stage the verified OCI layouts and upstream license
         run: |
           set -euo pipefail

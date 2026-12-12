@@ -9,11 +9,11 @@ start_preparer_ingress() {
   received=$(skopeo inspect --tls-verify=false --raw "docker://$repository@$digest" | sha256sum | cut -d ' ' -f 1)
   [[ "$digest" == "sha256:$received" ]]
 
-  AX_PREPARER_TLS_DIR=$(mktemp -d "$RUNNER_TEMP/reference-preparer.XXXXXX")
-  export AX_PREPARER_TLS_DIR
+  SUBSTRATE_PREPARER_TLS_DIR=$(mktemp -d "$RUNNER_TEMP/reference-preparer.XXXXXX")
+  export SUBSTRATE_PREPARER_TLS_DIR
   (
     umask 077
-    cd "$AX_PREPARER_TLS_DIR"
+    cd "$SUBSTRATE_PREPARER_TLS_DIR"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
       -subj '/CN=Reference Ingress Fixture CA' -addext 'basicConstraints=critical,CA:TRUE' \
       -keyout ca.key -out ca.pem 2>/dev/null
@@ -25,7 +25,7 @@ start_preparer_ingress() {
 
   local -a k=(kubectl --context "$KUBECTL_CONTEXT" -n ate-system)
   "${k[@]}" create secret generic reference-preparer-tls \
-    --from-file="ca.pem=$AX_PREPARER_TLS_DIR/ca.pem" --from-file="serving.pem=$AX_PREPARER_TLS_DIR/serving.pem"
+    --from-file="ca.pem=$SUBSTRATE_PREPARER_TLS_DIR/ca.pem" --from-file="serving.pem=$SUBSTRATE_PREPARER_TLS_DIR/serving.pem"
   # Keep the default Service and its endpoints untouched by selecting distinct
   # labels. Reuse the router's Pod identity for the Actor-facing connection.
   "${k[@]}" get deployment atenet-router -o json | jq --arg image "$repository@$digest" --arg identity "$identity" '
@@ -62,9 +62,9 @@ start_preparer_ingress() {
   "${k[@]}" port-forward --address 127.0.0.1 deployment/reference-preparer-router :8444 > "$receipt/preparer-router-forward.log" 2>&1 &
   preparer_forward_pid=$!
   for ((attempt=0; attempt<50; attempt++)); do
-    AX_PREPARER_TLS_ADDRESS=$(sed -nE 's/^Forwarding from (127\.0\.0\.1:[0-9]+) -> 8444$/\1/p' "$receipt/preparer-router-forward.log")
-    if [[ -n "$AX_PREPARER_TLS_ADDRESS" ]]; then
-      export AX_PREPARER_TLS_ADDRESS
+    SUBSTRATE_PREPARER_TLS_ADDRESS=$(sed -nE 's/^Forwarding from (127\.0\.0\.1:[0-9]+) -> 8444$/\1/p' "$receipt/preparer-router-forward.log")
+    if [[ -n "$SUBSTRATE_PREPARER_TLS_ADDRESS" ]]; then
+      export SUBSTRATE_PREPARER_TLS_ADDRESS
       return
     fi
     kill -0 "$preparer_forward_pid" || break

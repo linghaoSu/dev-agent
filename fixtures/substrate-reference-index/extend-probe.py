@@ -53,37 +53,25 @@ replace_once(
 		return
 	}''',
     '''	if len(os.Args) == 2 && os.Args[1] == "prepare-reference" {
-		task, err := os.ReadFile("/opt/reference-index/preparer-task.json")
-		if err != nil {
-			log.Fatalf("reading the reference Guest fixture task: %v", err)
-		}
-		guest := exec.Command("/opt/reference-index/ax-task-runner", "--port", "18081")
-		guest.Dir = "/workspace"
-		guest.Env = append(os.Environ(), "AX_WORKSPACES_YAML=", "AX_TASK_YAML="+string(task))
-		guest.Stdout, guest.Stderr = os.Stdout, os.Stderr
-		if err := guest.Start(); err != nil {
-			log.Fatalf("starting the reference Guest: %v", err)
-		}
-		done := make(chan error, 1)
-		go func() { done <- guest.Wait() }()
-		poll := time.NewTicker(100 * time.Millisecond)
-		defer poll.Stop()
-		for {
-			select {
-			case err := <-done:
-				log.Fatalf("reference Guest exited before stop: %v", err)
-			case <-poll.C:
-				if _, err := os.Stat("/workspace/reference-preparer.stop"); err == nil {
-					if err := guest.Process.Signal(syscall.SIGTERM); err != nil {
-						log.Fatalf("stopping the reference Guest: %v", err)
-					}
-					if err := <-done; err != nil {
-						log.Fatalf("reference Guest did not stop gracefully: %v", err)
-					}
-					return
-				}
+		done := make(chan struct{})
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		mux.HandleFunc("POST /prepare-reference", func(w http.ResponseWriter, r *http.Request) {
+			if out, err := exec.CommandContext(r.Context(), "/usr/local/bin/node", "/opt/reference-index/index.mjs", "prepare").CombinedOutput(); err != nil {
+				log.Fatalf("prepare reference: %v %s", err, out)
 			}
-		}
+			if err := os.WriteFile(filepath.Join(referenceDir, "seed.txt"), []byte(referencePayload), 0o644); err != nil {
+				log.Fatalf("preparing read-only reference fixture: %v", err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			w.(http.Flusher).Flush()
+			done <- struct{}{}
+		})
+		go func() { log.Fatal(http.ListenAndServe(":18081", mux)) }()
+		<-done
+		return
 	}''',
 )
 replace_once(test, '\t"net"\n', '\t"net"\n\t"net/http"\n')
@@ -112,7 +100,7 @@ replace_once(
 	if defaultResponse.StatusCode != http.StatusNotFound {
 		t.Fatalf("reader route accepted the preparer request: HTTP %d", defaultResponse.StatusCode)
 	}
-	runReferenceGuestPreparation(ctx, t, ref)
+	runReferencePreparation(ctx, t, ref)
 	waitForStoppedPreparer(ctx, t, clients, tmpl, running, ns.Name)
 ''',
 )
@@ -124,7 +112,7 @@ replace_once(
 		t.Fatal("the synthetic runner reference must be immutable")
 	}
 	got := probeJSON(ctx, t, router, ref, "/reference-check")
-	expected := os.Getenv("AX_REFERENCE_INDEX_EXPECTED")
+	expected := os.Getenv("SUBSTRATE_REFERENCE_INDEX_EXPECTED")
 	if expected == "" || got["vueIndex"] != expected {
 		t.Fatalf("Vue caller receipt differs from Docker: got %+v", got)
 	}

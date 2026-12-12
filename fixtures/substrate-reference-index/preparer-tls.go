@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,7 +49,7 @@ func allowReferencePreparerRouter(ctx context.Context, t *testing.T, clients *e2
 	}
 }
 
-func runReferenceGuestPreparation(ctx context.Context, t *testing.T, ref resources.ActorRef) {
+func runReferencePreparation(ctx context.Context, t *testing.T, ref resources.ActorRef) {
 	t.Helper()
 	tunnel := authenticatedPreparerTunnel(ctx, t, ref)
 	defer tunnel.Close()
@@ -70,26 +69,33 @@ func runReferenceGuestPreparation(ctx context.Context, t *testing.T, ref resourc
 	}
 	response.Body.Close()
 	tunnel.Close()
-	t.Log("preparer Guest readiness verified through the authenticated route")
-	root := os.Getenv("GITHUB_WORKSPACE")
-	if root == "" {
-		t.Fatal("fixture requires the GitHub Actions checkout")
+	t.Log("preparer readiness verified through the authenticated route")
+	tunnel = authenticatedPreparerTunnel(ctx, t, ref)
+	defer tunnel.Close()
+	if err := tunnel.SetDeadline(time.Now().Add(90 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
-	command := exec.CommandContext(ctx, "pnpm", "exec", "tsx", "fixtures/ax-reference-index/preparer-guest.mts",
-		ref.Atespace, ref.Name, "prepared by a separate container")
-	command.Dir = root
-	output, err := command.CombinedOutput()
-	t.Logf("%s", output)
-	if err != nil || !strings.Contains(string(output), "real AX preparer Guest seeded the reference over the authenticated tunnel") {
-		t.Fatalf("reference preparation did not produce a Guest result: %v", err)
+	prepare := &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/prepare-reference"}, Host: ref.Name,
+		Header: http.Header{"Ate-Target-Actor": {ref.String()}}}
+	if err := prepare.Write(tunnel); err != nil {
+		t.Fatal(err)
 	}
+	response, err = http.ReadResponse(bufio.NewReader(tunnel), prepare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("reference preparation returned %s", response.Status)
+	}
+	t.Log("Substrate preparer seeded the reference over the authenticated tunnel")
 	t.Log("trusted fixture reached the distinct preparer route")
 }
 
 func authenticatedPreparerTunnel(ctx context.Context, t *testing.T, ref resources.ActorRef) net.Conn {
 	t.Helper()
-	directory := os.Getenv("AX_PREPARER_TLS_DIR")
-	address := os.Getenv("AX_PREPARER_TLS_ADDRESS")
+	directory := os.Getenv("SUBSTRATE_PREPARER_TLS_DIR")
+	address := os.Getenv("SUBSTRATE_PREPARER_TLS_ADDRESS")
 	ca, err := os.ReadFile(filepath.Join(directory, "ca.pem"))
 	if err != nil {
 		t.Fatal(err)

@@ -10,16 +10,10 @@ cd "$project"
 out="$RUNNER_TEMP/reference-index"
 mkdir -p "$out"
 node "$fixture/prepare.mjs" "$out"
-node scripts/bundle-ax-workspace.mjs "$out/image/ax-workspace.mjs"
 
 readonly registry=localhost:5001/reference-vue-index
 readonly runner=ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
-# Worker cache preflight 47656158254 launched this exact published Guest image.
-readonly ax_guest=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:c61c0cbcd83405e643f52162866174d0b0d1d2ee79c3405034715e127add3e63
-docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" --build-arg "AX_GUEST_IMAGE=$ax_guest" \
-  -t "$registry:fixture" "$out/image"
-docker run --rm --network none --entrypoint /usr/local/bin/node "$registry:fixture" \
-  /opt/reference-index/preparer-startup.mjs
+docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" -t "$registry:fixture" "$out/image"
 docker run --rm --network none --read-only \
   --mount "type=bind,source=$out/image,target=/mnt/ate-reference,readonly" \
   --tmpfs /mnt/ate-reference-output:rw \
@@ -53,7 +47,7 @@ trap 'result=$?
       > "$out/preparer-router-failure.log" 2>&1 || true
   fi
   if [[ -n "$preparer_forward_pid" ]]; then kill "$preparer_forward_pid" 2>/dev/null || true; fi
-  if [[ -n "${AX_PREPARER_TLS_DIR:-}" ]]; then rm -rf -- "$AX_PREPARER_TLS_DIR"; fi' EXIT
+  if [[ -n "${SUBSTRATE_PREPARER_TLS_DIR:-}" ]]; then rm -rf -- "$SUBSTRATE_PREPARER_TLS_DIR"; fi' EXIT
 start_preparer_ingress "$out" "$out/router-build/substrate-build"
 
 docker push "$registry:fixture"
@@ -63,15 +57,15 @@ printf '%s@sha256:%s\n' "$registry" "$digest" > "$out/fixture-image"
 readonly source="$project/.substrate-source"
 python3 "$fixture/extend-probe.py" "$source" "$registry@sha256:$digest"
 cp "$fixture/preparer-tls.go" "$source/internal/e2e/suites/combinedvolumes/preparer_tls_test.go"
-export AX_REFERENCE_INDEX_EXPECTED
-AX_REFERENCE_INDEX_EXPECTED="$(cat "$out/docker.json")"
+export SUBSTRATE_REFERENCE_INDEX_EXPECTED
+SUBSTRATE_REFERENCE_INDEX_EXPECTED="$(cat "$out/docker.json")"
 cd "$source"
 hack/run-readonly-reference-kind.sh 2>&1 | tee "$out/gvisor.log"
 LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$out/gvisor.log" > "$out/gvisor.txt"
 grep -E '^--- PASS: TestDurableReferenceReadOnly( |$)' "$out/gvisor.txt"
 grep -F 'preparer ingress proved allowed identity and rejected missing or wrong identity' "$out/gvisor.txt"
-grep -F 'preparer Guest readiness verified through the authenticated route' "$out/gvisor.txt"
-grep -F 'real AX preparer Guest seeded the reference over the authenticated tunnel' "$out/gvisor.txt"
+grep -F 'preparer readiness verified through the authenticated route' "$out/gvisor.txt"
+grep -F 'Substrate preparer seeded the reference over the authenticated tunnel' "$out/gvisor.txt"
 grep -F 'trusted fixture reached the distinct preparer route' "$out/gvisor.txt"
 grep -F 'locked Vue caller parity runner=' "$out/gvisor.txt"
 grep -F 'synthetic reference actor released' "$out/gvisor.txt"
@@ -81,8 +75,8 @@ grep -F 'synthetic reference actor released' "$out/gvisor.txt"
 router_address=$(kubectl --context "$KUBECTL_CONTEXT" -n ate-system get pods -l app=reference-preparer-router -o json |
   jq -er '.items | select(length == 1) | .[0].status.podIP')
 docker run --rm --network "container:${KIND_CLUSTER_NAME}-control-plane" \
-  --mount "type=bind,source=$AX_PREPARER_TLS_DIR/ca.pem,target=/run/reference-client/ca.pem,readonly" \
-  --mount "type=bind,source=$AX_PREPARER_TLS_DIR/accepted.pem,target=/run/reference-client/accepted.pem,readonly" \
-  --mount "type=bind,source=$AX_PREPARER_TLS_DIR/accepted.key,target=/run/reference-client/accepted.key,readonly" \
+  --mount "type=bind,source=$SUBSTRATE_PREPARER_TLS_DIR/ca.pem,target=/run/reference-client/ca.pem,readonly" \
+  --mount "type=bind,source=$SUBSTRATE_PREPARER_TLS_DIR/accepted.pem,target=/run/reference-client/accepted.pem,readonly" \
+  --mount "type=bind,source=$SUBSTRATE_PREPARER_TLS_DIR/accepted.key,target=/run/reference-client/accepted.key,readonly" \
   --entrypoint /usr/local/bin/node "$registry:fixture" /opt/reference-index/preparer-source-probe.mjs "$router_address" |
   tee -a "$out/gvisor.txt"
