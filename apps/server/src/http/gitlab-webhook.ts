@@ -183,7 +183,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
     }
   };
   const replayDockerAsk = async (task: Task) => {
-    if (task.status === "PENDING" && task.mergeRequest) {
+    // A replay acknowledges its original Docker task. Never dispatch it on a new route.
+    if (task.status === "PENDING" && task.mergeRequest && !sessions.substrateSessionsAvailable(task.project.id)) {
       const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
       if (!lifecycle || (lifecycle.status === "OPEN" && lifecycle.generation === (task.generation ?? 1))) {
         await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter, { updateExistingQueuedNote: false });

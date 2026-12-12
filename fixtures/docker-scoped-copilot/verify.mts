@@ -703,6 +703,7 @@ async function verify() {
     const pendingNoteId = await createAskNote(pendingNote);
     const intercepted: string[] = [];
     heldEnqueues = intercepted;
+    const originalRoute = sessions.substrateSessionsAvailable;
     try {
       const pending = await noteCommand(boundProject, pendingNote, pendingNoteId);
       assert(pending.status === "queued" && pending.taskId);
@@ -713,9 +714,9 @@ async function verify() {
       assert.deepEqual(await noteCommand(boundProject, pendingNote, pendingNoteId), replay);
       assert.deepEqual(intercepted, [pendingTask.id, pendingTask.id], "The current route and generation may recover missed queue delivery");
 
-      unsignedConfig.axProjects = [String(boundProject.id)];
+      sessions.substrateSessionsAvailable = projectId => projectId === boundProject.id;
       assert.deepEqual(await noteCommand(boundProject, pendingNote, pendingNoteId, true), replay);
-      unsignedConfig.axProjects = [];
+      sessions.substrateSessionsAvailable = originalRoute;
       const currentLifecycle = await store.getMergeRequestLifecycle(boundProject.id, mergeRequest.iid);
       assert(currentLifecycle && currentLifecycle.generation === pendingTask.generation);
       const lifecycle = await store.upsertMergeRequestLifecycle({ projectId: boundProject.id, mergeRequestIid: mergeRequest.iid,
@@ -766,7 +767,7 @@ async function verify() {
     } finally {
       heldEnqueues = undefined;
       unavailableSourceNoteId = undefined;
-      unsignedConfig.axProjects = [];
+      sessions.substrateSessionsAvailable = originalRoute;
     }
   }
 
